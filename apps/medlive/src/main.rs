@@ -119,7 +119,7 @@ fn App() -> Element {
                 }
                 div { class: "ml-search",
                     span { class: "ml-muted", "⌕" }
-                    input { r#type: "search", placeholder: "Search doctors or specialities", aria_label: "Search doctors or specialities" }
+                    input { type: "search", placeholder: "Search doctors or specialities", "aria-label": "Search doctors or specialities" }
                 }
                 section { class: "ml-section",
                     h2 { class: "ml-section-title", "Popular specialities" }
@@ -218,43 +218,43 @@ fn App() -> Element {
                     span { class: "ml-brand-mark", "M" }
                     span { "{tokens::BRAND_NAME}" }
                 }
-                button { class: "ml-avatar", aria_label: "Open profile", onclick: move |_| selected.set(UserTab::Profile), "ML" }
+                button { class: "ml-avatar", "aria-label": "Open profile", onclick: move |_| selected.set(UserTab::Profile), "ML" }
             }
 
-            main { {page} }
+            html::main { {page} }
 
-            nav { class: "ml-bottom-nav", aria_label: "Main navigation",
+            nav { class: "ml-bottom-nav", "aria-label": "Main navigation",
                 button {
                     class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    aria_label: "Home",
+                    "aria-label": "Home",
                     onclick: move |_| selected.set(UserTab::Home),
                     span { class: "ml-nav-icon", "⌂" }
                     span { "Home" }
                 }
                 button {
                     class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    aria_label: "Doctors",
+                    "aria-label": "Doctors",
                     onclick: move |_| selected.set(UserTab::Doctors),
                     span { class: "ml-nav-icon", "⌕" }
                     span { "Doctors" }
                 }
                 button {
                     class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    aria_label: "Activity",
+                    "aria-label": "Activity",
                     onclick: move |_| selected.set(UserTab::Activity),
                     span { class: "ml-nav-icon", "↗" }
                     span { "Activity" }
                 }
                 button {
                     class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    aria_label: "Health records",
+                    "aria-label": "Health records",
                     onclick: move |_| selected.set(UserTab::Health),
                     span { class: "ml-nav-icon", "▤" }
                     span { "Health" }
                 }
                 button {
                     class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    aria_label: "Profile",
+                    "aria-label": "Profile",
                     onclick: move |_| selected.set(UserTab::Profile),
                     span { class: "ml-nav-icon", "◉" }
                     span { "Profile" }
