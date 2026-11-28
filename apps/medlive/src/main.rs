@@ -162,7 +162,7 @@ fn App() -> Element {
                             value: full_name(),
                             placeholder: "Your name",
                             autocomplete: "name",
-                            "aria-label": "Full name",
+                            aria_label: "Full name",
                             oninput: move |event| full_name.set(event.value()),
                         }
                     }
@@ -174,7 +174,7 @@ fn App() -> Element {
                             value: phone(),
                             placeholder: "+91 98765 43210",
                             autocomplete: "tel",
-                            "aria-label": "Mobile number",
+                            aria_label: "Mobile number",
                             oninput: move |event| phone.set(event.value()),
                         }
                         p { class: "ml-field-help", "We use this for account contact. It is not phone-verified in this release." }
@@ -187,7 +187,7 @@ fn App() -> Element {
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
-                            "aria-label": "Email address",
+                            aria_label: "Email address",
                             oninput: move |event| email.set(event.value()),
                         }
                     }
@@ -199,7 +199,7 @@ fn App() -> Element {
                             value: password(),
                             placeholder: "At least 8 characters",
                             autocomplete: "new-password",
-                            "aria-label": "Password",
+                            aria_label: "Password",
                             oninput: move |event| password.set(event.value()),
                         }
                     }
@@ -211,7 +211,7 @@ fn App() -> Element {
                             value: confirm_password(),
                             placeholder: "Enter your password again",
                             autocomplete: "new-password",
-                            "aria-label": "Confirm password",
+                            aria_label: "Confirm password",
                             oninput: move |event| confirm_password.set(event.value()),
                         }
                     }
@@ -220,7 +220,7 @@ fn App() -> Element {
                             r#type: "checkbox",
                             checked: terms_accepted(),
                             onchange: move |event| terms_accepted.set(event.checked()),
-                            "aria-label": "Agree to the Terms of Service and Privacy Policy"
+                            aria_label: "Agree to the Terms of Service and Privacy Policy"
                         }
                         span { "I agree to the Medlive Terms of Service and Privacy Policy." }
                     }
@@ -317,7 +317,7 @@ fn App() -> Element {
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
-                            "aria-label": "Email address",
+                            aria_label: "Email address",
                             oninput: move |event| email.set(event.value()),
                         }
                     }
@@ -329,7 +329,7 @@ fn App() -> Element {
                             value: password(),
                             placeholder: "Your password",
                             autocomplete: "current-password",
-                            "aria-label": "Password",
+                            aria_label: "Password",
                             oninput: move |event| password.set(event.value()),
                         }
                     }
@@ -433,7 +433,7 @@ fn App() -> Element {
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
-                            "aria-label": "Recovery email address",
+                            aria_label: "Recovery email address",
                             oninput: move |event| email.set(event.value()),
                         }
                     }
@@ -489,7 +489,7 @@ fn App() -> Element {
                             value: full_name(),
                             placeholder: "Your name",
                             autocomplete: "name",
-                            "aria-label": "Full name",
+                            aria_label: "Full name",
                             oninput: move |event| full_name.set(event.value()),
                         }
                     }
@@ -501,7 +501,7 @@ fn App() -> Element {
                             value: phone(),
                             placeholder: "+91 98765 43210",
                             autocomplete: "tel",
-                            "aria-label": "Mobile number",
+                            aria_label: "Mobile number",
                             oninput: move |event| phone.set(event.value()),
                         }
                         p { class: "ml-field-help", "Contact number. Phone verification is a separate step and is not claimed as complete here." }
@@ -512,7 +512,7 @@ fn App() -> Element {
                             class: "ml-input",
                             r#type: "date",
                             value: date_of_birth(),
-                            "aria-label": "Date of birth",
+                            aria_label: "Date of birth",
                             oninput: move |event| date_of_birth.set(event.value()),
                         }
                     }
@@ -524,7 +524,7 @@ fn App() -> Element {
                             value: locality(),
                             placeholder: "Area or locality",
                             autocomplete: "address-level3",
-                            "aria-label": "Locality",
+                            aria_label: "Locality",
                             oninput: move |event| locality.set(event.value()),
                         }
                     }
@@ -534,7 +534,7 @@ fn App() -> Element {
                                 r#type: "checkbox",
                                 checked: terms_accepted(),
                                 onchange: move |event| terms_accepted.set(event.checked()),
-                                "aria-label": "Agree to Terms of Service and Privacy Policy"
+                                aria_label: "Agree to Terms of Service and Privacy Policy"
                             }
                             span { "I accept the Medlive Terms of Service and Privacy Policy." }
                         }
@@ -708,7 +708,7 @@ fn App() -> Element {
                 }
                 div { class: "ml-search",
                     span { class: "ml-muted", "⌕" }
-                    input { r#type: "search", placeholder: "Search doctors or specialities", "aria-label": "Search doctors or specialities" }
+                    input { r#type: "search", placeholder: "Search doctors or specialities", aria_label: "Search doctors or specialities" }
                 }
                 section { class: "ml-section",
                     h2 { class: "ml-section-title", "Popular specialities" }
@@ -844,18 +844,18 @@ fn App() -> Element {
                     }
                     button {
                         class: "ml-avatar",
-                        "aria-label": "Open profile",
+                        aria_label: "Open profile",
                         onclick: move |_| selected.set(UserTab::Profile),
                         "{profile_avatar}"
                     }
                 }
                 main { {main_page} }
-                nav { class: "ml-bottom-nav", "aria-label": "Main navigation",
-                    button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { "Home" } }
-                    button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { "Doctors" } }
-                    button { class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Activity", onclick: move |_| selected.set(UserTab::Activity), span { class: "ml-nav-icon", "↗" } span { "Activity" } }
-                    button { class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Health records", onclick: move |_| selected.set(UserTab::Health), span { class: "ml-nav-icon", "▤" } span { "Health" } }
-                    button { class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Profile", onclick: move |_| selected.set(UserTab::Profile), span { class: "ml-nav-icon", "◉" } span { "Profile" } }
+                nav { class: "ml-bottom-nav", aria_label: "Main navigation",
+                    button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { "Home" } }
+                    button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { "Doctors" } }
+                    button { class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Activity", onclick: move |_| selected.set(UserTab::Activity), span { class: "ml-nav-icon", "↗" } span { "Activity" } }
+                    button { class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Health records", onclick: move |_| selected.set(UserTab::Health), span { class: "ml-nav-icon", "▤" } span { "Health" } }
+                    button { class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Profile", onclick: move |_| selected.set(UserTab::Profile), span { class: "ml-nav-icon", "◉" } span { "Profile" } }
                 }
             } else {
                 {auth_page}
@@ -875,10 +875,10 @@ fn AuthBackButton(on_click: EventHandler<()>) -> Element {
 fn AuthMessages(error: Option<String>, notice: Option<String>) -> Element {
     rsx! {
         if let Some(message) = error {
-            div { class: "ml-alert ml-alert--error", role: "alert", "aria-live": "assertive", "{message}" }
+            div { class: "ml-alert ml-alert--error", role: "alert", aria_live: "assertive", "{message}" }
         }
         if let Some(message) = notice {
-            div { class: "ml-alert ml-alert--success", role: "status", "aria-live": "polite", "{message}" }
+            div { class: "ml-alert ml-alert--success", role: "status", aria_live: "polite", "{message}" }
         }
     }
 }
