@@ -158,7 +158,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Full name" }
                         input {
                             class: "ml-input",
-                            type: "text",
+                            r#type: "text",
                             value: full_name(),
                             placeholder: "Your name",
                             autocomplete: "name",
@@ -170,7 +170,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Mobile number" }
                         input {
                             class: "ml-input",
-                            type: "tel",
+                            r#type: "tel",
                             value: phone(),
                             placeholder: "+91 98765 43210",
                             autocomplete: "tel",
@@ -183,7 +183,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Email address" }
                         input {
                             class: "ml-input",
-                            type: "email",
+                            r#type: "email",
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
@@ -195,7 +195,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Password" }
                         input {
                             class: "ml-input",
-                            type: "password",
+                            r#type: "password",
                             value: password(),
                             placeholder: "At least 8 characters",
                             autocomplete: "new-password",
@@ -207,7 +207,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Confirm password" }
                         input {
                             class: "ml-input",
-                            type: "password",
+                            r#type: "password",
                             value: confirm_password(),
                             placeholder: "Enter your password again",
                             autocomplete: "new-password",
@@ -217,7 +217,7 @@ fn App() -> Element {
                     }
                     label { class: "ml-consent-row",
                         input {
-                            type: "checkbox",
+                            r#type: "checkbox",
                             checked: terms_accepted(),
                             onchange: move |event| terms_accepted.set(event.checked()),
                             "aria-label": "Agree to the Terms of Service and Privacy Policy"
@@ -313,7 +313,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Email address" }
                         input {
                             class: "ml-input",
-                            type: "email",
+                            r#type: "email",
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
@@ -325,7 +325,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Password" }
                         input {
                             class: "ml-input",
-                            type: "password",
+                            r#type: "password",
                             value: password(),
                             placeholder: "Your password",
                             autocomplete: "current-password",
@@ -429,7 +429,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Email address" }
                         input {
                             class: "ml-input",
-                            type: "email",
+                            r#type: "email",
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
@@ -485,7 +485,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Full name" }
                         input {
                             class: "ml-input",
-                            type: "text",
+                            r#type: "text",
                             value: full_name(),
                             placeholder: "Your name",
                             autocomplete: "name",
@@ -497,7 +497,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Mobile number" }
                         input {
                             class: "ml-input",
-                            type: "tel",
+                            r#type: "tel",
                             value: phone(),
                             placeholder: "+91 98765 43210",
                             autocomplete: "tel",
@@ -510,7 +510,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Date of birth (optional)" }
                         input {
                             class: "ml-input",
-                            type: "date",
+                            r#type: "date",
                             value: date_of_birth(),
                             "aria-label": "Date of birth",
                             oninput: move |event| date_of_birth.set(event.value()),
@@ -520,7 +520,7 @@ fn App() -> Element {
                         label { class: "ml-field-label", "Locality (optional)" }
                         input {
                             class: "ml-input",
-                            type: "text",
+                            r#type: "text",
                             value: locality(),
                             placeholder: "Area or locality",
                             autocomplete: "address-level3",
@@ -531,7 +531,7 @@ fn App() -> Element {
                     if is_new_profile() {
                         label { class: "ml-consent-row",
                             input {
-                                type: "checkbox",
+                                r#type: "checkbox",
                                 checked: terms_accepted(),
                                 onchange: move |event| terms_accepted.set(event.checked()),
                                 "aria-label": "Agree to Terms of Service and Privacy Policy"
@@ -708,7 +708,7 @@ fn App() -> Element {
                 }
                 div { class: "ml-search",
                     span { class: "ml-muted", "⌕" }
-                    input { type: "search", placeholder: "Search doctors or specialities", "aria-label": "Search doctors or specialities" }
+                    input { r#type: "search", placeholder: "Search doctors or specialities", "aria-label": "Search doctors or specialities" }
                 }
                 section { class: "ml-section",
                     h2 { class: "ml-section-title", "Popular specialities" }
