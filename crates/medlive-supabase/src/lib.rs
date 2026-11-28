@@ -473,6 +473,7 @@ impl SupabaseClient {
 
         let response = self.authenticated_headers(
             self.http.post(self.rest_url("patient_consent_events"))
+                .query(&[("on_conflict", "patient_id,consent_type,policy_version")])
                 .header("Prefer", "resolution=ignore-duplicates,return=minimal"),
             &valid_session,
         )
