@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/medlive-design-system",
     "apps/medlive",
+    "apps/medlive-care",
 ]
 
 [workspace.package]
