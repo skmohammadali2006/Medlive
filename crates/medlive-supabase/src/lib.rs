@@ -1,0 +1,510 @@
+//! Minimal typed Supabase Auth + PostgREST client for Medlive.
+//!
+//! This crate uses Supabase's documented HTTP APIs. It never accepts or embeds
+//! a service-role/secret key. The publishable key is public app configuration;
+//! all row access is enforced by database grants and RLS.
+
+use reqwest::{header, Client, Response, StatusCode};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+
+const PROFILE_SELECT: &str =
+    "id,full_name,phone,date_of_birth,locality,created_at";
+
+#[derive(Clone, Debug, Error, PartialEq)]
+pub enum SupabaseError {
+    #[error("Supabase is not configured. Set MEDLIVE_SUPABASE_URL and MEDLIVE_SUPABASE_PUBLISHABLE_KEY before building.")]
+    ConfigurationMissing,
+    #[error("Supabase configuration is invalid: {0}")]
+    InvalidConfiguration(String),
+    #[error("Could not reach the Medlive service. Check your connection and try again.")]
+    Network,
+    #[error("The Medlive service returned an unexpected response.")]
+    InvalidResponse,
+    #[error("{0}")]
+    Api(String),
+    #[error("Your session has expired. Please sign in again.")]
+    SessionExpired,
+}
+
+#[derive(Clone)]
+pub struct SupabaseClient {
+    http: Client,
+    base_url: String,
+    publishable_key: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthUser {
+    pub id: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    /// Used only to prefill non-authoritative display fields.
+    /// Never use user_metadata for permissions, roles, or RLS decisions.
+    pub user_metadata: Value,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthSession {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: Option<i64>,
+    pub user: AuthUser,
+}
+
+#[derive(Deserialize)]
+struct RawUser {
+    id: String,
+    email: Option<String>,
+    phone: Option<String>,
+    #[serde(default)]
+    user_metadata: Value,
+}
+
+#[derive(Deserialize)]
+struct RawSession {
+    access_token: String,
+    refresh_token: String,
+    expires_in: Option<i64>,
+    expires_at: Option<i64>,
+    user: RawUser,
+}
+
+#[derive(Serialize)]
+struct SignUpRequest<'a> {
+    email: &'a str,
+    password: &'a str,
+    data: SignUpMetadata<'a>,
+}
+
+#[derive(Serialize)]
+struct SignUpMetadata<'a> {
+    full_name: &'a str,
+}
+
+#[derive(Serialize)]
+struct PasswordRequest<'a> {
+    email: &'a str,
+    password: &'a str,
+}
+
+#[derive(Serialize)]
+struct RefreshRequest<'a> {
+    refresh_token: &'a str,
+}
+
+#[derive(Serialize)]
+struct RecoverRequest<'a> {
+    email: &'a str,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientProfile {
+    pub id: String,
+    pub full_name: String,
+    pub phone: Option<String>,
+    pub date_of_birth: Option<String>,
+    pub locality: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PatientProfileInput {
+    pub full_name: String,
+    pub phone: Option<String>,
+    pub date_of_birth: Option<String>,
+    pub locality: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ProfileUpsert<'a> {
+    id: &'a str,
+    full_name: &'a str,
+    phone: &'a Option<String>,
+    date_of_birth: &'a Option<String>,
+    locality: &'a Option<String>,
+}
+
+#[derive(Serialize)]
+struct ConsentInsert<'a> {
+    patient_id: &'a str,
+    consent_type: &'a str,
+    policy_version: &'a str,
+}
+
+pub enum SignUpOutcome {
+    Session(AuthSession),
+    EmailConfirmationRequired,
+}
+
+impl SupabaseClient {
+    pub fn new(base_url: &str, publishable_key: &str) -> Result<Self, SupabaseError> {
+        let parsed = reqwest::Url::parse(base_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the project URL is not a valid URL".into()))?;
+
+        let is_local_http = parsed.scheme() == "http"
+            && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
+        if parsed.scheme() != "https" && !is_local_http {
+            return Err(SupabaseError::InvalidConfiguration(
+                "HTTPS is required, except for local development".into(),
+            ));
+        }
+        if parsed.host_str().is_none() || publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "the project URL or publishable key is empty".into(),
+            ));
+        }
+
+        let http = Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| SupabaseError::InvalidConfiguration("could not initialise the HTTP client".into()))?;
+
+        Ok(Self {
+            http,
+            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            publishable_key: publishable_key.trim().to_string(),
+        })
+    }
+
+    fn auth_url(&self, path: &str) -> String {
+        format!("{}/auth/v1/{}", self.base_url, path.trim_start_matches('/'))
+    }
+
+    fn rest_url(&self, path: &str) -> String {
+        format!("{}/rest/v1/{}", self.base_url, path.trim_start_matches('/'))
+    }
+
+    fn public_headers(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request
+            .header("apikey", &self.publishable_key)
+            .header(header::ACCEPT, "application/json")
+    }
+
+    fn authenticated_headers(
+        &self,
+        request: reqwest::RequestBuilder,
+        session: &AuthSession,
+    ) -> reqwest::RequestBuilder {
+        self.public_headers(request)
+            .bearer_auth(&session.access_token)
+    }
+
+    async fn read_json<T: DeserializeOwned>(
+        response: Response,
+    ) -> Result<T, SupabaseError> {
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|_| SupabaseError::Network)?;
+
+        let value: Value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| {
+                if status.is_success() {
+                    SupabaseError::InvalidResponse
+                } else {
+                    SupabaseError::Api("The request could not be completed.".into())
+                }
+            })?
+        };
+
+        if !status.is_success() {
+            return Err(Self::api_error(status, &value));
+        }
+
+        serde_json::from_value(value).map_err(|_| SupabaseError::InvalidResponse)
+    }
+
+    async fn expect_success(response: Response) -> Result<(), SupabaseError> {
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|_| SupabaseError::Network)?;
+        if status.is_success() {
+            return Ok(());
+        }
+
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Err(Self::api_error(status, &value))
+    }
+
+    fn api_error(status: StatusCode, value: &Value) -> SupabaseError {
+        let raw = value
+            .get("msg")
+            .or_else(|| value.get("message"))
+            .or_else(|| value.get("error_description"))
+            .or_else(|| value.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let lower = raw.to_ascii_lowercase();
+        let safe_message = if status == StatusCode::TOO_MANY_REQUESTS {
+            "Too many attempts. Wait a little and try again."
+        } else if lower.contains("invalid login credentials") {
+            "The email or password is incorrect."
+        } else if lower.contains("email not confirmed") {
+            "Confirm your email address before signing in."
+        } else if lower.contains("already registered") || lower.contains("user already registered") {
+            "An account already exists for this email address. Try signing in."
+        } else if lower.contains("password") && lower.contains("weak") {
+            "Choose a stronger password."
+        } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            "Your session could not be verified. Sign in again."
+        } else if status == StatusCode::SERVICE_UNAVAILABLE || status.is_server_error() {
+            "The Medlive service is temporarily unavailable. Try again shortly."
+        } else if !raw.is_empty() {
+            raw
+        } else {
+            "The request could not be completed. Check your details and try again."
+        };
+
+        SupabaseError::Api(format!("{safe_message} (code {status})"))
+    }
+
+    fn session_from_raw(raw: RawSession) -> AuthSession {
+        let expires_at = raw.expires_at.or_else(|| {
+            raw.expires_in.and_then(|seconds| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .map(|now| now.as_secs() as i64 + seconds)
+            })
+        });
+
+        AuthSession {
+            access_token: raw.access_token,
+            refresh_token: raw.refresh_token,
+            expires_at,
+            user: AuthUser {
+                id: raw.user.id,
+                email: raw.user.email,
+                phone: raw.user.phone,
+                user_metadata: raw.user.user_metadata,
+            },
+        }
+    }
+
+    pub async fn sign_up(
+        &self,
+        email: &str,
+        password: &str,
+        full_name: &str,
+    ) -> Result<SignUpOutcome, SupabaseError> {
+        let response = self.public_headers(
+            self.http.post(self.auth_url("signup")),
+        )
+        .json(&SignUpRequest {
+            email,
+            password,
+            data: SignUpMetadata { full_name },
+        })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|_| SupabaseError::Network)?;
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+
+        if !status.is_success() {
+            return Err(Self::api_error(status, &value));
+        }
+
+        if value.get("access_token").and_then(Value::as_str).is_some() {
+            let raw: RawSession =
+                serde_json::from_value(value).map_err(|_| SupabaseError::InvalidResponse)?;
+            Ok(SignUpOutcome::Session(Self::session_from_raw(raw)))
+        } else {
+            // Supabase returns a user without a session when email confirmation
+            // is enabled. Do not mark that user as authenticated.
+            Ok(SignUpOutcome::EmailConfirmationRequired)
+        }
+    }
+
+    pub async fn sign_in(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let response = self.public_headers(
+            self.http.post(self.auth_url("token"))
+                .query(&[("grant_type", "password")]),
+        )
+        .json(&PasswordRequest { email, password })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let raw: RawSession = Self::read_json(response).await?;
+        Ok(Self::session_from_raw(raw))
+    }
+
+    pub async fn refresh_session(
+        &self,
+        session: &AuthSession,
+    ) -> Result<AuthSession, SupabaseError> {
+        let response = self.public_headers(
+            self.http.post(self.auth_url("token"))
+                .query(&[("grant_type", "refresh_token")]),
+        )
+        .json(&RefreshRequest {
+            refresh_token: &session.refresh_token,
+        })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let raw: RawSession = Self::read_json(response).await?;
+        Ok(Self::session_from_raw(raw))
+    }
+
+    pub async fn refresh_if_expiring(
+        &self,
+        session: &AuthSession,
+    ) -> Result<AuthSession, SupabaseError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+
+        if session.expires_at.is_some_and(|expiry| expiry <= now + 90) {
+            self.refresh_session(session).await
+        } else {
+            Ok(session.clone())
+        }
+    }
+
+    pub async fn request_password_reset(&self, email: &str) -> Result<(), SupabaseError> {
+        let response = self.public_headers(
+            self.http.post(self.auth_url("recover")),
+        )
+        .json(&RecoverRequest { email })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        Self::expect_success(response).await
+    }
+
+    pub async fn sign_out(&self, session: &AuthSession) -> Result<(), SupabaseError> {
+        let response = self.authenticated_headers(
+            self.http.post(self.auth_url("logout")),
+            session,
+        )
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        Self::expect_success(response).await
+    }
+
+    pub async fn get_patient_profile(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Option<PatientProfile>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("patient_profiles"))
+                .query(&[
+                    ("select", PROFILE_SELECT),
+                    ("id", id_filter.as_str()),
+                ]),
+            &valid_session,
+        )
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let profiles: Vec<PatientProfile> = Self::read_json(response).await?;
+        Ok((valid_session, profiles.into_iter().next()))
+    }
+
+    pub async fn upsert_patient_profile(
+        &self,
+        session: &AuthSession,
+        input: &PatientProfileInput,
+    ) -> Result<(AuthSession, PatientProfile), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("patient_profiles"))
+                .query(&[("on_conflict", "id")])
+                .header(
+                    "Prefer",
+                    "resolution=merge-duplicates,return=representation",
+                ),
+            &valid_session,
+        )
+        .json(&ProfileUpsert {
+            id: &valid_session.user.id,
+            full_name: &input.full_name,
+            phone: &input.phone,
+            date_of_birth: &input.date_of_birth,
+            locality: &input.locality,
+        })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let mut profiles: Vec<PatientProfile> = Self::read_json(response).await?;
+        let profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, profile))
+    }
+
+    pub async fn record_initial_consents(
+        &self,
+        session: &AuthSession,
+        terms_version: &str,
+        privacy_version: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let events = [
+            ConsentInsert {
+                patient_id: &valid_session.user.id,
+                consent_type: "terms",
+                policy_version: terms_version,
+            },
+            ConsentInsert {
+                patient_id: &valid_session.user.id,
+                consent_type: "privacy",
+                policy_version: privacy_version,
+            },
+        ];
+
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("patient_consent_events"))
+                .header("Prefer", "resolution=ignore-duplicates,return=minimal"),
+            &valid_session,
+        )
+        .json(&events)
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_https_remote_supabase_urls() {
+        let result = SupabaseClient::new("http://example.supabase.co", "sb_publishable_test");
+        assert!(matches!(result, Err(SupabaseError::InvalidConfiguration(_))));
+    }
+
+    #[test]
+    fn allows_local_http_for_development() {
+        let result = SupabaseClient::new("http://localhost:54321", "sb_publishable_test");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn rejects_empty_publishable_key() {
+        let result = SupabaseClient::new("https://example.supabase.co", " ");
+        assert!(matches!(result, Err(SupabaseError::InvalidConfiguration(_))));
+    }
+}

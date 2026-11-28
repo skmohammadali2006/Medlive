@@ -69,3 +69,19 @@ See `docs/design-system.md` and `docs/product-scope.md` as the implementation gr
 ## Safety and privacy
 
 Medlive is a healthcare product. AI output is draft documentation only. It cannot diagnose, prescribe, or sign on behalf of a registered medical practitioner. Audio/video recording is not assumed or enabled by default. Operational audit events, clinical records, consent records, and financial ledger entries have distinct access and retention rules.
+
+
+## Patient onboarding and Supabase setup
+
+The Medlive patient app includes email/password registration and sign-in, email-confirmation state, password-reset email requests, profile completion, profile editing and sign-out.
+
+Before connecting it to a real backend:
+
+1. Create a dedicated Supabase project for Medlive.
+2. Copy `.env.example` to `.env` and add the Medlive project URL and publishable key.
+3. Run `supabase/sql/001_patient_auth_profile.sql` in that project's SQL editor.
+4. Configure email confirmation, SMTP, the Site URL and redirect URLs.
+
+Only the publishable key belongs in the shipped app. Never place a Supabase secret or service-role key in the client.
+
+See [docs/onboarding-auth.md](docs/onboarding-auth.md) for the setup, security boundaries, RLS model and items that remain before production. The app currently keeps the active session in memory and requires sign-in again after a full app restart until native secure storage is added.

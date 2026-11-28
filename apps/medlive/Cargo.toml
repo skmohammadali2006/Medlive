@@ -7,3 +7,7 @@ license.workspace = true
 [dependencies]
 dioxus.workspace = true
 medlive-design-system = { path = "../../crates/medlive-design-system" }
+medlive-supabase = { path = "../../crates/medlive-supabase" }
+
+[build-dependencies]
+dotenvy = "=0.15.7"

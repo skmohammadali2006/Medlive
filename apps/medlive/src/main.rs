@@ -1,5 +1,27 @@
 use dioxus::prelude::*;
+
+mod validation;
 use medlive_design_system::tokens;
+use medlive_supabase::{
+    AuthSession, PatientProfile, PatientProfileInput, SignUpOutcome, SupabaseClient, SupabaseError,
+};
+use crate::validation::{
+    normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
+};
+
+const TERMS_VERSION: &str = "medlive-terms-draft-v1";
+const PRIVACY_VERSION: &str = "medlive-privacy-draft-v1";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Welcome,
+    SignIn,
+    SignUp,
+    EmailConfirmation,
+    ForgotPassword,
+    CompleteProfile,
+    Main,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UserTab {
@@ -15,18 +37,607 @@ fn main() {
 }
 
 fn App() -> Element {
+    let api = use_signal(|| {
+        match (
+            option_env!("MEDLIVE_SUPABASE_URL"),
+            option_env!("MEDLIVE_SUPABASE_PUBLISHABLE_KEY"),
+        ) {
+            (Some(url), Some(key)) => SupabaseClient::new(url, key),
+            _ => Err(SupabaseError::ConfigurationMissing),
+        }
+    });
+    let mut screen = use_signal(|| Screen::Welcome);
     let mut selected = use_signal(|| UserTab::Home);
-    let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
+    let mut session = use_signal(|| None::<AuthSession>);
+    let mut profile = use_signal(|| None::<PatientProfile>);
+    let mut is_new_profile = use_signal(|| true);
+    let mut is_loading = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut notice = use_signal(|| None::<String>);
 
-    let page = match selected() {
+    let mut full_name = use_signal(String::new);
+    let mut phone = use_signal(String::new);
+    let mut email = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let mut confirm_password = use_signal(String::new);
+    let mut date_of_birth = use_signal(String::new);
+    let mut locality = use_signal(String::new);
+    let mut terms_accepted = use_signal(|| false);
+
+    let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
+    let signed_in_email = session().and_then(|active| active.user.email).unwrap_or_default();
+    let profile_name = profile().as_ref().map(|saved| saved.full_name.clone()).unwrap_or_default();
+    let profile_phone = profile().as_ref().and_then(|saved| saved.phone.clone()).unwrap_or_else(|| "Not added".into());
+    let profile_dob = profile().as_ref().and_then(|saved| saved.date_of_birth.clone()).unwrap_or_else(|| "Not added".into());
+    let profile_locality = profile().as_ref().and_then(|saved| saved.locality.clone()).unwrap_or_else(|| "Not added".into());
+    let profile_initial = profile_name.chars().next().unwrap_or('M').to_uppercase().to_string();
+    let profile_avatar = if profile_name.is_empty() { "ML".to_string() } else { profile_initial.clone() };
+    let confirmation_email = email();
+    let config_error = api.read().as_ref().err().map(ToString::to_string);
+
+    let auth_page = match screen() {
+        Screen::Welcome => rsx! {
+            section { class: "ml-auth-main",
+                div { class: "ml-auth-brand",
+                    span { class: "ml-brand-mark ml-auth-brand-mark", "M" }
+                    span { "Medlive" }
+                }
+                div { class: "ml-auth-intro",
+                    div { class: "ml-eyebrow", "YOUR HEALTH, MORE CONNECTED" }
+                    h1 { class: "ml-auth-title", "Good care starts with a conversation." }
+                    p { class: "ml-page-description",
+                        "Connect with verified doctors through secure audio consultations. Keep your prescriptions and health information together."
+                    }
+                }
+                div { class: "ml-auth-feature-list",
+                    div { class: "ml-auth-feature",
+                        span { class: "ml-auth-feature-icon", "＋" }
+                        div {
+                            strong { "Verified medical professionals" }
+                            p { "Find clinicians available for your locality." }
+                        }
+                    }
+                    div { class: "ml-auth-feature",
+                        span { class: "ml-auth-feature-icon", "◖" }
+                        div {
+                            strong { "Private audio consultations" }
+                            p { "Speak with a doctor and share reports in call chat." }
+                        }
+                    }
+                    div { class: "ml-auth-feature",
+                        span { class: "ml-auth-feature-icon", "▤" }
+                        div {
+                            strong { "Your health records" }
+                            p { "Keep prescriptions and consultation history organised." }
+                        }
+                    }
+                }
+                if let Some(message) = config_error {
+                    div { class: "ml-alert ml-alert--warning", role: "status",
+                        strong { "Backend configuration required" }
+                        p { "{message}" }
+                        p { "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild." }
+                    }
+                }
+                button {
+                    class: "ml-button ml-button--primary ml-button--block",
+                    onclick: move |_| {
+                        error.set(None);
+                        notice.set(None);
+                        screen.set(Screen::SignUp);
+                    },
+                    "Create your account"
+                }
+                button {
+                    class: "ml-button ml-button--secondary ml-button--block ml-auth-secondary",
+                    onclick: move |_| {
+                        error.set(None);
+                        notice.set(None);
+                        screen.set(Screen::SignIn);
+                    },
+                    "I already have an account"
+                }
+                p { class: "ml-auth-footnote",
+                    "Medlive is not an emergency response service. For a life-threatening emergency in India, call 112."
+                }
+                a { class: "ml-auth-emergency", href: "tel:112", "Call emergency services · 112" }
+            }
+        },
+        Screen::SignUp => rsx! {
+            section { class: "ml-auth-main",
+                AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
+                div { class: "ml-auth-heading",
+                    div { class: "ml-eyebrow", "GET STARTED" }
+                    h1 { class: "ml-page-heading", "Create your Medlive account" }
+                    p { class: "ml-page-description", "Use your email to create a secure patient account." }
+                }
+                AuthMessages { error: error(), notice: notice() }
+
+                div { class: "ml-form-card",
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Full name" }
+                        input {
+                            class: "ml-input",
+                            type: "text",
+                            value: full_name(),
+                            placeholder: "Your name",
+                            autocomplete: "name",
+                            "aria-label": "Full name",
+                            oninput: move |event| full_name.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Mobile number" }
+                        input {
+                            class: "ml-input",
+                            type: "tel",
+                            value: phone(),
+                            placeholder: "+91 98765 43210",
+                            autocomplete: "tel",
+                            "aria-label": "Mobile number",
+                            oninput: move |event| phone.set(event.value()),
+                        }
+                        p { class: "ml-field-help", "We use this for account contact. It is not phone-verified in this release." }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Email address" }
+                        input {
+                            class: "ml-input",
+                            type: "email",
+                            value: email(),
+                            placeholder: "you@example.com",
+                            autocomplete: "email",
+                            "aria-label": "Email address",
+                            oninput: move |event| email.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Password" }
+                        input {
+                            class: "ml-input",
+                            type: "password",
+                            value: password(),
+                            placeholder: "At least 8 characters",
+                            autocomplete: "new-password",
+                            "aria-label": "Password",
+                            oninput: move |event| password.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Confirm password" }
+                        input {
+                            class: "ml-input",
+                            type: "password",
+                            value: confirm_password(),
+                            placeholder: "Enter your password again",
+                            autocomplete: "new-password",
+                            "aria-label": "Confirm password",
+                            oninput: move |event| confirm_password.set(event.value()),
+                        }
+                    }
+                    label { class: "ml-consent-row",
+                        input {
+                            type: "checkbox",
+                            checked: terms_accepted(),
+                            onchange: move |event| terms_accepted.set(event.checked()),
+                            "aria-label": "Agree to the Terms of Service and Privacy Policy"
+                        }
+                        span { "I agree to the Medlive Terms of Service and Privacy Policy." }
+                    }
+                    p { class: "ml-field-help", "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch." }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: is_loading(),
+                        onclick: move |_| {
+                            error.set(None);
+                            notice.set(None);
+
+                            let name = match validate_full_name(&full_name()) {
+                                Ok(value) => value,
+                                Err(message) => { error.set(Some(message.to_string())); return; }
+                            };
+                            let normalized_email = match normalize_email(&email()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter a valid email address.".into())); return; }
+                            };
+                            let normalized_phone = match normalize_phone(&phone()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter a valid mobile number with country code, or a 10-digit Indian number.".into())); return; }
+                            };
+                            if let Err(message) = validate_password(&password()) {
+                                error.set(Some(message.to_string()));
+                                return;
+                            }
+                            if password() != confirm_password() {
+                                error.set(Some("Your passwords do not match.".into()));
+                                return;
+                            }
+                            if !terms_accepted() {
+                                error.set(Some("Please accept the Terms of Service and Privacy Policy to continue.".into()));
+                                return;
+                            }
+                            let api_client = match api.read().clone() {
+                                Ok(client) => client,
+                                Err(configuration_error) => {
+                                    error.set(Some(configuration_error.to_string()));
+                                    return;
+                                }
+                            };
+
+                            email.set(normalized_email.clone());
+                            full_name.set(name.clone());
+                            phone.set(normalized_phone);
+                            let password_value = password();
+                            is_loading.set(true);
+
+                            spawn(async move {
+                                let signup_result = api_client.sign_up(&normalized_email, &password_value, &name).await;
+                                password.set(String::new());
+                                confirm_password.set(String::new());
+                                match signup_result {
+                                    Ok(SignUpOutcome::Session(new_session)) => {
+                                        session.set(Some(new_session));
+                                        is_new_profile.set(true);
+                                        notice.set(Some("Account created. Complete your patient profile to continue.".into()));
+                                        screen.set(Screen::CompleteProfile);
+                                    }
+                                    Ok(SignUpOutcome::EmailConfirmationRequired) => {
+                                        notice.set(Some("Check your inbox and confirm your email address. After confirmation, return here and sign in.".into()));
+                                        screen.set(Screen::EmailConfirmation);
+                                    }
+                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                                }
+                                is_loading.set(false);
+                            });
+                        },
+                        if is_loading() { "Creating account…" } else { "Create account" }
+                    }
+                }
+                p { class: "ml-auth-switch",
+                    "Already registered? "
+                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, "Sign in" }
+                }
+            }
+        },
+        Screen::SignIn => rsx! {
+            section { class: "ml-auth-main",
+                AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
+                div { class: "ml-auth-heading",
+                    div { class: "ml-eyebrow", "WELCOME BACK" }
+                    h1 { class: "ml-page-heading", "Sign in to Medlive" }
+                    p { class: "ml-page-description", "Access your consultations, profile and health records." }
+                }
+                AuthMessages { error: error(), notice: notice() }
+                div { class: "ml-form-card",
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Email address" }
+                        input {
+                            class: "ml-input",
+                            type: "email",
+                            value: email(),
+                            placeholder: "you@example.com",
+                            autocomplete: "email",
+                            "aria-label": "Email address",
+                            oninput: move |event| email.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Password" }
+                        input {
+                            class: "ml-input",
+                            type: "password",
+                            value: password(),
+                            placeholder: "Your password",
+                            autocomplete: "current-password",
+                            "aria-label": "Password",
+                            oninput: move |event| password.set(event.value()),
+                        }
+                    }
+                    button { class: "ml-inline-button ml-forgot-link", onclick: move |_| { error.set(None); screen.set(Screen::ForgotPassword); }, "Forgot password?" }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: is_loading(),
+                        onclick: move |_| {
+                            error.set(None);
+                            notice.set(None);
+                            let normalized_email = match normalize_email(&email()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter the email address you registered with.".into())); return; }
+                            };
+                            if password().is_empty() {
+                                error.set(Some("Enter your password.".into()));
+                                return;
+                            }
+                            let api_client = match api.read().clone() {
+                                Ok(client) => client,
+                                Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
+                            };
+                            let password_value = password();
+                            is_loading.set(true);
+                            spawn(async move {
+                                let signin_result = api_client.sign_in(&normalized_email, &password_value).await;
+                                password.set(String::new());
+                                match signin_result {
+                                    Ok(new_session) => {
+                                        match api_client.get_patient_profile(&new_session).await {
+                                            Ok((refreshed_session, Some(saved_profile))) => {
+                                                session.set(Some(refreshed_session));
+                                                profile.set(Some(saved_profile));
+                                                is_new_profile.set(false);
+                                                selected.set(UserTab::Home);
+                                                screen.set(Screen::Main);
+                                            }
+                                            Ok((refreshed_session, None)) => {
+                                                let metadata_name = refreshed_session.user.user_metadata
+                                                    .get("full_name")
+                                                    .and_then(serde_json::Value::as_str)
+                                                    .unwrap_or("")
+                                                    .to_string();
+                                                session.set(Some(refreshed_session));
+                                                profile.set(None);
+                                                is_new_profile.set(true);
+                                                terms_accepted.set(false);
+                                                if !metadata_name.is_empty() { full_name.set(metadata_name); }
+                                                screen.set(Screen::CompleteProfile);
+                                            }
+                                            Err(api_error) => {
+                                                session.set(Some(new_session));
+                                                error.set(Some(api_error.to_string()));
+                                            }
+                                        }
+                                    }
+                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                                }
+                                is_loading.set(false);
+                            });
+                        },
+                        if is_loading() { "Signing in…" } else { "Sign in" }
+                    }
+                }
+                p { class: "ml-auth-switch",
+                    "New to Medlive? "
+                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, "Create account" }
+                }
+            }
+        },
+        Screen::EmailConfirmation => rsx! {
+            section { class: "ml-auth-main ml-auth-centred",
+                div { class: "ml-auth-success-icon", "✉" }
+                div { class: "ml-eyebrow", "ONE MORE STEP" }
+                h1 { class: "ml-page-heading", "Check your email" }
+                p { class: "ml-page-description",
+                    "We have requested an account confirmation link for "
+                    strong { "{confirmation_email}" }
+                    ". Open the message and confirm your address before signing in."
+                }
+                AuthMessages { error: error(), notice: notice() }
+                button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, "I have confirmed my email" }
+                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, "Back to registration" }
+            }
+        },
+        Screen::ForgotPassword => rsx! {
+            section { class: "ml-auth-main",
+                AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
+                div { class: "ml-auth-heading",
+                    div { class: "ml-eyebrow", "ACCOUNT RECOVERY" }
+                    h1 { class: "ml-page-heading", "Reset your password" }
+                    p { class: "ml-page-description", "We will send a recovery email to your registered address." }
+                }
+                AuthMessages { error: error(), notice: notice() }
+                div { class: "ml-form-card",
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Email address" }
+                        input {
+                            class: "ml-input",
+                            type: "email",
+                            value: email(),
+                            placeholder: "you@example.com",
+                            autocomplete: "email",
+                            "aria-label": "Recovery email address",
+                            oninput: move |event| email.set(event.value()),
+                        }
+                    }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: is_loading(),
+                        onclick: move |_| {
+                            error.set(None);
+                            notice.set(None);
+                            let normalized_email = match normalize_email(&email()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter a valid email address.".into())); return; }
+                            };
+                            let api_client = match api.read().clone() {
+                                Ok(client) => client,
+                                Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
+                            };
+                            is_loading.set(true);
+                            spawn(async move {
+                                match api_client.request_password_reset(&normalized_email).await {
+                                    Ok(()) => notice.set(Some("If an account exists for this address, a recovery email has been sent. Follow its instructions to continue.".into())),
+                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                                }
+                                is_loading.set(false);
+                            });
+                        },
+                        if is_loading() { "Sending…" } else { "Send recovery email" }
+                    }
+                }
+                p { class: "ml-field-help ml-auth-footnote",
+                    "Password recovery deep-link handling and the approved redirect URL must be configured before production release. See docs/onboarding-auth.md."
+                }
+            }
+        },
+        Screen::CompleteProfile => rsx! {
+            section { class: "ml-auth-main",
+                AuthBackButton { on_click: move |_| {
+                    if is_new_profile() { error.set(None); screen.set(Screen::SignIn); }
+                    else { error.set(None); screen.set(Screen::Main); }
+                } }
+                div { class: "ml-auth-heading",
+                    div { class: "ml-eyebrow", if is_new_profile() { "PROFILE SETUP" } else { "YOUR ACCOUNT" } }
+                    h1 { class: "ml-page-heading", if is_new_profile() { "A little about you" } else { "Edit your profile" } }
+                    p { class: "ml-page-description", "Keep your patient details accurate so the care team can identify your account." }
+                }
+                AuthMessages { error: error(), notice: notice() }
+                div { class: "ml-form-card",
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Full name" }
+                        input {
+                            class: "ml-input",
+                            type: "text",
+                            value: full_name(),
+                            placeholder: "Your name",
+                            autocomplete: "name",
+                            "aria-label": "Full name",
+                            oninput: move |event| full_name.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Mobile number" }
+                        input {
+                            class: "ml-input",
+                            type: "tel",
+                            value: phone(),
+                            placeholder: "+91 98765 43210",
+                            autocomplete: "tel",
+                            "aria-label": "Mobile number",
+                            oninput: move |event| phone.set(event.value()),
+                        }
+                        p { class: "ml-field-help", "Contact number. Phone verification is a separate step and is not claimed as complete here." }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Date of birth (optional)" }
+                        input {
+                            class: "ml-input",
+                            type: "date",
+                            value: date_of_birth(),
+                            "aria-label": "Date of birth",
+                            oninput: move |event| date_of_birth.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Locality (optional)" }
+                        input {
+                            class: "ml-input",
+                            type: "text",
+                            value: locality(),
+                            placeholder: "Area or locality",
+                            autocomplete: "address-level3",
+                            "aria-label": "Locality",
+                            oninput: move |event| locality.set(event.value()),
+                        }
+                    }
+                    if is_new_profile() {
+                        label { class: "ml-consent-row",
+                            input {
+                                type: "checkbox",
+                                checked: terms_accepted(),
+                                onchange: move |event| terms_accepted.set(event.checked()),
+                                "aria-label": "Agree to Terms of Service and Privacy Policy"
+                            }
+                            span { "I accept the Medlive Terms of Service and Privacy Policy." }
+                        }
+                    }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: is_loading(),
+                        onclick: move |_| {
+                            error.set(None);
+                            notice.set(None);
+                            let name = match validate_full_name(&full_name()) {
+                                Ok(value) => value,
+                                Err(message) => { error.set(Some(message.into())); return; }
+                            };
+                            let normalized_phone = match normalize_phone(&phone()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter a valid mobile number. Use a country code or a 10-digit Indian number.".into())); return; }
+                            };
+                            let normalized_locality = match validate_locality(&locality()) {
+                                Ok(value) => value,
+                                Err(message) => { error.set(Some(message.into())); return; }
+                            };
+                            let dob = date_of_birth().trim().to_string();
+                            if !dob.is_empty() && (dob.len() != 10 || dob.as_bytes().get(4) != Some(&b'-') || dob.as_bytes().get(7) != Some(&b'-')) {
+                                error.set(Some("Choose a valid date of birth.".into()));
+                                return;
+                            }
+                            if is_new_profile() && !terms_accepted() {
+                                error.set(Some("Please accept the Terms of Service and Privacy Policy to continue.".into()));
+                                return;
+                            }
+                            let Some(active_session) = session() else {
+                                error.set(Some("Your sign-in session has ended. Please sign in again.".into()));
+                                screen.set(Screen::SignIn);
+                                return;
+                            };
+                            let api_client = match api.read().clone() {
+                                Ok(client) => client,
+                                Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
+                            };
+                            let input = PatientProfileInput {
+                                full_name: name,
+                                phone: Some(normalized_phone),
+                                date_of_birth: if dob.is_empty() { None } else { Some(dob) },
+                                locality: normalized_locality,
+                            };
+                            let first_profile = is_new_profile();
+                            is_loading.set(true);
+                            spawn(async move {
+                                let result = async {
+                                    let (refreshed_session, saved_profile) =
+                                        api_client.upsert_patient_profile(&active_session, &input).await?;
+                                    let final_session = if first_profile {
+                                        api_client.record_initial_consents(
+                                            &refreshed_session,
+                                            TERMS_VERSION,
+                                            PRIVACY_VERSION,
+                                        ).await?
+                                    } else {
+                                        refreshed_session
+                                    };
+                                    Ok::<_, medlive_supabase::SupabaseError>((final_session, saved_profile))
+                                }.await;
+
+                                match result {
+                                    Ok((updated_session, saved_profile)) => {
+                                        session.set(Some(updated_session));
+                                        profile.set(Some(saved_profile));
+                                        is_new_profile.set(false);
+                                        selected.set(UserTab::Home);
+                                        notice.set(None);
+                                        screen.set(Screen::Main);
+                                    }
+                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                                }
+                                is_loading.set(false);
+                            });
+                        },
+                        if is_loading() { "Saving profile…" } else { "Save and continue" }
+                    }
+                    if !is_new_profile() {
+                        button {
+                            class: "ml-button ml-button--secondary ml-button--block",
+                            disabled: is_loading(),
+                            onclick: move |_| { error.set(None); screen.set(Screen::Main); },
+                            "Cancel"
+                        }
+                    }
+                }
+                p { class: "ml-auth-footnote", "Only the details above are required for this profile. You can add more health information when you use the relevant features." }
+            }
+        },
+        _ => rsx! {},
+    };
+
+    let main_page = match selected() {
         UserTab::Home => rsx! {
             section { class: "ml-main",
                 div { class: "ml-page-top",
-                    div { class: "ml-eyebrow", "Your health, in one place" }
+                    div { class: "ml-eyebrow", "YOUR HEALTH, IN ONE PLACE" }
                     h1 { class: "ml-heading", "Care that keeps up with you." }
                     p { class: "ml-subtitle", "Find a verified doctor, get guidance and keep your health information together." }
                 }
-
                 section { class: "ml-hero",
                     div { class: "ml-hero-kicker", "MEDLIVE CARE NETWORK" }
                     h2 { class: "ml-hero-title", "Talk to a doctor, wherever you are." }
@@ -38,50 +649,29 @@ fn App() -> Element {
                         span { "→" }
                     }
                 }
-
                 section { class: "ml-section",
                     div { class: "ml-emergency",
                         div {
                             h3 { class: "ml-emergency-title", "Need emergency help?" }
-                            p { class: "ml-emergency-copy", "For a life-threatening emergency, contact India's emergency number." }
+                            p { class: "ml-emergency-copy", "For a life-threatening emergency, call India's emergency number." }
                         }
                         a { class: "ml-button ml-button--danger", href: "tel:112", "Call 112" }
                     }
                 }
-
                 section { class: "ml-section",
                     div { class: "ml-section-head",
                         h2 { class: "ml-section-title", "Explore healthcare" }
                         button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Doctors), "View all" }
                     }
                     div { class: "ml-grid-3",
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors),
-                            span { class: "ml-category-symbol", "✚" }
-                            span { class: "ml-category-label", "General physician" }
-                        }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors),
-                            span { class: "ml-category-symbol", "♡" }
-                            span { class: "ml-category-label", "Cardiology" }
-                        }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors),
-                            span { class: "ml-category-symbol", "✿" }
-                            span { class: "ml-category-label", "Dermatology" }
-                        }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors),
-                            span { class: "ml-category-symbol", "⌂" }
-                            span { class: "ml-category-label", "Paediatrics" }
-                        }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors),
-                            span { class: "ml-category-symbol", "☼" }
-                            span { class: "ml-category-label", "Women's health" }
-                        }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors),
-                            span { class: "ml-category-symbol", "＋" }
-                            span { class: "ml-category-label", "All specialities" }
-                        }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✚" } span { class: "ml-category-label", "General physician" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "♡" } span { class: "ml-category-label", "Cardiology" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✿" } span { class: "ml-category-label", "Dermatology" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "⌂" } span { class: "ml-category-label", "Paediatrics" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "☼" } span { class: "ml-category-label", "Women's health" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "＋" } span { class: "ml-category-label", "All specialities" } }
                     }
                 }
-
                 section { class: "ml-section",
                     div { class: "ml-section-head",
                         h2 { class: "ml-section-title", "Your care network" }
@@ -92,12 +682,11 @@ fn App() -> Element {
                             div { class: "ml-doctor-avatar", "MD" }
                             div { style: "flex:1",
                                 strong { "A growing network of verified clinicians" }
-                                p { class: "ml-small ml-muted", "Doctor availability will be shown live after account integration." }
+                                p { class: "ml-small ml-muted", "Live availability will appear after doctor matching is connected." }
                             }
                         }
                     }
                 }
-
                 section { class: "ml-section",
                     div { class: "ml-card ml-list",
                         div { class: "ml-section-head",
@@ -124,30 +713,14 @@ fn App() -> Element {
                 section { class: "ml-section",
                     h2 { class: "ml-section-title", "Popular specialities" }
                     div { class: "ml-grid-2",
-                        div { class: "ml-card",
-                            span { class: "ml-category-symbol", "✚" }
-                            h3 { class: "ml-section-title", "General medicine" }
-                            p { class: "ml-small ml-muted", "Common health concerns and first consultations." }
-                        }
-                        div { class: "ml-card",
-                            span { class: "ml-category-symbol", "♡" }
-                            h3 { class: "ml-section-title", "Cardiology" }
-                            p { class: "ml-small ml-muted", "Heart and cardiovascular health." }
-                        }
-                        div { class: "ml-card",
-                            span { class: "ml-category-symbol", "✿" }
-                            h3 { class: "ml-section-title", "Dermatology" }
-                            p { class: "ml-small ml-muted", "Skin, hair and nail concerns." }
-                        }
-                        div { class: "ml-card",
-                            span { class: "ml-category-symbol", "⌂" }
-                            h3 { class: "ml-section-title", "Paediatrics" }
-                            p { class: "ml-small ml-muted", "Healthcare for infants and children." }
-                        }
+                        div { class: "ml-card", span { class: "ml-category-symbol", "✚" } h3 { class: "ml-section-title", "General medicine" } p { class: "ml-small ml-muted", "Common health concerns and first consultations." } }
+                        div { class: "ml-card", span { class: "ml-category-symbol", "♡" } h3 { class: "ml-section-title", "Cardiology" } p { class: "ml-small ml-muted", "Heart and cardiovascular health." } }
+                        div { class: "ml-card", span { class: "ml-category-symbol", "✿" } h3 { class: "ml-section-title", "Dermatology" } p { class: "ml-small ml-muted", "Skin, hair and nail concerns." } }
+                        div { class: "ml-card", span { class: "ml-category-symbol", "⌂" } h3 { class: "ml-section-title", "Paediatrics" } p { class: "ml-small ml-muted", "Healthcare for infants and children." } }
                     }
                 }
                 section { class: "ml-section",
-                    div { class: "ml-note", "Live doctor availability, locality matching, consultation booking and payment will be connected in the backend integration phase. The cards on this build are navigation and layout foundations, not live provider listings." }
+                    div { class: "ml-note", "Doctor discovery and availability are not connected yet. This page does not display fabricated online doctors or accept consultation payments." }
                 }
             }
         },
@@ -161,11 +734,11 @@ fn App() -> Element {
                 div { class: "ml-card",
                     div { class: "ml-eyebrow", "TODAY'S STEPS" }
                     h2 { class: "ml-heading", "Connect your health data" }
-                    p { class: "ml-subtitle", "Step tracking will use Health Connect on Android and HealthKit on iOS, with explicit permission. No step data is read in this UI foundation." }
+                    p { class: "ml-subtitle", "Step tracking will use Health Connect on Android and HealthKit on iOS, with explicit permission. No step data is read yet." }
                 }
                 section { class: "ml-section",
                     h2 { class: "ml-section-title", "Wellness programme" }
-                    div { class: "ml-note", "Activity challenges and loyalty points will be added after the health-data permissions, reward rules and privacy controls are implemented." }
+                    div { class: "ml-note", "Activity challenges and loyalty points will be added after health-data permissions and reward controls are implemented." }
                 }
             }
         },
@@ -179,7 +752,7 @@ fn App() -> Element {
                 div { class: "ml-card ml-empty",
                     div { class: "ml-category-symbol", "＋" }
                     h2 { class: "ml-section-title", "Your health locker" }
-                    p { class: "ml-subtitle", "Prescriptions, reports, allergies and consultation summaries will appear here after secure backend integration." }
+                    p { class: "ml-subtitle", "Prescriptions, reports, allergies and consultation summaries will appear here after secure records integration." }
                 }
             }
         },
@@ -188,24 +761,74 @@ fn App() -> Element {
                 div { class: "ml-page-top",
                     div { class: "ml-eyebrow", "ACCOUNT" }
                     h1 { class: "ml-page-heading", "Your profile." }
-                    p { class: "ml-page-description", "Manage your account, family access and privacy preferences." }
+                    p { class: "ml-page-description", "Manage your contact details and account preferences." }
                 }
-                div { class: "ml-card ml-list",
-                    div { class: "ml-doctor-row",
-                        div { class: "ml-avatar", "ML" }
-                        div {
-                            strong { "Medlive member" }
-                            p { class: "ml-small ml-muted", "Account setup will be connected to Supabase Auth." }
+                if profile().is_some() {
+                    div { class: "ml-card ml-list",
+                        div { class: "ml-doctor-row",
+                            div { class: "ml-avatar", "{profile_initial}" }
+                            div {
+                                strong { "{profile_name}" }
+                                p { class: "ml-small ml-muted", "{signed_in_email}" }
+                            }
+                        }
+                        div { class: "ml-divider" }
+                        div { class: "ml-profile-detail",
+                            span { class: "ml-profile-label", "Mobile number" }
+                            strong { "{profile_phone}" }
+                        }
+                        div { class: "ml-profile-detail",
+                            span { class: "ml-profile-label", "Date of birth" }
+                            strong { "{profile_dob}" }
+                        }
+                        div { class: "ml-profile-detail",
+                            span { class: "ml-profile-label", "Locality" }
+                            strong { "{profile_locality}" }
+                        }
+                        button {
+                            class: "ml-button ml-button--secondary ml-button--block",
+                            onclick: move |_| {
+                                if let Some(saved) = profile() {
+                                    full_name.set(saved.full_name);
+                                    phone.set(saved.phone.unwrap_or_default());
+                                    date_of_birth.set(saved.date_of_birth.unwrap_or_default());
+                                    locality.set(saved.locality.unwrap_or_default());
+                                    is_new_profile.set(false);
+                                    error.set(None);
+                                    screen.set(Screen::CompleteProfile);
+                                }
+                            },
+                            "Edit profile"
+                        }
+                        button {
+                            class: "ml-button ml-button--danger ml-button--block",
+                            disabled: is_loading(),
+                            onclick: move |_| {
+                                let active_session = session();
+                                let api_client = api.read().clone();
+                                is_loading.set(true);
+                                spawn(async move {
+                                    if let (Some(active_session), Ok(client)) = (active_session, api_client) {
+                                        let _ = client.sign_out(&active_session).await;
+                                    }
+                                    session.set(None);
+                                    profile.set(None);
+                                    password.set(String::new());
+                                    confirm_password.set(String::new());
+                                    selected.set(UserTab::Home);
+                                    error.set(None);
+                                    notice.set(Some("You have been signed out on this device.".into()));
+                                    screen.set(Screen::Welcome);
+                                    is_loading.set(false);
+                                });
+                            },
+                            "Sign out"
                         }
                     }
-                    div { class: "ml-divider" }
-                    div { "Personal information" }
-                    div { "Family profiles" }
-                    div { "Emergency contacts" }
-                    div { "Privacy and permissions" }
-                    div { "Language and accessibility" }
-                    div { "Help and support" }
+                } else {
+                    div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
                 }
+                p { class: "ml-auth-footnote", "For your security, session credentials are kept in app memory in this development milestone. Persistent login will be enabled only after Android Keystore and iOS Keychain storage are integrated." }
             }
         },
     };
@@ -213,53 +836,49 @@ fn App() -> Element {
     rsx! {
         style { "{styles}" }
         div { class: "ml-app",
-            header { class: "ml-topbar",
-                div { class: "ml-brand",
-                    span { class: "ml-brand-mark", "M" }
-                    span { "{tokens::BRAND_NAME}" }
+            if screen() == Screen::Main {
+                header { class: "ml-topbar",
+                    div { class: "ml-brand",
+                        span { class: "ml-brand-mark", "M" }
+                        span { "{tokens::BRAND_NAME}" }
+                    }
+                    button {
+                        class: "ml-avatar",
+                        "aria-label": "Open profile",
+                        onclick: move |_| selected.set(UserTab::Profile),
+                        "{profile_avatar}"
+                    }
                 }
-                button { class: "ml-avatar", "aria-label": "Open profile", onclick: move |_| selected.set(UserTab::Profile), "ML" }
+                main { {main_page} }
+                nav { class: "ml-bottom-nav", "aria-label": "Main navigation",
+                    button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { "Home" } }
+                    button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { "Doctors" } }
+                    button { class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Activity", onclick: move |_| selected.set(UserTab::Activity), span { class: "ml-nav-icon", "↗" } span { "Activity" } }
+                    button { class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Health records", onclick: move |_| selected.set(UserTab::Health), span { class: "ml-nav-icon", "▤" } span { "Health" } }
+                    button { class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" }, "aria-label": "Profile", onclick: move |_| selected.set(UserTab::Profile), span { class: "ml-nav-icon", "◉" } span { "Profile" } }
+                }
+            } else {
+                {auth_page}
             }
+        }
+    }
+}
 
-            html::main { {page} }
+#[component]
+fn AuthBackButton(on_click: EventHandler<()>) -> Element {
+    rsx! {
+        button { class: "ml-auth-back", onclick: move |_| on_click.call(()), "←  Back" }
+    }
+}
 
-            nav { class: "ml-bottom-nav", "aria-label": "Main navigation",
-                button {
-                    class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    "aria-label": "Home",
-                    onclick: move |_| selected.set(UserTab::Home),
-                    span { class: "ml-nav-icon", "⌂" }
-                    span { "Home" }
-                }
-                button {
-                    class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    "aria-label": "Doctors",
-                    onclick: move |_| selected.set(UserTab::Doctors),
-                    span { class: "ml-nav-icon", "⌕" }
-                    span { "Doctors" }
-                }
-                button {
-                    class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    "aria-label": "Activity",
-                    onclick: move |_| selected.set(UserTab::Activity),
-                    span { class: "ml-nav-icon", "↗" }
-                    span { "Activity" }
-                }
-                button {
-                    class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    "aria-label": "Health records",
-                    onclick: move |_| selected.set(UserTab::Health),
-                    span { class: "ml-nav-icon", "▤" }
-                    span { "Health" }
-                }
-                button {
-                    class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" },
-                    "aria-label": "Profile",
-                    onclick: move |_| selected.set(UserTab::Profile),
-                    span { class: "ml-nav-icon", "◉" }
-                    span { "Profile" }
-                }
-            }
+#[component]
+fn AuthMessages(error: Option<String>, notice: Option<String>) -> Element {
+    rsx! {
+        if let Some(message) = error {
+            div { class: "ml-alert ml-alert--error", role: "alert", "aria-live": "assertive", "{message}" }
+        }
+        if let Some(message) = notice {
+            div { class: "ml-alert ml-alert--success", role: "status", "aria-live": "polite", "{message}" }
         }
     }
 }

@@ -281,3 +281,44 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .ml-profile-row { display:flex; align-items:center; gap:var(--spacing-3); padding:var(--spacing-3) 0; border-bottom:1px solid var(--color-border); }
 .ml-profile-row:last-child { border-bottom:0; }
 @media (min-width:600px) { .ml-care-app { padding-top:8px; padding-bottom:30px; } .ml-care-nav { bottom:12px; border:1px solid var(--color-border); border-radius:18px; box-shadow:var(--shadow-medium); padding-bottom:9px; } }
+
+
+/* Patient onboarding and account screens. */
+.ml-auth-main { width:100%; max-width:480px; margin:0 auto; padding:calc(20px + env(safe-area-inset-top)) 22px calc(34px + env(safe-area-inset-bottom)); }
+.ml-auth-brand { display:flex; align-items:center; gap:10px; margin:4px 0 34px; font-size:22px; font-weight:780; letter-spacing:-.04em; }
+.ml-auth-brand-mark { width:42px; height:42px; border-radius:14px; }
+.ml-auth-intro { margin-bottom:28px; }
+.ml-auth-title { max-width:410px; margin:8px 0 10px; font-size:clamp(32px,8vw,42px); line-height:1.07; letter-spacing:-.055em; font-weight:790; }
+.ml-auth-feature-list { display:flex; flex-direction:column; gap:17px; margin:28px 0; }
+.ml-auth-feature { display:flex; align-items:flex-start; gap:13px; }
+.ml-auth-feature-icon { display:grid; place-items:center; width:38px; height:38px; flex:0 0 38px; border-radius:12px; color:var(--color-accent); background:var(--color-accent-muted); font-size:20px; font-weight:750; }
+.ml-auth-feature strong { display:block; font-size:14px; font-weight:720; }
+.ml-auth-feature p { margin:3px 0 0; color:var(--color-text-secondary); font-size:12px; }
+.ml-auth-secondary { margin-top:10px; }
+.ml-auth-footnote { margin:18px 0 0; color:var(--color-text-tertiary); font-size:11px; line-height:1.55; }
+.ml-auth-emergency { display:inline-block; margin-top:8px; color:var(--color-error); font-size:12px; font-weight:700; text-decoration:none; }
+.ml-auth-back { min-height:40px; margin:0 0 24px; padding:0; border:0; color:var(--color-text-secondary); background:transparent; font-size:13px; font-weight:680; }
+.ml-auth-heading { margin:0 0 22px; }
+.ml-auth-heading h1 { margin-top:6px; }
+.ml-form-card { display:flex; flex-direction:column; gap:17px; padding:18px; border:1px solid var(--color-border); border-radius:20px; background:var(--color-background-surface); box-shadow:var(--shadow-low); }
+.ml-form-field { display:flex; flex-direction:column; min-width:0; }
+.ml-input { width:100%; min-height:49px; padding:0 13px; border:1px solid var(--color-border-emphasized); border-radius:11px; color:var(--color-text-primary); background:var(--color-background-surface); font-size:14px; }
+.ml-input::placeholder { color:var(--color-text-disabled); }
+.ml-input:focus { border-color:var(--color-accent); outline:3px solid color-mix(in srgb,var(--color-accent) 16%,transparent); }
+.ml-field-help { margin:6px 0 0; color:var(--color-text-tertiary); font-size:11px; line-height:1.45; }
+.ml-consent-row { display:flex; align-items:flex-start; gap:10px; color:var(--color-text-secondary); font-size:12px; line-height:1.5; }
+.ml-consent-row input { flex:0 0 18px; width:18px; height:18px; margin:1px 0 0; accent-color:var(--color-accent); }
+.ml-inline-button { padding:0; border:0; color:var(--color-accent); background:transparent; font-size:12px; font-weight:720; }
+.ml-forgot-link { align-self:flex-end; margin-top:-7px; }
+.ml-auth-switch { margin:20px 0 0; text-align:center; color:var(--color-text-secondary); font-size:12px; }
+.ml-alert { margin:0 0 14px; padding:12px 13px; border:1px solid var(--color-border); border-radius:12px; font-size:12px; line-height:1.5; }
+.ml-alert p { margin:5px 0 0; }
+.ml-alert--error { color:var(--color-error); border-color:color-mix(in srgb,var(--color-error) 25%,var(--color-border)); background:var(--color-error-muted); }
+.ml-alert--success { color:var(--color-success); border-color:color-mix(in srgb,var(--color-success) 24%,var(--color-border)); background:var(--color-success-muted); }
+.ml-alert--warning { color:var(--color-warning); border-color:color-mix(in srgb,var(--color-warning) 24%,var(--color-border)); background:var(--color-warning-muted); }
+.ml-auth-centred { min-height:80dvh; display:flex; flex-direction:column; justify-content:center; }
+.ml-auth-success-icon { display:grid; place-items:center; width:64px; height:64px; margin:0 0 22px; border-radius:20px; color:var(--color-accent); background:var(--color-accent-muted); font-size:27px; }
+.ml-profile-detail { display:flex; flex-direction:column; gap:3px; padding:3px 0; }
+.ml-profile-label { color:var(--color-text-tertiary); font-size:11px; }
+.ml-profile-detail strong { font-size:13px; font-weight:650; }
+@media (min-width:600px) { .ml-auth-main { padding-top:28px; } }
