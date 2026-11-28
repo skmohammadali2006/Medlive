@@ -1,0 +1,9 @@
+[package]
+name = "medlive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dioxus.workspace = true
+medlive-design-system = { path = "../../crates/medlive-design-system" }
