@@ -6,7 +6,7 @@ This document is the product scope and implementation tracker for the two mobile
 
 - Patient and doctor applications are separate Android/iOS apps built with Rust and Dioxus.
 - Consultations use audio only. Video calls and camera-based calling are out of scope.
-- In-call chat supports text plus patient photo/document attachments. Chat and audio-call state are separate.
+- Consultation chat currently supports text messages only. Photo/document attachments and audio-call state are separate integrations and are not yet enabled.
 - Standard consultation price: ₹200. Doctor gross entitlement: ₹190. Platform gross fee: ₹10.
 - Emergency requests do not require the standard consultation payment.
 - Only verified doctors can go online or receive new assignments.
@@ -21,7 +21,7 @@ This document is the product scope and implementation tracker for the two mobile
 | Account | Patient profile, phone, DOB, locality, edit and sign-out | Implemented, connected |
 | Consent | Versioned terms/privacy acceptance events | Database and app write path implemented; legal text still draft |
 | Discovery | Verified, online doctor directory from Medlive Doctor project | Implemented, connected through publishable-key read view |
-| Discovery | Search by doctor name, speciality and city | Implemented in app |
+| Discovery | Search by doctor name, speciality and city | Implemented in app |\n| Discovery | Save and remove favourite doctors | Implemented, persisted in patient_favorite_doctors |
 | Requests | Standard consultation request through cross-project broker | Implemented as a payment-pending record; doctor assignment is blocked until checkout confirms payment |
 | Requests | Emergency doctor request without standard payment | Implemented in broker, assignment can proceed without prepayment; the ₹200/₹190/₹10 settlement is deferred until after care |
 | Requests | Patient consultation history and status | Implemented through patient-authenticated broker |
@@ -44,7 +44,7 @@ This document is the product scope and implementation tracker for the two mobile
 | Verification | Pending/under-review/verified/rejected/suspended states | Database enforced; admin review UI pending |
 | Verification | Registration certificate, degree and identity document uploads | Schema foundation; private Storage and upload UI pending |
 | Availability | Online/offline control | Implemented, connected; only verified doctors can go online |
-| Availability | Weekly recurring consultation hours | Implemented, connected to doctor_availability |
+| Availability | Weekly recurring consultation hours | Implemented, connected to doctor_availability |\n| Availability | Manage service localities and specialty coverage after onboarding | Not implemented yet |
 | Requests | Assigned request queue, accept and decline | Implemented, connected |
 | Requests | Automatic speciality/locality/capacity matching | Database RPC and Edge Function implemented for emergency requests; standard requests require a payment confirmation flow first |
 | Consultations | Audio-only WebRTC session and call controls | Not implemented |
@@ -74,4 +74,4 @@ This document is the product scope and implementation tracker for the two mobile
 
 The two projects are separate Supabase databases. Patient authentication remains in Medlive. Doctor authentication and doctor records remain in Medlive Doctor. The patient app calls Edge Functions hosted in Medlive Doctor. Those functions validate the patient access token against Medlive Auth before using server-side privileges to create or read only that patient's consultation records. No service-role key is shipped in either app.
 
-Standard checkout is not connected. Standard requests are recorded as payment-pending and are not assigned to doctors. Emergency requests bypass upfront checkout and defer the ₹200/₹190/₹10 settlement until after care. The current build is an integration foundation, not a production-ready telehealth service. The patient and doctor text-chat path, doctor clinical-note editor, prescription draft/acknowledgement flow, doctor profile editing and weekly availability are now connected. They still need authenticated end-to-end tests with separate patient and doctor accounts. Real audio media, in-call chat delivery, medical document storage, credential review UI, payment processing, push notifications, secure device storage and clinical validation still require implementation and testing.
+Standard checkout is not connected. Standard requests are recorded as payment-pending and are not assigned to doctors. Emergency requests bypass upfront checkout and defer the ₹200/₹190/₹10 settlement until after care. The current build is an integration foundation, not a production-ready telehealth service. The patient and doctor text-chat path, doctor clinical-note editor, prescription draft/acknowledgement flow, doctor profile editing and weekly availability are now connected. They still need authenticated end-to-end tests with separate patient and doctor accounts. Real audio media, real-time chat subscriptions, image/document chat attachments, medical document storage, credential review UI, standard payment processing, push notifications, secure device storage and clinical validation still require implementation and testing.
