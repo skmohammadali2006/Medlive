@@ -395,7 +395,7 @@ fn App() -> Element {
                     let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
-                            strong { "{item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string())}" }
+                            strong { "{patient_name}" }
                             StatusPill { label: item.status.to_uppercase(), tone: Some("success".to_string()) }
                         }
                         p { class: "ml-small ml-muted", "Audio call and in-call chat are not yet wired to a signalling/media service. No call is started from this screen." }
