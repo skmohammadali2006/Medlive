@@ -85,3 +85,12 @@ The patient and doctor database migrations are in supabase/sql/. The patient fou
 The doctor app uses the doctor project's Auth and profile/request/ledger APIs. Doctor verification is admin-controlled. Doctors cannot mark themselves verified, and cannot accept requests until verified. The patient and doctor projects are separate databases, so consultation request creation and patient-to-doctor chat still require the server-side cross-project broker before end-to-end production use.
 
 Only publishable keys belong in shipped apps. Never put a Supabase secret or service-role key in a client. See docs/onboarding-auth.md for patient auth setup and security boundaries. Both apps currently keep active sessions in memory, so native Keychain/Keystore persistence remains outstanding.
+
+
+## App feature scope and current integration
+
+See [docs/app-feature-matrix.md](docs/app-feature-matrix.md) for the complete patient, doctor and later admin feature list with implementation status. See [docs/supabase-integration.md](docs/supabase-integration.md) for the two connected projects, applied migrations, Edge Functions and deployment settings.
+
+The patient app now reads the verified doctor directory from Medlive Doctor, submits standard or urgent requests through a server-side cross-project broker, and reads its own consultation history. Medlive Care now signs doctors in against the dedicated doctor project, creates pending professional profiles, records speciality and service locality, controls verified availability, processes assigned request decisions and reads the doctor ledger.
+
+The audio media layer, realtime chat delivery, secure medical file uploads, admin verification UI, payment processing, push notifications and native secure session storage are not yet implemented. The apps must not be treated as production-ready until those systems and end-to-end clinical/security tests are complete.
