@@ -100,6 +100,18 @@ struct RecoverRequest<'a> {
     email: &'a str,
 }
 
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupportRequest {
+    pub id: String,
+    pub user_id: String,
+    pub category: String,
+    pub subject: String,
+    pub message: String,
+    pub status: String,
+    pub created_at: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatientProfile {
     pub id: String,
@@ -842,6 +854,63 @@ impl SupabaseClient {
         .map_err(|_| SupabaseError::Network)?;
 
         Self::expect_success(response).await
+    }
+
+
+    pub async fn submit_support_request(
+        &self,
+        session: &AuthSession,
+        category: &str,
+        subject: &str,
+        message: &str,
+    ) -> Result<(AuthSession, SupportRequest), SupabaseError> {
+        let category = category.trim();
+        let subject = subject.trim();
+        let message = message.trim();
+        if !matches!(category, "account" | "consultation" | "medical_records" | "doctor_verification" | "billing" | "privacy" | "other") {
+            return Err(SupabaseError::Api("Choose a valid support category.".into()));
+        }
+        if !(4..=120).contains(&subject.chars().count()) {
+            return Err(SupabaseError::Api("Subject must contain 4 to 120 characters.".into()));
+        }
+        if !(10..=4000).contains(&message.chars().count()) {
+            return Err(SupabaseError::Api("Message must contain 10 to 4,000 characters.".into()));
+        }
+
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("support_requests"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&json!({
+            "user_id": valid_session.user.id,
+            "category": category,
+            "subject": subject,
+            "message": message,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<SupportRequest> = Self::read_json(response).await?;
+        let request = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, request))
+    }
+
+    pub async fn list_support_requests(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<SupportRequest>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let user_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("support_requests"))
+                .query(&[
+                    ("select", "id,user_id,category,subject,message,status,created_at"),
+                    ("user_id", user_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "50"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<SupportRequest> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
     }
 
     pub async fn sign_out(&self, session: &AuthSession) -> Result<(), SupabaseError> {
