@@ -360,7 +360,7 @@ pub struct PatientFavoriteDoctor {
     pub created_at: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerifiedDoctor {
     pub id: String,
     pub full_name: String,
@@ -376,7 +376,7 @@ pub struct VerifiedDoctor {
     pub distance_km: Option<f64>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct ConsultationRequestInput {
     pub request_type: String,
     pub specialty: Option<String>,
