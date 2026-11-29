@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use medlive_design_system::{ChatBubble, MetricCard, SectionHeading, StatusPill};
+use medlive_design_system::{ChatBubble, ContactPage, ContactRequestData, InformationPage, MetricCard, SectionHeading, StatusPill};
 use medlive_location::{Geolocation, PositionOptions};
 use medlive_supabase::AudioCallSession;
 use medlive_supabase::{
@@ -99,6 +99,10 @@ fn App() -> Element {
     let mut schedule_start = use_signal(|| "09:00".to_string());
     let mut schedule_end = use_signal(|| "17:00".to_string());
     let mut selected = use_signal(|| DoctorTab::Overview);
+    let mut info_page = use_signal(|| None::<String>);
+    let mut support_busy = use_signal(|| false);
+    let mut support_error = use_signal(|| None::<String>);
+    let mut support_notice = use_signal(|| None::<String>);
     let mut loading = use_signal(|| false);
     let mut is_signup = use_signal(|| false);
     let mut notice = use_signal(String::new);
@@ -1344,6 +1348,16 @@ fn App() -> Element {
                     }
                 }
                 div { class: "ml-note", "Credential verification, bank payout setup, push registration and device security still require the later admin and native integrations. Verification status is controlled outside this app." }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "About and support" }
+                    div { class: "ml-profile-link-grid",
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive Care" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
+                        button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, "Contact us" }
+                    }
+                    p { class: "ml-field-help", "Legal pages are pre-release drafts and must be completed before public launch." }
+                }
                 button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| {
                     let c = client.clone(); let s = session();
                     spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); availability.set(Vec::new()); credentials.set(Vec::new()); credential_signed_url.set(None); service_areas.set(Vec::new()); service_area_latitude.set(String::new()); service_area_longitude.set(String::new()); });
@@ -1362,7 +1376,46 @@ fn App() -> Element {
                 }
                 StatusPill { label: if is_online { "ONLINE".to_string() } else { "OFFLINE".to_string() }, tone: if is_online { Some("success".to_string()) } else { Some("neutral".to_string()) } }
             }
-            main { {page} }
+            main {
+                if let Some(page_name) = info_page() {
+                    if page_name == "contact" {
+                        ContactPage {
+                            on_back: move |_| { info_page.set(None); },
+                            on_submit: move |data: ContactRequestData| {
+                                let c = client.clone();
+                                let active_session = session();
+                                support_busy.set(true);
+                                support_error.set(None);
+                                support_notice.set(None);
+                                spawn(async move {
+                                    if let (Some(c), Some(active_session)) = (c, active_session) {
+                                        match c.submit_support_request(&active_session, &data.category, &data.subject, &data.message).await {
+                                            Ok((updated_session, _request)) => {
+                                                session.set(Some(updated_session));
+                                                support_notice.set(Some("Your support request was submitted. Keep this account signed in to view future updates.".to_string()));
+                                            }
+                                            Err(err) => support_error.set(Some(err.to_string())),
+                                        }
+                                    } else {
+                                        support_error.set(Some("Sign in again before sending a support request.".to_string()));
+                                    }
+                                    support_busy.set(false);
+                                });
+                            },
+                            busy: support_busy(),
+                            error: support_error(),
+                            notice: support_notice(),
+                        }
+                    } else {
+                        InformationPage {
+                            page: page_name,
+                            on_back: move |_| { info_page.set(None); },
+                        }
+                    }
+                } else {
+                    {page}
+                }
+            }
             nav { class: "ml-care-nav", aria_label: "Doctor navigation",
                 button { class: if selected() == DoctorTab::Overview { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Overview), span { class: "ml-care-nav-icon", "⌂" } span { "Home" } }
                 button { class: if selected() == DoctorTab::Requests { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Requests), span { class: "ml-care-nav-icon", "↗" } span { "Requests" } }
