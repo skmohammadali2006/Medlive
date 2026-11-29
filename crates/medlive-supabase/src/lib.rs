@@ -2288,28 +2288,6 @@ impl SupabaseClient {
         Ok((valid_session, request))
     }
 
-    pub async fn process_doctor_withdrawal(
-        &self,
-        session: &AuthSession,
-        request_id: &str,
-    ) -> Result<AuthSession, SupabaseError> {
-        if !request_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') || request_id.len() != 36 {
-            return Err(SupabaseError::Api("A valid withdrawal request ID is required.".into()));
-        }
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let url = format!(
-            "{}/functions/v1/process-doctor-withdrawal",
-            self.base_url.trim_end_matches('/')
-        );
-        let response = self.http.post(url)
-            .header("apikey", self.publishable_key.trim())
-            .bearer_auth(&valid_session.access_token)
-            .json(&json!({ "request_id": request_id }))
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(response).await?;
-        Ok(valid_session)
-    }
-
     pub async fn set_patient_language(
         &self,
         session: &AuthSession,
