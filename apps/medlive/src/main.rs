@@ -3,7 +3,8 @@ use dioxus::prelude::*;
 mod validation;
 use medlive_design_system::tokens;
 use medlive_supabase::{
-    AuthSession, PatientProfile, PatientProfileInput, SignUpOutcome, SupabaseClient, SupabaseError,
+    AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
+    SupabaseClient, SupabaseError, VerifiedDoctor,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -50,6 +51,20 @@ fn App() -> Element {
     let mut selected = use_signal(|| UserTab::Home);
     let mut session = use_signal(|| None::<AuthSession>);
     let mut profile = use_signal(|| None::<PatientProfile>);
+    let doctor_api = use_signal(|| {
+        match (
+            option_env!("MEDLIVE_DOCTOR_SUPABASE_URL"),
+            option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"),
+        ) {
+            (Some(url), Some(key)) => SupabaseClient::new(url, key),
+            _ => Err(SupabaseError::ConfigurationMissing),
+        }
+    });
+    let mut doctors = use_signal(Vec::<VerifiedDoctor>::new);
+    let mut doctor_loading = use_signal(|| false);
+    let mut doctor_error = use_signal(|| None::<String>);
+    let mut doctor_search = use_signal(String::new);
+    let mut request_notice = use_signal(|| None::<String>);
     let mut is_new_profile = use_signal(|| true);
     let mut is_loading = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -64,6 +79,20 @@ fn App() -> Element {
     let mut locality = use_signal(String::new);
     let mut terms_accepted = use_signal(|| false);
 
+    use_effect(move || {
+        let client = doctor_api.read().as_ref().ok().cloned();
+        if let Some(client) = client {
+            doctor_loading.set(true);
+            spawn(async move {
+                match client.list_verified_doctors().await {
+                    Ok(rows) => { doctors.set(rows); doctor_error.set(None); }
+                    Err(err) => doctor_error.set(Some(err.to_string())),
+                }
+                doctor_loading.set(false);
+            });
+        }
+    });
+
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
     let signed_in_email = session().and_then(|active| active.user.email).unwrap_or_default();
     let profile_name = profile().as_ref().map(|saved| saved.full_name.clone()).unwrap_or_default();
@@ -74,6 +103,13 @@ fn App() -> Element {
     let profile_avatar = if profile_name.is_empty() { "ML".to_string() } else { profile_initial.clone() };
     let confirmation_email = email();
     let config_error = api.read().as_ref().err().map(ToString::to_string);
+    let doctor_query = doctor_search().trim().to_lowercase();
+    let visible_doctors: Vec<VerifiedDoctor> = doctors().into_iter().filter(|doctor| {
+        doctor_query.is_empty()
+            || doctor.full_name.to_lowercase().contains(&doctor_query)
+            || doctor.specialty.to_lowercase().contains(&doctor_query)
+            || doctor.city.as_deref().unwrap_or("").to_lowercase().contains(&doctor_query)
+    }).collect();
 
     let auth_page = match screen() {
         Screen::Welcome => rsx! {
@@ -675,14 +711,14 @@ fn App() -> Element {
                 section { class: "ml-section",
                     div { class: "ml-section-head",
                         h2 { class: "ml-section-title", "Your care network" }
-                        span { class: "ml-pill", "15 verified doctors" }
+                        span { class: "ml-pill", "Verified network" }
                     }
                     div { class: "ml-card",
                         div { class: "ml-doctor-row",
                             div { class: "ml-doctor-avatar", "MD" }
                             div { style: "flex:1",
                                 strong { "A growing network of verified clinicians" }
-                                p { class: "ml-small ml-muted", "Live availability will appear after doctor matching is connected." }
+                                p { class: "ml-small ml-muted", "The directory shows only doctors whose professional verification is approved and who are accepting requests." }
                             }
                         }
                     }
@@ -708,19 +744,75 @@ fn App() -> Element {
                 }
                 div { class: "ml-search",
                     span { class: "ml-muted", "⌕" }
-                    input { r#type: "search", placeholder: "Search doctors or specialities", aria_label: "Search doctors or specialities" }
+                    input { r#type: "search", value: "{doctor_search}", placeholder: "Search doctors or specialities", aria_label: "Search doctors or specialities", oninput: move |e| doctor_search.set(e.value()) }
+                }
+                if let Some(message) = request_notice() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
                 }
                 section { class: "ml-section",
-                    h2 { class: "ml-section-title", "Popular specialities" }
-                    div { class: "ml-grid-2",
-                        div { class: "ml-card", span { class: "ml-category-symbol", "✚" } h3 { class: "ml-section-title", "General medicine" } p { class: "ml-small ml-muted", "Common health concerns and first consultations." } }
-                        div { class: "ml-card", span { class: "ml-category-symbol", "♡" } h3 { class: "ml-section-title", "Cardiology" } p { class: "ml-small ml-muted", "Heart and cardiovascular health." } }
-                        div { class: "ml-card", span { class: "ml-category-symbol", "✿" } h3 { class: "ml-section-title", "Dermatology" } p { class: "ml-small ml-muted", "Skin, hair and nail concerns." } }
-                        div { class: "ml-card", span { class: "ml-category-symbol", "⌂" } h3 { class: "ml-section-title", "Paediatrics" } p { class: "ml-small ml-muted", "Healthcare for infants and children." } }
+                    div { class: "ml-section-head",
+                        h2 { class: "ml-section-title", "Verified doctors" }
+                        span { class: "ml-muted ml-small", "{doctors().len()} available" }
+                    }
+                    if doctor_loading() {
+                        div { class: "ml-card", p { class: "ml-muted", "Loading verified doctors…" } }
+                    } else if let Some(message) = doctor_error() {
+                        div { class: "ml-alert ml-alert--error", "{message}" }
+                    } else if visible_doctors.is_empty() {
+                        div { class: "ml-card", p { class: "ml-muted", "No verified doctors match this search yet. Try another speciality or check again later." } }
+                    } else {
+                        for doctor in visible_doctors.iter() {
+                            let requested_specialty = doctor.specialty.clone();
+                            div { class: "ml-card ml-list",
+                                div { class: "ml-doctor-row",
+                                    div { class: "ml-doctor-avatar", "DR" }
+                                    div { style: "flex:1",
+                                        strong { "{doctor.full_name}" }
+                                        p { class: "ml-small ml-muted", "{doctor.specialty} · {doctor.years_experience} years experience" }
+                                        p { class: "ml-small ml-muted", "{doctor.locality.clone().unwrap_or_else(|| doctor.city.clone().unwrap_or_else(|| "Service area not listed".to_string()))}" }
+                                    }
+                                }
+                                if let Some(description) = doctor.bio.clone() { p { class: "ml-small ml-muted", "{description}" } }
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    onclick: move |_| {
+                                        let patient_client = api.read().as_ref().ok().cloned();
+                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let active_session = session();
+                                        let specialty = requested_specialty.clone();
+                                        request_notice.set(None); error.set(None);
+                                        spawn(async move {
+                                            if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                                let input = ConsultationRequestInput {
+                                                    request_type: "standard".to_string(),
+                                                    specialty: Some(specialty),
+                                                    symptoms_summary: None,
+                                                };
+                                                match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
+                                                    Ok((updated_session, created)) => {
+                                                        session.set(Some(updated_session));
+                                                        request_notice.set(Some(if created.request_status == "offered" {
+                                                            "Your request has been matched with a doctor. Check Activity for updates.".to_string()
+                                                        } else {
+                                                            "Your request is queued. We will notify you when a verified doctor becomes available.".to_string()
+                                                        }));
+                                                    }
+                                                    Err(err) => error.set(Some(err.to_string())),
+                                                }
+                                            } else {
+                                                error.set(Some("Sign in to request a consultation.".to_string()));
+                                            }
+                                        });
+                                    },
+                                    "Request {requested_specialty} consultation"
+                                }
+                            }
+                        }
                     }
                 }
-                section { class: "ml-section",
-                    div { class: "ml-note", "Doctor discovery and availability are not connected yet. This page does not display fabricated online doctors or accept consultation payments." }
+                if let Some(message) = error() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                 }
             }
         },
