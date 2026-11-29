@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 const PROFILE_SELECT: &str =
-    "id,full_name,phone,date_of_birth,locality,created_at";
+    "id,full_name,phone,date_of_birth,locality,preferred_language,created_at";
 
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum SupabaseError {
@@ -119,8 +119,12 @@ pub struct PatientProfile {
     pub phone: Option<String>,
     pub date_of_birth: Option<String>,
     pub locality: Option<String>,
+    #[serde(default = "default_patient_language")]
+    pub preferred_language: String,
     pub created_at: Option<String>,
 }
+
+fn default_patient_language() -> String { "en".to_string() }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PatientProfileInput {
@@ -128,6 +132,7 @@ pub struct PatientProfileInput {
     pub phone: Option<String>,
     pub date_of_birth: Option<String>,
     pub locality: Option<String>,
+    pub preferred_language: String,
 }
 
 #[derive(Serialize)]
@@ -137,6 +142,7 @@ struct ProfileUpsert<'a> {
     phone: &'a Option<String>,
     date_of_birth: &'a Option<String>,
     locality: &'a Option<String>,
+    preferred_language: &'a str,
 }
 
 #[derive(Serialize)]
@@ -1008,6 +1014,7 @@ impl SupabaseClient {
             phone: &input.phone,
             date_of_birth: &input.date_of_birth,
             locality: &input.locality,
+            preferred_language: &input.preferred_language,
         })
         .send()
         .await
@@ -2228,6 +2235,49 @@ impl SupabaseClient {
         let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
         let request: DoctorWithdrawalRequest = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
         Ok((valid_session, request))
+    }
+
+    pub async fn process_doctor_withdrawal(
+        &self,
+        session: &AuthSession,
+        request_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        if !request_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') || request_id.len() != 36 {
+            return Err(SupabaseError::Api("A valid withdrawal request ID is required.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let url = format!(
+            "{}/functions/v1/process-doctor-withdrawal",
+            self.base_url.trim_end_matches('/')
+        );
+        let response = self.http.post(url)
+            .header("apikey", self.publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "request_id": request_id }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn set_patient_language(
+        &self,
+        session: &AuthSession,
+        language: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        if !matches!(language, "en" | "hi" | "bn") {
+            return Err(SupabaseError::Api("Choose English, Hindi or Bengali.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("patient_profiles"))
+                .query(&[("id", id_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&json!({ "preferred_language": language }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
     }
 
     pub async fn list_doctor_withdrawals(
