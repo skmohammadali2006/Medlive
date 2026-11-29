@@ -44,6 +44,7 @@ Meta Astryx is a design reference, not a direct React component dependency. Its 
 - `docs/app-feature-matrix.md`: current implementation tracker.
 - `docs/storage-and-calls-setup.md`: R2, TURN, deployment and device-test setup.
 - `docs/upi-and-doctor-payouts-setup.md`: UPI QR, UTR verification, migrations, admin review and doctor payout operations.
+- `docs/android-apk-testing-termux.md`: build both Android APKs from a Linux host controlled by Termux, install them on a test phone and run the device QA checklist.
 
 ## Configuration
 
@@ -61,15 +62,17 @@ cargo check --workspace
 cargo test --workspace
 ```
 
-Build mobile targets explicitly from each app directory:
+Build Android APK bundles explicitly from each app directory, with the Android SDK/NDK and Rust Android target installed:
 
 ```bash
 cd apps/medlive
-dx build --platform android --release
-dx build --platform ios --release
+dx bundle --android --release --package-types apk --target aarch64-linux-android
+
+cd ../medlive-care
+dx bundle --android --release --package-types apk --target aarch64-linux-android
 ```
 
-Repeat from `apps/medlive-care` for the doctor app. Android/iOS signing, provisioning, secure-session storage and physical-device QA remain release tasks.
+See [Android APK build and testing](docs/android-apk-testing-termux.md) for the Termux-to-Linux workflow, APK signing, installation and the full two-app QA checklist. Direct Dioxus bundling inside Termux is experimental; use a Linux build host for reliable APK builds. Android signing, secure session storage and physical-device QA remain release tasks.
 
 ## Current release boundary
 
