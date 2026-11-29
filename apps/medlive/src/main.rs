@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 
 mod validation;
-use medlive_design_system::tokens;
+use medlive_design_system::{tokens, ChatBubble, EmptyState, InlineAlert};
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
     ConsultationMessage, PatientConsultation, PatientHealthRecord, PatientHealthRecordUpload,
@@ -1069,12 +1069,7 @@ fn App() -> Element {
                                 let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
                                 let bubble_class = if own_message { "ml-chat-message is-doctor" } else { "ml-chat-message" };
-                                div { class: bubble_class,
-                                    if !body_display.is_empty() { p { "{body_display}" } }
-                                    if let Some(url) = attachment_url {
-                                        a { href: "{url}", target: "_blank", rel: "noopener", "Open attachment" }
-                                    }
-                                }
+                                ChatBubble { body: body_display, own: own_message, attachment_url }
                             }
                         }
                         input {
@@ -1246,8 +1241,8 @@ fn App() -> Element {
                     }
                     p { class: "ml-small ml-muted", "Private bucket. PDF, JPEG and PNG only. Maximum 20 MB per file. Do not upload an urgent emergency request or rely on this locker for emergency care." }
                     if health_uploading() { p { class: "ml-small ml-muted", "Uploading and saving your document…" } }
-                    if let Some(message) = health_notice() { div { class: "ml-alert ml-alert--success", "{message}" } }
-                    if let Some(message) = health_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
+                    if let Some(message) = health_notice() { InlineAlert { message, tone: Some("success".to_string()) } }
+                    if let Some(message) = health_error() { InlineAlert { message, tone: Some("error".to_string()) } }
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
@@ -1255,10 +1250,9 @@ fn App() -> Element {
                         span { class: "ml-muted ml-small", "{health_records().len()} documents" }
                     }
                     if health_records().is_empty() {
-                        div { class: "ml-card ml-empty",
-                            div { class: "ml-category-symbol", "＋" }
-                            h2 { class: "ml-section-title", "No medical documents yet" }
-                            p { class: "ml-subtitle", "Upload a report or prescription. Only your account can read these files." }
+                        EmptyState {
+                            title: "No medical documents yet".to_string(),
+                            description: "Upload a report or prescription. Only your account can read these files.".to_string()
                         }
                     } else {
                         for record in health_records().iter() {
