@@ -1196,6 +1196,7 @@ fn App() -> Element {
                                                                     "accessToken": access_token,
                                                                     "call": call.clone(),
                                                                     "role": role,
+                                                                    "iceServers": ice_servers,
                                                                 });
                                                                 active_audio_call.set(Some(call));
                                                                 audio_call_status.set("connecting".to_string());
