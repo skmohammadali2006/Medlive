@@ -1148,7 +1148,7 @@ fn App() -> Element {
                                 let patient_id_for_call = current_patient_id.clone();
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
-                                    disabled: audio_call_loading() || active_audio_call().is_some(),
+                                    disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined"),
                                     onclick: move |_| {
                                         let client = api.read().as_ref().ok().cloned();
                                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
@@ -1261,7 +1261,7 @@ fn App() -> Element {
                                 button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, "Close" }
                             }
                         }
-                        p { class: "ml-small ml-muted", "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. The audio call media layer is not active in this build." }
+                        p { class: "ml-small ml-muted", "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. Chat remains separate from the audio call, so messages stay available if a call reconnects." }
                         if chat_loading() {
                             p { class: "ml-small ml-muted", "Loading messages…" }
                         } else if chat_messages().is_empty() {
