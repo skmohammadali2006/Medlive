@@ -359,4 +359,24 @@ mod tests {
         assert_eq!(tr("bn", "Home"), "হোম");
         assert_eq!(Language::from_code("invalid"), Language::English);
     }
+
+    #[test]
+    fn patient_primary_flow_strings_are_translated() {
+        let phrases = [
+            "Sign in to Medlive",
+            "Find a verified doctor, get guidance and keep your health information together.",
+            "Payment required: ₹200. No doctor has been assigned until payment confirmation.",
+            "Pay securely using UPI",
+            "Scan this QR using any UPI app. Pay exactly ₹200.",
+            "UPI UTR / transaction reference",
+            "Your doctor is assigned only after Medlive verifies the UPI payment. QR generation alone does not confirm payment.",
+            "Consultation chat",
+            "Your health records.",
+            "Prescriptions from your doctors",
+        ];
+        for phrase in phrases {
+            assert_ne!(tr("hi", phrase), phrase, "Hindi translation missing: {phrase}");
+            assert_ne!(tr("bn", phrase), phrase, "Bengali translation missing: {phrase}");
+        }
+    }
 }
