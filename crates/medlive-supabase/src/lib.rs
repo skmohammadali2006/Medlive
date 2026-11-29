@@ -155,7 +155,7 @@ struct DoctorConsentInsert<'a> {
 
 
 const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,created_at";
-const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
+const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,payment_status,offer_attempt_count,offer_expires_at,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
 
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +242,9 @@ pub struct DoctorRequest {
     pub patient_locality: Option<String>,
     pub request_type: String,
     pub status: String,
+    pub payment_status: String,
+    pub offer_attempt_count: i32,
+    pub offer_expires_at: Option<String>,
     pub symptoms_summary: Option<String>,
     pub patient_price_paise: i32,
     pub doctor_entitlement_paise: i32,
@@ -359,6 +362,36 @@ pub struct PrescriptionInput {
     pub medicines: Value,
     pub instructions: Option<String>,
     pub follow_up_on: Option<String>,
+}
+
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorWithdrawalRequest {
+    pub id: String,
+    pub doctor_id: String,
+    pub amount_paise: i32,
+    pub method: String,
+    pub upi_id: Option<String>,
+    pub status: String,
+    pub requested_at: Option<String>,
+    pub reviewed_at: Option<String>,
+    pub processed_at: Option<String>,
+    pub admin_note: Option<String>,
+    pub transfer_reference: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorWalletSummary {
+    pub earned_paise: i64,
+    pub paid_out_paise: i64,
+    pub pending_withdrawal_paise: i64,
+    pub available_paise: i64,
+}
+
+#[derive(Deserialize)]
+struct PaymentLinkEnvelope {
+    payment_url: String,
+    payment_status: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2072,15 +2105,26 @@ impl SupabaseClient {
             return Err(SupabaseError::Api("Invalid consultation status.".into()));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
-        let id_filter = format!("eq.{request_id}");
-        let patch = json!({"status": status});
-        let response = self.authenticated_headers(
-            self.http.patch(self.rest_url("consultation_requests"))
-                .query(&[("id", id_filter.as_str())])
-                .header("Prefer", "return=minimal"),
-            &valid_session,
-        ).json(&patch).send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(response).await?;
+        if matches!(status, "accepted" | "declined") {
+            let response = self.authenticated_headers(
+                self.http.post(self.rest_url("rpc/respond_to_doctor_offer")),
+                &valid_session,
+            ).json(&json!({
+                "p_request_id": request_id,
+                "p_decision": status,
+            })).send().await.map_err(|_| SupabaseError::Network)?;
+            let _: Value = Self::read_json(response).await?;
+        } else {
+            let id_filter = format!("eq.{request_id}");
+            let patch = json!({"status": status});
+            let response = self.authenticated_headers(
+                self.http.patch(self.rest_url("consultation_requests"))
+                    .query(&[("id", id_filter.as_str())])
+                    .header("Prefer", "return=minimal"),
+                &valid_session,
+            ).json(&patch).send().await.map_err(|_| SupabaseError::Network)?;
+            Self::expect_success(response).await?;
+        }
         Ok(valid_session)
     }
 
@@ -2104,6 +2148,121 @@ impl SupabaseClient {
         Ok((valid_session, entries))
     }
 
+
+
+    pub async fn create_consultation_payment_link(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/create-payment", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "consultation_id": consultation_id }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: PaymentLinkEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.payment_url))
+    }
+
+    pub async fn resume_consultation_matching(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/request-consultation", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "action": "resume", "request_id": consultation_id }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn request_doctor_withdrawal(
+        &self,
+        session: &AuthSession,
+        amount_paise: i32,
+        method: &str,
+        upi_id: Option<&str>,
+    ) -> Result<(AuthSession, DoctorWithdrawalRequest), SupabaseError> {
+        if amount_paise < 10_000 {
+            return Err(SupabaseError::Api("Minimum withdrawal is ₹100.".into()));
+        }
+        if !matches!(method, "online_upi" | "offline_manual") {
+            return Err(SupabaseError::Api("Choose online UPI or offline manual withdrawal.".into()));
+        }
+        if method == "online_upi" && upi_id.is_none_or(|v| !v.contains('@') || v.len() > 128) {
+            return Err(SupabaseError::Api("Enter a valid UPI ID.".into()));
+        }
+        if method == "offline_manual" && upi_id.is_some() {
+            return Err(SupabaseError::Api("UPI ID is not used for offline withdrawal.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("rpc/request_doctor_withdrawal")),
+            &valid_session,
+        ).json(&json!({
+            "p_amount_paise": amount_paise,
+            "p_method": method,
+            "p_upi_id": upi_id,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let value: Value = Self::read_json(response).await?;
+        let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
+        let request: DoctorWithdrawalRequest = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
+        Ok((valid_session, request))
+    }
+
+    pub async fn list_doctor_withdrawals(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorWithdrawalRequest>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_withdrawal_requests"))
+                .query(&[
+                    ("select", "id,doctor_id,amount_paise,method,upi_id,status,requested_at,reviewed_at,processed_at,admin_note,transfer_reference"),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "requested_at.desc"),
+                    ("limit", "50"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<DoctorWithdrawalRequest> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn get_doctor_wallet_summary(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, DoctorWalletSummary), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("rpc/get_doctor_wallet_summary")),
+            &valid_session,
+        ).json(&json!({})).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<DoctorWalletSummary> = Self::read_json(response).await?;
+        let summary = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, summary))
+    }
 
     pub async fn record_doctor_initial_consents(
         &self,
