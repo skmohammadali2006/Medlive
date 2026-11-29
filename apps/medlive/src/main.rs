@@ -1195,7 +1195,8 @@ fn App() -> Element {
                             }
                             p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
                             p { class: "ml-small", if item.payment_status == "pending" || item.payment_status == "failed" { "Payment required: ₹200. No doctor has been assigned until payment confirmation." } else if item.payment_status == "pending_verification" { "UPI reference submitted. Waiting for payment verification. A doctor has not been assigned yet." } else if item.payment_status == "deferred" { "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care." } else { "Payment status: {item.payment_status}" } }
-                            if item.payment_status == "pending" || item.payment_status == "failed" {
+                            if item.payment_status == "pending" || item.payment_status == "failed"
+                                || (item.payment_status == "deferred" && item.status == "completed" && item.request_type == "emergency") {
                                 let pay_consultation_id = item.id.clone();
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
