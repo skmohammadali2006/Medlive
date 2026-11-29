@@ -71,6 +71,20 @@ pub enum LocationError {
     Bridge(String),
 }
 
+// `manganis::ffi` wraps Android (`extern "Kotlin"`) errors in `String` and
+// iOS/macOS (`extern "Swift"`) errors in `&'static str`.
+impl From<String> for LocationError {
+    fn from(message: String) -> Self {
+        Self::Bridge(message)
+    }
+}
+
+impl From<&'static str> for LocationError {
+    fn from(message: &'static str) -> Self {
+        Self::Bridge(message.to_string())
+    }
+}
+
 pub struct Geolocation {
     plugin: Option<GeolocationPlugin>,
 }
@@ -194,4 +208,31 @@ fn requestPermissionsJson(_: &GeolocationPlugin, _: String) -> Result<String> {
 #[allow(non_snake_case)]
 fn getCurrentPositionJson(_: &GeolocationPlugin, _: String) -> Result<String> {
     Err(LocationError::UnsupportedPlatform)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_android_bridge_error_string() {
+        let err: LocationError = "Failed to get JNI environment".to_string().into();
+        match err {
+            LocationError::Bridge(message) => {
+                assert_eq!(message, "Failed to get JNI environment");
+            }
+            other => panic!("unexpected location error variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn converts_ios_bridge_error_str() {
+        let err: LocationError = "Swift framework not found".into();
+        match err {
+            LocationError::Bridge(message) => {
+                assert_eq!(message, "Swift framework not found");
+            }
+            other => panic!("unexpected location error variant: {other:?}"),
+        }
+    }
 }
