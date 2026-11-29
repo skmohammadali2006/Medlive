@@ -341,6 +341,16 @@ pub fn tr<'a>(code: &str, source: &'a str) -> &'a str {
         (Language::Bengali, "Open profile") => "প্রোফাইল খুলুন",
         (Language::Bengali, "Main navigation") => "প্রধান নেভিগেশন",
         (Language::Bengali, "←  Back") => "←  ফিরে যান",
+        (Language::Hindi, "Backend configuration required") => "बैकएंड कॉन्फ़िगरेशन आवश्यक है",
+        (Language::Hindi, "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild.") => "`.env.example` को `.env` में कॉपी करें, अपने Medlive Supabase प्रोजेक्ट का URL और publishable key जोड़ें, फिर ऐप दोबारा बनाएँ।",
+        (Language::Hindi, "Upload a report or prescription. Only your account can read these files.") => "रिपोर्ट या प्रिस्क्रिप्शन अपलोड करें। इन फ़ाइलों को केवल आपका खाता पढ़ सकता है।",
+        (Language::Hindi, "PRIVATE") => "निजी",
+        (Language::Hindi, "ISSUED") => "जारी किया गया",
+        (Language::Bengali, "Backend configuration required") => "ব্যাকএন্ড কনফিগারেশন প্রয়োজন",
+        (Language::Bengali, "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild.") => "`.env.example` ফাইলটি `.env`-এ কপি করুন, আপনার Medlive Supabase প্রজেক্টের URL ও publishable key যোগ করুন, তারপর আবার বিল্ড করুন।",
+        (Language::Bengali, "Upload a report or prescription. Only your account can read these files.") => "রিপোর্ট বা প্রেসক্রিপশন আপলোড করুন। এই ফাইলগুলি শুধু আপনার অ্যাকাউন্ট পড়তে পারবে।",
+        (Language::Bengali, "PRIVATE") => "ব্যক্তিগত",
+        (Language::Bengali, "ISSUED") => "জারি করা হয়েছে",
         (_, _) => source,
     }
 }
