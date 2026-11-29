@@ -58,11 +58,17 @@ Deno.serve(async (req: Request) => {
     });
     const consultation = consults[0];
     if (!consultation) return reply(404,{error:"Consultation request not found."});
-    if (consultation.request_type !== "standard" || consultation.patient_price_paise !== 20000) {
-      return reply(400,{error:"UPI checkout is for standard ₹200 consultations only."});
+    if (consultation.patient_price_paise !== 20000) {
+      return reply(400,{error:"The consultation amount is not valid for UPI checkout."});
     }
-    if (consultation.status !== "payment_pending" || !["pending","failed"].includes(consultation.payment_status)) {
-      return reply(409,{error:"This consultation is not waiting for payment."});
+    const standardDue = consultation.request_type === "standard"
+      && consultation.status === "payment_pending"
+      && ["pending","failed"].includes(consultation.payment_status);
+    const emergencyDue = consultation.request_type === "emergency"
+      && consultation.status === "completed"
+      && consultation.payment_status === "deferred";
+    if (!standardDue && !emergencyDue) {
+      return reply(409,{error:"This consultation is not waiting for UPI payment."});
     }
     const existing = await rows(base,key,"consultation_payments",{
       select:"id,upi_transaction_reference,payment_link_url,amount_paise,status,expires_at",
