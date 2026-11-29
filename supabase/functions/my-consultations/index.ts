@@ -1,0 +1,44 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+
+const MEDLIVE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
+const MEDLIVE_PUBLISHABLE_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Content-Type": "application/json",
+};
+
+function reply(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status, headers: cors });
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "GET") return reply(405, { error: "Method not allowed" });
+  const authorization = req.headers.get("Authorization") ?? "";
+  const accessToken = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (!accessToken || accessToken === authorization) return reply(401, { error: "A Medlive patient session is required." });
+
+  const authResponse = await fetch(`${MEDLIVE_URL}/auth/v1/user`, {
+    headers: { apikey: MEDLIVE_PUBLISHABLE_KEY, Authorization: `Bearer ${accessToken}` },
+  });
+  if (!authResponse.ok) return reply(401, { error: "Patient session is invalid or expired." });
+  const user = await authResponse.json();
+  if (!user?.id) return reply(401, { error: "Patient identity could not be verified." });
+
+  const doctorUrl = Deno.env.get("SUPABASE_URL");
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!doctorUrl || !serviceRoleKey) return reply(503, { error: "Consultation service is not configured." });
+
+  const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
+  url.searchParams.set("select", "id,specialty,request_type,status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at");
+  url.searchParams.set("patient_id", `eq.${user.id}`);
+  url.searchParams.set("order", "created_at.desc");
+  url.searchParams.set("limit", "50");
+  const response = await fetch(url, {
+    headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` },
+  });
+  if (!response.ok) return reply(502, { error: "Consultation history is temporarily unavailable." });
+  return reply(200, { consultations: await response.json() });
+});
