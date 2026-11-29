@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 
 mod validation;
-use medlive_design_system::{tokens, ChatBubble, EmptyState, InlineAlert};
+use medlive_design_system::{tokens, ChatBubble, ContactPage, ContactRequestData, EmptyState, InformationPage, InlineAlert};
 use medlive_location::{Geolocation, PositionOptions};
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
@@ -51,6 +51,10 @@ fn App() -> Element {
     });
     let mut screen = use_signal(|| Screen::Welcome);
     let mut selected = use_signal(|| UserTab::Home);
+    let mut info_page = use_signal(|| None::<String>);
+    let mut support_busy = use_signal(|| false);
+    let mut support_error = use_signal(|| None::<String>);
+    let mut support_notice = use_signal(|| None::<String>);
     let mut session = use_signal(|| None::<AuthSession>);
     let mut profile = use_signal(|| None::<PatientProfile>);
     let doctor_api = use_signal(|| {
@@ -1690,6 +1694,16 @@ fn App() -> Element {
                 } else {
                     div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
                 }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "About and support" }
+                    div { class: "ml-profile-link-grid",
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
+                        button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, "Contact us" }
+                    }
+                    p { class: "ml-field-help", "Legal pages are pre-release drafts and must be completed before public launch." }
+                }
                 p { class: "ml-auth-footnote", "For your security, session credentials are kept in app memory in this development milestone. Persistent login will be enabled only after Android Keystore and iOS Keychain storage are integrated." }
             }
         },
@@ -1711,7 +1725,46 @@ fn App() -> Element {
                         "{profile_avatar}"
                     }
                 }
-                main { {main_page} }
+                main {
+                    if let Some(page_name) = info_page() {
+                        if page_name == "contact" {
+                            ContactPage {
+                                on_back: move |_| { info_page.set(None); },
+                                on_submit: move |data: ContactRequestData| {
+                                    let api_client = api.read().as_ref().ok().cloned();
+                                    let active_session = session();
+                                    support_busy.set(true);
+                                    support_error.set(None);
+                                    support_notice.set(None);
+                                    spawn(async move {
+                                        if let (Some(client), Some(active_session)) = (api_client, active_session) {
+                                            match client.submit_support_request(&active_session, &data.category, &data.subject, &data.message).await {
+                                                Ok((updated_session, _request)) => {
+                                                    session.set(Some(updated_session));
+                                                    support_notice.set(Some("Your support request was submitted. Keep this account signed in to view future updates.".to_string()));
+                                                }
+                                                Err(err) => support_error.set(Some(err.to_string())),
+                                            }
+                                        } else {
+                                            support_error.set(Some("Sign in again before sending a support request.".to_string()));
+                                        }
+                                        support_busy.set(false);
+                                    });
+                                },
+                                busy: support_busy(),
+                                error: support_error(),
+                                notice: support_notice(),
+                            }
+                        } else {
+                            InformationPage {
+                                page: page_name,
+                                on_back: move |_| { info_page.set(None); },
+                            }
+                        }
+                    } else {
+                        {main_page}
+                    }
+                }
                 nav { class: "ml-bottom-nav", aria_label: "Main navigation",
                     button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { "Home" } }
                     button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { "Doctors" } }
