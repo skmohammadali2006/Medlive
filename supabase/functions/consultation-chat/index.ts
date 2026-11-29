@@ -80,7 +80,7 @@ Deno.serve(async (req: Request) => {
   if (consultation.status !== "in_progress") return reply(409, { error: "Consultation chat is available only while the consultation is in progress." });
 
   const messagesUrl = new URL(`${doctorUrl}/rest/v1/consultation_messages`);
-  messagesUrl.searchParams.set("select", "id,consultation_id,sender_id,message_type,body,created_at");
+  messagesUrl.searchParams.set("select", "id,consultation_id,sender_id,message_type,body,storage_path,created_at");
   messagesUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
   messagesUrl.searchParams.set("order", "created_at.asc");
   messagesUrl.searchParams.set("limit", "200");
@@ -90,7 +90,30 @@ Deno.serve(async (req: Request) => {
       headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` },
     });
     if (!response.ok) return reply(502, { error: "Messages are temporarily unavailable." });
-    return reply(200, { messages: await response.json() });
+    const rows = await response.json();
+    const messages = await Promise.all(rows.map(async (message: Record<string, unknown>) => {
+      const objectPath = typeof message.storage_path === "string" ? message.storage_path : "";
+      if (!objectPath) return { ...message, attachment_url: null };
+      const signedResponse = await fetch(
+        `${doctorUrl}/storage/v1/object/sign/consultation-attachments/${objectPath}`,
+        {
+          method: "POST",
+          headers: {
+            apikey: serviceRoleKey,
+            Authorization: `Bearer ${serviceRoleKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ expiresIn: 300 }),
+        },
+      );
+      if (!signedResponse.ok) return { ...message, attachment_url: null };
+      const signed = await signedResponse.json();
+      const signedURL = typeof signed?.signedURL === "string"
+        ? (signed.signedURL.startsWith("http") ? signed.signedURL : `${doctorUrl}/storage/v1${signed.signedURL}`)
+        : null;
+      return { ...message, attachment_url: signedURL };
+    }));
+    return reply(200, { messages });
   }
 
   const insertResponse = await fetch(`${doctorUrl}/rest/v1/consultation_messages`, {
@@ -110,5 +133,6 @@ Deno.serve(async (req: Request) => {
   });
   if (!insertResponse.ok) return reply(502, { error: "The message could not be sent." });
   const inserted = await insertResponse.json();
-  return reply(201, { message: Array.isArray(inserted) ? inserted[0] : inserted });
+  const message = Array.isArray(inserted) ? inserted[0] : inserted;
+  return reply(201, { message: { ...message, attachment_url: null } });
 });
