@@ -769,23 +769,36 @@ fn App() -> Element {
                                 let start_id = item.id.clone();
                                 button {
                                     class: "ml-button ml-button--secondary",
+                                    disabled: request_action_busy(),
                                     onclick: move |_| {
-                                        let c = client.clone(); let s = session(); let id = start_id.clone();
+                                        let c = client.clone();
+                                        let active_session = session();
+                                        let id = start_id.clone();
+                                        request_action_busy.set(true);
+                                        error.set(String::new());
                                         spawn(async move {
-                                            if let (Some(c), Some(s)) = (c, s) {
-                                                match c.update_doctor_request_status(&s, &id, "in_progress").await {
+                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                match c.update_doctor_request_status(&active_session, &id, "in_progress").await {
                                                     Ok(updated_session) => {
                                                         session.set(Some(updated_session.clone()));
-                                                        if let Ok((refreshed, rows)) = c.list_doctor_requests(&updated_session).await {
-                                                            session.set(Some(refreshed)); requests.set(rows);
+                                                        match c.list_doctor_requests(&updated_session).await {
+                                                            Ok((refreshed, rows)) => {
+                                                                session.set(Some(refreshed));
+                                                                requests.set(rows);
+                                                                notice.set("Consultation marked as started.".to_string());
+                                                            }
+                                                            Err(err) => error.set(format!("Care started, but request queue refresh failed: {err}")),
                                                         }
                                                     }
                                                     Err(err) => error.set(err.to_string()),
                                                 }
+                                            } else {
+                                                error.set("Sign in again before starting care.".to_string());
                                             }
+                                            request_action_busy.set(false);
                                         });
                                     },
-                                    "Mark care started"
+                                    if request_action_busy() { "Starting care…" } else { "Mark care started" }
                                 }
                             }
                         }
@@ -1232,11 +1245,12 @@ fn App() -> Element {
                             }
                             button {
                                 class: "ml-button ml-button--primary ml-button--block",
-                                disabled: active_audio_call().is_some(),
+                                disabled: request_action_busy() || active_audio_call().is_some(),
                                 onclick: move |_| {
                                     let c = client.clone();
                                     let active_session = session();
                                     let consultation_id = completion_consultation_id.clone();
+                                    request_action_busy.set(true);
                                     error.set(String::new());
                                     notice.set(String::new());
                                     spawn(async move {
@@ -1260,9 +1274,10 @@ fn App() -> Element {
                                         } else {
                                             error.set("Sign in again before completing the consultation.".to_string());
                                         }
+                                        request_action_busy.set(false);
                                     });
                                 },
-                                "Complete consultation"
+                                if request_action_busy() { "Completing consultation…" } else { "Complete consultation" }
                             }
                             if active_audio_call().is_some() {
                                 p { class: "ml-small ml-muted", "End the audio call before completing this consultation." }
@@ -1771,9 +1786,50 @@ fn App() -> Element {
                     }
                     p { class: "ml-field-help", "Legal pages are pre-release drafts and must be completed before public launch." }
                 }
-                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| {
-                    let c = client.clone(); let s = session();
-                    spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); availability.set(Vec::new()); credentials.set(Vec::new()); credential_signed_url.set(None); service_areas.set(Vec::new()); service_area_latitude.set(String::new()); service_area_longitude.set(String::new()); });
+                button { class: "ml-button ml-button--secondary ml-button--block", disabled: loading(), onclick: move |_| {
+                    let c = client.clone(); let active_session = session();
+                    loading.set(true);
+                    error.set(String::new());
+                    spawn(async move {
+                        if let (Some(c), Some(active_session)) = (c, active_session) {
+                            if let Err(err) = c.set_doctor_online(&active_session, false).await {
+                                error.set(format!("Could not confirm offline status before sign-out: {err}"));
+                            }
+                            if let Err(err) = c.sign_out(&active_session).await {
+                                error.set(format!("Sign-out request failed: {err}"));
+                            }
+                        }
+                        session.set(None);
+                        profile.set(None);
+                        requests.set(Vec::new());
+                        ledger.set(Vec::new());
+                        wallet.set(None);
+                        withdrawals.set(Vec::new());
+                        availability.set(Vec::new());
+                        credentials.set(Vec::new());
+                        credential_signed_url.set(None);
+                        service_areas.set(Vec::new());
+                        service_area_latitude.set(String::new());
+                        service_area_longitude.set(String::new());
+                        active_consultation_id.set(None);
+                        active_audio_call.set(None);
+                        audio_call_status.set("not connected".to_string());
+                        audio_call_error.set(String::new());
+                        chat_messages.set(Vec::new());
+                        chat_input.set(String::new());
+                        clinical_note.set(None);
+                        prescriptions.set(Vec::new());
+                        note_subjective.set(String::new());
+                        note_objective.set(String::new());
+                        note_assessment.set(String::new());
+                        note_plan.set(String::new());
+                        prescription_diagnosis.set(String::new());
+                        prescription_medicines.set(String::new());
+                        prescription_instructions.set(String::new());
+                        prescription_follow_up.set(String::new());
+                        audio_call_muted.set(false);
+                        loading.set(false);
+                    });
                 }, "Sign out" }
             }
         },
