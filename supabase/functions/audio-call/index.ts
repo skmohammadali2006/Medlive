@@ -121,7 +121,7 @@ async function requireCallSession(sessionId: string, roomId: string, participant
     throw new Error("The call session is invalid. Refresh the consultation and try again.");
   }
   const rows = await getRows("audio_call_sessions", {
-    select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at",
+    select: "id,consultation_id,doctor_id,patient_id,status,room_id,initiated_by,started_at,ended_at",
     id: `eq.${sessionId}`,
     room_id: `eq.${roomId}`,
     limit: "1",
