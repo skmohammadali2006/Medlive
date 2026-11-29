@@ -9,36 +9,30 @@ Patient-facing Android and iOS application.
 Doctor-facing Android and iOS application.
 
 ### Admin panel
-Responsive web application, developed only after the two mobile apps and shared backend integration are in place.
-
-No separate ambulance or hospital application is in the initial product scope. Emergency operations and partner coordination are handled by authorised staff through the later admin panel.
+Responsive web application, developed after the patient and doctor flows and their shared backend are complete.
 
 ## Audio-only consultation
 
 - Audio calls only. Video calling is explicitly excluded.
-- Call invitations, acceptance, ringing, connection, reconnecting and completion are server-authoritative states.
-- WebRTC carries audio media only.
-- Authenticated WebSocket signalling exchanges session negotiation data.
-- STUN supports direct connectivity where possible; TURN relays media when required.
-- Microphone permissions and platform audio routing are required.
-- Call recording is not enabled by default.
+- The authenticated call service creates and manages a call session.
+- The other participant must accept the call.
+- The shared Dioxus WebView client exchanges audio-only WebRTC media.
+- SDP and ICE signalling currently use a participant-checked Edge Function and REST polling. Supabase Realtime/WebSocket signalling remains a future optimisation.
+- Cloudflare TURN credentials are generated server-side and must be supplied through Doctor Supabase Edge Function secrets.
+- Microphone access is permission-controlled.
+- System audio output routing follows the device's OS audio route.
+- Call state and chat state are independent.
+- Call recording is not enabled.
 
 ## In-call chat
 
-- Text messages.
-- Patient photo attachments.
-- Document attachments where allowed.
-- Upload progress and retry.
-- Attachment preview.
-- Message delivery state.
-- Message timestamps.
+- Text messages and patient-selected photo/document attachments.
+- Upload and download through private Cloudflare R2, with Supabase broker authorization.
+- Upload validation, upload error state and five-minute signed download URLs.
 - Consultation-linked chat history.
-- Private storage and expiring authorised download URLs.
-- File type and size validation.
-- Malware scanning before production use.
-- Medical records and chat attachments have separate retention and access policies.
-
-Call state and chat state are separate domain objects. A call disconnect must not delete the chat history. A message failure must not silently end the audio call.
+- Message refresh is currently manual. Realtime message delivery remains to be added.
+- A call disconnect must not delete chat history.
+- Malware scanning and production retention policies are required before release.
 
 ## Commercial rules
 
@@ -49,21 +43,29 @@ Call state and chat state are separate domain objects. A call disconnect must no
 - Server-side payment verification.
 - Idempotent payment and webhook processing.
 - Refund and dispute workflows.
-- No standard consultation paywall on emergency escalation or direct 112 access.
+- No standard payment paywall on emergency escalation or direct 112 access.
+
+## Location and matching
+
+- Patient device location is requested only after a patient taps a location action.
+- The patient can search by distance or use the saved locality if location is denied/unavailable.
+- Doctors save a clinic/service-area centre and service radius.
+- PostGIS matching checks verified status, speciality, working hours, capacity and distance.
+- Precise patient coordinates are passed to the request-matching function and are not written into the consultation record.
 
 ## AI Clinical Scribe
 
 - AI transcription and summary are optional and consent-controlled.
 - AI output is a draft for the doctor.
 - The doctor can correct, reject or approve the draft.
-- AI cannot diagnose independently, issue a prescription, sign a prescription or close an emergency incident.
-- Model/version, source transcript, doctor edits and approval event are traceable.
-- Do not assume raw audio is retained. Recording is a separate capability requiring separate consent and governance.
+- AI cannot diagnose independently, issue or sign a prescription, or close an emergency incident.
+- Model/version, source transcript, doctor edits and approval event must be traceable.
+- No raw audio is retained by default. Recording is a separate capability requiring separate consent and governance.
 
 ## Development order
 
-1. Medlive user application and shared design foundations.
-2. Medlive Care doctor application using the same design system.
-3. Shared backend and Supabase integration for both apps.
-4. Web admin panel.
-5. Full integration and controlled pilot testing.
+1. Complete Medlive patient app flows and shared design foundations.
+2. Complete Medlive Care doctor app flows on the same design system.
+3. Finish and validate backend integration for both apps.
+4. Add the web admin panel.
+5. Run a controlled pilot, clinical safety review and security review.
