@@ -391,6 +391,8 @@ pub fn tr<'a>(code: &str, source: &'a str) -> &'a str {
         (Language::Bengali, "Request consultation") => "পরামর্শের অনুরোধ করুন",
         (Language::Bengali, "Agree to the Terms of Service and Privacy Policy") => "পরিষেবার শর্তাবলি ও গোপনীয়তা নীতিতে সম্মত হন",
         (Language::Bengali, "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch.") => "এই ডেভেলপমেন্ট সংস্করণের নীতির পাঠ্য একটি খসড়া। চালুর আগে চূড়ান্ত নীতি ও প্রকাশ্য লিঙ্ক অনুমোদন করতে হবে।",
+        (Language::Hindi, "Use this QR for one ₹200 payment only. Do not scan and pay again while this transaction is awaiting verification.") => "इस QR का उपयोग केवल एक बार ₹200 भुगतान के लिए करें। सत्यापन लंबित रहने पर दोबारा स्कैन करके भुगतान न करें।",
+        (Language::Bengali, "Use this QR for one ₹200 payment only. Do not scan and pay again while this transaction is awaiting verification.") => "এই QR দিয়ে একবারই ₹২০০ পেমেন্ট করুন। যাচাই চলাকালীন আবার স্ক্যান করে পেমেন্ট করবেন না।",
         (_, _) => source,
     }
 }
