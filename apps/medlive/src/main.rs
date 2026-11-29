@@ -4,7 +4,7 @@ mod validation;
 use medlive_design_system::tokens;
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
-    SupabaseClient, SupabaseError, VerifiedDoctor,
+    PatientConsultation, SupabaseClient, SupabaseError, VerifiedDoctor,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -61,6 +61,9 @@ fn App() -> Element {
         }
     });
     let mut doctors = use_signal(Vec::<VerifiedDoctor>::new);
+    let mut consultations = use_signal(Vec::<PatientConsultation>::new);
+    let mut consultation_loading = use_signal(|| false);
+    let mut consultation_error = use_signal(|| None::<String>);
     let mut doctor_loading = use_signal(|| false);
     let mut doctor_error = use_signal(|| None::<String>);
     let mut doctor_search = use_signal(String::new);
@@ -90,6 +93,30 @@ fn App() -> Element {
                 }
                 doctor_loading.set(false);
             });
+        }
+    });
+
+    use_effect(move || {
+        if let Some(active_session) = session() {
+            let patient_client = api.read().as_ref().ok().cloned();
+            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+            if let Some(client) = patient_client {
+                consultation_loading.set(true);
+                spawn(async move {
+                    match client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
+                        Ok((updated_session, rows)) => {
+                            session.set(Some(updated_session));
+                            consultations.set(rows);
+                            consultation_error.set(None);
+                        }
+                        Err(err) => consultation_error.set(Some(err.to_string())),
+                    }
+                    consultation_loading.set(false);
+                });
+            }
+        } else {
+            consultations.set(Vec::new());
         }
     });
 
@@ -819,18 +846,38 @@ fn App() -> Element {
         UserTab::Activity => rsx! {
             section { class: "ml-main",
                 div { class: "ml-page-top",
-                    div { class: "ml-eyebrow", "WELLNESS" }
-                    h1 { class: "ml-page-heading", "Your daily activity." }
-                    p { class: "ml-page-description", "A simple view of your movement and wellness progress." }
+                    div { class: "ml-eyebrow", "YOUR CARE" }
+                    h1 { class: "ml-page-heading", "Consultation activity." }
+                    p { class: "ml-page-description", "Track your consultation requests and completed care." }
                 }
-                div { class: "ml-card",
-                    div { class: "ml-eyebrow", "TODAY'S STEPS" }
-                    h2 { class: "ml-heading", "Connect your health data" }
-                    p { class: "ml-subtitle", "Step tracking will use Health Connect on Android and HealthKit on iOS, with explicit permission. No step data is read yet." }
+                if consultation_loading() {
+                    div { class: "ml-card", p { class: "ml-muted", "Loading consultation history…" } }
+                } else if let Some(message) = consultation_error() {
+                    div { class: "ml-alert ml-alert--error", "{message}" }
+                } else if consultations().is_empty() {
+                    div { class: "ml-card ml-empty",
+                        h2 { class: "ml-section-title", "No consultations yet" }
+                        p { class: "ml-subtitle", "Your consultation requests and their status will appear here." }
+                        button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(UserTab::Doctors), "Find a doctor" }
+                    }
+                } else {
+                    for item in consultations().iter() {
+                        div { class: "ml-request-card",
+                            div { class: "ml-request-head",
+                                strong { "{item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string())}" }
+                                span { class: "ml-pill", "{item.status.to_uppercase()}" }
+                            }
+                            p { class: "ml-small ml-muted", "{item.request_type} · {item.created_at.clone().unwrap_or_default()}" }
+                            p { class: "ml-small", "Consultation price ₹{:.2}", item.patient_price_paise as f64 / 100.0 }
+                            if item.request_type == "emergency" {
+                                p { class: "ml-small ml-muted", "Emergency request. Standard payment is not required to submit this request." }
+                            }
+                        }
+                    }
                 }
                 section { class: "ml-section",
-                    h2 { class: "ml-section-title", "Wellness programme" }
-                    div { class: "ml-note", "Activity challenges and loyalty points will be added after health-data permissions and reward controls are implemented." }
+                    h2 { class: "ml-section-title", "Wellness data" }
+                    div { class: "ml-note", "Step tracking will use Health Connect on Android and HealthKit on iOS, with explicit permission. It is not connected yet." }
                 }
             }
         },
