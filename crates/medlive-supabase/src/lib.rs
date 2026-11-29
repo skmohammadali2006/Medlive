@@ -417,6 +417,15 @@ fn storage_content_type_allowed(mime_type: &str) -> bool {
     matches!(mime_type, "application/pdf" | "image/jpeg" | "image/png")
 }
 
+fn file_signature_matches(mime_type: &str, bytes: &[u8]) -> bool {
+    match mime_type {
+        "application/pdf" => bytes.starts_with(b"%PDF-"),
+        "image/jpeg" => bytes.len() >= 3 && bytes[0..3] == [0xff, 0xd8, 0xff],
+        "image/png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+        _ => false,
+    }
+}
+
 fn unique_storage_suffix() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -837,6 +846,9 @@ impl SupabaseClient {
         if input.bytes.is_empty() || input.bytes.len() > 20 * 1024 * 1024 {
             return Err(SupabaseError::Api("Choose a file smaller than 20 MB.".into()));
         }
+        if !file_signature_matches(&input.mime_type, &input.bytes) {
+            return Err(SupabaseError::Api("The file contents do not match the selected PDF, JPEG or PNG type.".into()));
+        }
 
         let valid_session = self.refresh_if_expiring(session).await?;
         let file_name = safe_storage_filename(&input.file_name);
@@ -845,7 +857,8 @@ impl SupabaseClient {
         let upload_response = self.http.post(upload_url)
             .header("apikey", &self.publishable_key)
             .bearer_auth(&valid_session.access_token)
-            .header(header::CONTENT_TYPE, &input.mime_type)
+            .header(header::CONTENT_TYPE, input.mime_type.as_str())
+            .header("cache-control", "max-age=0")
             .header("x-upsert", "false")
             .body(input.bytes.clone())
             .send().await.map_err(|_| SupabaseError::Network)?;
