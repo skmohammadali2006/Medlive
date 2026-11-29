@@ -79,15 +79,10 @@ Deno.serve(async (req: Request) => {
       order:"created_at.desc",
       limit:"1",
     });
+    // A manual UPI QR is not a provider-hosted checkout session. The patient
+    // may already have paid even if they have not yet returned to submit the UTR.
+    // Reuse the same reference; never silently issue a second QR for this request.
     let payment = existing[0];
-    if (payment?.expires_at && Date.parse(payment.expires_at) <= Date.now()) {
-      await fetch(base + "/rest/v1/consultation_payments?id=eq." + payment.id, {
-        method:"PATCH",
-        headers:{...adminHeaders(key),Prefer:"return=minimal"},
-        body:JSON.stringify({status:"expired"}),
-      });
-      payment = null;
-    }
     if (!payment) {
       const reference = "ML" + crypto.randomUUID().replaceAll("-","").slice(0,20).toUpperCase();
       const params = new URLSearchParams({
