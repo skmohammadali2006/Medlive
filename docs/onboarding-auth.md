@@ -1,86 +1,60 @@
 # Medlive onboarding and authentication
 
-## Included in this milestone
+## Connected projects
 
-- Patient welcome screen.
-- Email/password registration.
-- Email/password sign-in.
-- Email-confirmation pending state.
-- Password-reset email request.
-- First-time patient profile completion.
-- Patient profile read and edit.
-- Local sign-out and Supabase session revocation request.
-- Input validation and phone normalization.
-- Immutable Terms and Privacy consent-event inserts.
-- Supabase Auth and PostgREST requests through the typed Rust client in `crates/medlive-supabase`.
+The repository is configured for two separate Supabase projects:
 
-## Supabase project configuration
+- Medlive patient project: `psfbuzkgbvusqmiogrmt`
+- Medlive Doctor project: `tmnweivuerlpjypoddsd`
 
-A dedicated Supabase project named Medlive was not found in the connected project list during this implementation. Do not use credentials from another application.
+The corresponding project URLs and publishable keys are shown in `.env.example`. Copy that file to the repository-root `.env` for local builds. Keep the keys matched to their project. Both keys are publishable client identifiers. No service-role or secret key belongs in either application.
 
-1. Create or select the dedicated Medlive Supabase project.
-2. Open Settings / API Keys and copy the project URL and **publishable key**.
-3. Copy `.env.example` to `.env` at the repository root.
-4. Set:
-   - `MEDLIVE_SUPABASE_URL`
-   - `MEDLIVE_SUPABASE_PUBLISHABLE_KEY`
-5. Rebuild the app so the build script can expose those public configuration values to the Rust application.
+## Patient app
 
-The mobile app must use only a publishable key. Never put a Supabase secret key or service-role key in `.env` for this app, in Rust source, or in a mobile build.
+- Email/password registration and sign-in.
+- Email confirmation pending state.
+- Password recovery email request.
+- First-time patient profile completion and profile editing.
+- Phone normalization and locality capture.
+- Versioned Terms and Privacy consent-event writes after authenticated profile completion.
+- Patient-owned profile, consent, health-record metadata and favourites use RLS.
 
-## Database setup
+The in-app password-recovery email request is connected. The app still needs the deep-link callback and final password-change screen.
 
-Open the SQL editor in the dedicated Medlive project and run:
+## Doctor app
 
-`supabase/sql/001_patient_auth_profile.sql`
+- Email/password registration and sign-in.
+- Professional profile creation and editing.
+- Medical registration number and council details.
+- Credential upload to the private R2 broker path.
+- Verification state is controlled outside the doctor client. A doctor cannot self-approve.
 
-This creates two tables:
+## Database security
 
-- `patient_profiles`: one row per authenticated patient, keyed by the immutable Auth user UUID.
-- `patient_consent_events`: append-only Terms and Privacy acceptance evidence with policy version and server timestamp.
+The SQL migrations in `supabase/sql/` are applied to the matching live project. Patient profile and consent records are owner-scoped. Health-record metadata and saved doctors use patient ownership policies. Doctor profile, credential metadata, service areas, availability, assigned requests, clinical notes and prescriptions use doctor-specific grants and RLS.
 
-Both tables have RLS enabled. A patient can read and modify only their own profile. A patient can read and append only their own consent events. Consent rows have no client UPDATE or DELETE grant. No role or permission is stored in editable user metadata.
-
-After applying the SQL, verify that both tables are visible in the Data API and run the Supabase Security Advisor. If your project's Data API settings do not automatically expose new tables, explicitly expose/grant the tables while retaining the RLS policies.
+Cross-project Edge Functions validate the token against its originating Auth project before accessing another project's records. Their service-role credentials remain in the Edge Function runtime. No service-role key is embedded in Rust source or the app binary.
 
 ## Authentication settings
 
-- Enable email/password authentication.
-- Keep email confirmation enabled for the pilot.
-- Configure a working SMTP provider before public registration. Supabase's default email delivery is not a production mail service.
-- Set the Site URL and allowed redirect URLs for Medlive.
-- Configure the app's email-confirmation and password-recovery deep-link scheme before claiming that email links return to the app.
+- Enable email/password authentication in both projects.
+- Keep email confirmation enabled during the pilot.
+- Configure production SMTP before public registration.
+- Set Site URL and allowed redirect URLs for each project.
+- Add the mobile email-confirmation and recovery deep-link callback before relying on those flows in production.
 
-The app requests password recovery using Supabase Auth's `/auth/v1/recover` endpoint. The email is sent by Supabase; the in-app recovery-link callback and final password-change screen are a separate follow-up and are not yet implemented.
+The collected phone number is contact information only. SMS verification is not implemented.
 
 ## Session security limitation
 
-This milestone keeps the current access and refresh tokens in application memory only. It refreshes an expiring access token before profile API operations. It deliberately does not write tokens to plain preferences, browser local storage, or an unencrypted file.
+The current Rust apps keep access and refresh tokens in application memory. They do not write tokens to browser local storage or plaintext files. Users must sign in again after a full app restart. A native Android Keystore and iOS Keychain session vault remains a release blocker. It must account for refresh-token rotation, logout, app restart, device loss and server-side session revocation.
 
-The app therefore requires the patient to sign in again after a full app restart. Before production, implement and verify a platform-backed session vault using Android Keystore and iOS Keychain through minimal native adapters, then test refresh-token rotation, logout, app restart, device loss and session revocation.
+## Consent and legal pages
 
-## Phone number limitation
+The apps expose About, Privacy Policy, Terms and Conditions and Contact us pages. The Privacy Policy and Terms are pre-release drafts, not approved legal documents. They must be reviewed and completed with the operating entity's legal name, jurisdiction, registered address, privacy contact, retention periods and effective date before public launch.
 
-The phone number is collected as contact information and normalized to E.164-style form. It is **not verified** by SMS in this milestone. Do not treat it as a verified identity or use it for password recovery until a separate phone OTP flow is implemented.
+The patient app records the draft policy identifiers `medlive-terms-draft-v1` and `medlive-privacy-draft-v1`. These are development versions. Replace them with legally reviewed versions before production.
 
-## Consent and legal documents
+## Validation checklist
 
-The UI currently records draft policy identifiers:
-
-- `medlive-terms-draft-v1`
-- `medlive-privacy-draft-v1`
-
-These are development identifiers, not approved legal documents. Replace them with reviewed policy versions and add accessible policy text/URLs before production. Consent records are written only after the user has an authenticated session. If email confirmation is pending and the user returns later on a new app session, the profile-completion flow asks for acceptance again before recording the events.
-
-## Validation
-
-Run locally after configuration:
-
-```bash
-cargo fmt --all
-cargo check -p medlive
-cargo test -p medlive
-cargo test -p medlive-supabase
-```
-
-A successful UI build is not proof that the Supabase project is configured. Test registration with email confirmation, email confirmation, wrong passwords, expired tokens, network loss, duplicate registrations, RLS isolation between two test patients, profile upsert and logout.
+Test registration and email confirmation, wrong passwords, expired tokens, password recovery, network loss, duplicate registration, profile upsert, sign-out, token refresh and RLS isolation using two separate patient accounts. Repeat doctor tests using two separate doctor accounts and confirm that one doctor cannot read another doctor's private profile, credentials, notes or requests.
