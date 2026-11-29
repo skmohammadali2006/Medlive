@@ -22,12 +22,14 @@ RLS limits profile, health-record, favourite and support-request access to the a
 ## Doctor project
 
 The Doctor project contains:
-- `doctor_profiles`, `doctor_credentials`, `doctor_specialties`.
+- `doctor_profiles`, `doctor_credentials`, `doctor_specialties`, append-only `doctor_consent_events`.
 - `doctor_service_areas` with PostGIS geography centre and service radius.
 - `doctor_availability`.
 - `consultation_requests`, `consultation_messages`, `audio_call_sessions`, `audio_call_signals`.
 - `clinical_notes`, `prescriptions`, `doctor_ledger_entries`.
 - `support_requests`.
+
+Doctor consent events are owner-readable and owner-append-only. The doctor app records the current draft Terms and Privacy version at professional profile submission.
 
 PostGIS is enabled in the `extensions` schema. Matching validates doctor verification, speciality, working-hours window, capacity and service radius. Patient coordinates are passed into the matching function and are not saved to the consultation row.
 
