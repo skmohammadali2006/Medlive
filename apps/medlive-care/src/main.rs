@@ -189,7 +189,11 @@ fn App() -> Element {
                                 } else if let (Some(c), Some(s)) = (c, s) {
                                     match c.create_doctor_profile(&s, &input).await {
                                         Ok((s, p)) => {
-                                            session.set(Some(s.clone())); profile.set(Some(p));
+                                            match c.add_doctor_specialty(&s, &chosen_specialty).await {
+                                                Ok(s) => session.set(Some(s)),
+                                                Err(err) => error.set(err.to_string()),
+                                            }
+                                            profile.set(Some(p));
                                             notice.set("Profile submitted. Verification is pending. You cannot accept patient requests yet.".to_string());
                                         }
                                         Err(err) => error.set(err.to_string()),
@@ -301,6 +305,7 @@ fn App() -> Element {
                     div { class: "ml-card", p { class: "ml-muted", "No assigned requests. New requests will appear here after the secure matching service assigns them." } }
                 }
                 for item in requests().iter() {
+                    let request_id = item.id.clone();
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
                             div {
@@ -316,7 +321,7 @@ fn App() -> Element {
                         if item.status == "pending" || item.status == "offered" {
                             div { class: "ml-request-actions",
                                 button { class: "ml-button ml-button--primary", disabled: !is_online || current_profile.verification_status != "verified", onclick: move |_| {
-                                    let c = client.clone(); let s = session(); let id = item.id.clone();
+                                    let c = client.clone(); let s = session(); let id = request_id.clone();
                                     spawn(async move { if let (Some(c), Some(s)) = (c, s) {
                                         match c.update_doctor_request_status(&s, &id, "accepted").await {
                                             Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
@@ -325,7 +330,7 @@ fn App() -> Element {
                                     }});
                                 }, "Accept" }
                                 button { class: "ml-button ml-button--secondary", onclick: move |_| {
-                                    let c = client.clone(); let s = session(); let id = item.id.clone();
+                                    let c = client.clone(); let s = session(); let id = request_id.clone();
                                     spawn(async move { if let (Some(c), Some(s)) = (c, s) {
                                         match c.update_doctor_request_status(&s, &id, "declined").await {
                                             Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
@@ -358,6 +363,7 @@ fn App() -> Element {
                     }
                 }
                 for item in requests().iter().filter(|r| r.status == "accepted" || r.status == "in_progress") {
+                    let request_id = item.id.clone();
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
                             strong { "{item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string())}" }
@@ -365,7 +371,7 @@ fn App() -> Element {
                         }
                         p { class: "ml-small ml-muted", "Audio call and in-call chat are not yet wired to a signalling/media service. No call is started from this screen." }
                         button { class: "ml-button ml-button--secondary", onclick: move |_| {
-                            let c = client.clone(); let s = session(); let id = item.id.clone();
+                            let c = client.clone(); let s = session(); let id = request_id.clone();
                             spawn(async move { if let (Some(c), Some(s)) = (c, s) {
                                 match c.update_doctor_request_status(&s, &id, "completed").await {
                                     Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
