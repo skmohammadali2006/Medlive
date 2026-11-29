@@ -226,6 +226,27 @@ struct ConsultationRequestEnvelope {
     request: ConsultationRequestCreated,
 }
 
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct PatientConsultation {
+    pub id: String,
+    pub specialty: Option<String>,
+    pub request_type: String,
+    pub status: String,
+    pub symptoms_summary: Option<String>,
+    pub patient_price_paise: i32,
+    pub doctor_entitlement_paise: i32,
+    pub platform_fee_paise: i32,
+    pub created_at: Option<String>,
+    pub accepted_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PatientConsultationsEnvelope {
+    consultations: Vec<PatientConsultation>,
+}
+
 #[derive(Serialize)]
 struct DoctorSpecialtyInsert<'a> {
     doctor_id: &'a str,
@@ -596,6 +617,28 @@ impl SupabaseClient {
                 ]),
         ).send().await.map_err(|_| SupabaseError::Network)?;
         Self::read_json(response).await
+    }
+
+
+    pub async fn list_patient_consultations(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+    ) -> Result<(AuthSession, Vec<PatientConsultation>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/my-consultations", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.get(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: PatientConsultationsEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.consultations))
     }
 
     pub async fn request_consultation(
