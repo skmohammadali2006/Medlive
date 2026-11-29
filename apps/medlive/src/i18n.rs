@@ -351,6 +351,8 @@ pub fn tr<'a>(code: &str, source: &'a str) -> &'a str {
         (Language::Bengali, "Upload a report or prescription. Only your account can read these files.") => "রিপোর্ট বা প্রেসক্রিপশন আপলোড করুন। এই ফাইলগুলি শুধু আপনার অ্যাকাউন্ট পড়তে পারবে।",
         (Language::Bengali, "PRIVATE") => "ব্যক্তিগত",
         (Language::Bengali, "ISSUED") => "জারি করা হয়েছে",
+        (Language::Hindi, "Requesting consultation…") => "परामर्श अनुरोध भेजा जा रहा है…",
+        (Language::Bengali, "Requesting consultation…") => "পরামর্শের অনুরোধ পাঠানো হচ্ছে…",
         (_, _) => source,
     }
 }
