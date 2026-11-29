@@ -94,6 +94,7 @@ Deno.serve(async (req: Request) => {
     const messages = await Promise.all(rows.map(async (message: Record<string, unknown>) => {
       const objectPath = typeof message.storage_path === "string" ? message.storage_path : "";
       if (!objectPath) return { ...message, attachment_url: null };
+      if (!objectPath.startsWith(`${consultationId}/`)) return { ...message, attachment_url: null };
       const signedResponse = await fetch(
         `${doctorUrl}/storage/v1/object/sign/consultation-attachments/${objectPath}`,
         {
