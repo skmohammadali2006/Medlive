@@ -20,6 +20,9 @@ alter table public.consultation_payments
   check (status in ('created','pending_verification','paid','expired','cancelled','failed'));
 
 alter table public.consultation_payments
+  add column if not exists expires_at timestamptz;
+
+alter table public.consultation_payments
   alter column provider set default 'upi_manual',
   add column if not exists upi_transaction_reference text,
   add column if not exists upi_utr text,
