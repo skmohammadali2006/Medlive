@@ -829,13 +829,14 @@ fn App() -> Element {
                     } else {
                         for doctor in visible_doctors.iter() {
                             let requested_specialty = doctor.specialty.clone();
+                            let doctor_locality = doctor.locality.clone().unwrap_or_else(|| doctor.city.clone().unwrap_or_else(|| "Service area not listed".to_string()));
                             div { class: "ml-card ml-list",
                                 div { class: "ml-doctor-row",
                                     div { class: "ml-doctor-avatar", "DR" }
                                     div { style: "flex:1",
                                         strong { "{doctor.full_name}" }
                                         p { class: "ml-small ml-muted", "{doctor.specialty} · {doctor.years_experience} years experience" }
-                                        p { class: "ml-small ml-muted", "{doctor.locality.clone().unwrap_or_else(|| doctor.city.clone().unwrap_or_else(|| "Service area not listed".to_string()))}" }
+                                        p { class: "ml-small ml-muted", "{doctor_locality}" }
                                     }
                                 }
                                 if let Some(description) = doctor.bio.clone() { p { class: "ml-small ml-muted", "{description}" } }
@@ -901,12 +902,14 @@ fn App() -> Element {
                     }
                 } else {
                     for item in consultations().iter() {
+                        let consultation_specialty = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+                        let consultation_date = item.created_at.clone().unwrap_or_default();
                         div { class: "ml-request-card",
                             div { class: "ml-request-head",
-                                strong { "{item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string())}" }
+                                strong { "{consultation_specialty}" }
                                 span { class: "ml-pill", "{item.status.to_uppercase()}" }
                             }
-                            p { class: "ml-small ml-muted", "{item.request_type} · {item.created_at.clone().unwrap_or_default()}" }
+                            p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
                             p { class: "ml-small", "Consultation price ₹{:.2}", item.patient_price_paise as f64 / 100.0 }
                             if item.request_type == "emergency" {
                                 p { class: "ml-small ml-muted", "Emergency request. Standard payment is not required to submit this request." }
