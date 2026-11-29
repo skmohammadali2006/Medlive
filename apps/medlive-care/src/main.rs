@@ -726,7 +726,27 @@ fn App() -> Element {
                     }
                     if request.status == "in_progress" {
                         div { class: "ml-card ml-list",
-                            h3 { class: "ml-section-title", "Consultation chat" }
+                            div { class: "ml-request-head",
+                                h3 { class: "ml-section-title", "Consultation chat" }
+                                button {
+                                    class: "ml-section-link",
+                                    onclick: move |_| {
+                                        let c = client.clone(); let s = session();
+                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let id = chat_id_for_attachment.clone();
+                                        spawn(async move {
+                                            if let (Some(c), Some(s)) = (c, s) {
+                                                match c.list_consultation_messages(&s, &doctor_url, &doctor_key, &id).await {
+                                                    Ok((updated_session, rows)) => { session.set(Some(updated_session)); chat_messages.set(rows); }
+                                                    Err(err) => error.set(err.to_string()),
+                                                }
+                                            }
+                                        });
+                                    },
+                                    "Refresh"
+                                }
+                            }
                             p { class: "ml-small ml-muted", "Private text messages and PDF/JPEG/PNG attachments are shared only with the assigned patient. Audio calling remains a separate integration." }
                             if chat_messages().is_empty() {
                                 p { class: "ml-small ml-muted", "No messages yet." }
@@ -736,7 +756,6 @@ fn App() -> Element {
                                     let message_type = message.message_type.clone();
                                     let body_display = if message_type == "text" { message_body.clone() } else { format!("Attachment: {message_body}") };
                                     let attachment_url = message.attachment_url.clone();
-                                    let message_class = if message.sender_id == current_profile.id { "ml-chat-message is-doctor" } else { "ml-chat-message" };
                                     ChatBubble { body: body_display, own: message.sender_id == current_profile.id, attachment_url }
                                 }
                             }
