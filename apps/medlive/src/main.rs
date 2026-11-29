@@ -1766,8 +1766,20 @@ fn App() -> Element {
                     button { class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Health records", onclick: move |_| selected.set(UserTab::Health), span { class: "ml-nav-icon", "▤" } span { "Health" } }
                     button { class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Profile", onclick: move |_| selected.set(UserTab::Profile), span { class: "ml-nav-icon", "◉" } span { "Profile" } }
                 }
+            } else if let Some(page_name) = info_page() {
+                InformationPage {
+                    page: page_name,
+                    on_back: move |_| info_page.set(None),
+                }
             } else {
                 {auth_page}
+                div { class: "ml-main ml-auth-info-links",
+                    div { class: "ml-profile-link-grid",
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
+                    }
+                }
             }
         }
     }
