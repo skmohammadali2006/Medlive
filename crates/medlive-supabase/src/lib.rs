@@ -978,7 +978,7 @@ impl SupabaseClient {
                 .query(&[("id", id_filter.as_str()), ("doctor_id", doctor_filter.as_str())])
                 .header("Prefer", "return=minimal"),
             &valid_session,
-        ).json(&json!({"status": "signed", "signed_at": "now()"}))
+        ).json(&json!({"status": "signed"}))
          .send().await.map_err(|_| SupabaseError::Network)?;
         Self::expect_success(response).await?;
         Ok(valid_session)
