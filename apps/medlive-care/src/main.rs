@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use medlive_design_system::{ChatBubble, MetricCard, SectionHeading, StatusPill};
 use medlive_location::{Geolocation, PositionOptions};
+use medlive_supabase::AudioCallSession;
 use medlive_supabase::{
     AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
     DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
@@ -75,6 +76,11 @@ fn App() -> Element {
     let mut credential_notice = use_signal(|| None::<String>);
     let mut credential_signed_url = use_signal(|| None::<String>);
     let mut active_consultation_id = use_signal(|| None::<String>);
+    let mut active_audio_call = use_signal(|| None::<AudioCallSession>);
+    let mut audio_call_loading = use_signal(|| false);
+    let mut audio_call_status = use_signal(|| "not connected".to_string());
+    let mut audio_call_error = use_signal(String::new);
+    let mut audio_call_muted = use_signal(|| false);
     let mut clinical_note = use_signal(|| None::<ClinicalNote>);
     let mut prescriptions = use_signal(Vec::<Prescription>::new);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
@@ -123,6 +129,13 @@ fn App() -> Element {
             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
             spawn(async move {
                 if let Some(client) = client {
+                    match client.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                        Ok((updated_session, call)) => {
+                            session.set(Some(updated_session));
+                            active_audio_call.set(call);
+                        }
+                        Err(err) => error.set(err.to_string()),
+                    }
                     let refreshed_session = match client.get_clinical_note(&active_session, &consultation_id).await {
                         Ok((updated_session, note)) => {
                             session.set(Some(updated_session.clone()));
@@ -618,6 +631,124 @@ fn App() -> Element {
                                 h2 { class: "ml-section-title", "{active_patient_name}" }
                             }
                             StatusPill { label: request.status.to_uppercase(), tone: Some("success".to_string()) }
+                        }
+                        if request.status == "in_progress" {
+                            button {
+                                class: "ml-button ml-button--primary ml-button--block",
+                                disabled: audio_call_loading() || active_audio_call().is_some(),
+                                onclick: move |_| {
+                                    let c = client.clone();
+                                    let active_session = session();
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let consultation_id = request.id.clone();
+                                    let doctor_id = current_profile.id.clone();
+                                    audio_call_loading.set(true);
+                                    audio_call_error.set(String::new());
+                                    spawn(async move {
+                                        if let (Some(c), Some(active_session)) = (c, active_session) {
+                                            let (mut current_session, call_result) =
+                                                match c.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                                    Ok((updated_session, Some(call))) => (updated_session, Ok(call)),
+                                                    Ok((updated_session, None)) => match c.start_audio_call(&updated_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                                        Ok((next_session, call)) => (next_session, Ok(call)),
+                                                        Err(err) => (updated_session, Err(err)),
+                                                    },
+                                                    Err(err) => (active_session.clone(), Err(err)),
+                                                };
+                                            match call_result {
+                                                Ok(mut call) => {
+                                                    let role = if call.initiated_by.as_deref() == Some(doctor_id.as_str()) {
+                                                        "initiator"
+                                                    } else if call.status == "ringing" {
+                                                        match c.accept_audio_call(&current_session, &doctor_url, &doctor_key, &call).await {
+                                                            Ok((updated_session, accepted)) => {
+                                                                current_session = updated_session;
+                                                                call = accepted;
+                                                                "answerer"
+                                                            }
+                                                            Err(err) => {
+                                                                audio_call_error.set(err.to_string());
+                                                                audio_call_loading.set(false);
+                                                                return;
+                                                            }
+                                                        }
+                                                    } else {
+                                                        "answerer"
+                                                    };
+                                                    match c.get_audio_ice_servers(&current_session, &doctor_url, &doctor_key, &call).await {
+                                                        Ok((updated_session, ice_servers)) => {
+                                                            let access_token = updated_session.access_token.clone();
+                                                            session.set(Some(updated_session));
+                                                            let config = serde_json::json!({
+                                                                "endpoint": format!("{}/functions/v1/audio-call", doctor_url.trim_end_matches('/')),
+                                                                "publishableKey": doctor_key,
+                                                                "accessToken": access_token,
+                                                                "call": call.clone(),
+                                                                "role": role,
+                                                                "iceServers": ice_servers,
+                                                            });
+                                                            active_audio_call.set(Some(call));
+                                                            audio_call_status.set("connecting".to_string());
+                                                            medlive_audio::launch_audio_client(
+                                                                &config,
+                                                                audio_call_status,
+                                                                audio_call_error,
+                                                                audio_call_muted,
+                                                            );
+                                                        }
+                                                        Err(err) => {
+                                                            audio_call_error.set(err.to_string());
+                                                            let _ = c.end_audio_call(&current_session, &doctor_url, &doctor_key, &call, true).await;
+                                                        }
+                                                    }
+                                                }
+                                                Err(err) => audio_call_error.set(err.to_string()),
+                                            }
+                                        } else {
+                                            audio_call_error.set("Sign in again to start an audio call.".to_string());
+                                        }
+                                        audio_call_loading.set(false);
+                                    });
+                                },
+                                if audio_call_loading() { "Preparing audio call…" } else { "Start or join audio call" }
+                            }
+                        }
+                        if let Some(call) = active_audio_call() {
+                            div { class: "ml-call-panel",
+                                div { class: "ml-eyebrow", "SECURE AUDIO CONSULTATION" }
+                                h3 { class: "ml-section-title", "Audio call" }
+                                p { class: "ml-small", "Status: {audio_call_status()}" }
+                                div { class: "ml-call-controls",
+                                    button {
+                                        class: "ml-call-control",
+                                        onclick: move |_| {
+                                            let next = !audio_call_muted();
+                                            document::eval(&format!("window.medliveAudio?.mute({});", if next { "true" } else { "false" }));
+                                            audio_call_muted.set(next);
+                                        },
+                                        if audio_call_muted() { "Unmute" } else { "Mute" }
+                                    }
+                                    button {
+                                        class: "ml-call-control",
+                                        onclick: move |_| { document::eval("window.medliveAudio?.speaker(true);"); },
+                                        "Speaker"
+                                    }
+                                    button {
+                                        class: "ml-call-control",
+                                        onclick: move |_| {
+                                            document::eval("window.medliveAudio?.hangup();");
+                                            active_audio_call.set(None);
+                                            audio_call_status.set("ended".to_string());
+                                            audio_call_muted.set(false);
+                                        },
+                                        "End call"
+                                    }
+                                }
+                                if !audio_call_error().is_empty() {
+                                    div { class: "ml-alert ml-alert--warning", "{audio_call_error()}" }
+                                }
+                            }
                         }
                         p { class: "ml-small ml-muted", "Record clinical findings for this assigned consultation. Save a draft before creating a prescription." }
                         label { "Subjective findings" }
