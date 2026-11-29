@@ -9,7 +9,7 @@ use medlive_supabase::{
     AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
     DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
     DoctorProfile, DoctorProfileInput, DoctorRequest, Prescription, PrescriptionInput,
-    SignUpOutcome, SupabaseClient,
+    DoctorWalletSummary, DoctorWithdrawalRequest, SignUpOutcome, SupabaseClient,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,6 +63,14 @@ fn App() -> Element {
     let mut profile = use_signal(|| None::<DoctorProfile>);
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
+    let mut wallet = use_signal(|| None::<DoctorWalletSummary>);
+    let mut withdrawals = use_signal(Vec::<DoctorWithdrawalRequest>::new);
+    let mut withdrawal_amount = use_signal(String::new);
+    let mut withdrawal_method = use_signal(|| "online_upi".to_string());
+    let mut withdrawal_upi = use_signal(String::new);
+    let mut withdrawal_busy = use_signal(|| false);
+    let mut withdrawal_error = use_signal(String::new);
+    let mut withdrawal_notice = use_signal(String::new);
     let mut availability = use_signal(Vec::<DoctorAvailability>::new);
     let mut service_areas = use_signal(Vec::<DoctorServiceArea>::new);
     let mut geolocation = use_signal(Geolocation::new);
@@ -309,6 +317,22 @@ fn App() -> Element {
                                                     ledger.set(rows);
                                                 }
                                                 Err(err) => error.set(err.to_string()),
+                                            }
+                                            match c.get_doctor_wallet_summary(&current_session).await {
+                                                Ok((updated_session, summary)) => {
+                                                    current_session = updated_session;
+                                                    session.set(Some(current_session.clone()));
+                                                    wallet.set(Some(summary));
+                                                }
+                                                Err(err) => error.set(format!("Wallet summary unavailable: {err}")),
+                                            }
+                                            match c.list_doctor_withdrawals(&current_session).await {
+                                                Ok((updated_session, rows)) => {
+                                                    current_session = updated_session;
+                                                    session.set(Some(current_session.clone()));
+                                                    withdrawals.set(rows);
+                                                }
+                                                Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
                                             }
                                             match c.list_doctor_availability(&current_session).await {
                                                 Ok((updated_session, rows)) => {
@@ -1133,22 +1157,87 @@ fn App() -> Element {
         },
         DoctorTab::Earnings => rsx! {
             section { class: "ml-care-main",
-                SectionHeading { title: "Earnings".to_string(), subtitle: Some("Read-only entries from the doctor ledger.".to_string()) }
-                div { class: "ml-card",
-                    div { class: "ml-eyebrow", "LEDGER BALANCE" }
-                    h2 { class: "ml-heading", "{gross_display}" }
-                    p { class: "ml-subtitle", "The standard consultation split is ₹200 patient price, ₹190 gross doctor entitlement and ₹10 platform fee. Payouts and taxes may change net settlement." }
+                SectionHeading { title: "Earnings".to_string(), subtitle: Some("Wallet balance, withdrawal requests and your ledger.".to_string()) }
+                div { class: "ml-grid ml-grid--2",
+                    div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "₹{wallet().as_ref().map(|v| v.available_paise).unwrap_or(0) as f64 / 100.0:.2}" } }
+                    div { class: "ml-card", div { class: "ml-eyebrow", "PENDING WITHDRAWAL" } h2 { class: "ml-heading", "₹{wallet().as_ref().map(|v| v.pending_withdrawal_paise).unwrap_or(0) as f64 / 100.0:.2}" } }
+                    div { class: "ml-card", div { class: "ml-eyebrow", "TOTAL EARNED" } h2 { class: "ml-heading", "₹{wallet().as_ref().map(|v| v.earned_paise).unwrap_or(0) as f64 / 100.0:.2}" } }
+                    div { class: "ml-card", div { class: "ml-eyebrow", "PAID OUT" } h2 { class: "ml-heading", "₹{wallet().as_ref().map(|v| v.paid_out_paise).unwrap_or(0) as f64 / 100.0:.2}" } }
                 }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Request a withdrawal" }
+                    p { class: "ml-small ml-muted", "Minimum withdrawal ₹100. Requests are reviewed and processed by the Medlive payout team. This screen does not transfer money automatically." }
+                    label { "Amount in rupees" }
+                    input { r#type: "number", min: "100", step: "0.01", value: "{withdrawal_amount}", placeholder: "100.00", oninput: move |e| withdrawal_amount.set(e.value()) }
+                    label { "Withdrawal method" }
+                    select { value: "{withdrawal_method}", onchange: move |e| withdrawal_method.set(e.value()),
+                        option { value: "online_upi", "UPI transfer" }
+                        option { value: "offline_manual", "Manual bank/offline processing" }
+                    }
+                    if withdrawal_method() == "online_upi" {
+                        label { "UPI ID" }
+                        input { value: "{withdrawal_upi}", placeholder: "name@bank", oninput: move |e| withdrawal_upi.set(e.value()) }
+                    }
+                    if !withdrawal_error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{withdrawal_error}" } }
+                    if !withdrawal_notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{withdrawal_notice}" } }
+                    button { class: "ml-button ml-button--primary ml-button--block", disabled: withdrawal_busy(),
+                        onclick: move |_| {
+                            let c = client.clone();
+                            let active_session = session();
+                            let amount = withdrawal_amount().trim().parse::<f64>().ok()
+                                .filter(|v| v.is_finite() && *v >= 100.0 && *v <= 2_000_000.0)
+                                .map(|v| (v * 100.0).round() as i32);
+                            let method = withdrawal_method();
+                            let upi = withdrawal_upi().trim().to_string();
+                            withdrawal_busy.set(true); withdrawal_error.set(String::new()); withdrawal_notice.set(String::new());
+                            spawn(async move {
+                                if let (Some(c), Some(active_session), Some(amount_paise)) = (c, active_session, amount) {
+                                    let upi_value = if method == "online_upi" { Some(upi.as_str()) } else { None };
+                                    match c.request_doctor_withdrawal(&active_session, amount_paise, &method, upi_value).await {
+                                        Ok((updated_session, request)) => {
+                                            session.set(Some(updated_session.clone()));
+                                            match c.get_doctor_wallet_summary(&updated_session).await {
+                                                Ok((next_session, summary)) => { session.set(Some(next_session)); wallet.set(Some(summary)); }
+                                                Err(err) => withdrawal_error.set(format!("Request submitted, but wallet refresh failed: {err}")),
+                                            }
+                                            let status = request.status.replace('_', " ");
+                                            withdrawal_notice.set(format!("Withdrawal request submitted. Status: {status}."));
+                                            withdrawal_amount.set(String::new());
+                                            match c.list_doctor_withdrawals(&active_session).await {
+                                                Ok((next_session, rows)) => { session.set(Some(next_session)); withdrawals.set(rows); }
+                                                Err(err) => withdrawal_error.set(format!("Request submitted, but history refresh failed: {err}")),
+                                            }
+                                        }
+                                        Err(err) => withdrawal_error.set(err.to_string()),
+                                    }
+                                } else {
+                                    withdrawal_error.set("Enter an amount of at least ₹100 and sign in again if your session expired.".to_string());
+                                }
+                                withdrawal_busy.set(false);
+                            });
+                        },
+                        if withdrawal_busy() { "Submitting…" } else { "Submit withdrawal request" }
+                    }
+                }
+                h2 { class: "ml-section-title", "Withdrawal history" }
+                for item in withdrawals().iter() {
+                    div { class: "ml-request-card",
+                        div { class: "ml-request-head", strong { "₹{item.amount_paise as f64 / 100.0:.2}" } strong { "{item.status.replace('_', " ").to_uppercase()}" } }
+                        p { class: "ml-small ml-muted", "{item.method.replace('_', " ")} · {item.requested_at.clone().unwrap_or_default()}" }
+                        if let Some(note) = item.admin_note.as_ref() { p { class: "ml-small ml-muted", "Note: {note}" } }
+                        if let Some(reference) = item.transfer_reference.as_ref() { p { class: "ml-small ml-muted", "Transfer reference: {reference}" } }
+                    }
+                }
+                if withdrawals().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } } }
+                h2 { class: "ml-section-title", "Ledger" }
+                p { class: "ml-small ml-muted", "Standard consultation split: ₹200 patient price, ₹190 gross doctor entitlement and ₹10 platform fee. Net settlement may differ." }
                 for entry in ledger().iter() {
                     let entry_label = entry.entry_type.replace('_', " ").to_uppercase();
                     let entry_amount = format!("₹{:.2}", entry.amount_paise as f64 / 100.0);
                     let entry_description = entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string());
                     let entry_created_at = entry.created_at.clone().unwrap_or_default();
                     div { class: "ml-request-card",
-                        div { class: "ml-request-head",
-                            strong { "{entry_label}" }
-                            strong { "{entry_amount}" }
-                        }
+                        div { class: "ml-request-head", strong { "{entry_label}" } strong { "{entry_amount}" } }
                         p { class: "ml-small ml-muted", "{entry_description}" }
                         p { class: "ml-small ml-muted", "{entry_created_at}" }
                     }
