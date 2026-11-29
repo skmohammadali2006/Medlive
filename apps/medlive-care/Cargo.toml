@@ -9,6 +9,7 @@ build = "build.rs"
 dioxus.workspace = true
 medlive-design-system = { path = "../../crates/medlive-design-system" }
 medlive-supabase = { path = "../../crates/medlive-supabase" }
+medlive-location = { path = "../../crates/medlive-location" }
 serde_json = "=1.0.145"
 
 [build-dependencies]
