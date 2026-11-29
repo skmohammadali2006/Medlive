@@ -394,6 +394,30 @@ pub struct DoctorWalletSummary {
     pub available_paise: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct UpiPaymentIntent {
+    pub payment_id: String,
+    pub consultation_id: String,
+    pub transaction_reference: String,
+    pub amount_paise: i32,
+    pub currency: String,
+    pub upi_vpa: String,
+    pub payee_name: String,
+    pub upi_uri: String,
+    pub qr_code_data_url: String,
+    pub expires_at: Option<String>,
+    pub status: String,
+    pub instructions: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct UpiPaymentSubmission {
+    pub payment_id: String,
+    pub consultation_id: String,
+    pub status: String,
+    pub message: String,
+}
+
 #[derive(Deserialize)]
 struct PaymentLinkEnvelope {
     payment_url: String,
@@ -2156,6 +2180,62 @@ impl SupabaseClient {
     }
 
 
+
+    pub async fn create_upi_payment(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, UpiPaymentIntent), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/create-upi-payment", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "consultation_id": consultation_id }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let intent: UpiPaymentIntent = Self::read_json(response).await?;
+        if intent.amount_paise != 20_000 || !intent.upi_uri.starts_with("upi://pay?")
+            || !intent.qr_code_data_url.starts_with("data:image/") {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        Ok((valid_session, intent))
+    }
+
+    pub async fn submit_upi_payment(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        payment_id: &str,
+        utr: &str,
+    ) -> Result<(AuthSession, UpiPaymentSubmission), SupabaseError> {
+        let clean_utr: String = utr.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+        if clean_utr.len() < 6 || clean_utr.len() > 35
+            || !clean_utr.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(SupabaseError::Api("Enter a valid UPI UTR or transaction reference.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/submit-upi-payment", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "payment_id": payment_id, "utr": clean_utr }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let result: UpiPaymentSubmission = Self::read_json(response).await?;
+        Ok((valid_session, result))
+    }
 
     pub async fn create_consultation_payment_link(
         &self,
