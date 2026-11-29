@@ -84,6 +84,7 @@ fn App() -> Element {
     let mut service_area_radius = use_signal(|| "15".to_string());
     let mut location_status = use_signal(String::new);
     let mut service_area_saving = use_signal(|| false);
+    let mut profile_saving = use_signal(|| false);
     let mut credentials = use_signal(Vec::<DoctorCredential>::new);
     let mut credential_title = use_signal(String::new);
     let mut credential_type = use_signal(|| "medical_registration".to_string());
@@ -114,6 +115,7 @@ fn App() -> Element {
     let mut schedule_weekday = use_signal(|| "1".to_string());
     let mut schedule_start = use_signal(|| "09:00".to_string());
     let mut schedule_end = use_signal(|| "17:00".to_string());
+    let mut schedule_saving = use_signal(|| false);
     let mut selected = use_signal(|| DoctorTab::Overview);
     let mut info_page = use_signal(|| None::<String>);
     let mut support_busy = use_signal(|| false);
