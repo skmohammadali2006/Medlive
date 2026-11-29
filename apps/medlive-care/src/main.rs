@@ -744,7 +744,7 @@ fn App() -> Element {
                             }
                             button {
                                 class: "ml-button ml-button--primary ml-button--block",
-                                disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined"),
+                                disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "incoming call" | "ended" | "failed" | "call declined"),
                                 onclick: move |_| {
                                     let c = client.clone();
                                     let active_session = session();
