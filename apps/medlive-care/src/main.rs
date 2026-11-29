@@ -551,6 +551,8 @@ fn App() -> Element {
                     }
                 }
                 if let Some(request) = active_request {
+                    let note_consultation_id = request.id.clone();
+                    let prescription_consultation_id = request.id.clone();
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
                             div {
@@ -574,7 +576,7 @@ fn App() -> Element {
                             onclick: move |_| {
                                 let c = client.clone(); let s = session();
                                 let input = ClinicalNoteInput {
-                                    consultation_id: request.id.clone(),
+                                    consultation_id: note_consultation_id.clone(),
                                     subjective: { let v = note_subjective().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
                                     objective: { let v = note_objective().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
                                     assessment: { let v = note_assessment().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
@@ -616,7 +618,7 @@ fn App() -> Element {
                                 let c = client.clone(); let s = session();
                                 let medicines_text = prescription_medicines();
                                 let input = PrescriptionInput {
-                                    consultation_id: request.id.clone(),
+                                    consultation_id: prescription_consultation_id.clone(),
                                     patient_id: active_patient_id.clone(),
                                     diagnosis: { let v = prescription_diagnosis().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
                                     medicines: medicine_payload(&medicines_text),
@@ -713,20 +715,130 @@ fn App() -> Element {
         },
         DoctorTab::Profile => rsx! {
             section { class: "ml-care-main",
-                SectionHeading { title: "Professional profile".to_string(), subtitle: Some("Your identity and verification status.".to_string()) }
+                SectionHeading { title: "Professional profile".to_string(), subtitle: Some("Maintain your profile and weekly consulting hours.".to_string()) }
                 div { class: "ml-card ml-list",
-                    div { class: "ml-profile-row", strong { "{current_profile.full_name}" } }
-                    div { class: "ml-profile-row", "Phone: {doctor_phone}" }
+                    h2 { class: "ml-section-title", "Profile details" }
+                    label { "Full name" }
+                    input { value: "{full_name}", oninput: move |e| full_name.set(e.value()) }
+                    label { "Phone number" }
+                    input { value: "{phone}", oninput: move |e| phone.set(e.value()) }
+                    label { "Professional biography" }
+                    textarea { rows: 3, value: "{bio}", oninput: move |e| bio.set(e.value()) }
+                    label { "Years of experience" }
+                    input { r#type: "number", value: "{years_experience}", oninput: move |e| years_experience.set(e.value()) }
                     div { class: "ml-profile-row", "Registration: {doctor_registration}" }
                     div { class: "ml-profile-row", "Council: {doctor_council}" }
-                    div { class: "ml-profile-row", "Experience: {current_profile.years_experience} years" }
                     div { class: "ml-profile-row", "Verification: {current_profile.verification_status}" }
-                    div { class: "ml-profile-row", "Maximum concurrent consultations: {current_profile.max_concurrent_consultations}" }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: profile_saving(),
+                        onclick: move |_| {
+                            let c = client.clone(); let s = session();
+                            let input = DoctorProfileInput {
+                                full_name: full_name().trim().to_string(),
+                                phone: { let v = phone().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                bio: { let v = bio().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                years_experience: years_experience().parse::<i16>().unwrap_or(0).clamp(0, 70),
+                                registration_number: current_profile.registration_number.clone().unwrap_or_default(),
+                                registration_council: current_profile.registration_council.clone().unwrap_or_default(),
+                            };
+                            profile_saving.set(true); error.set(String::new());
+                            spawn(async move {
+                                if input.full_name.trim().len() < 2 {
+                                    error.set("Enter a valid full name.".to_string());
+                                } else if let (Some(c), Some(s)) = (c, s) {
+                                    match c.update_doctor_profile(&s, &input).await {
+                                        Ok((updated_session, updated_profile)) => {
+                                            session.set(Some(updated_session)); profile.set(Some(updated_profile));
+                                            notice.set("Profile details saved.".to_string());
+                                        }
+                                        Err(err) => error.set(err.to_string()),
+                                    }
+                                }
+                                profile_saving.set(false);
+                            });
+                        },
+                        if profile_saving() { "Saving profile…" } else { "Save profile" }
+                    }
                 }
-                div { class: "ml-note", "Credential uploads, speciality editing, service-area management, recurring availability, bank payout onboarding, push notifications and device security are planned integration steps. Verification status is controlled outside this app." }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Weekly availability" }
+                    p { class: "ml-small ml-muted", "Set recurring consultation hours. Times use India Standard Time unless you change the timezone in your project settings." }
+                    label { "Weekday, 0 Sunday to 6 Saturday" }
+                    input { r#type: "number", min: "0", max: "6", value: "{schedule_weekday}", oninput: move |e| schedule_weekday.set(e.value()) }
+                    label { "Start time" }
+                    input { r#type: "time", value: "{schedule_start}", oninput: move |e| schedule_start.set(e.value()) }
+                    label { "End time" }
+                    input { r#type: "time", value: "{schedule_end}", oninput: move |e| schedule_end.set(e.value()) }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: schedule_saving(),
+                        onclick: move |_| {
+                            let c = client.clone(); let s = session();
+                            let input = DoctorAvailabilityInput {
+                                weekday: schedule_weekday().parse::<i16>().unwrap_or(-1),
+                                start_time: schedule_start().clone(),
+                                end_time: schedule_end().clone(),
+                                timezone: "Asia/Kolkata".to_string(),
+                                is_enabled: true,
+                            };
+                            schedule_saving.set(true); error.set(String::new());
+                            spawn(async move {
+                                if let (Some(c), Some(s)) = (c, s) {
+                                    match c.add_doctor_availability(&s, &input).await {
+                                        Ok((updated_session, row)) => {
+                                            session.set(Some(updated_session));
+                                            let mut current = availability(); current.push(row); availability.set(current);
+                                            notice.set("Availability added.".to_string());
+                                        }
+                                        Err(err) => error.set(err.to_string()),
+                                    }
+                                }
+                                schedule_saving.set(false);
+                            });
+                        },
+                        if schedule_saving() { "Adding hours…" } else { "Add availability" }
+                    }
+                    if availability().is_empty() {
+                        p { class: "ml-small ml-muted", "No weekly hours added yet." }
+                    } else {
+                        for entry in availability().iter() {
+                            let availability_id = entry.id.clone();
+                            let day_label = weekday_name(entry.weekday);
+                            let hours_label = format!("{} to {}", entry.start_time, entry.end_time);
+                            div { class: "ml-profile-row",
+                                div { style: "flex:1",
+                                    strong { "{day_label}" }
+                                    p { class: "ml-small ml-muted", "{hours_label} · {entry.timezone}" }
+                                }
+                                button {
+                                    class: "ml-button ml-button--secondary",
+                                    onclick: move |_| {
+                                        let c = client.clone(); let s = session(); let id = availability_id.clone();
+                                        spawn(async move {
+                                            if let (Some(c), Some(s)) = (c, s) {
+                                                match c.delete_doctor_availability(&s, &id).await {
+                                                    Ok(updated_session) => {
+                                                        session.set(Some(updated_session));
+                                                        availability.set(availability().into_iter().filter(|row| row.id != id).collect());
+                                                    }
+                                                    Err(err) => error.set(err.to_string()),
+                                                }
+                                            }
+                                        });
+                                    },
+                                    "Remove"
+                                }
+                            }
+                        }
+                    }
+                }
+                if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
+                if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
+                div { class: "ml-note", "Credential document upload, admin verification, bank payout setup, push registration and device security still require their dedicated integrations. Verification status is controlled outside this app." }
                 button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| {
                     let c = client.clone(); let s = session();
-                    spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); });
+                    spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); availability.set(Vec::new()); });
                 }, "Sign out" }
             }
         },
