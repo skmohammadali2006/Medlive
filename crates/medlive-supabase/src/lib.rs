@@ -612,9 +612,7 @@ impl SupabaseClient {
         }
         let valid_session = self.refresh_if_expiring(session).await?;
         let id_filter = format!("eq.{request_id}");
-        let mut patch = json!({"status": status});
-        if status == "accepted" { patch["accepted_at"] = json!(chrono_placeholder_now()); }
-        if status == "completed" { patch["completed_at"] = json!(chrono_placeholder_now()); }
+        let patch = json!({"status": status});
         let response = self.authenticated_headers(
             self.http.patch(self.rest_url("consultation_requests"))
                 .query(&[("id", id_filter.as_str())])
