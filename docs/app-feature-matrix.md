@@ -22,8 +22,8 @@ This document is the product scope and implementation tracker for the two mobile
 | Consent | Versioned terms/privacy acceptance events | Database and app write path implemented; legal text still draft |
 | Discovery | Verified, online doctor directory from Medlive Doctor project | Implemented, connected through publishable-key read view |
 | Discovery | Search by doctor name, speciality and city | Implemented in app |
-| Requests | Standard consultation request through cross-project broker | Implemented, server-side matching and persistence connected |
-| Requests | Emergency doctor request without standard payment | Implemented in broker, emergency request price is zero |
+| Requests | Standard consultation request through cross-project broker | Implemented as a payment-pending record; doctor assignment is blocked until checkout confirms payment |
+| Requests | Emergency doctor request without standard payment | Implemented in broker, emergency request price is zero and can be assigned without checkout |
 | Requests | Patient consultation history and status | Implemented through patient-authenticated broker |
 | Health locker | Private record metadata and saved doctor tables | Database foundation applied; UI and upload flow pending |
 | Health locker | Prescriptions, lab reports, imaging and discharge summaries | Data model foundation; storage and viewing flow pending |
@@ -46,7 +46,7 @@ This document is the product scope and implementation tracker for the two mobile
 | Availability | Online/offline control | Implemented, connected; only verified doctors can go online |
 | Availability | Weekly schedule, holidays, capacity controls | Tables exist; management UI and matching rules need completion |
 | Requests | Assigned request queue, accept and decline | Implemented, connected |
-| Requests | Automatic speciality/locality/capacity matching | Database RPC and Edge Function implemented |
+| Requests | Automatic speciality/locality/capacity matching | Database RPC and Edge Function implemented for emergency requests; standard requests require a payment confirmation flow first |
 | Consultations | Audio-only WebRTC session and call controls | Not implemented |
 | Chat | In-call text and photo/document exchange | Schema foundation; realtime and Storage integration pending |
 | Patient context | Patient history, allergies, uploaded reports and prior prescriptions | Not implemented |
@@ -74,4 +74,4 @@ This document is the product scope and implementation tracker for the two mobile
 
 The two projects are separate Supabase databases. Patient authentication remains in Medlive. Doctor authentication and doctor records remain in Medlive Doctor. The patient app calls Edge Functions hosted in Medlive Doctor. Those functions validate the patient access token against Medlive Auth before using server-side privileges to create or read only that patient's consultation records. No service-role key is shipped in either app.
 
-The current build is an integration foundation, not a production-ready telehealth service. Real audio media, in-call chat delivery, medical document storage, credential review UI, payment processing, push notifications, secure device storage and clinical validation still require implementation and testing.
+Standard checkout is not connected. Standard requests are recorded as payment-pending and are not assigned to doctors. Emergency requests bypass that standard payment requirement. The current build is an integration foundation, not a production-ready telehealth service. Real audio media, in-call chat delivery, medical document storage, credential review UI, payment processing, push notifications, secure device storage and clinical validation still require implementation and testing.
