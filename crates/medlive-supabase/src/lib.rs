@@ -172,6 +172,7 @@ pub struct DoctorRequest {
     pub patient_locality: Option<String>,
     pub request_type: String,
     pub status: String,
+    pub payment_status: String,
     pub symptoms_summary: Option<String>,
     pub patient_price_paise: i32,
     pub doctor_entitlement_paise: i32,
@@ -219,6 +220,7 @@ pub struct ConsultationRequestCreated {
     pub request_id: String,
     pub assigned_doctor_id: Option<String>,
     pub request_status: String,
+    pub payment_status: String,
 }
 
 #[derive(Deserialize)]
