@@ -64,6 +64,7 @@ fn App() -> Element {
     let mut doctors = use_signal(Vec::<VerifiedDoctor>::new);
     let mut favorite_doctors = use_signal(Vec::<String>::new);
     let mut health_records = use_signal(Vec::<PatientHealthRecord>::new);
+    let mut patient_prescriptions = use_signal(Vec::<medlive_supabase::PatientPrescription>::new);
     let mut health_record_title = use_signal(String::new);
     let mut health_record_type = use_signal(|| "lab_report".to_string());
     let mut health_uploading = use_signal(|| false);
@@ -205,6 +206,27 @@ fn App() -> Element {
             }
         } else {
             chat_messages.set(Vec::new());
+        }
+    });
+
+    use_effect(move || {
+        if let Some(active_session) = session() {
+            let patient_client = api.read().as_ref().ok().cloned();
+            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+            if let Some(client) = patient_client {
+                spawn(async move {
+                    match client.list_patient_prescriptions(&active_session, &doctor_url, &doctor_key).await {
+                        Ok((updated_session, rows)) => {
+                            session.set(Some(updated_session));
+                            patient_prescriptions.set(rows);
+                        }
+                        Err(err) => consultation_error.set(Some(err.to_string())),
+                    }
+                });
+            }
+        } else {
+            patient_prescriptions.set(Vec::new());
         }
     });
 
@@ -1200,6 +1222,8 @@ fn App() -> Element {
                             let files = event.files();
                             let active_session = session();
                             let client = api.read().as_ref().ok().cloned();
+                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                             let title = health_record_title().trim().to_string();
                             let record_type = health_record_type();
                             health_error.set(None);
@@ -1238,7 +1262,7 @@ fn App() -> Element {
                                             bytes: bytes.to_vec(),
                                             recorded_on: None,
                                         };
-                                        match client.upload_patient_health_record(&active_session, &input).await {
+                                        match client.upload_patient_health_record(&active_session, &doctor_url, &doctor_key, &input).await {
                                             Ok((updated_session, saved)) => {
                                                 session.set(Some(updated_session));
                                                 let mut records = health_records();
@@ -1293,11 +1317,13 @@ fn App() -> Element {
                                         onclick: move |_| {
                                             let client = api.read().as_ref().ok().cloned();
                                             let active_session = session();
-                                            let path = storage_path.clone();
+                                            let id = record_id.clone();
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                             health_error.set(None);
                                             spawn(async move {
                                                 if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                    match client.signed_patient_health_record_url(&active_session, &path).await {
+                                                    match client.signed_patient_health_record_url(&active_session, &doctor_url, &doctor_key, &id).await {
                                                         Ok((updated_session, url)) => {
                                                             session.set(Some(updated_session));
                                                             health_document_url.set(Some(url));
@@ -1315,10 +1341,11 @@ fn App() -> Element {
                                             let client = api.read().as_ref().ok().cloned();
                                             let active_session = session();
                                             let id = record_id.clone();
-                                            let path = storage_path.clone();
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                             spawn(async move {
                                                 if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                    match client.delete_patient_health_record(&active_session, &id, &path).await {
+                                                    match client.delete_patient_health_record(&active_session, &doctor_url, &doctor_key, &id).await {
                                                         Ok(updated_session) => {
                                                             session.set(Some(updated_session));
                                                             health_records.set(health_records().into_iter().filter(|item| item.id != id).collect());
@@ -1332,6 +1359,49 @@ fn App() -> Element {
                                         },
                                         "Delete"
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+                section { class: "ml-section",
+                    h2 { class: "ml-section-title", "Prescriptions from your doctors" }
+                    if patient_prescriptions().is_empty() {
+                        div { class: "ml-card",
+                            p { class: "ml-small ml-muted", "No issued prescriptions are available yet." }
+                        }
+                    } else {
+                        for prescription in patient_prescriptions().iter() {
+                            let prescription_id = prescription.id.clone();
+                            let diagnosis = prescription.diagnosis.clone().unwrap_or_else(|| "Consultation prescription".to_string());
+                            let issued_date = prescription.signed_at.clone().unwrap_or_default();
+                            div { class: "ml-request-card",
+                                div { class: "ml-request-head",
+                                    strong { "{diagnosis}" }
+                                    span { class: "ml-pill ml-pill--success", "ISSUED" }
+                                }
+                                p { class: "ml-small ml-muted", "Issued {issued_date}" }
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    onclick: move |_| {
+                                        let client = api.read().as_ref().ok().cloned();
+                                        let active_session = session();
+                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let id = prescription_id.clone();
+                                        spawn(async move {
+                                            if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                match client.signed_prescription_url(&active_session, &id).await {
+                                                    Ok((updated_session, url)) => {
+                                                        session.set(Some(updated_session));
+                                                        health_document_url.set(Some(url));
+                                                    }
+                                                    Err(err) => health_error.set(Some(err.to_string())),
+                                                }
+                                            }
+                                        });
+                                    },
+                                    "Open prescription PDF"
                                 }
                             }
                         }
