@@ -12,9 +12,11 @@ The admin panel is a later phase. The two apps use Rust and Dioxus and share the
 - Consultations are audio only. Video calling and camera-based calling are explicitly excluded.
 - In-call chat remains separate from the audio stream.
 - Standard consultation price: ₹200. Doctor gross entitlement: ₹190. Platform fee: ₹10.
-- Standard requests remain payment-pending until a payment provider is integrated and verified.
-- Emergency requests are not blocked by standard upfront payment.
+- Standard consultations use a ₹200 UPI QR. The patient submits the UTR and a Medlive operator verifies the actual credit before doctor matching starts.
+- Emergency requests are not blocked by standard upfront payment. The ₹200 charge is deferred until after care and can then be settled by UPI.
 - Only verified doctors can go online or receive new assignments.
+- Doctor earnings use the ₹190 gross entitlement and ₹10 platform fee split for a ₹200 standard consultation.
+- Doctor withdrawals support UPI ID or offline bank details. Payouts are manually executed and reconciled by the Medlive payout operator.
 
 ## Architecture
 
@@ -41,6 +43,7 @@ Meta Astryx is a design reference, not a direct React component dependency. Its 
 - `supabase/functions`: authenticated cross-project brokers.
 - `docs/app-feature-matrix.md`: current implementation tracker.
 - `docs/storage-and-calls-setup.md`: R2, TURN, deployment and device-test setup.
+- `docs/upi-and-doctor-payouts-setup.md`: UPI QR, UTR verification, migrations, admin review and doctor payout operations.
 
 ## Configuration
 
@@ -72,6 +75,6 @@ Repeat from `apps/medlive-care` for the doctor app. Android/iOS signing, provisi
 
 The branch includes patient/doctor authentication and profiles, verified doctor discovery, PostGIS location matching, R2 file brokering, consultation chat, prescription PDF generation, support requests, shared informational pages and an audio-only WebRTC signalling/client path.
 
-The following must still be completed or verified before production: Cloudflare R2 and TURN secrets, two-account Android/iOS call tests, payment checkout and reconciliation, FCM notifications, secure session persistence, password recovery deep-link completion, malware scanning, doctor history/allergy context, AI clinical scribe, legal e-signature, account export/deletion and the admin panel. Privacy Policy and Terms pages are explicitly pre-release drafts and require legal review.
+The patient app now includes English, Hindi and Bengali language selection and persistent preference storage. Standard consultation UPI QR checkout, UTR submission, manual payment review, ten-second doctor offer rotation, prescription refresh/details and patient matching retry are implemented in this branch. Doctor UPI/bank withdrawal requests and manual payout reconciliation are also implemented. These changes still require the corresponding SQL migrations, Edge Function deployment, server secrets and live end-to-end testing. Remaining work includes automatic payment verification and automatic payouts through a provider, FCM notifications, secure session persistence, password-recovery deep-link completion, malware scanning, doctor history/allergy context, AI clinical scribe, legally validated e-signature, account export/deletion and the admin panel. Privacy Policy and Terms pages are explicitly pre-release drafts and require legal review.
 
 See the complete [patient and doctor feature matrix](docs/app-feature-matrix.md). This repository branch is not yet a production-ready telehealth release.
