@@ -319,9 +319,9 @@ fn App() -> Element {
                 }
                 if let Some(message) = config_error {
                     div { class: "ml-alert ml-alert--warning", role: "status",
-                        strong { "Backend configuration required" }
+                        strong { {crate::i18n::tr(&language(), "Backend configuration required")} }
                         p { "{message}" }
-                        p { "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild." }
+                        p { {crate::i18n::tr(&language(), "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild.")} }
                     }
                 }
                 button {
@@ -931,7 +931,7 @@ fn App() -> Element {
                             div { class: "ml-doctor-avatar", "MD" }
                             div { style: "flex:1",
                                 strong { {crate::i18n::tr(&language(), "A growing network of verified clinicians")} }
-                                p { class: "ml-small ml-muted", "The directory shows only doctors whose professional verification is approved and who are accepting requests." }
+                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "The directory shows only doctors whose professional verification is approved and who are accepting requests.")} }
                             }
                         }
                     }
@@ -939,11 +939,11 @@ fn App() -> Element {
                 section { class: "ml-section",
                     div { class: "ml-card ml-list",
                         div { class: "ml-section-head",
-                            h2 { class: "ml-section-title", "Your health records" }
-                            span { class: "ml-muted ml-small", "Private" }
+                            h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Your health records")} }
+                            span { class: "ml-muted ml-small", {crate::i18n::tr(&language(), "Private")} }
                         }
-                        p { class: "ml-subtitle", "Keep prescriptions, reports and consultation summaries organised in one secure place." }
-                        button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| selected.set(UserTab::Health), "Open health records" }
+                        p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Keep prescriptions, reports and consultation summaries organised in one secure place.")} }
+                        button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| selected.set(UserTab::Health), {crate::i18n::tr(&language(), "Open health records")} }
                     }
                 }
             }
@@ -957,7 +957,7 @@ fn App() -> Element {
                 }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Find verified doctors near you")} }
-                    p { class: "ml-small ml-muted", "Location is requested only when you tap this button. Your exact coordinates are used for this search and emergency matching, not stored in your consultation record." }
+                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Location is requested only when you tap this button. Your exact coordinates are used for this search and emergency matching, not stored in your consultation record.")} }
                     label { {crate::i18n::tr(&language(), "Search radius")} }
                     select {
                         value: "{location_radius_km}",
@@ -1013,7 +1013,7 @@ fn App() -> Element {
                 }
                 div { class: "ml-search",
                     span { class: "ml-muted", "⌕" }
-                    input { r#type: "search", value: "{doctor_search}", placeholder: "Search doctors or specialities", aria_label: "Search doctors or specialities", oninput: move |e| doctor_search.set(e.value()) }
+                    input { r#type: "search", value: "{doctor_search}", placeholder: {crate::i18n::tr(&language(), "Search doctors or specialities")}, aria_label: {crate::i18n::tr(&language(), "Search doctors or specialities")}, oninput: move |e| doctor_search.set(e.value()) }
                 }
                 if let Some(message) = request_notice() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
@@ -1028,7 +1028,7 @@ fn App() -> Element {
                     } else if let Some(message) = doctor_error() {
                         div { class: "ml-alert ml-alert--error", "{message}" }
                     } else if visible_doctors.is_empty() {
-                        div { class: "ml-card", p { class: "ml-muted", "No verified doctors match this search yet. Try another speciality or check again later." } }
+                        div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "No verified doctors match this search yet. Try another speciality or check again later.")} } }
                     } else {
                         for doctor in visible_doctors.iter() {
                             let requested_specialty = doctor.specialty.clone();
@@ -1211,7 +1211,7 @@ fn App() -> Element {
                                 span { class: "ml-pill", "{item.status.to_uppercase()}" }
                             }
                             p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
-                            p { class: "ml-small", if item.payment_status == "pending" || item.payment_status == "failed" { "Payment required: ₹200. No doctor has been assigned until payment confirmation." } else if item.payment_status == "pending_verification" { "UPI reference submitted. Waiting for payment verification. A doctor has not been assigned yet." } else if item.payment_status == "deferred" { "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care." } else if item.payment_status == "paid" { "Payment verified. Doctor matching is in progress." } else { "Payment status: {item.payment_status}" } }
+                            p { class: "ml-small", if item.payment_status == "pending" || item.payment_status == "failed" { crate::i18n::tr(&language(), "Payment required: ₹200. No doctor has been assigned until payment confirmation.") } else if item.payment_status == "pending_verification" { crate::i18n::tr(&language(), "UPI reference submitted. Waiting for payment verification. A doctor has not been assigned yet.") } else if item.payment_status == "deferred" { crate::i18n::tr(&language(), "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care.") } else if item.payment_status == "paid" { crate::i18n::tr(&language(), "Payment verified. Doctor matching is in progress.") } else { "Payment status: {item.payment_status}" } }
                             if item.payment_status == "paid" || item.payment_status == "deferred" {
                                 if item.status == "pending" || item.status == "declined" || item.status == "offered" {
                                     let resume_request_id = item.id.clone();
@@ -1288,18 +1288,18 @@ fn App() -> Element {
                             }
                             if let Some(intent) = upi_payment_intent().filter(|intent| intent.consultation_id == item.id) {
                                 div { class: "ml-card ml-list",
-                                    h3 { class: "ml-section-title", "Pay securely using UPI" }
-                                    p { class: "ml-small ml-muted", "Scan this QR using any UPI app. Pay exactly ₹200." }
+                                    h3 { class: "ml-section-title", {crate::i18n::tr(&language(), "Pay securely using UPI")} }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Scan this QR using any UPI app. Pay exactly ₹200.")} }
                                     img { class: "ml-upi-qr", src: "{intent.qr_code_data_url}", alt: "UPI payment QR code", width: "280", height: "280" }
-                                    p { class: "ml-small", "Payee: {intent.payee_name}" }
-                                    p { class: "ml-small", "UPI ID: {intent.upi_vpa}" }
-                                    p { class: "ml-small", "Transaction reference: {intent.transaction_reference}" }
-                                    a { class: "ml-button ml-button--secondary ml-button--block", href: "{intent.upi_uri}", "Open UPI app" }
-                                    p { class: "ml-small ml-muted", "After payment, enter the UTR/reference shown in your UPI receipt below. Do not submit your bank PIN or OTP." }
-                                    label { "UPI UTR / transaction reference" }
+                                    p { class: "ml-small", "{crate::i18n::tr(&language(), "Payee:")} {intent.payee_name}" }
+                                    p { class: "ml-small", "{crate::i18n::tr(&language(), "UPI ID:")} {intent.upi_vpa}" }
+                                    p { class: "ml-small", "{crate::i18n::tr(&language(), "Transaction reference:")} {intent.transaction_reference}" }
+                                    a { class: "ml-button ml-button--secondary ml-button--block", href: "{intent.upi_uri}", {crate::i18n::tr(&language(), "Open UPI app")} }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "After payment, enter the UTR/reference shown in your UPI receipt below. Do not submit your bank PIN or OTP.")} }
+                                    label { {crate::i18n::tr(&language(), "UPI UTR / transaction reference")} }
                                     input {
                                         value: "{upi_payment_utr}",
-                                        placeholder: "Enter UTR from payment receipt",
+                                        placeholder: {crate::i18n::tr(&language(), "Enter UTR from payment receipt")},
                                         oninput: move |e| upi_payment_utr.set(e.value())
                                     }
                                     if let Some(message) = upi_payment_error() {
@@ -1345,7 +1345,7 @@ fn App() -> Element {
                                         },
                                         if upi_submission_busy() { "Submitting UTR…" } else { "Submit UTR for verification" }
                                     }
-                                    p { class: "ml-small ml-muted", "Your doctor is assigned only after Medlive verifies the UPI payment. QR generation alone does not confirm payment." }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your doctor is assigned only after Medlive verifies the UPI payment. QR generation alone does not confirm payment.")} }
                                 }
                             }
                             if let Some(message) = upi_payment_notice() {
@@ -1354,7 +1354,7 @@ fn App() -> Element {
                                 }
                             }
                             if item.request_type == "emergency" {
-                                p { class: "ml-small ml-muted", "Emergency escalation is not blocked by the standard upfront payment step. If this is life-threatening, call 112." }
+                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Emergency escalation is not blocked by the standard upfront payment step. If this is life-threatening, call 112.")} }
                             }
                             if consultation_is_active {
                                 let audio_consultation_id = item.id.clone();
@@ -1474,9 +1474,9 @@ fn App() -> Element {
                                 button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, {crate::i18n::tr(&language(), "Close")} }
                             }
                         }
-                        p { class: "ml-small ml-muted", "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. Chat remains separate from the audio call, so messages stay available if a call reconnects." }
+                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. Chat remains separate from the audio call, so messages stay available if a call reconnects.")} }
                         if chat_loading() {
-                            p { class: "ml-small ml-muted", "Loading messages…" }
+                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Loading messages…")} }
                         } else if chat_messages().is_empty() {
                             p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No messages yet. Start the conversation with your doctor.")} }
                         } else {
@@ -1492,7 +1492,7 @@ fn App() -> Element {
                         input {
                             r#type: "file",
                             accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
-                            aria_label: "Attach a report or image",
+                            aria_label: {crate::i18n::tr(&language(), "Attach a report or image")},
                             disabled: chat_attachment_sending(),
                             onchange: move |event| {
                                 let Some(file) = event.files().into_iter().next() else { return; };
@@ -1530,9 +1530,9 @@ fn App() -> Element {
                                 });
                             }
                         }
-                        if chat_attachment_sending() { p { class: "ml-small ml-muted", "Uploading attachment…" } }
+                        if chat_attachment_sending() { p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Uploading attachment…")} } }
                         div { class: "ml-chat-composer",
-                            input { value: "{chat_input}", placeholder: "Write a message…", aria_label: "Consultation chat message", oninput: move |e| chat_input.set(e.value()) }
+                            input { value: "{chat_input}", placeholder: {crate::i18n::tr(&language(), "Write a message…")}, aria_label: {crate::i18n::tr(&language(), "Consultation chat message")}, oninput: move |e| chat_input.set(e.value()) }
                             button {
                                 class: "ml-button ml-button--primary",
                                 disabled: chat_sending() || chat_input().trim().is_empty(),
@@ -1610,7 +1610,7 @@ fn App() -> Element {
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Upload a medical document")} }
                     label { {crate::i18n::tr(&language(), "Document title")} }
-                    input { value: "{health_record_title}", placeholder: "e.g. Blood test report, March 2026", oninput: move |e| health_record_title.set(e.value()) }
+                    input { value: "{health_record_title}", placeholder: {crate::i18n::tr(&language(), "e.g. Blood test report, March 2026")}, oninput: move |e| health_record_title.set(e.value()) }
                     label { {crate::i18n::tr(&language(), "Document type")} }
                     select {
                         value: "{health_record_type}",
@@ -1688,8 +1688,8 @@ fn App() -> Element {
                             });
                         }
                     }
-                    p { class: "ml-small ml-muted", "Private bucket. PDF, JPEG and PNG only. Maximum 20 MB per file. Do not upload an urgent emergency request or rely on this locker for emergency care." }
-                    if health_uploading() { p { class: "ml-small ml-muted", "Uploading and saving your document…" } }
+                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Private bucket. PDF, JPEG and PNG only. Maximum 20 MB per file. Do not upload an urgent emergency request or rely on this locker for emergency care.")} }
+                    if health_uploading() { p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Uploading and saving your document…")} } }
                     if let Some(message) = health_notice() { InlineAlert { message, tone: Some("success".to_string()) } }
                     if let Some(message) = health_error() { InlineAlert { message, tone: Some("error".to_string()) } }
                 }
@@ -1700,8 +1700,8 @@ fn App() -> Element {
                     }
                     if health_records().is_empty() {
                         EmptyState {
-                            title: "No medical documents yet".to_string(),
-                            description: "Upload a report or prescription. Only your account can read these files.".to_string()
+                            title: crate::i18n::tr(&language(), "No medical documents yet").to_string(),
+                            description: crate::i18n::tr(&language(), "Upload a report or prescription. Only your account can read these files.").to_string()
                         }
                     } else {
                         for record in health_records().iter() {
@@ -1716,7 +1716,7 @@ fn App() -> Element {
                                         strong { "{record_title}" }
                                         p { class: "ml-small ml-muted", "{record_type} · {record_date}" }
                                     }
-                                    span { class: "ml-pill", "PRIVATE" }
+                                    span { class: "ml-pill", {crate::i18n::tr(&language(), "PRIVATE")} }
                                 }
                                 div { class: "ml-request-actions",
                                     button {
@@ -1817,11 +1817,11 @@ fn App() -> Element {
                             div { class: "ml-request-card",
                                 div { class: "ml-request-head",
                                     strong { "{diagnosis}" }
-                                    span { class: "ml-pill ml-pill--success", "ISSUED" }
+                                    span { class: "ml-pill ml-pill--success", {crate::i18n::tr(&language(), "ISSUED")} }
                                 }
                                 p { class: "ml-small ml-muted", "Issued {issued_date}" }
                                 if !medicine_lines.is_empty() {
-                                    p { class: "ml-small", "Medicines" }
+                                    p { class: "ml-small", {crate::i18n::tr(&language(), "Medicines")} }
                                     p { class: "ml-small ml-muted", "{medicine_lines}" }
                                 }
                                 if !prescription_instructions.is_empty() {
@@ -1857,7 +1857,7 @@ fn App() -> Element {
                 }
                 if let Some(url) = health_document_url() {
                     div { class: "ml-card ml-list",
-                        p { class: "ml-small ml-muted", "This temporary document link expires after five minutes." }
+                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "This temporary document link expires after five minutes.")} }
                         a { class: "ml-button ml-button--primary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", {crate::i18n::tr(&language(), "Open selected document")} }
                     }
                 }
@@ -1945,9 +1945,9 @@ fn App() -> Element {
                         button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), {crate::i18n::tr(&language(), "Terms and conditions")} }
                         button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, {crate::i18n::tr(&language(), "Contact us")} }
                     }
-                    p { class: "ml-field-help", "Legal pages are pre-release drafts and must be completed before public launch." }
+                    p { class: "ml-field-help", {crate::i18n::tr(&language(), "Legal pages are pre-release drafts and must be completed before public launch.")} }
                 }
-                p { class: "ml-auth-footnote", "For your security, session credentials are kept in app memory in this development milestone. Persistent login will be enabled only after Android Keystore and iOS Keychain storage are integrated." }
+                p { class: "ml-auth-footnote", {crate::i18n::tr(&language(), "For your security, session credentials are kept in app memory in this development milestone. Persistent login will be enabled only after Android Keystore and iOS Keychain storage are integrated.")} }
             }
         },
     };
@@ -1964,7 +1964,7 @@ fn App() -> Element {
                     label { class: "ml-language-control", {crate::i18n::tr(&language(), "Language")}
                         select {
                             value: "{language}",
-                            aria_label: "Choose app language",
+                            aria_label: {crate::i18n::tr(&language(), "Choose app language")},
                             onchange: move |event| {
                                 let next_language = crate::i18n::Language::from_code(&event.value()).code().to_string();
                                 language.set(next_language.clone());
@@ -1986,7 +1986,7 @@ fn App() -> Element {
                     }
                     button {
                         class: "ml-avatar",
-                        aria_label: "Open profile",
+                        aria_label: {crate::i18n::tr(&language(), "Open profile")},
                         onclick: move |_| selected.set(UserTab::Profile),
                         "{profile_avatar}"
                     }
@@ -2031,7 +2031,7 @@ fn App() -> Element {
                         {main_page}
                     }
                 }
-                nav { class: "ml-bottom-nav", aria_label: "Main navigation",
+                nav { class: "ml-bottom-nav", aria_label: {crate::i18n::tr(&language(), "Main navigation")},
                     button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { {crate::i18n::text(&language(), "home")} } }
                     button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { {crate::i18n::text(&language(), "doctors")} } }
                     button { class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Activity", onclick: move |_| selected.set(UserTab::Activity), span { class: "ml-nav-icon", "↗" } span { {crate::i18n::text(&language(), "activity")} } }
@@ -2072,7 +2072,7 @@ fn App() -> Element {
 #[component]
 fn AuthBackButton(on_click: EventHandler<()>) -> Element {
     rsx! {
-        button { class: "ml-auth-back", onclick: move |_| on_click.call(()), "←  Back" }
+        button { class: "ml-auth-back", onclick: move |_| on_click.call(()), {crate::i18n::tr(&language(), "←  Back")} }
     }
 }
 
