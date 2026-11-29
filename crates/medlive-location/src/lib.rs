@@ -101,12 +101,8 @@ impl Geolocation {
     }
 
     pub fn get_current_position(&mut self, options: PositionOptions) -> Result<Position> {
-        let status = self.check_permissions()?;
-        if status.location != PermissionState::Granted
-            && status.coarse_location != PermissionState::Granted
-        {
-            return Err(LocationError::PermissionDenied);
-        }
+        // The native API owns the permission prompt and reports denial as a location error.
+        // This is important on iOS, where the authorization callback completes asynchronously.
         let options_json = serde_json::to_string(&options)?;
         let plugin = self.get_plugin()?;
         let raw = getCurrentPositionJson(plugin, options_json)?;
