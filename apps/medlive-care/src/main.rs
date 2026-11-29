@@ -64,6 +64,7 @@ fn App() -> Element {
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
     let mut wallet = use_signal(|| None::<DoctorWalletSummary>);
+    let mut wallet_refreshing = use_signal(|| false);
     let mut withdrawals = use_signal(Vec::<DoctorWithdrawalRequest>::new);
     let mut withdrawal_amount = use_signal(String::new);
     let mut withdrawal_method = use_signal(|| "online_upi".to_string());
@@ -1225,6 +1226,37 @@ fn App() -> Element {
         DoctorTab::Earnings => rsx! {
             section { class: "ml-care-main",
                 SectionHeading { title: "Earnings".to_string(), subtitle: Some("Wallet balance, withdrawal requests and your ledger.".to_string()) }
+                button {
+                    class: "ml-button ml-button--secondary",
+                    disabled: wallet_refreshing(),
+                    onclick: move |_| {
+                        let c = client.clone();
+                        let active_session = session();
+                        wallet_refreshing.set(true);
+                        error.set(String::new());
+                        spawn(async move {
+                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                let refreshed = async {
+                                    let (session_after_wallet, summary) = c.get_doctor_wallet_summary(&active_session).await?;
+                                    wallet.set(Some(summary));
+                                    let (session_after_ledger, entries) = c.list_doctor_ledger(&session_after_wallet).await?;
+                                    ledger.set(entries);
+                                    let (session_after_withdrawals, rows) = c.list_doctor_withdrawals(&session_after_ledger).await?;
+                                    withdrawals.set(rows);
+                                    Ok::<AuthSession, medlive_supabase::SupabaseError>(session_after_withdrawals)
+                                }.await;
+                                match refreshed {
+                                    Ok(updated_session) => session.set(Some(updated_session)),
+                                    Err(err) => error.set(format!("Earnings refresh failed: {err}")),
+                                }
+                            } else {
+                                error.set("Sign in again to refresh earnings.".to_string());
+                            }
+                            wallet_refreshing.set(false);
+                        });
+                    },
+                    if wallet_refreshing() { "Refreshing…" } else { "Refresh earnings and withdrawals" }
+                }
                 div { class: "ml-grid ml-grid--2",
                     div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "{wallet_available_display}" } }
                     div { class: "ml-card", div { class: "ml-eyebrow", "PENDING WITHDRAWAL" } h2 { class: "ml-heading", "{wallet_pending_display}" } }
@@ -1233,7 +1265,7 @@ fn App() -> Element {
                 }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Request a withdrawal" }
-                    p { class: "ml-small ml-muted", "Minimum withdrawal ₹100. Requests are reviewed and processed by the Medlive payout team. This screen does not transfer money automatically." }
+                    p { class: "ml-small ml-muted", "Minimum withdrawal ₹100. UPI payouts are sent to the UPI ID you provide. Offline payouts use your bank beneficiary details. Medlive reviews each request and records the transfer reference before marking it paid. Transfers are not initiated automatically from this app." }
                     label { "Amount in rupees" }
                     input { r#type: "number", min: "100", step: "0.01", value: "{withdrawal_amount}", placeholder: "100.00", oninput: move |e| withdrawal_amount.set(e.value()) }
                     label { "Withdrawal method" }
