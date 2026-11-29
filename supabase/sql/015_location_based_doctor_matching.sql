@@ -305,6 +305,9 @@ $$;
 revoke all on function public.create_matched_consultation_request(uuid,text,text,text,text,text,double precision,double precision) from public,anon,authenticated;
 grant execute on function public.create_matched_consultation_request(uuid,text,text,text,text,text,double precision,double precision) to service_role;
 
+revoke all on function public.upsert_doctor_service_area(text,text,text,double precision,double precision,numeric) from public, anon;
+revoke all on function public.list_my_doctor_service_areas() from public, anon;
+revoke all on function public.find_nearby_verified_doctors(double precision,double precision,double precision,text) from public;
 grant execute on function public.upsert_doctor_service_area(text,text,text,double precision,double precision,numeric) to authenticated;
 grant execute on function public.list_my_doctor_service_areas() to authenticated;
 grant execute on function public.find_nearby_verified_doctors(double precision,double precision,double precision,text) to anon,authenticated;
