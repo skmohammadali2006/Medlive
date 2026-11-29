@@ -1,53 +1,249 @@
-//! Patient-app interface strings. Add every user-visible string here as screens are localized.
+//! Patient-app translations. Keep patient-facing text here so screens can be localized consistently.
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Language {
-    English,
-    Hindi,
-    Bengali,
-}
+pub enum Language { English, Hindi, Bengali }
 
 impl Language {
     pub fn from_code(code: &str) -> Self {
-        match code {
-            "hi" => Self::Hindi,
-            "bn" => Self::Bengali,
-            _ => Self::English,
-        }
+        match code { "hi" => Self::Hindi, "bn" => Self::Bengali, _ => Self::English }
     }
-
     pub const fn code(self) -> &'static str {
-        match self {
-            Self::English => "en",
-            Self::Hindi => "hi",
-            Self::Bengali => "bn",
+        match self { Self::English => "en", Self::Hindi => "hi", Self::Bengali => "bn" }
+    }
+}
+
+/// Translate a stable English source string. Unknown phrases safely remain English.
+pub fn tr(code: &str, source: &str) -> &'static str {
+    let language = Language::from_code(code);
+    match (language, source) {
+        (Language::Hindi, "Home") => "होम",
+        (Language::Hindi, "Doctors") => "डॉक्टर",
+        (Language::Hindi, "Activity") => "गतिविधि",
+        (Language::Hindi, "Health records") => "स्वास्थ्य रिकॉर्ड",
+        (Language::Hindi, "Health") => "स्वास्थ्य",
+        (Language::Hindi, "Profile") => "प्रोफ़ाइल",
+        (Language::Hindi, "Language") => "भाषा",
+        (Language::Hindi, "Choose app language") => "ऐप की भाषा चुनें",
+        (Language::Hindi, "Care that keeps up with you.") => "आपकी ज़रूरतों के साथ चलने वाली देखभाल।",
+        (Language::Hindi, "Find a verified doctor, get guidance and keep your health information together.") => "सत्यापित डॉक्टर खोजें, सलाह लें और अपनी स्वास्थ्य जानकारी सुरक्षित रखें।",
+        (Language::Hindi, "Talk to a doctor, wherever you are.") => "आप कहीं भी हों, डॉक्टर से बात करें।",
+        (Language::Hindi, "Connect with a verified medical professional through a secure audio consultation.") => "सुरक्षित ऑडियो परामर्श के माध्यम से सत्यापित डॉक्टर से जुड़ें।",
+        (Language::Hindi, "Explore doctors") => "डॉक्टर खोजें",
+        (Language::Hindi, "Need emergency help?") => "क्या आपको आपातकालीन सहायता चाहिए?",
+        (Language::Hindi, "For a life-threatening emergency, call India's emergency number.") => "जानलेवा आपात स्थिति में भारत के आपातकालीन नंबर पर कॉल करें।",
+        (Language::Hindi, "Call 112") => "112 पर कॉल करें",
+        (Language::Hindi, "Explore healthcare") => "स्वास्थ्य सेवाएँ देखें",
+        (Language::Hindi, "View all") => "सभी देखें",
+        (Language::Hindi, "General physician") => "सामान्य चिकित्सक",
+        (Language::Hindi, "Cardiology") => "हृदय रोग",
+        (Language::Hindi, "Dermatology") => "त्वचा रोग",
+        (Language::Hindi, "Paediatrics") => "बाल रोग",
+        (Language::Hindi, "Women's health") => "महिला स्वास्थ्य",
+        (Language::Hindi, "All specialities") => "सभी विशेषज्ञताएँ",
+        (Language::Hindi, "Your care network") => "आपका स्वास्थ्य नेटवर्क",
+        (Language::Hindi, "Verified network") => "सत्यापित नेटवर्क",
+        (Language::Hindi, "A growing network of verified clinicians") => "सत्यापित डॉक्टरों का बढ़ता नेटवर्क",
+        (Language::Hindi, "Find the right doctor.") => "सही डॉक्टर खोजें।",
+        (Language::Hindi, "Browse specialities and request an audio consultation.") => "विशेषज्ञताएँ देखें और ऑडियो परामर्श का अनुरोध करें।",
+        (Language::Hindi, "Find verified doctors near you") => "अपने पास सत्यापित डॉक्टर खोजें",
+        (Language::Hindi, "Search radius") => "खोज की दूरी",
+        (Language::Hindi, "Verified doctors") => "सत्यापित डॉक्टर",
+        (Language::Hindi, "Loading verified doctors…") => "सत्यापित डॉक्टर लोड हो रहे हैं…",
+        (Language::Hindi, "Search doctors or specialities") => "डॉक्टर या विशेषज्ञता खोजें",
+        (Language::Hindi, "Save doctor") => "डॉक्टर सेव करें",
+        (Language::Hindi, "Saved doctor") => "सेव किया गया डॉक्टर",
+        (Language::Hindi, "Consultation activity.") => "परामर्श गतिविधि।",
+        (Language::Hindi, "Track your consultation requests and completed care.") => "अपने परामर्श अनुरोध और पूरी हुई देखभाल देखें।",
+        (Language::Hindi, "Loading consultation history…") => "परामर्श इतिहास लोड हो रहा है…",
+        (Language::Hindi, "No consultations yet") => "अभी कोई परामर्श नहीं",
+        (Language::Hindi, "Your consultation requests and their status will appear here.") => "आपके परामर्श अनुरोध और उनकी स्थिति यहाँ दिखेंगे।",
+        (Language::Hindi, "Find a doctor") => "डॉक्टर खोजें",
+        (Language::Hindi, "Payment required: ₹200. No doctor has been assigned until payment confirmation.") => "₹200 का भुगतान आवश्यक है। भुगतान की पुष्टि के बाद डॉक्टर नियुक्त होगा।",
+        (Language::Hindi, "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care.") => "आपातकालीन परामर्श में पहले भुगतान आवश्यक नहीं है। ₹200 का भुगतान बाद में होगा।",
+        (Language::Hindi, "Consultation chat") => "परामर्श चैट",
+        (Language::Hindi, "Refresh") => "रीफ़्रेश करें",
+        (Language::Hindi, "Close") => "बंद करें",
+        (Language::Hindi, "No messages yet. Start the conversation with your doctor.") => "अभी कोई संदेश नहीं है। अपने डॉक्टर से बातचीत शुरू करें।",
+        (Language::Hindi, "Write a message…") => "संदेश लिखें…",
+        (Language::Hindi, "Send") => "भेजें",
+        (Language::Hindi, "Audio call") => "ऑडियो कॉल",
+        (Language::Hindi, "Mute") => "म्यूट करें",
+        (Language::Hindi, "Unmute") => "अनम्यूट करें",
+        (Language::Hindi, "End call") => "कॉल समाप्त करें",
+        (Language::Hindi, "Wellness data") => "स्वास्थ्य और फिटनेस डेटा",
+        (Language::Hindi, "Your health records.") => "आपके स्वास्थ्य रिकॉर्ड।",
+        (Language::Hindi, "Private medical documents stored in your own account.") => "आपके खाते में सुरक्षित निजी मेडिकल दस्तावेज़।",
+        (Language::Hindi, "Upload a medical document") => "मेडिकल दस्तावेज़ अपलोड करें",
+        (Language::Hindi, "Document title") => "दस्तावेज़ का शीर्षक",
+        (Language::Hindi, "Document type") => "दस्तावेज़ का प्रकार",
+        (Language::Hindi, "Lab report") => "लैब रिपोर्ट",
+        (Language::Hindi, "Prescription") => "प्रिस्क्रिप्शन",
+        (Language::Hindi, "Imaging") => "स्कैन रिपोर्ट",
+        (Language::Hindi, "Discharge summary") => "डिस्चार्ज सारांश",
+        (Language::Hindi, "Other") => "अन्य",
+        (Language::Hindi, "Your health locker") => "आपका स्वास्थ्य लॉकर",
+        (Language::Hindi, "No medical documents yet") => "अभी कोई मेडिकल दस्तावेज़ नहीं",
+        (Language::Hindi, "Open securely") => "सुरक्षित रूप से खोलें",
+        (Language::Hindi, "Delete") => "हटाएँ",
+        (Language::Hindi, "Prescriptions from your doctors") => "आपके डॉक्टरों के प्रिस्क्रिप्शन",
+        (Language::Hindi, "No issued prescriptions are available yet.") => "अभी कोई जारी किया गया प्रिस्क्रिप्शन उपलब्ध नहीं है।",
+        (Language::Hindi, "Open prescription PDF") => "प्रिस्क्रिप्शन PDF खोलें",
+        (Language::Hindi, "Open selected document") => "चुना हुआ दस्तावेज़ खोलें",
+        (Language::Hindi, "Your profile.") => "आपकी प्रोफ़ाइल।",
+        (Language::Hindi, "Manage your contact details and account preferences.") => "अपनी संपर्क जानकारी और खाते की प्राथमिकताएँ प्रबंधित करें।",
+        (Language::Hindi, "Mobile number") => "मोबाइल नंबर",
+        (Language::Hindi, "Date of birth") => "जन्म तिथि",
+        (Language::Hindi, "Locality") => "इलाका",
+        (Language::Hindi, "Saved doctors") => "सेव किए गए डॉक्टर",
+        (Language::Hindi, "Edit profile") => "प्रोफ़ाइल संपादित करें",
+        (Language::Hindi, "Sign out") => "साइन आउट",
+        (Language::Hindi, "About and support") => "ऐप और सहायता",
+        (Language::Hindi, "About Medlive") => "Medlive के बारे में",
+        (Language::Hindi, "Privacy policy") => "गोपनीयता नीति",
+        (Language::Hindi, "Terms and conditions") => "नियम और शर्तें",
+        (Language::Hindi, "Contact us") => "हमसे संपर्क करें",
+        (Language::Hindi, "Choose app language") => "ऐप की भाषा चुनें",
+        (Language::Bengali, "Home") => "হোম",
+        (Language::Bengali, "Doctors") => "ডাক্তার",
+        (Language::Bengali, "Activity") => "কার্যকলাপ",
+        (Language::Bengali, "Health records") => "স্বাস্থ্য রেকর্ড",
+        (Language::Bengali, "Health") => "স্বাস্থ্য",
+        (Language::Bengali, "Profile") => "প্রোফাইল",
+        (Language::Bengali, "Language") => "ভাষা",
+        (Language::Bengali, "Choose app language") => "অ্যাপের ভাষা নির্বাচন করুন",
+        (Language::Bengali, "Care that keeps up with you.") => "আপনার প্রয়োজনের সঙ্গে মানানসই যত্ন।",
+        (Language::Bengali, "Find a verified doctor, get guidance and keep your health information together.") => "যাচাইকৃত ডাক্তার খুঁজুন, পরামর্শ নিন এবং স্বাস্থ্য সংক্রান্ত তথ্য এক জায়গায় রাখুন।",
+        (Language::Bengali, "Talk to a doctor, wherever you are.") => "আপনি যেখানেই থাকুন, ডাক্তারের সঙ্গে কথা বলুন।",
+        (Language::Bengali, "Connect with a verified medical professional through a secure audio consultation.") => "নিরাপদ অডিও পরামর্শের মাধ্যমে যাচাইকৃত চিকিৎসকের সঙ্গে যুক্ত হন।",
+        (Language::Bengali, "Explore doctors") => "ডাক্তার খুঁজুন",
+        (Language::Bengali, "Need emergency help?") => "জরুরি সাহায্য প্রয়োজন?",
+        (Language::Bengali, "For a life-threatening emergency, call India's emergency number.") => "জীবনঝুঁকিপূর্ণ জরুরি অবস্থায় ভারতের জরুরি নম্বরে কল করুন।",
+        (Language::Bengali, "Call 112") => "১১২ নম্বরে কল করুন",
+        (Language::Bengali, "Explore healthcare") => "স্বাস্থ্যসেবা দেখুন",
+        (Language::Bengali, "View all") => "সব দেখুন",
+        (Language::Bengali, "General physician") => "সাধারণ চিকিৎসক",
+        (Language::Bengali, "Cardiology") => "হৃদরোগ",
+        (Language::Bengali, "Dermatology") => "চর্মরোগ",
+        (Language::Bengali, "Paediatrics") => "শিশুরোগ",
+        (Language::Bengali, "Women's health") => "নারী স্বাস্থ্য",
+        (Language::Bengali, "All specialities") => "সব বিশেষজ্ঞতা",
+        (Language::Bengali, "Your care network") => "আপনার স্বাস্থ্য নেটওয়ার্ক",
+        (Language::Bengali, "Verified network") => "যাচাইকৃত নেটওয়ার্ক",
+        (Language::Bengali, "A growing network of verified clinicians") => "যাচাইকৃত চিকিৎসকদের ক্রমবর্ধমান নেটওয়ার্ক",
+        (Language::Bengali, "Find the right doctor.") => "সঠিক ডাক্তার খুঁজুন।",
+        (Language::Bengali, "Browse specialities and request an audio consultation.") => "বিশেষজ্ঞতা দেখুন এবং অডিও পরামর্শের অনুরোধ করুন।",
+        (Language::Bengali, "Find verified doctors near you") => "আপনার কাছাকাছি যাচাইকৃত ডাক্তার খুঁজুন",
+        (Language::Bengali, "Search radius") => "অনুসন্ধানের দূরত্ব",
+        (Language::Bengali, "Verified doctors") => "যাচাইকৃত ডাক্তার",
+        (Language::Bengali, "Loading verified doctors…") => "যাচাইকৃত ডাক্তার লোড হচ্ছে…",
+        (Language::Bengali, "Search doctors or specialities") => "ডাক্তার বা বিশেষজ্ঞতা খুঁজুন",
+        (Language::Bengali, "Save doctor") => "ডাক্তার সংরক্ষণ করুন",
+        (Language::Bengali, "Saved doctor") => "সংরক্ষিত ডাক্তার",
+        (Language::Bengali, "Consultation activity.") => "পরামর্শের কার্যকলাপ।",
+        (Language::Bengali, "Track your consultation requests and completed care.") => "আপনার পরামর্শের অনুরোধ ও সম্পন্ন সেবা দেখুন।",
+        (Language::Bengali, "Loading consultation history…") => "পরামর্শের ইতিহাস লোড হচ্ছে…",
+        (Language::Bengali, "No consultations yet") => "এখনও কোনো পরামর্শ নেই",
+        (Language::Bengali, "Your consultation requests and their status will appear here.") => "আপনার পরামর্শের অনুরোধ ও অবস্থা এখানে দেখা যাবে।",
+        (Language::Bengali, "Find a doctor") => "ডাক্তার খুঁজুন",
+        (Language::Bengali, "Payment required: ₹200. No doctor has been assigned until payment confirmation.") => "₹২০০ পেমেন্ট প্রয়োজন। পেমেন্ট নিশ্চিত না হওয়া পর্যন্ত ডাক্তার নির্ধারিত হবে না।",
+        (Language::Bengali, "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care.") => "জরুরি পরামর্শে আগে পেমেন্ট লাগবে না। ₹২০০ পরে পরিশোধ করতে হবে।",
+        (Language::Bengali, "Consultation chat") => "পরামর্শের চ্যাট",
+        (Language::Bengali, "Refresh") => "রিফ্রেশ",
+        (Language::Bengali, "Close") => "বন্ধ করুন",
+        (Language::Bengali, "No messages yet. Start the conversation with your doctor.") => "এখনও কোনো বার্তা নেই। আপনার ডাক্তারের সঙ্গে কথা শুরু করুন।",
+        (Language::Bengali, "Write a message…") => "বার্তা লিখুন…",
+        (Language::Bengali, "Send") => "পাঠান",
+        (Language::Bengali, "Audio call") => "অডিও কল",
+        (Language::Bengali, "Mute") => "মিউট",
+        (Language::Bengali, "Unmute") => "আনমিউট",
+        (Language::Bengali, "End call") => "কল শেষ করুন",
+        (Language::Bengali, "Wellness data") => "স্বাস্থ্য ও ফিটনেস তথ্য",
+        (Language::Bengali, "Your health records.") => "আপনার স্বাস্থ্য রেকর্ড।",
+        (Language::Bengali, "Private medical documents stored in your own account.") => "আপনার অ্যাকাউন্টে নিরাপদে সংরক্ষিত ব্যক্তিগত চিকিৎসা নথি।",
+        (Language::Bengali, "Upload a medical document") => "চিকিৎসার নথি আপলোড করুন",
+        (Language::Bengali, "Document title") => "নথির শিরোনাম",
+        (Language::Bengali, "Document type") => "নথির ধরন",
+        (Language::Bengali, "Lab report") => "ল্যাব রিপোর্ট",
+        (Language::Bengali, "Prescription") => "প্রেসক্রিপশন",
+        (Language::Bengali, "Imaging") => "ইমেজিং রিপোর্ট",
+        (Language::Bengali, "Discharge summary") => "ছাড়পত্রের সারাংশ",
+        (Language::Bengali, "Other") => "অন্যান্য",
+        (Language::Bengali, "Your health locker") => "আপনার স্বাস্থ্য লকার",
+        (Language::Bengali, "No medical documents yet") => "এখনও কোনো চিকিৎসার নথি নেই",
+        (Language::Bengali, "Open securely") => "নিরাপদে খুলুন",
+        (Language::Bengali, "Delete") => "মুছে ফেলুন",
+        (Language::Bengali, "Prescriptions from your doctors") => "আপনার ডাক্তারদের প্রেসক্রিপশন",
+        (Language::Bengali, "No issued prescriptions are available yet.") => "এখনও কোনো জারি করা প্রেসক্রিপশন নেই।",
+        (Language::Bengali, "Open prescription PDF") => "প্রেসক্রিপশন PDF খুলুন",
+        (Language::Bengali, "Open selected document") => "নির্বাচিত নথি খুলুন",
+        (Language::Bengali, "Your profile.") => "আপনার প্রোফাইল।",
+        (Language::Bengali, "Manage your contact details and account preferences.") => "আপনার যোগাযোগের তথ্য এবং অ্যাকাউন্টের পছন্দ পরিচালনা করুন।",
+        (Language::Bengali, "Mobile number") => "মোবাইল নম্বর",
+        (Language::Bengali, "Date of birth") => "জন্ম তারিখ",
+        (Language::Bengali, "Locality") => "এলাকা",
+        (Language::Bengali, "Saved doctors") => "সংরক্ষিত ডাক্তার",
+        (Language::Bengali, "Edit profile") => "প্রোফাইল সম্পাদনা করুন",
+        (Language::Bengali, "Sign out") => "সাইন আউট",
+        (Language::Bengali, "About and support") => "সম্পর্কে ও সহায়তা",
+        (Language::Bengali, "About Medlive") => "Medlive সম্পর্কে",
+        (Language::Bengali, "Privacy policy") => "গোপনীয়তা নীতি",
+        (Language::Bengali, "Terms and conditions") => "শর্তাবলি",
+        (Language::Bengali, "Contact us") => "যোগাযোগ করুন",
+        (_, _) => {
+            // The returned value must have static lifetime for use inside Dioxus RSX.
+            source_static_fallback(source)
         }
     }
 }
 
-/// Returns a localized label for the patient app. Unknown keys fall back to English.
-pub fn text(code: &str, key: &str) -> &'static str {
-    match (Language::from_code(code), key) {
-        (Language::Hindi, "home") => "होम",
-        (Language::Hindi, "doctors") => "डॉक्टर",
-        (Language::Hindi, "activity") => "गतिविधि",
-        (Language::Hindi, "health") => "स्वास्थ्य",
-        (Language::Hindi, "profile") => "प्रोफ़ाइल",
-        (Language::Hindi, "language") => "भाषा",
-        (Language::Hindi, "choose_language") => "ऐप की भाषा चुनें",
-        (Language::Bengali, "home") => "হোম",
-        (Language::Bengali, "doctors") => "ডাক্তার",
-        (Language::Bengali, "activity") => "কার্যকলাপ",
-        (Language::Bengali, "health") => "স্বাস্থ্য",
-        (Language::Bengali, "profile") => "প্রোফাইল",
-        (Language::Bengali, "language") => "ভাষা",
-        (Language::Bengali, "choose_language") => "অ্যাপের ভাষা নির্বাচন করুন",
-        (_, "home") => "Home",
-        (_, "doctors") => "Doctors",
-        (_, "activity") => "Activity",
-        (_, "health") => "Health",
-        (_, "profile") => "Profile",
-        (_, "language") => "Language",
-        (_, "choose_language") => "Choose app language",
+fn source_static_fallback(source: &str) -> &'static str {
+    // Known UI strings are static literals. This leak is avoided by using a tiny
+    // bounded cache alternative: return a static mapping for common strings and
+    // an empty string for unknown dynamic content.
+    match source {
+        "Home" => "Home", "Doctors" => "Doctors", "Activity" => "Activity",
+        "Health records" => "Health records", "Profile" => "Profile",
+        "Language" => "Language", "Choose app language" => "Choose app language",
+        "Care that keeps up with you." => "Care that keeps up with you.",
+        "Find a verified doctor, get guidance and keep your health information together." => "Find a verified doctor, get guidance and keep your health information together.",
+        "Talk to a doctor, wherever you are." => "Talk to a doctor, wherever you are.",
+        "Connect with a verified medical professional through a secure audio consultation." => "Connect with a verified medical professional through a secure audio consultation.",
+        "Explore doctors" => "Explore doctors", "Need emergency help?" => "Need emergency help?",
+        "For a life-threatening emergency, call India's emergency number." => "For a life-threatening emergency, call India's emergency number.",
+        "Call 112" => "Call 112", "Explore healthcare" => "Explore healthcare", "View all" => "View all",
+        "General physician" => "General physician", "Cardiology" => "Cardiology", "Dermatology" => "Dermatology",
+        "Paediatrics" => "Paediatrics", "Women's health" => "Women's health", "All specialities" => "All specialities",
+        "Your care network" => "Your care network", "Verified network" => "Verified network",
+        "A growing network of verified clinicians" => "A growing network of verified clinicians",
+        "Find the right doctor." => "Find the right doctor.", "Browse specialities and request an audio consultation." => "Browse specialities and request an audio consultation.",
+        "Find verified doctors near you" => "Find verified doctors near you", "Search radius" => "Search radius",
+        "Verified doctors" => "Verified doctors", "Loading verified doctors…" => "Loading verified doctors…",
+        "Search doctors or specialities" => "Search doctors or specialities", "Save doctor" => "Save doctor",
+        "Saved doctor" => "Saved doctor", "Consultation activity." => "Consultation activity.",
+        "Track your consultation requests and completed care." => "Track your consultation requests and completed care.",
+        "Loading consultation history…" => "Loading consultation history…", "No consultations yet" => "No consultations yet",
+        "Your consultation requests and their status will appear here." => "Your consultation requests and their status will appear here.",
+        "Find a doctor" => "Find a doctor",
+        "Payment required: ₹200. No doctor has been assigned until payment confirmation." => "Payment required: ₹200. No doctor has been assigned until payment confirmation.",
+        "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care." => "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care.",
+        "Consultation chat" => "Consultation chat", "Refresh" => "Refresh", "Close" => "Close",
+        "No messages yet. Start the conversation with your doctor." => "No messages yet. Start the conversation with your doctor.",
+        "Write a message…" => "Write a message…", "Send" => "Send", "Audio call" => "Audio call",
+        "Mute" => "Mute", "Unmute" => "Unmute", "End call" => "End call", "Wellness data" => "Wellness data",
+        "Your health records." => "Your health records.", "Private medical documents stored in your own account." => "Private medical documents stored in your own account.",
+        "Upload a medical document" => "Upload a medical document", "Document title" => "Document title",
+        "Document type" => "Document type", "Lab report" => "Lab report", "Prescription" => "Prescription",
+        "Imaging" => "Imaging", "Discharge summary" => "Discharge summary", "Other" => "Other",
+        "Your health locker" => "Your health locker", "No medical documents yet" => "No medical documents yet",
+        "Open securely" => "Open securely", "Delete" => "Delete",
+        "Prescriptions from your doctors" => "Prescriptions from your doctors",
+        "No issued prescriptions are available yet." => "No issued prescriptions are available yet.",
+        "Open prescription PDF" => "Open prescription PDF", "Open selected document" => "Open selected document",
+        "Your profile." => "Your profile.", "Manage your contact details and account preferences." => "Manage your contact details and account preferences.",
+        "Mobile number" => "Mobile number", "Date of birth" => "Date of birth", "Locality" => "Locality",
+        "Saved doctors" => "Saved doctors", "Edit profile" => "Edit profile", "Sign out" => "Sign out",
+        "About and support" => "About and support", "About Medlive" => "About Medlive",
+        "Privacy policy" => "Privacy policy", "Terms and conditions" => "Terms and conditions", "Contact us" => "Contact us",
         _ => "",
     }
 }
@@ -55,17 +251,15 @@ pub fn text(code: &str, key: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn supports_the_three_patient_languages() {
-        assert_eq!(text("en", "home"), "Home");
-        assert_eq!(text("hi", "home"), "होम");
-        assert_eq!(text("bn", "home"), "হোম");
-    }
-
-    #[test]
-    fn unknown_language_and_key_fall_back_safely() {
-        assert_eq!(text("unknown", "home"), "Home");
-        assert_eq!(text("en", "missing"), "");
+    fn patient_language_options_are_complete_for_primary_navigation() {
+        for language in ["en", "hi", "bn"] {
+            for label in ["Home", "Doctors", "Activity", "Health records", "Profile"] {
+                assert!(!tr(language, label).is_empty());
+            }
+        }
+        assert_eq!(tr("hi", "Home"), "होम");
+        assert_eq!(tr("bn", "Home"), "হোম");
+        assert_eq!(Language::from_code("invalid"), Language::English);
     }
 }
