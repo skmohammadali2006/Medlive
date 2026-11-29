@@ -233,6 +233,28 @@ pub struct DoctorRequest {
 }
 
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct DoctorServiceArea {
+    pub id: String,
+    pub locality: String,
+    pub city: String,
+    pub state: String,
+    pub country_code: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub radius_km: f64,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct DoctorServiceAreaInput {
+    pub locality: String,
+    pub city: String,
+    pub state: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub radius_km: f64,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorAvailability {
     pub id: String,
@@ -350,6 +372,8 @@ pub struct VerifiedDoctor {
     pub city: Option<String>,
     pub state: Option<String>,
     pub country_code: Option<String>,
+    #[serde(default)]
+    pub distance_km: Option<f64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -357,6 +381,8 @@ pub struct ConsultationRequestInput {
     pub request_type: String,
     pub specialty: Option<String>,
     pub symptoms_summary: Option<String>,
+    pub patient_latitude: Option<f64>,
+    pub patient_longitude: Option<f64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -1263,6 +1289,8 @@ impl SupabaseClient {
                 "request_type": input.request_type,
                 "specialty": input.specialty,
                 "symptoms_summary": input.symptoms_summary,
+                "patient_latitude": input.patient_latitude,
+                "patient_longitude": input.patient_longitude,
             }))
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: ConsultationRequestEnvelope = Self::read_json(response).await?;
@@ -1292,6 +1320,71 @@ impl SupabaseClient {
         let (session, profile) = self.get_doctor_profile(&valid_session).await?;
         let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
         Ok((session, profile))
+    }
+
+
+    pub async fn list_verified_doctors_nearby(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        radius_km: f64,
+        specialty: Option<&str>,
+    ) -> Result<Vec<VerifiedDoctor>, SupabaseError> {
+        if !latitude.is_finite() || !(-90.0..=90.0).contains(&latitude)
+            || !longitude.is_finite() || !(-180.0..=180.0).contains(&longitude)
+            || !radius_km.is_finite() || !(1.0..=100.0).contains(&radius_km)
+        {
+            return Err(SupabaseError::Api("A valid location and search radius are required.".into()));
+        }
+        let response = self.public_headers(
+            self.http.post(self.rest_url("rpc/find_nearby_verified_doctors")),
+        ).json(&json!({
+            "p_patient_latitude": latitude,
+            "p_patient_longitude": longitude,
+            "p_radius_km": radius_km,
+            "p_specialty": specialty,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::read_json(response).await
+    }
+
+    pub async fn list_my_doctor_service_areas(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorServiceArea>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("rpc/list_my_doctor_service_areas")),
+        ).json(&json!({})).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<DoctorServiceArea> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn upsert_doctor_service_area(
+        &self,
+        session: &AuthSession,
+        input: &DoctorServiceAreaInput,
+    ) -> Result<(AuthSession, DoctorServiceArea), SupabaseError> {
+        if input.locality.trim().len() < 2 || input.city.trim().len() < 2 || input.state.trim().len() < 2
+            || !input.latitude.is_finite() || !(-90.0..=90.0).contains(&input.latitude)
+            || !input.longitude.is_finite() || !(-180.0..=180.0).contains(&input.longitude)
+            || !input.radius_km.is_finite() || !(1.0..=100.0).contains(&input.radius_km)
+        {
+            return Err(SupabaseError::Api("Enter a valid clinic location and a service radius from 1 to 100 km.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("rpc/upsert_doctor_service_area")),
+        ).json(&json!({
+            "p_locality": input.locality.trim(),
+            "p_city": input.city.trim(),
+            "p_state": input.state.trim(),
+            "p_latitude": input.latitude,
+            "p_longitude": input.longitude,
+            "p_radius_km": input.radius_km,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<DoctorServiceArea> = Self::read_json(response).await?;
+        let area = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, area))
     }
 
     pub async fn list_doctor_availability(
