@@ -828,6 +828,7 @@ fn App() -> Element {
                     let prescription_consultation_id = request.id.clone();
                     let chat_consultation_id = request.id.clone();
                     let chat_id_for_attachment = chat_consultation_id.clone();
+                    let chat_id_for_refresh = chat_consultation_id.clone();
                     let chat_id_for_text = chat_consultation_id.clone();
                     let refresh_call_consultation_id = request.id.clone();
                     let start_call_consultation_id = request.id.clone();
@@ -1160,7 +1161,7 @@ fn App() -> Element {
                                         let c = client.read().as_ref().cloned(); let s = session();
                                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                        let id = chat_id_for_attachment.clone();
+                                        let id = chat_id_for_refresh.clone();
                                         spawn(async move {
                                             if let (Some(c), Some(s)) = (c, s) {
                                                 match c.list_consultation_messages(&s, &doctor_url, &doctor_key, &id).await {
