@@ -810,13 +810,14 @@ fn App() -> Element {
                     }
                     }
                 })}
-                if let Some(request) = active_request {
+                {active_request.map(|request| {
                     let note_consultation_id = request.id.clone();
                     let completion_consultation_id = request.id.clone();
                     let prescription_consultation_id = request.id.clone();
                     let chat_consultation_id = request.id.clone();
                     let chat_id_for_attachment = chat_consultation_id.clone();
                     let chat_id_for_text = chat_consultation_id.clone();
+                    rsx! {
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
                             div {
@@ -1296,7 +1297,8 @@ fn App() -> Element {
                     }
                     if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
                     if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
-                }
+                    }
+                })}
                 if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
             }
         },

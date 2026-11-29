@@ -1218,6 +1218,8 @@ fn App() -> Element {
                         let consultation_id_for_chat = item.id.clone();
                         let consultation_is_active = item.status == "in_progress";
                                     let resume_request_id = item.id.clone();
+                                    let audio_consultation_id = item.id.clone();
+                                    let patient_id_for_call = current_patient_id.clone();
                         rsx! {
                         div { class: "ml-request-card",
                             div { class: "ml-request-head",
@@ -1374,8 +1376,6 @@ fn App() -> Element {
                                 p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Emergency escalation is not blocked by the standard upfront payment step. If this is life-threatening, call 112.")} }
                             }
                             if consultation_is_active {
-                                let audio_consultation_id = item.id.clone();
-                                let patient_id_for_call = current_patient_id.clone();
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
                                     disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined"),
@@ -1465,9 +1465,10 @@ fn App() -> Element {
                         }
                     })}
                 }
-                if let Some(active_chat_id) = selected_chat_id() {
+                {selected_chat_id().map(|active_chat_id| {
                     let chat_id_for_attachment = active_chat_id.clone();
                     let chat_id_for_text = active_chat_id.clone();
+                    rsx! {
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
                             h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Consultation chat")} }
@@ -1583,7 +1584,8 @@ fn App() -> Element {
                         }
                         if let Some(message) = consultation_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
                     }
-                }
+                    }
+                })}
                 if let Some(call) = active_audio_call() {
                     div { class: "ml-call-panel",
                         div { class: "ml-eyebrow", "SECURE AUDIO CONSULTATION" }
