@@ -719,7 +719,46 @@ fn App() -> Element {
                             p { class: "ml-emergency-copy", "For a life-threatening emergency, call India's emergency number." }
                         }
                         a { class: "ml-button ml-button--danger", href: "tel:112", "Call 112" }
+                        button {
+                            class: "ml-button ml-button--secondary",
+                            onclick: move |_| {
+                                let patient_client = api.read().as_ref().ok().cloned();
+                                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                let active_session = session();
+                                error.set(None); request_notice.set(None);
+                                spawn(async move {
+                                    if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                        let input = ConsultationRequestInput {
+                                            request_type: "emergency".to_string(),
+                                            specialty: None,
+                                            symptoms_summary: None,
+                                        };
+                                        match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
+                                            Ok((updated_session, created)) => {
+                                                session.set(Some(updated_session));
+                                                request_notice.set(Some(if created.request_status == "offered" {
+                                                    "Urgent request sent to an available verified doctor. Keep your phone available.".to_string()
+                                                } else {
+                                                    "Urgent request queued. If this is life-threatening, call 112 now.".to_string()
+                                                }));
+                                            }
+                                            Err(err) => error.set(Some(err.to_string())),
+                                        }
+                                    } else {
+                                        error.set(Some("Sign in and complete your patient profile to request an urgent doctor call. For immediate danger, call 112.".to_string()));
+                                    }
+                                });
+                            },
+                            "Request urgent doctor"
+                        }
                     }
+                }
+                if let Some(message) = request_notice() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
+                }
+                if let Some(message) = error() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
