@@ -4,7 +4,7 @@ mod validation;
 use medlive_design_system::tokens;
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
-    ConsultationMessage, PatientConsultation, SupabaseClient, SupabaseError, VerifiedDoctor,
+    ConsultationMessage, PatientConsultation, PatientFavoriteDoctor, SupabaseClient, SupabaseError, VerifiedDoctor,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -61,6 +61,7 @@ fn App() -> Element {
         }
     });
     let mut doctors = use_signal(Vec::<VerifiedDoctor>::new);
+    let mut favorite_doctors = use_signal(Vec::<String>::new);
     let mut consultations = use_signal(Vec::<PatientConsultation>::new);
     let mut selected_chat_id = use_signal(|| None::<String>);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
@@ -122,6 +123,25 @@ fn App() -> Element {
             }
         } else {
             consultations.set(Vec::new());
+        }
+    });
+
+    use_effect(move || {
+        if let Some(active_session) = session() {
+            let patient_client = api.read().as_ref().ok().cloned();
+            if let Some(client) = patient_client {
+                spawn(async move {
+                    match client.list_patient_favorite_doctors(&active_session).await {
+                        Ok((updated_session, rows)) => {
+                            session.set(Some(updated_session));
+                            favorite_doctors.set(rows.into_iter().map(|row| row.doctor_id).collect());
+                        }
+                        Err(err) => doctor_error.set(Some(err.to_string())),
+                    }
+                });
+            }
+        } else {
+            favorite_doctors.set(Vec::new());
         }
     });
 
@@ -868,6 +888,8 @@ fn App() -> Element {
                     } else {
                         for doctor in visible_doctors.iter() {
                             let requested_specialty = doctor.specialty.clone();
+                            let doctor_id_for_save = doctor.id.clone();
+                            let is_saved_doctor = favorite_doctors().contains(&doctor.id);
                             let doctor_locality = doctor.locality.clone().unwrap_or_else(|| doctor.city.clone().unwrap_or_else(|| "Service area not listed".to_string()));
                             div { class: "ml-card ml-list",
                                 div { class: "ml-doctor-row",
@@ -879,6 +901,35 @@ fn App() -> Element {
                                     }
                                 }
                                 if let Some(description) = doctor.bio.clone() { p { class: "ml-small ml-muted", "{description}" } }
+                                button {
+                                    class: "ml-button ml-button--secondary ml-button--block",
+                                    onclick: move |_| {
+                                        let patient_client = api.read().as_ref().ok().cloned();
+                                        let active_session = session();
+                                        let doctor_id = doctor_id_for_save.clone();
+                                        let is_saved = is_saved_doctor;
+                                        spawn(async move {
+                                            if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                                let result = if is_saved {
+                                                    client.remove_patient_favorite_doctor(&active_session, &doctor_id).await
+                                                } else {
+                                                    client.add_patient_favorite_doctor(&active_session, &doctor_id).await
+                                                };
+                                                match result {
+                                                    Ok(updated_session) => {
+                                                        session.set(Some(updated_session));
+                                                        let mut ids = favorite_doctors();
+                                                        if is_saved { ids.retain(|saved_id| saved_id != &doctor_id); }
+                                                        else if !ids.contains(&doctor_id) { ids.push(doctor_id); }
+                                                        favorite_doctors.set(ids);
+                                                    }
+                                                    Err(err) => doctor_error.set(Some(err.to_string())),
+                                                }
+                                            }
+                                        });
+                                    },
+                                    if is_saved_doctor { "Saved doctor" } else { "Save doctor" }
+                                }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
                                     onclick: move |_| {
@@ -1067,6 +1118,10 @@ fn App() -> Element {
                         div { class: "ml-profile-detail",
                             span { class: "ml-profile-label", "Locality" }
                             strong { "{profile_locality}" }
+                        }
+                        div { class: "ml-profile-detail",
+                            span { class: "ml-profile-label", "Saved doctors" }
+                            strong { "{favorite_doctors().len()}" }
                         }
                         button {
                             class: "ml-button ml-button--secondary ml-button--block",
