@@ -859,7 +859,9 @@ fn App() -> Element {
                                                 match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
                                                     Ok((updated_session, created)) => {
                                                         session.set(Some(updated_session));
-                                                        request_notice.set(Some(if created.request_status == "offered" {
+                                                        request_notice.set(Some(if created.request_status == "payment_pending" {
+                                                            "Your standard consultation is ₹200. Payment checkout is not connected yet, so no doctor has been assigned and no payment was taken.".to_string()
+                                                        } else if created.request_status == "offered" {
                                                             "Your request has been matched with a doctor. Check Activity for updates.".to_string()
                                                         } else {
                                                             "Your request is queued. We will notify you when a verified doctor becomes available.".to_string()
@@ -910,7 +912,7 @@ fn App() -> Element {
                                 span { class: "ml-pill", "{item.status.to_uppercase()}" }
                             }
                             p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
-                            p { class: "ml-small", "Consultation price ₹{:.2}", item.patient_price_paise as f64 / 100.0 }
+                            p { class: "ml-small", if item.payment_status == "pending" { "Payment required: ₹200. No doctor has been assigned until payment confirmation." } else { "Emergency consultation. No standard payment required." } }
                             if item.request_type == "emergency" {
                                 p { class: "ml-small ml-muted", "Emergency request. Standard payment is not required to submit this request." }
                             }
