@@ -21,7 +21,8 @@ This document is the product scope and implementation tracker for the two mobile
 | Account | Patient profile, phone, DOB, locality, edit and sign-out | Implemented, connected |
 | Consent | Versioned terms/privacy acceptance events | Database and app write path implemented; legal text still draft |
 | Discovery | Verified, online doctor directory from Medlive Doctor project | Implemented, connected through publishable-key read view |
-| Discovery | Search by doctor name, speciality and city | Implemented in app |\n| Discovery | Save and remove favourite doctors | Implemented, persisted in patient_favorite_doctors |
+| Discovery | Search by doctor name, speciality and city | Implemented in app |
+| Discovery | Save and remove favourite doctors | Implemented, persisted in patient_favorite_doctors |
 | Requests | Standard consultation request through cross-project broker | Implemented as a payment-pending record; doctor assignment is blocked until checkout confirms payment |
 | Requests | Emergency doctor request without standard payment | Implemented in broker, assignment can proceed without prepayment; the ₹200/₹190/₹10 settlement is deferred until after care |
 | Requests | Patient consultation history and status | Implemented through patient-authenticated broker |
@@ -44,7 +45,8 @@ This document is the product scope and implementation tracker for the two mobile
 | Verification | Pending/under-review/verified/rejected/suspended states | Database enforced; admin review UI pending |
 | Verification | Registration certificate, degree and identity document uploads | Schema foundation; private Storage and upload UI pending |
 | Availability | Online/offline control | Implemented, connected; only verified doctors can go online |
-| Availability | Weekly recurring consultation hours | Implemented, connected to doctor_availability |\n| Availability | Manage service localities and specialty coverage after onboarding | Not implemented yet |
+| Availability | Weekly recurring consultation hours | Implemented, connected to doctor_availability |
+| Availability | Manage service localities and specialty coverage after onboarding | Not implemented yet |
 | Requests | Assigned request queue, accept and decline | Implemented, connected |
 | Requests | Automatic speciality/locality/capacity matching | Database RPC and Edge Function implemented for emergency requests; standard requests require a payment confirmation flow first |
 | Consultations | Audio-only WebRTC session and call controls | Not implemented |
