@@ -1,0 +1,183 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import {
+  GetObjectCommand,
+  S3Client,
+} from "npm:@aws-sdk/client-s3@3.850.0";
+import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.850.0";
+
+const PATIENT_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
+const PATIENT_PUBLISHABLE_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
+const DOCTOR_PUBLISHABLE_KEY = "sb_publishable_1ziIYspoY0SIm44ka4MkEw_7XcrRh-J";
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Content-Type": "application/json",
+};
+
+function getR2() {
+  const accountId = Deno.env.get("R2_ACCOUNT_ID");
+  const accessKeyId = Deno.env.get("R2_ACCESS_KEY_ID");
+  const secretAccessKey = Deno.env.get("R2_SECRET_ACCESS_KEY");
+  const bucket = Deno.env.get("R2_BUCKET_NAME") || "medlive-private-files";
+  if (!accountId || !accessKeyId || !secretAccessKey) return null;
+  const client = new S3Client({
+    region: "auto",
+    endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+    credentials: { accessKeyId, secretAccessKey },
+  });
+  return { client, bucket };
+}
+
+async function signR2Object(key: string) {
+  const r2 = getR2();
+  if (!r2) return null;
+  return await getSignedUrl(
+    r2.client,
+    new GetObjectCommand({
+      Bucket: r2.bucket,
+      Key: key,
+      ResponseCacheControl: "private, no-store",
+    }),
+    { expiresIn: 300 },
+  );
+}
+
+function reply(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status, headers: cors });
+}
+
+async function resolveParticipant(token: string, doctorUrl: string) {
+  const patientResponse = await fetch(`${PATIENT_URL}/auth/v1/user`, {
+    headers: { apikey: PATIENT_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` },
+  });
+  if (patientResponse.ok) {
+    const patient = await patientResponse.json();
+    if (patient?.id) return { id: String(patient.id), role: "patient" as const };
+  }
+
+  const doctorResponse = await fetch(`${doctorUrl}/auth/v1/user`, {
+    headers: { apikey: DOCTOR_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` },
+  });
+  if (doctorResponse.ok) {
+    const doctor = await doctorResponse.json();
+    if (doctor?.id) return { id: String(doctor.id), role: "doctor" as const };
+  }
+  return null;
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "GET" && req.method !== "POST") return reply(405, { error: "Method not allowed" });
+
+  const authorization = req.headers.get("Authorization") ?? "";
+  const token = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (!token || token === authorization) return reply(401, { error: "A Medlive patient or doctor session is required." });
+
+  const doctorUrl = Deno.env.get("SUPABASE_URL");
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!doctorUrl || !serviceRoleKey) return reply(503, { error: "Consultation chat is not configured." });
+
+  const participant = await resolveParticipant(token, doctorUrl);
+  if (!participant) return reply(401, { error: "Your session is invalid or expired." });
+
+  let consultationId = "";
+  let messageBody = "";
+  if (req.method === "GET") {
+    consultationId = new URL(req.url).searchParams.get("consultation_id") ?? "";
+  } else {
+    let input: Record<string, unknown>;
+    try { input = await req.json(); } catch { return reply(400, { error: "Invalid message request." }); }
+    consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
+    messageBody = typeof input.body === "string" ? input.body.trim() : "";
+    if (!messageBody || [...messageBody].length > 4000) {
+      return reply(400, { error: "Messages must contain 1 to 4,000 characters." });
+    }
+  }
+  if (!/^[0-9a-f-]{36}$/i.test(consultationId)) return reply(400, { error: "A valid consultation ID is required." });
+
+  const consultationUrl = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
+  consultationUrl.searchParams.set("select", "id,patient_id,doctor_id,status");
+  consultationUrl.searchParams.set("id", `eq.${consultationId}`);
+  const consultationResponse = await fetch(consultationUrl, {
+    headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` },
+  });
+  if (!consultationResponse.ok) return reply(502, { error: "Consultation details are temporarily unavailable." });
+  const consultations = await consultationResponse.json();
+  const consultation = consultations?.[0];
+  if (!consultation) return reply(404, { error: "Consultation not found." });
+
+  const isPatient = participant.role === "patient" && consultation.patient_id === participant.id;
+  const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
+  if (!isPatient && !isDoctor) return reply(403, { error: "You are not a participant in this consultation." });
+  if (consultation.status !== "in_progress") return reply(409, { error: "Consultation chat is available only while the consultation is in progress." });
+
+  const messagesUrl = new URL(`${doctorUrl}/rest/v1/consultation_messages`);
+  messagesUrl.searchParams.set("select", "id,consultation_id,sender_id,message_type,body,storage_path,created_at");
+  messagesUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+  messagesUrl.searchParams.set("order", "created_at.asc");
+  messagesUrl.searchParams.set("limit", "200");
+
+  if (req.method === "GET") {
+    const response = await fetch(messagesUrl, {
+      headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` },
+    });
+    if (!response.ok) return reply(502, { error: "Messages are temporarily unavailable." });
+    const rows = await response.json();
+    const messages = await Promise.all(rows.map(async (message: Record<string, unknown>) => {
+      const objectPath = typeof message.storage_path === "string" ? message.storage_path : "";
+      if (!objectPath) return { ...message, attachment_url: null };
+      const r2Prefix = `consultations/${consultationId}/attachments/`;
+      if (objectPath.startsWith(r2Prefix)) {
+        try {
+          const signedURL = await signR2Object(objectPath);
+          return { ...message, attachment_url: signedURL };
+        } catch {
+          return { ...message, attachment_url: null };
+        }
+      }
+
+      // Legacy-only fallback for objects uploaded before the R2 migration.
+      if (!objectPath.startsWith(`${consultationId}/`)) return { ...message, attachment_url: null };
+      const signedResponse = await fetch(
+        `${doctorUrl}/storage/v1/object/sign/consultation-attachments/${objectPath}`,
+        {
+          method: "POST",
+          headers: {
+            apikey: serviceRoleKey,
+            Authorization: `Bearer ${serviceRoleKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ expiresIn: 300 }),
+        },
+      );
+      if (!signedResponse.ok) return { ...message, attachment_url: null };
+      const signed = await signedResponse.json();
+      const signedURL = typeof signed?.signedURL === "string"
+        ? (signed.signedURL.startsWith("http") ? signed.signedURL : `${doctorUrl}/storage/v1${signed.signedURL}`)
+        : null;
+      return { ...message, attachment_url: signedURL };
+    }));
+    return reply(200, { messages });
+  }
+
+  const insertResponse = await fetch(`${doctorUrl}/rest/v1/consultation_messages`, {
+    method: "POST",
+    headers: {
+      apikey: serviceRoleKey,
+      Authorization: `Bearer ${serviceRoleKey}`,
+      "Content-Type": "application/json",
+      Prefer: "return=representation",
+    },
+    body: JSON.stringify({
+      consultation_id: consultationId,
+      sender_id: participant.id,
+      message_type: "text",
+      body: messageBody,
+    }),
+  });
+  if (!insertResponse.ok) return reply(502, { error: "The message could not be sent." });
+  const inserted = await insertResponse.json();
+  const message = Array.isArray(inserted) ? inserted[0] : inserted;
+  return reply(201, { message: { ...message, attachment_url: null } });
+});

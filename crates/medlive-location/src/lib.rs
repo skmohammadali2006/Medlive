@@ -1,0 +1,197 @@
+//! One-shot native geolocation for the Medlive Android and iOS applications.
+//! This module requests permission only when the user explicitly starts a location action.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionState {
+    #[default]
+    Prompt,
+    PromptWithRationale,
+    Granted,
+    Denied,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionStatus {
+    pub location: PermissionState,
+    pub coarse_location: PermissionState,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionOptions {
+    pub enable_high_accuracy: bool,
+    pub timeout: u32,
+    pub maximum_age: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Coordinates {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy: f64,
+    pub altitude_accuracy: Option<f64>,
+    pub altitude: Option<f64>,
+    pub speed: Option<f64>,
+    pub heading: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Position {
+    pub timestamp: u64,
+    pub coords: Coordinates,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionType {
+    Location,
+    CoarseLocation,
+}
+
+pub type Result<T> = std::result::Result<T, LocationError>;
+
+#[derive(Debug, Error)]
+pub enum LocationError {
+    #[error("Location JSON could not be parsed.")]
+    Json(#[from] serde_json::Error),
+    #[error("The location permission was denied.")]
+    PermissionDenied,
+    #[error("Location is unavailable: {0}")]
+    LocationUnavailable(String),
+    #[error("Native location is not supported on this platform.")]
+    UnsupportedPlatform,
+    #[error("Native location bridge failed: {0}")]
+    Bridge(String),
+}
+
+pub struct Geolocation {
+    plugin: Option<GeolocationPlugin>,
+}
+
+impl Geolocation {
+    pub fn new() -> Self {
+        Self { plugin: None }
+    }
+
+    fn get_plugin(&mut self) -> Result<&GeolocationPlugin> {
+        if self.plugin.is_none() {
+            self.plugin = Some(GeolocationPlugin::new()?);
+        }
+        self.plugin.as_ref().ok_or(LocationError::UnsupportedPlatform)
+    }
+
+    pub fn check_permissions(&mut self) -> Result<PermissionStatus> {
+        let plugin = self.get_plugin()?;
+        let raw = checkPermissionsJson(plugin)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn request_permissions(&mut self) -> Result<PermissionStatus> {
+        let plugin = self.get_plugin()?;
+        let raw = requestPermissionsJson(plugin, "null".to_string())?;
+        let status: PermissionStatus = serde_json::from_str(&raw)?;
+        Ok(status)
+    }
+
+    pub fn get_current_position_with_permission_request(
+        &mut self,
+        options: PositionOptions,
+    ) -> Result<Position> {
+        let current = self.check_permissions()?;
+        let is_granted = current.location == PermissionState::Granted
+            || current.coarse_location == PermissionState::Granted;
+        if !is_granted {
+            let requested = self.request_permissions()?;
+            let is_granted_after_request = requested.location == PermissionState::Granted
+                || requested.coarse_location == PermissionState::Granted;
+            if !is_granted_after_request {
+                // iOS permission callbacks are asynchronous. Return to the UI and
+                // let the user tap again after responding to the system prompt.
+                return Err(LocationError::PermissionDenied);
+            }
+        }
+        self.get_current_position(options)
+    }
+
+    pub fn get_current_position(&mut self, options: PositionOptions) -> Result<Position> {
+        let current = self.check_permissions()?;
+        if current.location != PermissionState::Granted
+            && current.coarse_location != PermissionState::Granted
+        {
+            return Err(LocationError::PermissionDenied);
+        }
+        let options_json = serde_json::to_string(&options)?;
+        let plugin = self.get_plugin()?;
+        let raw = getCurrentPositionJson(plugin, options_json)?;
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        if let Some(message) = value.get("error").and_then(serde_json::Value::as_str) {
+            return Err(LocationError::LocationUnavailable(message.to_string()));
+        }
+        let position: Position = serde_json::from_value(value)?;
+        if !position.coords.latitude.is_finite()
+            || !position.coords.longitude.is_finite()
+            || !position.coords.accuracy.is_finite()
+            || !(-90.0..=90.0).contains(&position.coords.latitude)
+            || !(-180.0..=180.0).contains(&position.coords.longitude)
+        {
+            return Err(LocationError::LocationUnavailable("The device returned invalid coordinates.".into()));
+        }
+        Ok(position)
+    }
+}
+
+impl Default for Geolocation {
+    fn default() -> Self { Self::new() }
+}
+
+#[cfg(target_os = "ios")]
+#[manganis::ffi("src/ios/plugin")]
+extern "Swift" {
+    pub type GeolocationPlugin;
+    pub fn getCurrentPositionJson(this: &GeolocationPlugin, optionsJson: String) -> String;
+    pub fn checkPermissionsJson(this: &GeolocationPlugin) -> String;
+    pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
+}
+
+#[cfg(target_os = "android")]
+#[manganis::ffi("src/android")]
+extern "Kotlin" {
+    pub type GeolocationPlugin;
+    pub fn getCurrentPositionJson(this: &GeolocationPlugin, optionsJson: String) -> String;
+    pub fn checkPermissionsJson(this: &GeolocationPlugin) -> String;
+    pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub struct GeolocationPlugin;
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+impl GeolocationPlugin {
+    fn new() -> Result<Self> { Err(LocationError::UnsupportedPlatform) }
+    fn check_permissions_json(&self) -> Result<String> { Err(LocationError::UnsupportedPlatform) }
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[allow(non_snake_case)]
+fn checkPermissionsJson(_: &GeolocationPlugin) -> Result<String> {
+    Err(LocationError::UnsupportedPlatform)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[allow(non_snake_case)]
+fn requestPermissionsJson(_: &GeolocationPlugin, _: String) -> Result<String> {
+    Err(LocationError::UnsupportedPlatform)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[allow(non_snake_case)]
+fn getCurrentPositionJson(_: &GeolocationPlugin, _: String) -> Result<String> {
+    Err(LocationError::UnsupportedPlatform)
+}

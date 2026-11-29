@@ -1,0 +1,2337 @@
+//! Minimal typed Supabase Auth + PostgREST client for Medlive.
+//!
+//! This crate uses Supabase's documented HTTP APIs. It never accepts or embeds
+//! a service-role/secret key. The publishable key is public app configuration;
+//! all row access is enforced by database grants and RLS.
+
+use reqwest::{header, Client, Response, StatusCode};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+
+const PROFILE_SELECT: &str =
+    "id,full_name,phone,date_of_birth,locality,created_at";
+
+#[derive(Clone, Debug, Error, PartialEq)]
+pub enum SupabaseError {
+    #[error("Supabase is not configured. Set MEDLIVE_SUPABASE_URL and MEDLIVE_SUPABASE_PUBLISHABLE_KEY before building.")]
+    ConfigurationMissing,
+    #[error("Supabase configuration is invalid: {0}")]
+    InvalidConfiguration(String),
+    #[error("Could not reach the Medlive service. Check your connection and try again.")]
+    Network,
+    #[error("The Medlive service returned an unexpected response.")]
+    InvalidResponse,
+    #[error("{0}")]
+    Api(String),
+    #[error("Your session has expired. Please sign in again.")]
+    SessionExpired,
+}
+
+#[derive(Clone)]
+pub struct SupabaseClient {
+    http: Client,
+    base_url: String,
+    publishable_key: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthUser {
+    pub id: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    /// Used only to prefill non-authoritative display fields.
+    /// Never use user_metadata for permissions, roles, or RLS decisions.
+    pub user_metadata: Value,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthSession {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: Option<i64>,
+    pub user: AuthUser,
+}
+
+#[derive(Deserialize)]
+struct RawUser {
+    id: String,
+    email: Option<String>,
+    phone: Option<String>,
+    #[serde(default)]
+    user_metadata: Value,
+}
+
+#[derive(Deserialize)]
+struct RawSession {
+    access_token: String,
+    refresh_token: String,
+    expires_in: Option<i64>,
+    expires_at: Option<i64>,
+    user: RawUser,
+}
+
+#[derive(Serialize)]
+struct SignUpRequest<'a> {
+    email: &'a str,
+    password: &'a str,
+    data: SignUpMetadata<'a>,
+}
+
+#[derive(Serialize)]
+struct SignUpMetadata<'a> {
+    full_name: &'a str,
+}
+
+#[derive(Serialize)]
+struct PasswordRequest<'a> {
+    email: &'a str,
+    password: &'a str,
+}
+
+#[derive(Serialize)]
+struct RefreshRequest<'a> {
+    refresh_token: &'a str,
+}
+
+#[derive(Serialize)]
+struct RecoverRequest<'a> {
+    email: &'a str,
+}
+
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupportRequest {
+    pub id: String,
+    pub user_id: String,
+    pub category: String,
+    pub subject: String,
+    pub message: String,
+    pub status: String,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientProfile {
+    pub id: String,
+    pub full_name: String,
+    pub phone: Option<String>,
+    pub date_of_birth: Option<String>,
+    pub locality: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PatientProfileInput {
+    pub full_name: String,
+    pub phone: Option<String>,
+    pub date_of_birth: Option<String>,
+    pub locality: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ProfileUpsert<'a> {
+    id: &'a str,
+    full_name: &'a str,
+    phone: &'a Option<String>,
+    date_of_birth: &'a Option<String>,
+    locality: &'a Option<String>,
+}
+
+#[derive(Serialize)]
+struct ConsentInsert<'a> {
+    patient_id: &'a str,
+    consent_type: &'a str,
+    policy_version: &'a str,
+}
+
+#[derive(Serialize)]
+struct DoctorConsentInsert<'a> {
+    doctor_id: &'a str,
+    consent_type: &'a str,
+    policy_version: &'a str,
+}
+
+
+const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,created_at";
+const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,payment_status,offer_attempt_count,offer_expires_at,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
+
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientHealthRecord {
+    pub id: String,
+    pub patient_id: String,
+    pub record_type: String,
+    pub title: String,
+    pub storage_path: String,
+    pub mime_type: Option<String>,
+    pub recorded_on: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PatientHealthRecordUpload {
+    pub title: String,
+    pub record_type: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    pub recorded_on: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SignedStorageUrl {
+    #[serde(rename = "signedURL")]
+    signed_url: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorCredential {
+    pub id: String,
+    pub doctor_id: String,
+    pub credential_type: String,
+    pub title: String,
+    pub storage_path: String,
+    pub review_status: String,
+    pub reviewer_note: Option<String>,
+    pub submitted_at: Option<String>,
+    pub reviewed_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DoctorCredentialUpload {
+    pub credential_type: String,
+    pub title: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorProfile {
+    pub id: String,
+    pub full_name: String,
+    pub phone: Option<String>,
+    pub bio: Option<String>,
+    pub years_experience: i16,
+    pub registration_number: Option<String>,
+    pub registration_council: Option<String>,
+    pub verification_status: String,
+    pub is_accepting_requests: bool,
+    pub max_concurrent_consultations: i16,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DoctorProfileInput {
+    pub full_name: String,
+    pub phone: Option<String>,
+    pub bio: Option<String>,
+    pub years_experience: i16,
+    pub registration_number: String,
+    pub registration_council: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorRequest {
+    pub id: String,
+    pub patient_id: String,
+    pub patient_display_name: Option<String>,
+    pub specialty: Option<String>,
+    pub patient_locality: Option<String>,
+    pub request_type: String,
+    pub status: String,
+    pub payment_status: String,
+    pub offer_attempt_count: i32,
+    pub offer_expires_at: Option<String>,
+    pub symptoms_summary: Option<String>,
+    pub patient_price_paise: i32,
+    pub doctor_entitlement_paise: i32,
+    pub platform_fee_paise: i32,
+    pub created_at: Option<String>,
+    pub accepted_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct DoctorServiceArea {
+    pub id: String,
+    pub locality: String,
+    pub city: String,
+    pub state: String,
+    pub country_code: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub radius_km: f64,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct DoctorServiceAreaInput {
+    pub locality: String,
+    pub city: String,
+    pub state: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub radius_km: f64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorAvailability {
+    pub id: String,
+    pub weekday: i16,
+    pub start_time: String,
+    pub end_time: String,
+    pub timezone: String,
+    pub is_enabled: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DoctorAvailabilityInput {
+    pub weekday: i16,
+    pub start_time: String,
+    pub end_time: String,
+    pub timezone: String,
+    pub is_enabled: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClinicalNote {
+    pub id: String,
+    pub consultation_id: String,
+    pub doctor_id: String,
+    pub subjective: Option<String>,
+    pub objective: Option<String>,
+    pub assessment: Option<String>,
+    pub plan: Option<String>,
+    pub ai_draft: Option<String>,
+    pub ai_draft_status: String,
+    pub approved_at: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClinicalNoteInput {
+    pub consultation_id: String,
+    pub subjective: Option<String>,
+    pub objective: Option<String>,
+    pub assessment: Option<String>,
+    pub plan: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prescription {
+    pub id: String,
+    pub consultation_id: String,
+    pub doctor_id: String,
+    pub patient_id: String,
+    pub diagnosis: Option<String>,
+    pub medicines: Value,
+    pub instructions: Option<String>,
+    pub follow_up_on: Option<String>,
+    pub status: String,
+    pub signed_at: Option<String>,
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub pdf_storage_path: Option<String>,
+    #[serde(default)]
+    pub pdf_sha256: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientPrescription {
+    pub id: String,
+    pub consultation_id: String,
+    pub diagnosis: Option<String>,
+    pub medicines: Value,
+    pub instructions: Option<String>,
+    pub follow_up_on: Option<String>,
+    pub status: String,
+    pub signed_at: Option<String>,
+    pub created_at: Option<String>,
+    pub pdf_storage_path: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PrescriptionInput {
+    pub consultation_id: String,
+    pub patient_id: String,
+    pub diagnosis: Option<String>,
+    pub medicines: Value,
+    pub instructions: Option<String>,
+    pub follow_up_on: Option<String>,
+}
+
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorWithdrawalRequest {
+    pub id: String,
+    pub doctor_id: String,
+    pub amount_paise: i32,
+    pub method: String,
+    pub upi_id: Option<String>,
+    pub status: String,
+    pub requested_at: Option<String>,
+    pub reviewed_at: Option<String>,
+    pub processed_at: Option<String>,
+    pub admin_note: Option<String>,
+    pub transfer_reference: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorWalletSummary {
+    pub earned_paise: i64,
+    pub paid_out_paise: i64,
+    pub pending_withdrawal_paise: i64,
+    pub available_paise: i64,
+}
+
+#[derive(Deserialize)]
+struct PaymentLinkEnvelope {
+    payment_url: String,
+    payment_status: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorLedgerEntry {
+    pub id: String,
+    pub entry_type: String,
+    pub amount_paise: i32,
+    pub currency: String,
+    pub description: Option<String>,
+    pub created_at: Option<String>,
+}
+
+
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientFavoriteDoctor {
+    pub doctor_id: String,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifiedDoctor {
+    pub id: String,
+    pub full_name: String,
+    pub avatar_path: Option<String>,
+    pub bio: Option<String>,
+    pub years_experience: i16,
+    pub specialty: String,
+    pub locality: Option<String>,
+    pub city: Option<String>,
+    pub state: Option<String>,
+    pub country_code: Option<String>,
+    #[serde(default)]
+    pub distance_km: Option<f64>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct ConsultationRequestInput {
+    pub request_type: String,
+    pub specialty: Option<String>,
+    pub symptoms_summary: Option<String>,
+    pub patient_latitude: Option<f64>,
+    pub patient_longitude: Option<f64>,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct ConsultationRequestCreated {
+    pub request_id: String,
+    pub assigned_doctor_id: Option<String>,
+    pub request_status: String,
+    pub payment_status: String,
+}
+
+#[derive(Deserialize)]
+struct ConsultationRequestEnvelope {
+    request: ConsultationRequestCreated,
+}
+
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsultationMessage {
+    pub id: String,
+    pub consultation_id: String,
+    pub sender_id: String,
+    pub message_type: String,
+    pub body: Option<String>,
+    #[serde(default)]
+    pub storage_path: Option<String>,
+    #[serde(default)]
+    pub attachment_url: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConsultationMessagesEnvelope {
+    messages: Vec<ConsultationMessage>,
+}
+
+#[derive(Deserialize)]
+struct ConsultationMessageEnvelope {
+    message: ConsultationMessage,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct PatientConsultation {
+    pub id: String,
+    pub specialty: Option<String>,
+    pub request_type: String,
+    pub status: String,
+    pub payment_status: String,
+    pub symptoms_summary: Option<String>,
+    pub patient_price_paise: i32,
+    pub doctor_entitlement_paise: i32,
+    pub platform_fee_paise: i32,
+    pub created_at: Option<String>,
+    pub accepted_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PatientConsultationsEnvelope {
+    consultations: Vec<PatientConsultation>,
+}
+
+#[derive(Serialize)]
+struct DoctorServiceAreaInsert<'a> {
+    doctor_id: &'a str,
+    locality: &'a str,
+    city: &'a str,
+    state: &'a str,
+    country_code: &'a str,
+}
+
+#[derive(Serialize)]
+struct DoctorSpecialtyInsert<'a> {
+    doctor_id: &'a str,
+    specialty: &'a str,
+}
+
+#[derive(Serialize)]
+struct DoctorProfileInsert<'a> {
+    id: &'a str,
+    full_name: &'a str,
+    phone: &'a Option<String>,
+    bio: &'a Option<String>,
+    years_experience: i16,
+    registration_number: &'a str,
+    registration_council: &'a str,
+}
+
+
+fn safe_storage_filename(file_name: &str) -> String {
+    let name = file_name.rsplit(|character| character == '/' || character == '\\').next().unwrap_or("upload");
+    let cleaned: String = name
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
+        .take(80)
+        .collect();
+    if cleaned.is_empty() { "upload".to_string() } else { cleaned }
+}
+
+fn storage_content_type_allowed(mime_type: &str) -> bool {
+    matches!(mime_type, "application/pdf" | "image/jpeg" | "image/png")
+}
+
+fn file_signature_matches(mime_type: &str, bytes: &[u8]) -> bool {
+    match mime_type {
+        "application/pdf" => bytes.starts_with(b"%PDF-"),
+        "image/jpeg" => bytes.len() >= 3 && bytes[0..3] == [0xff, 0xd8, 0xff],
+        "image/png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+        _ => false,
+    }
+}
+
+fn unique_storage_suffix() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default()
+}
+
+
+#[derive(Deserialize)]
+struct R2UploadTicket {
+    upload_url: String,
+    object_key: String,
+    content_type: String,
+    expires_in: u32,
+    max_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct R2UrlEnvelope {
+    download_url: String,
+}
+
+#[derive(Deserialize)]
+struct R2PatientRecordEnvelope {
+    record: PatientHealthRecord,
+}
+
+#[derive(Deserialize)]
+struct R2CredentialEnvelope {
+    credential: DoctorCredential,
+}
+
+#[derive(Deserialize)]
+struct R2MessageEnvelope {
+    message: ConsultationMessage,
+}
+
+#[derive(Deserialize)]
+struct R2PrescriptionEnvelope {
+    prescription: Prescription,
+}
+
+#[derive(Deserialize)]
+struct R2PatientPrescriptionsEnvelope {
+    prescriptions: Vec<PatientPrescription>,
+}
+
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioCallSession {
+    pub id: String,
+    pub consultation_id: String,
+    pub doctor_id: String,
+    pub patient_id: String,
+    pub status: String,
+    pub room_id: Option<String>,
+    pub initiated_by: Option<String>,
+    pub started_at: Option<String>,
+    pub ended_at: Option<String>,
+    pub duration_seconds: Option<i32>,
+    pub patient_joined_at: Option<String>,
+    pub doctor_joined_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioCallSignal {
+    pub sequence: i64,
+    pub signal_type: String,
+    pub payload: Value,
+    pub created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AudioCallEnvelope {
+    call: AudioCallSession,
+}
+
+#[derive(Deserialize)]
+struct ActiveAudioCallEnvelope {
+    call: Option<AudioCallSession>,
+}
+
+#[derive(Deserialize)]
+struct AudioIceServersEnvelope {
+    ice_servers: Value,
+}
+
+#[derive(Deserialize)]
+struct AudioSignalSentEnvelope {
+    sequence: Option<i64>,
+    sent: bool,
+}
+
+#[derive(Deserialize)]
+struct AudioSignalsEnvelope {
+    signals: Vec<AudioCallSignal>,
+}
+
+pub enum SignUpOutcome {
+    Session(AuthSession),
+    EmailConfirmationRequired,
+}
+
+impl SupabaseClient {
+    pub fn new(base_url: &str, publishable_key: &str) -> Result<Self, SupabaseError> {
+        let parsed = reqwest::Url::parse(base_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the project URL is not a valid URL".into()))?;
+
+        let is_local_http = parsed.scheme() == "http"
+            && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
+        if parsed.scheme() != "https" && !is_local_http {
+            return Err(SupabaseError::InvalidConfiguration(
+                "HTTPS is required, except for local development".into(),
+            ));
+        }
+        if parsed.host_str().is_none() || publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "the project URL or publishable key is empty".into(),
+            ));
+        }
+
+        let http = Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| SupabaseError::InvalidConfiguration("could not initialise the HTTP client".into()))?;
+
+        Ok(Self {
+            http,
+            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            publishable_key: publishable_key.trim().to_string(),
+        })
+    }
+
+    fn auth_url(&self, path: &str) -> String {
+        format!("{}/auth/v1/{}", self.base_url, path.trim_start_matches('/'))
+    }
+
+    fn rest_url(&self, path: &str) -> String {
+        format!("{}/rest/v1/{}", self.base_url, path.trim_start_matches('/'))
+    }
+
+    fn public_headers(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request
+            .header("apikey", &self.publishable_key)
+            .header(header::ACCEPT, "application/json")
+    }
+
+    fn authenticated_headers(
+        &self,
+        request: reqwest::RequestBuilder,
+        session: &AuthSession,
+    ) -> reqwest::RequestBuilder {
+        self.public_headers(request)
+            .bearer_auth(&session.access_token)
+    }
+
+    async fn read_json<T: DeserializeOwned>(
+        response: Response,
+    ) -> Result<T, SupabaseError> {
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|_| SupabaseError::Network)?;
+
+        let value: Value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| {
+                if status.is_success() {
+                    SupabaseError::InvalidResponse
+                } else {
+                    SupabaseError::Api("The request could not be completed.".into())
+                }
+            })?
+        };
+
+        if !status.is_success() {
+            return Err(Self::api_error(status, &value));
+        }
+
+        serde_json::from_value(value).map_err(|_| SupabaseError::InvalidResponse)
+    }
+
+    async fn expect_success(response: Response) -> Result<(), SupabaseError> {
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|_| SupabaseError::Network)?;
+        if status.is_success() {
+            return Ok(());
+        }
+
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Err(Self::api_error(status, &value))
+    }
+
+    fn api_error(status: StatusCode, value: &Value) -> SupabaseError {
+        let raw = value
+            .get("msg")
+            .or_else(|| value.get("message"))
+            .or_else(|| value.get("error_description"))
+            .or_else(|| value.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let lower = raw.to_ascii_lowercase();
+        let safe_message = if status == StatusCode::TOO_MANY_REQUESTS {
+            "Too many attempts. Wait a little and try again."
+        } else if lower.contains("invalid login credentials") {
+            "The email or password is incorrect."
+        } else if lower.contains("email not confirmed") {
+            "Confirm your email address before signing in."
+        } else if lower.contains("already registered") || lower.contains("user already registered") {
+            "An account already exists for this email address. Try signing in."
+        } else if lower.contains("password") && lower.contains("weak") {
+            "Choose a stronger password."
+        } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            "Your session could not be verified. Sign in again."
+        } else if status == StatusCode::SERVICE_UNAVAILABLE || status.is_server_error() {
+            "The Medlive service is temporarily unavailable. Try again shortly."
+        } else if !raw.is_empty() {
+            raw
+        } else {
+            "The request could not be completed. Check your details and try again."
+        };
+
+        SupabaseError::Api(format!("{safe_message} (code {status})"))
+    }
+
+    fn session_from_raw(raw: RawSession) -> AuthSession {
+        let expires_at = raw.expires_at.or_else(|| {
+            raw.expires_in.and_then(|seconds| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .map(|now| now.as_secs() as i64 + seconds)
+            })
+        });
+
+        AuthSession {
+            access_token: raw.access_token,
+            refresh_token: raw.refresh_token,
+            expires_at,
+            user: AuthUser {
+                id: raw.user.id,
+                email: raw.user.email,
+                phone: raw.user.phone,
+                user_metadata: raw.user.user_metadata,
+            },
+        }
+    }
+
+    pub async fn sign_up(
+        &self,
+        email: &str,
+        password: &str,
+        full_name: &str,
+    ) -> Result<SignUpOutcome, SupabaseError> {
+        let response = self.public_headers(
+            self.http.post(self.auth_url("signup")),
+        )
+        .json(&SignUpRequest {
+            email,
+            password,
+            data: SignUpMetadata { full_name },
+        })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|_| SupabaseError::Network)?;
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+
+        if !status.is_success() {
+            return Err(Self::api_error(status, &value));
+        }
+
+        if value.get("access_token").and_then(Value::as_str).is_some() {
+            let raw: RawSession =
+                serde_json::from_value(value).map_err(|_| SupabaseError::InvalidResponse)?;
+            Ok(SignUpOutcome::Session(Self::session_from_raw(raw)))
+        } else {
+            // Supabase returns a user without a session when email confirmation
+            // is enabled. Do not mark that user as authenticated.
+            Ok(SignUpOutcome::EmailConfirmationRequired)
+        }
+    }
+
+    pub async fn sign_in(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let response = self.public_headers(
+            self.http.post(self.auth_url("token"))
+                .query(&[("grant_type", "password")]),
+        )
+        .json(&PasswordRequest { email, password })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let raw: RawSession = Self::read_json(response).await?;
+        Ok(Self::session_from_raw(raw))
+    }
+
+    pub async fn refresh_session(
+        &self,
+        session: &AuthSession,
+    ) -> Result<AuthSession, SupabaseError> {
+        let response = self.public_headers(
+            self.http.post(self.auth_url("token"))
+                .query(&[("grant_type", "refresh_token")]),
+        )
+        .json(&RefreshRequest {
+            refresh_token: &session.refresh_token,
+        })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let raw: RawSession = Self::read_json(response).await?;
+        Ok(Self::session_from_raw(raw))
+    }
+
+    pub async fn refresh_if_expiring(
+        &self,
+        session: &AuthSession,
+    ) -> Result<AuthSession, SupabaseError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+
+        if session.expires_at.is_some_and(|expiry| expiry <= now + 90) {
+            self.refresh_session(session).await
+        } else {
+            Ok(session.clone())
+        }
+    }
+
+    pub async fn request_password_reset(&self, email: &str) -> Result<(), SupabaseError> {
+        let response = self.public_headers(
+            self.http.post(self.auth_url("recover")),
+        )
+        .json(&RecoverRequest { email })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        Self::expect_success(response).await
+    }
+
+
+    pub async fn submit_support_request(
+        &self,
+        session: &AuthSession,
+        category: &str,
+        subject: &str,
+        message: &str,
+    ) -> Result<(AuthSession, SupportRequest), SupabaseError> {
+        let category = category.trim();
+        let subject = subject.trim();
+        let message = message.trim();
+        if !matches!(category, "account" | "consultation" | "medical_records" | "doctor_verification" | "billing" | "privacy" | "other") {
+            return Err(SupabaseError::Api("Choose a valid support category.".into()));
+        }
+        if !(4..=120).contains(&subject.chars().count()) {
+            return Err(SupabaseError::Api("Subject must contain 4 to 120 characters.".into()));
+        }
+        if !(10..=4000).contains(&message.chars().count()) {
+            return Err(SupabaseError::Api("Message must contain 10 to 4,000 characters.".into()));
+        }
+
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("support_requests"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&json!({
+            "user_id": valid_session.user.id,
+            "category": category,
+            "subject": subject,
+            "message": message,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<SupportRequest> = Self::read_json(response).await?;
+        let request = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, request))
+    }
+
+    pub async fn list_support_requests(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<SupportRequest>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let user_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("support_requests"))
+                .query(&[
+                    ("select", "id,user_id,category,subject,message,status,created_at"),
+                    ("user_id", user_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "50"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<SupportRequest> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn sign_out(&self, session: &AuthSession) -> Result<(), SupabaseError> {
+        let response = self.authenticated_headers(
+            self.http.post(self.auth_url("logout")),
+            session,
+        )
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        Self::expect_success(response).await
+    }
+
+    pub async fn get_patient_profile(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Option<PatientProfile>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("patient_profiles"))
+                .query(&[
+                    ("select", PROFILE_SELECT),
+                    ("id", id_filter.as_str()),
+                ]),
+            &valid_session,
+        )
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let profiles: Vec<PatientProfile> = Self::read_json(response).await?;
+        Ok((valid_session, profiles.into_iter().next()))
+    }
+
+    pub async fn upsert_patient_profile(
+        &self,
+        session: &AuthSession,
+        input: &PatientProfileInput,
+    ) -> Result<(AuthSession, PatientProfile), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("patient_profiles"))
+                .query(&[("on_conflict", "id")])
+                .header(
+                    "Prefer",
+                    "resolution=merge-duplicates,return=representation",
+                ),
+            &valid_session,
+        )
+        .json(&ProfileUpsert {
+            id: &valid_session.user.id,
+            full_name: &input.full_name,
+            phone: &input.phone,
+            date_of_birth: &input.date_of_birth,
+            locality: &input.locality,
+        })
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        let mut profiles: Vec<PatientProfile> = Self::read_json(response).await?;
+        let profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, profile))
+    }
+
+
+
+
+    pub async fn add_doctor_service_area(
+        &self,
+        session: &AuthSession,
+        locality: &str,
+        city: &str,
+        state: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let locality = locality.trim();
+        let city = city.trim();
+        let state = state.trim();
+        if locality.len() < 2 || city.len() < 2 || state.len() < 2 {
+            return Err(SupabaseError::Api("Enter a valid locality, city and state.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_service_areas"))
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&[DoctorServiceAreaInsert {
+            doctor_id: &valid_session.user.id,
+            locality,
+            city,
+            state,
+            country_code: "IN",
+        }]).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn add_doctor_specialty(
+        &self,
+        session: &AuthSession,
+        specialty: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let specialty = specialty.trim();
+        if specialty.len() < 2 || specialty.len() > 80 {
+            return Err(SupabaseError::Api("Enter a valid medical speciality.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_specialties"))
+                .query(&[("on_conflict", "doctor_id,specialty")])
+                .header("Prefer", "resolution=ignore-duplicates,return=minimal"),
+            &valid_session,
+        ).json(&[DoctorSpecialtyInsert {
+            doctor_id: &valid_session.user.id,
+            specialty,
+        }]).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+
+
+
+
+    async fn call_r2<T: DeserializeOwned>(
+        &self,
+        session: &AuthSession,
+        project_url: &str,
+        publishable_key: &str,
+        payload: Value,
+    ) -> Result<(AuthSession, T), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the storage service project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the storage service URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/r2-files", project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&payload)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let parsed: T = Self::read_json(response).await?;
+        Ok((valid_session, parsed))
+    }
+
+    async fn upload_r2_object(
+        &self,
+        upload_url: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), SupabaseError> {
+        let parsed = reqwest::Url::parse(upload_url)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        if parsed.scheme() != "https" || parsed.host_str().is_none() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let response = self.http.put(parsed)
+            .header(header::CONTENT_TYPE, content_type)
+            .header("cache-control", "private, no-store")
+            .body(bytes)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await
+    }
+
+    pub async fn list_patient_health_records(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<PatientHealthRecord>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let patient_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("patient_health_records"))
+                .query(&[
+                    ("select", "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at"),
+                    ("patient_id", patient_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "100"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<PatientHealthRecord> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn upload_patient_health_record(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        input: &PatientHealthRecordUpload,
+    ) -> Result<(AuthSession, PatientHealthRecord), SupabaseError> {
+        let title = input.title.trim();
+        if title.is_empty() || title.chars().count() > 160 {
+            return Err(SupabaseError::Api("Record title must contain 1 to 160 characters.".into()));
+        }
+        if !matches!(input.record_type.as_str(), "lab_report" | "prescription" | "imaging" | "discharge_summary" | "other") {
+            return Err(SupabaseError::Api("Choose a valid medical record type.".into()));
+        }
+        if !storage_content_type_allowed(&input.mime_type)
+            || input.bytes.is_empty()
+            || input.bytes.len() > 20 * 1024 * 1024
+            || !file_signature_matches(&input.mime_type, &input.bytes)
+        {
+            return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG file smaller than 20 MB.".into()));
+        }
+
+        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "prepare-upload",
+                "kind": "patient_record",
+                "file_name": safe_storage_filename(&input.file_name),
+                "file_size": input.bytes.len(),
+                "mime_type": input.mime_type,
+            }),
+        ).await?;
+        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
+            return Err(SupabaseError::Api("The storage service rejected this file type or size.".into()));
+        }
+
+        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
+
+        let (updated_session, result): (AuthSession, R2PatientRecordEnvelope) = self.call_r2(
+            &valid_session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "complete-upload",
+                "kind": "patient_record",
+                "object_key": ticket.object_key,
+                "mime_type": input.mime_type,
+                "title": title,
+                "record_type": input.record_type,
+                "recorded_on": input.recorded_on,
+            }),
+        ).await?;
+        Ok((updated_session, result.record))
+    }
+
+    pub async fn signed_patient_health_record_url(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        record_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let (valid_session, result): (AuthSession, R2UrlEnvelope) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({"action": "download-url", "kind": "patient_record", "id": record_id}),
+        ).await?;
+        Ok((valid_session, result.download_url))
+    }
+
+    pub async fn delete_patient_health_record(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        record_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        #[derive(Deserialize)]
+        struct DeleteResult { deleted: bool }
+        let (valid_session, result): (AuthSession, DeleteResult) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({"action": "delete-patient-record", "id": record_id}),
+        ).await?;
+        if !result.deleted {
+            return Err(SupabaseError::Api("The medical record could not be deleted.".into()));
+        }
+        Ok(valid_session)
+    }
+
+    pub async fn list_patient_favorite_doctors(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<PatientFavoriteDoctor>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let patient_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("patient_favorite_doctors"))
+                .query(&[
+                    ("select", "doctor_id,created_at"),
+                    ("patient_id", patient_filter.as_str()),
+                    ("order", "created_at.desc"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<PatientFavoriteDoctor> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn add_patient_favorite_doctor(
+        &self,
+        session: &AuthSession,
+        doctor_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("patient_favorite_doctors"))
+                .query(&[("on_conflict", "patient_id,doctor_id")])
+                .header("Prefer", "resolution=ignore-duplicates,return=minimal"),
+            &valid_session,
+        ).json(&json!({"patient_id": valid_session.user.id, "doctor_id": doctor_id}))
+         .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn remove_patient_favorite_doctor(
+        &self,
+        session: &AuthSession,
+        doctor_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let patient_filter = format!("eq.{}", valid_session.user.id);
+        let doctor_filter = format!("eq.{doctor_id}");
+        let response = self.authenticated_headers(
+            self.http.delete(self.rest_url("patient_favorite_doctors"))
+                .query(&[("patient_id", patient_filter.as_str()), ("doctor_id", doctor_filter.as_str())]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn list_verified_doctors(&self) -> Result<Vec<VerifiedDoctor>, SupabaseError> {
+        let response = self.public_headers(
+            self.http.get(self.rest_url("verified_doctor_directory"))
+                .query(&[
+                    ("select", "id,full_name,avatar_path,bio,years_experience,specialty,locality,city,state,country_code"),
+                    ("order", "full_name.asc"),
+                    ("limit", "100"),
+                ]),
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::read_json(response).await
+    }
+
+
+
+
+    async fn call_audio_broker<T: DeserializeOwned>(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        payload: Value,
+    ) -> Result<(AuthSession, T), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/audio-call", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&payload)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let parsed: T = Self::read_json(response).await?;
+        Ok((valid_session, parsed))
+    }
+
+    pub async fn start_audio_call(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        let (valid_session, envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({"action":"start","consultation_id":consultation_id}),
+        ).await?;
+        Ok((valid_session, envelope.call))
+    }
+
+    pub async fn get_active_audio_call(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, Option<AudioCallSession>), SupabaseError> {
+        let (valid_session, envelope): (AuthSession, ActiveAudioCallEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({"action":"active","consultation_id":consultation_id}),
+        ).await?;
+        Ok((valid_session, envelope.call))
+    }
+
+    pub async fn accept_audio_call(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+    ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({"action":"accept","session_id":call.id,"room_id":room_id}),
+        ).await?;
+        Ok((valid_session, envelope.call))
+    }
+
+    pub async fn get_audio_ice_servers(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+    ) -> Result<(AuthSession, Value), SupabaseError> {
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioIceServersEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({"action":"ice-config","session_id":call.id,"room_id":room_id}),
+        ).await?;
+        Ok((valid_session, envelope.ice_servers))
+    }
+
+    pub async fn send_audio_signal(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+        signal_type: &str,
+        payload: Value,
+    ) -> Result<(AuthSession, Option<i64>), SupabaseError> {
+        if !matches!(signal_type,"offer"|"answer"|"ice-candidate"|"peer-state") {
+            return Err(SupabaseError::Api("Invalid audio signaling event.".into()));
+        }
+        if payload.to_string().len() > 48_000 {
+            return Err(SupabaseError::Api("The audio signaling message is too large.".into()));
+        }
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioSignalSentEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({
+                "action":"signal",
+                "session_id":call.id,
+                "room_id":room_id,
+                "signal_type":signal_type,
+                "payload":payload,
+            }),
+        ).await?;
+        if !envelope.sent {
+            return Err(SupabaseError::Api("The audio signaling message was not accepted.".into()));
+        }
+        Ok((valid_session, envelope.sequence))
+    }
+
+    pub async fn poll_audio_signals(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+        after_sequence: i64,
+    ) -> Result<(AuthSession, Vec<AudioCallSignal>), SupabaseError> {
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioSignalsEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({
+                "action":"poll",
+                "session_id":call.id,
+                "room_id":room_id,
+                "after_sequence":after_sequence,
+            }),
+        ).await?;
+        Ok((valid_session, envelope.signals))
+    }
+
+    pub async fn end_audio_call(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+        failed: bool,
+    ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({
+                "action": if failed { "fail" } else { "end" },
+                "session_id":call.id,
+                "room_id":room_id,
+            }),
+        ).await?;
+        Ok((valid_session, envelope.call))
+    }
+
+    pub async fn list_consultation_messages(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, Vec<ConsultationMessage>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/consultation-chat", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.get(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .query(&[("consultation_id", consultation_id)])
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: ConsultationMessagesEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.messages))
+    }
+
+    pub async fn send_consultation_message(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+        body: &str,
+    ) -> Result<(AuthSession, ConsultationMessage), SupabaseError> {
+        let body = body.trim();
+        if body.is_empty() || body.chars().count() > 4000 {
+            return Err(SupabaseError::Api("Messages must contain 1 to 4,000 characters.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/consultation-chat", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({"consultation_id": consultation_id, "body": body}))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: ConsultationMessageEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.message))
+    }
+
+
+    pub async fn send_consultation_attachment(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+        file_name: &str,
+        mime_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(AuthSession, ConsultationMessage), SupabaseError> {
+        if !storage_content_type_allowed(mime_type)
+            || bytes.is_empty()
+            || bytes.len() > 15 * 1024 * 1024
+            || !file_signature_matches(mime_type, &bytes)
+        {
+            return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG attachment smaller than 15 MB.".into()));
+        }
+
+        let safe_name = safe_storage_filename(file_name);
+        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "prepare-upload",
+                "kind": "consultation_attachment",
+                "consultation_id": consultation_id,
+                "file_name": safe_name,
+                "file_size": bytes.len(),
+                "mime_type": mime_type,
+            }),
+        ).await?;
+        if ticket.content_type != mime_type || bytes.len() as u64 > ticket.max_bytes {
+            return Err(SupabaseError::Api("The storage service rejected this attachment type or size.".into()));
+        }
+        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, bytes.clone()).await?;
+
+        let (updated_session, envelope): (AuthSession, R2MessageEnvelope) = self.call_r2(
+            &valid_session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "complete-upload",
+                "kind": "consultation_attachment",
+                "consultation_id": consultation_id,
+                "object_key": ticket.object_key,
+                "mime_type": mime_type,
+            }),
+        ).await?;
+        Ok((updated_session, envelope.message))
+    }
+
+    pub async fn list_patient_consultations(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+    ) -> Result<(AuthSession, Vec<PatientConsultation>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/my-consultations", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.get(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: PatientConsultationsEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.consultations))
+    }
+
+    pub async fn request_consultation(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        input: &ConsultationRequestInput,
+    ) -> Result<(AuthSession, ConsultationRequestCreated), SupabaseError> {
+        if !matches!(input.request_type.as_str(), "standard" | "emergency") {
+            return Err(SupabaseError::Api("Invalid consultation type.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/request-consultation", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "request_type": input.request_type,
+                "specialty": input.specialty,
+                "symptoms_summary": input.symptoms_summary,
+                "patient_latitude": input.patient_latitude,
+                "patient_longitude": input.patient_longitude,
+            }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: ConsultationRequestEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.request))
+    }
+
+
+    pub async fn update_doctor_profile(
+        &self,
+        session: &AuthSession,
+        input: &DoctorProfileInput,
+    ) -> Result<(AuthSession, DoctorProfile), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("doctor_profiles"))
+                .query(&[("id", id_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&json!({
+            "full_name": input.full_name,
+            "phone": input.phone,
+            "bio": input.bio,
+            "years_experience": input.years_experience,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        let (session, profile) = self.get_doctor_profile(&valid_session).await?;
+        let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
+        Ok((session, profile))
+    }
+
+
+    pub async fn list_verified_doctors_nearby(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        radius_km: f64,
+        specialty: Option<&str>,
+    ) -> Result<Vec<VerifiedDoctor>, SupabaseError> {
+        if !latitude.is_finite() || !(-90.0..=90.0).contains(&latitude)
+            || !longitude.is_finite() || !(-180.0..=180.0).contains(&longitude)
+            || !radius_km.is_finite() || !(1.0..=100.0).contains(&radius_km)
+        {
+            return Err(SupabaseError::Api("A valid location and search radius are required.".into()));
+        }
+        let response = self.public_headers(
+            self.http.post(self.rest_url("rpc/find_nearby_verified_doctors")),
+        ).json(&json!({
+            "p_patient_latitude": latitude,
+            "p_patient_longitude": longitude,
+            "p_radius_km": radius_km,
+            "p_specialty": specialty,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::read_json(response).await
+    }
+
+    pub async fn list_my_doctor_service_areas(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorServiceArea>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("rpc/list_my_doctor_service_areas")),
+        ).json(&json!({})).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<DoctorServiceArea> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn upsert_doctor_service_area(
+        &self,
+        session: &AuthSession,
+        input: &DoctorServiceAreaInput,
+    ) -> Result<(AuthSession, DoctorServiceArea), SupabaseError> {
+        if input.locality.trim().len() < 2 || input.city.trim().len() < 2 || input.state.trim().len() < 2
+            || !input.latitude.is_finite() || !(-90.0..=90.0).contains(&input.latitude)
+            || !input.longitude.is_finite() || !(-180.0..=180.0).contains(&input.longitude)
+            || !input.radius_km.is_finite() || !(1.0..=100.0).contains(&input.radius_km)
+        {
+            return Err(SupabaseError::Api("Enter a valid clinic location and a service radius from 1 to 100 km.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("rpc/upsert_doctor_service_area")),
+        ).json(&json!({
+            "p_locality": input.locality.trim(),
+            "p_city": input.city.trim(),
+            "p_state": input.state.trim(),
+            "p_latitude": input.latitude,
+            "p_longitude": input.longitude,
+            "p_radius_km": input.radius_km,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<DoctorServiceArea> = Self::read_json(response).await?;
+        let area = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, area))
+    }
+
+    pub async fn list_doctor_availability(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorAvailability>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_availability"))
+                .query(&[
+                    ("select", "id,weekday,start_time,end_time,timezone,is_enabled"),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "weekday.asc,start_time.asc"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<DoctorAvailability> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn add_doctor_availability(
+        &self,
+        session: &AuthSession,
+        input: &DoctorAvailabilityInput,
+    ) -> Result<(AuthSession, DoctorAvailability), SupabaseError> {
+        if !(0..=6).contains(&input.weekday) || input.start_time >= input.end_time {
+            return Err(SupabaseError::Api("Choose a valid weekday and a start time before the end time.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_availability"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&json!({
+            "doctor_id": valid_session.user.id,
+            "weekday": input.weekday,
+            "start_time": input.start_time,
+            "end_time": input.end_time,
+            "timezone": input.timezone,
+            "is_enabled": input.is_enabled,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<DoctorAvailability> = Self::read_json(response).await?;
+        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, row))
+    }
+
+    pub async fn delete_doctor_availability(
+        &self,
+        session: &AuthSession,
+        availability_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{availability_id}");
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.delete(self.rest_url("doctor_availability"))
+                .query(&[("id", id_filter.as_str()), ("doctor_id", doctor_filter.as_str())]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn get_clinical_note(
+        &self,
+        session: &AuthSession,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, Option<ClinicalNote>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let consultation_filter = format!("eq.{consultation_id}");
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("clinical_notes"))
+                .query(&[
+                    ("select", "id,consultation_id,doctor_id,subjective,objective,assessment,plan,ai_draft,ai_draft_status,approved_at,created_at,updated_at"),
+                    ("consultation_id", consultation_filter.as_str()),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("limit", "1"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
+        Ok((valid_session, rows.pop()))
+    }
+
+    pub async fn save_clinical_note(
+        &self,
+        session: &AuthSession,
+        input: &ClinicalNoteInput,
+    ) -> Result<(AuthSession, ClinicalNote), SupabaseError> {
+        let (valid_session, existing) = self.get_clinical_note(session, &input.consultation_id).await?;
+        let note_values = json!({
+            "subjective": input.subjective,
+            "objective": input.objective,
+            "assessment": input.assessment,
+            "plan": input.plan,
+        });
+
+        if let Some(existing_note) = existing {
+            let id_filter = format!("eq.{}", existing_note.id);
+            let doctor_filter = format!("eq.{}", valid_session.user.id);
+            let response = self.authenticated_headers(
+                self.http.patch(self.rest_url("clinical_notes"))
+                    .query(&[("id", id_filter.as_str()), ("doctor_id", doctor_filter.as_str())])
+                    .header("Prefer", "return=minimal"),
+                &valid_session,
+            ).json(&note_values).send().await.map_err(|_| SupabaseError::Network)?;
+            Self::expect_success(response).await?;
+            let (updated_session, updated_note) = self.get_clinical_note(&valid_session, &input.consultation_id).await?;
+            return Ok((updated_session, updated_note.ok_or(SupabaseError::InvalidResponse)?));
+        }
+
+        let mut insert_values = note_values;
+        insert_values["consultation_id"] = json!(input.consultation_id);
+        insert_values["doctor_id"] = json!(valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("clinical_notes"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&insert_values).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
+        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, row))
+    }
+
+    pub async fn create_prescription_draft(
+        &self,
+        session: &AuthSession,
+        input: &PrescriptionInput,
+    ) -> Result<(AuthSession, Prescription), SupabaseError> {
+        if !input.medicines.is_array() || input.medicines.as_array().is_some_and(Vec::is_empty) {
+            return Err(SupabaseError::Api("Add at least one medicine before saving the prescription.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("prescriptions"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&json!({
+            "consultation_id": input.consultation_id,
+            "doctor_id": valid_session.user.id,
+            "patient_id": input.patient_id,
+            "diagnosis": input.diagnosis,
+            "medicines": input.medicines,
+            "instructions": input.instructions,
+            "follow_up_on": input.follow_up_on,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<Prescription> = Self::read_json(response).await?;
+        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, row))
+    }
+
+    pub async fn list_consultation_prescriptions(
+        &self,
+        session: &AuthSession,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, Vec<Prescription>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let consultation_filter = format!("eq.{consultation_id}");
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("prescriptions"))
+                .query(&[
+                    ("select", "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_storage_path,pdf_sha256"),
+                    ("consultation_id", consultation_filter.as_str()),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "created_at.desc"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<Prescription> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn acknowledge_prescription(
+        &self,
+        session: &AuthSession,
+        prescription_id: &str,
+    ) -> Result<(AuthSession, Prescription), SupabaseError> {
+        let (valid_session, envelope): (AuthSession, R2PrescriptionEnvelope) = self.call_r2(
+            session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({"action": "issue-prescription", "prescription_id": prescription_id}),
+        ).await?;
+        Ok((valid_session, envelope.prescription))
+    }
+
+    pub async fn signed_prescription_url(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        prescription_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let (valid_session, result): (AuthSession, R2UrlEnvelope) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({"action": "download-url", "kind": "prescription", "id": prescription_id}),
+        ).await?;
+        Ok((valid_session, result.download_url))
+    }
+
+    pub async fn list_patient_prescriptions(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+    ) -> Result<(AuthSession, Vec<PatientPrescription>), SupabaseError> {
+        let (valid_session, envelope): (AuthSession, R2PatientPrescriptionsEnvelope) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({"action": "list-patient-prescriptions"}),
+        ).await?;
+        Ok((valid_session, envelope.prescriptions))
+    }
+
+    pub async fn list_doctor_credentials(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorCredential>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_credentials"))
+                .query(&[
+                    ("select", "id,doctor_id,credential_type,title,storage_path,review_status,reviewer_note,submitted_at,reviewed_at"),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "submitted_at.desc"),
+                    ("limit", "50"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<DoctorCredential> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn upload_doctor_credential(
+        &self,
+        session: &AuthSession,
+        input: &DoctorCredentialUpload,
+    ) -> Result<(AuthSession, DoctorCredential), SupabaseError> {
+        let title = input.title.trim();
+        if title.is_empty() || title.chars().count() > 160 {
+            return Err(SupabaseError::Api("Credential title must contain 1 to 160 characters.".into()));
+        }
+        if !matches!(input.credential_type.as_str(), "medical_registration" | "degree" | "identity" | "specialty_certificate" | "other") {
+            return Err(SupabaseError::Api("Choose a valid credential type.".into()));
+        }
+        if !storage_content_type_allowed(&input.mime_type)
+            || input.bytes.is_empty()
+            || input.bytes.len() > 20 * 1024 * 1024
+            || !file_signature_matches(&input.mime_type, &input.bytes)
+        {
+            return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG file smaller than 20 MB.".into()));
+        }
+
+        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({
+                "action": "prepare-upload",
+                "kind": "doctor_credential",
+                "file_name": safe_storage_filename(&input.file_name),
+                "file_size": input.bytes.len(),
+                "mime_type": input.mime_type,
+            }),
+        ).await?;
+        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
+            return Err(SupabaseError::Api("The storage service rejected this credential type or size.".into()));
+        }
+        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
+
+        let (updated_session, envelope): (AuthSession, R2CredentialEnvelope) = self.call_r2(
+            &valid_session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({
+                "action": "complete-upload",
+                "kind": "doctor_credential",
+                "object_key": ticket.object_key,
+                "mime_type": input.mime_type,
+                "title": title,
+                "credential_type": input.credential_type,
+            }),
+        ).await?;
+        Ok((updated_session, envelope.credential))
+    }
+
+    pub async fn signed_doctor_credential_url(
+        &self,
+        session: &AuthSession,
+        credential_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let (valid_session, result): (AuthSession, R2UrlEnvelope) = self.call_r2(
+            session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({"action": "download-url", "kind": "doctor_credential", "id": credential_id}),
+        ).await?;
+        Ok((valid_session, result.download_url))
+    }
+
+    pub async fn get_doctor_profile(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Option<DoctorProfile>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_profiles"))
+                .query(&[("select", DOCTOR_PROFILE_SELECT), ("id", id_filter.as_str())]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let profiles: Vec<DoctorProfile> = Self::read_json(response).await?;
+        Ok((valid_session, profiles.into_iter().next()))
+    }
+
+    pub async fn create_doctor_profile(
+        &self,
+        session: &AuthSession,
+        input: &DoctorProfileInput,
+    ) -> Result<(AuthSession, DoctorProfile), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_profiles"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&DoctorProfileInsert {
+            id: &valid_session.user.id,
+            full_name: &input.full_name,
+            phone: &input.phone,
+            bio: &input.bio,
+            years_experience: input.years_experience,
+            registration_number: &input.registration_number,
+            registration_council: &input.registration_council,
+        }).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut profiles: Vec<DoctorProfile> = Self::read_json(response).await?;
+        let profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, profile))
+    }
+
+    pub async fn set_doctor_online(
+        &self,
+        session: &AuthSession,
+        online: bool,
+    ) -> Result<AuthSession, SupabaseError> {
+        let (mut valid_session, profile) = self.get_doctor_profile(session).await?;
+        let profile = profile.ok_or_else(|| SupabaseError::Api("Complete your doctor profile first.".into()))?;
+        if online && profile.verification_status != "verified" {
+            return Err(SupabaseError::Api("Your professional profile must be verified before you can accept requests.".into()));
+        }
+        if online {
+            let (updated_session, windows) = self.list_doctor_availability(&valid_session).await?;
+            if !windows.iter().any(|window| window.is_enabled) {
+                return Err(SupabaseError::Api("Add at least one enabled weekly availability window before going online.".into()));
+            }
+            valid_session = updated_session;
+        }
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("doctor_profiles"))
+                .query(&[("id", id_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&json!({"is_accepting_requests": online}))
+         .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn list_doctor_requests(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorRequest>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("consultation_requests"))
+                .query(&[
+                    ("select", DOCTOR_REQUEST_SELECT),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "50"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let requests: Vec<DoctorRequest> = Self::read_json(response).await?;
+        Ok((valid_session, requests))
+    }
+
+    pub async fn update_doctor_request_status(
+        &self,
+        session: &AuthSession,
+        request_id: &str,
+        status: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        if !matches!(status, "accepted" | "declined" | "in_progress" | "completed") {
+            return Err(SupabaseError::Api("Invalid consultation status.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        if matches!(status, "accepted" | "declined") {
+            let response = self.authenticated_headers(
+                self.http.post(self.rest_url("rpc/respond_to_doctor_offer")),
+                &valid_session,
+            ).json(&json!({
+                "p_request_id": request_id,
+                "p_decision": status,
+            })).send().await.map_err(|_| SupabaseError::Network)?;
+            let _: Value = Self::read_json(response).await?;
+        } else {
+            let id_filter = format!("eq.{request_id}");
+            let patch = json!({"status": status});
+            let response = self.authenticated_headers(
+                self.http.patch(self.rest_url("consultation_requests"))
+                    .query(&[("id", id_filter.as_str())])
+                    .header("Prefer", "return=minimal"),
+                &valid_session,
+            ).json(&patch).send().await.map_err(|_| SupabaseError::Network)?;
+            Self::expect_success(response).await?;
+        }
+        Ok(valid_session)
+    }
+
+    pub async fn list_doctor_ledger(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorLedgerEntry>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_ledger_entries"))
+                .query(&[
+                    ("select", "id,entry_type,amount_paise,currency,description,created_at"),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "100"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let entries: Vec<DoctorLedgerEntry> = Self::read_json(response).await?;
+        Ok((valid_session, entries))
+    }
+
+
+
+    pub async fn create_consultation_payment_link(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/create-payment", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "consultation_id": consultation_id }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: PaymentLinkEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.payment_url))
+    }
+
+    pub async fn resume_consultation_matching(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/request-consultation", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "action": "resume", "request_id": consultation_id }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn request_doctor_withdrawal(
+        &self,
+        session: &AuthSession,
+        amount_paise: i32,
+        method: &str,
+        upi_id: Option<&str>,
+    ) -> Result<(AuthSession, DoctorWithdrawalRequest), SupabaseError> {
+        if amount_paise < 10_000 {
+            return Err(SupabaseError::Api("Minimum withdrawal is ₹100.".into()));
+        }
+        if !matches!(method, "online_upi" | "offline_manual") {
+            return Err(SupabaseError::Api("Choose online UPI or offline manual withdrawal.".into()));
+        }
+        if method == "online_upi" && upi_id.is_none_or(|v| !v.contains('@') || v.len() > 128) {
+            return Err(SupabaseError::Api("Enter a valid UPI ID.".into()));
+        }
+        if method == "offline_manual" && upi_id.is_some() {
+            return Err(SupabaseError::Api("UPI ID is not used for offline withdrawal.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("rpc/request_doctor_withdrawal")),
+            &valid_session,
+        ).json(&json!({
+            "p_amount_paise": amount_paise,
+            "p_method": method,
+            "p_upi_id": upi_id,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let value: Value = Self::read_json(response).await?;
+        let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
+        let request: DoctorWithdrawalRequest = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
+        Ok((valid_session, request))
+    }
+
+    pub async fn list_doctor_withdrawals(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorWithdrawalRequest>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_withdrawal_requests"))
+                .query(&[
+                    ("select", "id,doctor_id,amount_paise,method,upi_id,status,requested_at,reviewed_at,processed_at,admin_note,transfer_reference"),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "requested_at.desc"),
+                    ("limit", "50"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<DoctorWithdrawalRequest> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn get_doctor_wallet_summary(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, DoctorWalletSummary), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("rpc/get_doctor_wallet_summary")),
+            &valid_session,
+        ).json(&json!({})).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<DoctorWalletSummary> = Self::read_json(response).await?;
+        let summary = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, summary))
+    }
+
+    pub async fn record_doctor_initial_consents(
+        &self,
+        session: &AuthSession,
+        terms_version: &str,
+        privacy_version: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let events = [
+            DoctorConsentInsert {
+                doctor_id: &valid_session.user.id,
+                consent_type: "terms",
+                policy_version: terms_version,
+            },
+            DoctorConsentInsert {
+                doctor_id: &valid_session.user.id,
+                consent_type: "privacy",
+                policy_version: privacy_version,
+            },
+        ];
+
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_consent_events"))
+                .query(&[("on_conflict", "doctor_id,consent_type,policy_version")])
+                .header("Prefer", "resolution=ignore-duplicates,return=minimal"),
+            &valid_session,
+        )
+        .json(&events)
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn record_initial_consents(
+        &self,
+        session: &AuthSession,
+        terms_version: &str,
+        privacy_version: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let events = [
+            ConsentInsert {
+                patient_id: &valid_session.user.id,
+                consent_type: "terms",
+                policy_version: terms_version,
+            },
+            ConsentInsert {
+                patient_id: &valid_session.user.id,
+                consent_type: "privacy",
+                policy_version: privacy_version,
+            },
+        ];
+
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("patient_consent_events"))
+                .query(&[("on_conflict", "patient_id,consent_type,policy_version")])
+                .header("Prefer", "resolution=ignore-duplicates,return=minimal"),
+            &valid_session,
+        )
+        .json(&events)
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+}
+

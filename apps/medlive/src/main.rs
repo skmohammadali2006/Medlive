@@ -1,0 +1,1817 @@
+use dioxus::prelude::*;
+
+mod validation;
+mod i18n;
+use medlive_design_system::{tokens, ChatBubble, ContactPage, ContactRequestData, EmptyState, InformationPage, InlineAlert};
+use medlive_location::{Geolocation, PositionOptions};
+use medlive_supabase::{
+    AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
+    AudioCallSession, ConsultationMessage, PatientConsultation, PatientHealthRecord,
+    PatientHealthRecordUpload, SupabaseClient, SupabaseError, VerifiedDoctor,
+};
+use crate::validation::{
+    normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
+};
+
+const TERMS_VERSION: &str = "medlive-terms-draft-v1";
+const PRIVACY_VERSION: &str = "medlive-privacy-draft-v1";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Welcome,
+    SignIn,
+    SignUp,
+    EmailConfirmation,
+    ForgotPassword,
+    CompleteProfile,
+    Main,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UserTab {
+    Home,
+    Doctors,
+    Activity,
+    Health,
+    Profile,
+}
+
+fn main() {
+    dioxus::launch(App);
+}
+
+fn App() -> Element {
+    let api = use_signal(|| {
+        match (
+            option_env!("MEDLIVE_SUPABASE_URL"),
+            option_env!("MEDLIVE_SUPABASE_PUBLISHABLE_KEY"),
+        ) {
+            (Some(url), Some(key)) => SupabaseClient::new(url, key),
+            _ => Err(SupabaseError::ConfigurationMissing),
+        }
+    });
+    let mut screen = use_signal(|| Screen::Welcome);
+    let mut selected = use_signal(|| UserTab::Home);
+    let mut language = use_signal(|| "en".to_string());
+    let mut info_page = use_signal(|| None::<String>);
+    let mut support_busy = use_signal(|| false);
+    let mut support_error = use_signal(|| None::<String>);
+    let mut support_notice = use_signal(|| None::<String>);
+    let mut session = use_signal(|| None::<AuthSession>);
+    let mut profile = use_signal(|| None::<PatientProfile>);
+    let doctor_api = use_signal(|| {
+        match (
+            option_env!("MEDLIVE_DOCTOR_SUPABASE_URL"),
+            option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"),
+        ) {
+            (Some(url), Some(key)) => SupabaseClient::new(url, key),
+            _ => Err(SupabaseError::ConfigurationMissing),
+        }
+    });
+    let mut doctors = use_signal(Vec::<VerifiedDoctor>::new);
+    let mut geolocation = use_signal(Geolocation::new);
+    let mut patient_location = use_signal(|| None::<(f64, f64, f64)>);
+    let mut location_radius_km = use_signal(|| "30".to_string());
+    let mut location_loading = use_signal(|| false);
+    let mut location_notice = use_signal(|| None::<String>);
+    let mut favorite_doctors = use_signal(Vec::<String>::new);
+    let mut health_records = use_signal(Vec::<PatientHealthRecord>::new);
+    let mut patient_prescriptions = use_signal(Vec::<medlive_supabase::PatientPrescription>::new);
+    let mut health_record_title = use_signal(String::new);
+    let mut health_record_type = use_signal(|| "lab_report".to_string());
+    let mut health_uploading = use_signal(|| false);
+    let mut health_error = use_signal(|| None::<String>);
+    let mut health_notice = use_signal(|| None::<String>);
+    let mut health_document_url = use_signal(|| None::<String>);
+    let mut consultations = use_signal(Vec::<PatientConsultation>::new);
+    let mut active_audio_call = use_signal(|| None::<AudioCallSession>);
+    let mut audio_call_loading = use_signal(|| false);
+    let mut audio_call_status = use_signal(|| "not connected".to_string());
+    let mut audio_call_error = use_signal(String::new);
+    let mut audio_call_muted = use_signal(|| false);
+    let mut selected_chat_id = use_signal(|| None::<String>);
+    let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
+    let mut chat_input = use_signal(String::new);
+    let mut chat_loading = use_signal(|| false);
+    let mut chat_sending = use_signal(|| false);
+    let mut chat_attachment_sending = use_signal(|| false);
+    let mut consultation_loading = use_signal(|| false);
+    let mut consultation_error = use_signal(|| None::<String>);
+    let mut doctor_loading = use_signal(|| false);
+    let mut doctor_error = use_signal(|| None::<String>);
+    let mut doctor_search = use_signal(String::new);
+    let mut request_notice = use_signal(|| None::<String>);
+    let mut is_new_profile = use_signal(|| true);
+    let mut is_loading = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut notice = use_signal(|| None::<String>);
+
+    let mut full_name = use_signal(String::new);
+    let mut phone = use_signal(String::new);
+    let mut email = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let mut confirm_password = use_signal(String::new);
+    let mut date_of_birth = use_signal(String::new);
+    let mut locality = use_signal(String::new);
+    let mut terms_accepted = use_signal(|| false);
+
+    use_effect(move || {
+        let client = doctor_api.read().as_ref().ok().cloned();
+        let current_location = patient_location();
+        let radius = location_radius_km().parse::<f64>().unwrap_or(30.0).clamp(1.0, 100.0);
+        if let Some(client) = client {
+            doctor_loading.set(true);
+            spawn(async move {
+                let result = if let Some((latitude, longitude, _accuracy)) = current_location {
+                    client.list_verified_doctors_nearby(latitude, longitude, radius, None).await
+                } else {
+                    client.list_verified_doctors().await
+                };
+                match result {
+                    Ok(rows) => { doctors.set(rows); doctor_error.set(None); }
+                    Err(err) => doctor_error.set(Some(err.to_string())),
+                }
+                doctor_loading.set(false);
+            });
+        }
+    });
+
+    use_effect(move || {
+        if let Some(active_session) = session() {
+            let patient_client = api.read().as_ref().ok().cloned();
+            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+            if let Some(client) = patient_client {
+                consultation_loading.set(true);
+                spawn(async move {
+                    match client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
+                        Ok((updated_session, rows)) => {
+                            session.set(Some(updated_session));
+                            consultations.set(rows);
+                            consultation_error.set(None);
+                        }
+                        Err(err) => consultation_error.set(Some(err.to_string())),
+                    }
+                    consultation_loading.set(false);
+                });
+            }
+        } else {
+            consultations.set(Vec::new());
+        }
+    });
+
+    use_effect(move || {
+        if let Some(active_session) = session() {
+            let patient_client = api.read().as_ref().ok().cloned();
+            if let Some(client) = patient_client {
+                spawn(async move {
+                    match client.list_patient_favorite_doctors(&active_session).await {
+                        Ok((updated_session, rows)) => {
+                            session.set(Some(updated_session));
+                            favorite_doctors.set(rows.into_iter().map(|row| row.doctor_id).collect());
+                        }
+                        Err(err) => doctor_error.set(Some(err.to_string())),
+                    }
+                });
+            }
+        } else {
+            favorite_doctors.set(Vec::new());
+        }
+    });
+
+    use_effect(move || {
+        if let Some(active_session) = session() {
+            let patient_client = api.read().as_ref().ok().cloned();
+            if let Some(client) = patient_client {
+                spawn(async move {
+                    match client.list_patient_health_records(&active_session).await {
+                        Ok((updated_session, rows)) => {
+                            session.set(Some(updated_session));
+                            health_records.set(rows);
+                            health_error.set(None);
+                        }
+                        Err(err) => health_error.set(Some(err.to_string())),
+                    }
+                });
+            }
+        } else {
+            health_records.set(Vec::new());
+            health_document_url.set(None);
+        }
+    });
+
+    use_effect(move || {
+        let selected_id = selected_chat_id();
+        let active_session = session();
+        let consultation_is_active = selected_id.as_ref().is_some_and(|id| {
+            consultations().iter().any(|item| &item.id == id && item.status == "in_progress")
+        });
+        if let (Some(consultation_id), Some(active_session)) = (selected_id, active_session) {
+            let client = api.read().as_ref().ok().cloned();
+            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+            if consultation_is_active {
+                if let Some(client) = client {
+                    chat_loading.set(true);
+                    spawn(async move {
+                        match client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                            Ok((updated_session, rows)) => {
+                                session.set(Some(updated_session));
+                                chat_messages.set(rows);
+                                consultation_error.set(None);
+                            }
+                            Err(err) => consultation_error.set(Some(err.to_string())),
+                        }
+                        chat_loading.set(false);
+                    });
+                }
+            } else {
+                chat_messages.set(Vec::new());
+            }
+        } else {
+            chat_messages.set(Vec::new());
+        }
+    });
+
+    use_effect(move || {
+        if let Some(active_session) = session() {
+            let patient_client = api.read().as_ref().ok().cloned();
+            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+            if let Some(client) = patient_client {
+                spawn(async move {
+                    match client.list_patient_prescriptions(&active_session, &doctor_url, &doctor_key).await {
+                        Ok((updated_session, rows)) => {
+                            session.set(Some(updated_session));
+                            patient_prescriptions.set(rows);
+                        }
+                        Err(err) => consultation_error.set(Some(err.to_string())),
+                    }
+                });
+            }
+        } else {
+            patient_prescriptions.set(Vec::new());
+        }
+    });
+
+    let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
+    let signed_in_email = session().and_then(|active| active.user.email).unwrap_or_default();
+    let current_patient_id = session().map(|active| active.user.id).unwrap_or_default();
+    let profile_name = profile().as_ref().map(|saved| saved.full_name.clone()).unwrap_or_default();
+    let profile_phone = profile().as_ref().and_then(|saved| saved.phone.clone()).unwrap_or_else(|| "Not added".into());
+    let profile_dob = profile().as_ref().and_then(|saved| saved.date_of_birth.clone()).unwrap_or_else(|| "Not added".into());
+    let profile_locality = profile().as_ref().and_then(|saved| saved.locality.clone()).unwrap_or_else(|| "Not added".into());
+    let profile_initial = profile_name.chars().next().unwrap_or('M').to_uppercase().to_string();
+    let profile_avatar = if profile_name.is_empty() { "ML".to_string() } else { profile_initial.clone() };
+    let confirmation_email = email();
+    let config_error = api.read().as_ref().err().map(ToString::to_string);
+    let doctor_query = doctor_search().trim().to_lowercase();
+    let visible_doctors: Vec<VerifiedDoctor> = doctors().into_iter().filter(|doctor| {
+        doctor_query.is_empty()
+            || doctor.full_name.to_lowercase().contains(&doctor_query)
+            || doctor.specialty.to_lowercase().contains(&doctor_query)
+            || doctor.city.as_deref().unwrap_or("").to_lowercase().contains(&doctor_query)
+    }).collect();
+
+    let auth_page = match screen() {
+        Screen::Welcome => rsx! {
+            section { class: "ml-auth-main",
+                div { class: "ml-auth-brand",
+                    span { class: "ml-brand-mark ml-auth-brand-mark", "M" }
+                    span { "Medlive" }
+                }
+                div { class: "ml-auth-intro",
+                    div { class: "ml-eyebrow", "YOUR HEALTH, MORE CONNECTED" }
+                    h1 { class: "ml-auth-title", "Good care starts with a conversation." }
+                    p { class: "ml-page-description",
+                        "Connect with verified doctors through secure audio consultations. Keep your prescriptions and health information together."
+                    }
+                }
+                div { class: "ml-auth-feature-list",
+                    div { class: "ml-auth-feature",
+                        span { class: "ml-auth-feature-icon", "＋" }
+                        div {
+                            strong { "Verified medical professionals" }
+                            p { "Find clinicians available for your locality." }
+                        }
+                    }
+                    div { class: "ml-auth-feature",
+                        span { class: "ml-auth-feature-icon", "◖" }
+                        div {
+                            strong { "Private audio consultations" }
+                            p { "Speak with a doctor and share reports in call chat." }
+                        }
+                    }
+                    div { class: "ml-auth-feature",
+                        span { class: "ml-auth-feature-icon", "▤" }
+                        div {
+                            strong { "Your health records" }
+                            p { "Keep prescriptions and consultation history organised." }
+                        }
+                    }
+                }
+                if let Some(message) = config_error {
+                    div { class: "ml-alert ml-alert--warning", role: "status",
+                        strong { "Backend configuration required" }
+                        p { "{message}" }
+                        p { "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild." }
+                    }
+                }
+                button {
+                    class: "ml-button ml-button--primary ml-button--block",
+                    onclick: move |_| {
+                        error.set(None);
+                        notice.set(None);
+                        screen.set(Screen::SignUp);
+                    },
+                    "Create your account"
+                }
+                button {
+                    class: "ml-button ml-button--secondary ml-button--block ml-auth-secondary",
+                    onclick: move |_| {
+                        error.set(None);
+                        notice.set(None);
+                        screen.set(Screen::SignIn);
+                    },
+                    "I already have an account"
+                }
+                p { class: "ml-auth-footnote",
+                    "Medlive is not an emergency response service. For a life-threatening emergency in India, call 112."
+                }
+                a { class: "ml-auth-emergency", href: "tel:112", "Call emergency services · 112" }
+            }
+        },
+        Screen::SignUp => rsx! {
+            section { class: "ml-auth-main",
+                AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
+                div { class: "ml-auth-heading",
+                    div { class: "ml-eyebrow", "GET STARTED" }
+                    h1 { class: "ml-page-heading", "Create your Medlive account" }
+                    p { class: "ml-page-description", "Use your email to create a secure patient account." }
+                }
+                AuthMessages { error: error(), notice: notice() }
+
+                div { class: "ml-form-card",
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Full name" }
+                        input {
+                            class: "ml-input",
+                            r#type: "text",
+                            value: full_name(),
+                            placeholder: "Your name",
+                            autocomplete: "name",
+                            aria_label: "Full name",
+                            oninput: move |event| full_name.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Mobile number" }
+                        input {
+                            class: "ml-input",
+                            r#type: "tel",
+                            value: phone(),
+                            placeholder: "+91 98765 43210",
+                            autocomplete: "tel",
+                            aria_label: "Mobile number",
+                            oninput: move |event| phone.set(event.value()),
+                        }
+                        p { class: "ml-field-help", "We use this for account contact. It is not phone-verified in this release." }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Email address" }
+                        input {
+                            class: "ml-input",
+                            r#type: "email",
+                            value: email(),
+                            placeholder: "you@example.com",
+                            autocomplete: "email",
+                            aria_label: "Email address",
+                            oninput: move |event| email.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Password" }
+                        input {
+                            class: "ml-input",
+                            r#type: "password",
+                            value: password(),
+                            placeholder: "At least 8 characters",
+                            autocomplete: "new-password",
+                            aria_label: "Password",
+                            oninput: move |event| password.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Confirm password" }
+                        input {
+                            class: "ml-input",
+                            r#type: "password",
+                            value: confirm_password(),
+                            placeholder: "Enter your password again",
+                            autocomplete: "new-password",
+                            aria_label: "Confirm password",
+                            oninput: move |event| confirm_password.set(event.value()),
+                        }
+                    }
+                    label { class: "ml-consent-row",
+                        input {
+                            r#type: "checkbox",
+                            checked: terms_accepted(),
+                            onchange: move |event| terms_accepted.set(event.checked()),
+                            aria_label: "Agree to the Terms of Service and Privacy Policy"
+                        }
+                        span { "I agree to the Medlive Terms of Service and Privacy Policy." }
+                    }
+                    p { class: "ml-field-help", "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch." }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: is_loading(),
+                        onclick: move |_| {
+                            error.set(None);
+                            notice.set(None);
+
+                            let name = match validate_full_name(&full_name()) {
+                                Ok(value) => value,
+                                Err(message) => { error.set(Some(message.to_string())); return; }
+                            };
+                            let normalized_email = match normalize_email(&email()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter a valid email address.".into())); return; }
+                            };
+                            let normalized_phone = match normalize_phone(&phone()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter a valid mobile number with country code, or a 10-digit Indian number.".into())); return; }
+                            };
+                            if let Err(message) = validate_password(&password()) {
+                                error.set(Some(message.to_string()));
+                                return;
+                            }
+                            if password() != confirm_password() {
+                                error.set(Some("Your passwords do not match.".into()));
+                                return;
+                            }
+                            if !terms_accepted() {
+                                error.set(Some("Please accept the Terms of Service and Privacy Policy to continue.".into()));
+                                return;
+                            }
+                            let api_client = match api.read().clone() {
+                                Ok(client) => client,
+                                Err(configuration_error) => {
+                                    error.set(Some(configuration_error.to_string()));
+                                    return;
+                                }
+                            };
+
+                            email.set(normalized_email.clone());
+                            full_name.set(name.clone());
+                            phone.set(normalized_phone);
+                            let password_value = password();
+                            is_loading.set(true);
+
+                            spawn(async move {
+                                let signup_result = api_client.sign_up(&normalized_email, &password_value, &name).await;
+                                password.set(String::new());
+                                confirm_password.set(String::new());
+                                match signup_result {
+                                    Ok(SignUpOutcome::Session(new_session)) => {
+                                        session.set(Some(new_session));
+                                        is_new_profile.set(true);
+                                        notice.set(Some("Account created. Complete your patient profile to continue.".into()));
+                                        screen.set(Screen::CompleteProfile);
+                                    }
+                                    Ok(SignUpOutcome::EmailConfirmationRequired) => {
+                                        notice.set(Some("Check your inbox and confirm your email address. After confirmation, return here and sign in.".into()));
+                                        screen.set(Screen::EmailConfirmation);
+                                    }
+                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                                }
+                                is_loading.set(false);
+                            });
+                        },
+                        if is_loading() { "Creating account…" } else { "Create account" }
+                    }
+                }
+                p { class: "ml-auth-switch",
+                    "Already registered? "
+                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, "Sign in" }
+                }
+            }
+        },
+        Screen::SignIn => rsx! {
+            section { class: "ml-auth-main",
+                AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
+                div { class: "ml-auth-heading",
+                    div { class: "ml-eyebrow", "WELCOME BACK" }
+                    h1 { class: "ml-page-heading", "Sign in to Medlive" }
+                    p { class: "ml-page-description", "Access your consultations, profile and health records." }
+                }
+                AuthMessages { error: error(), notice: notice() }
+                div { class: "ml-form-card",
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Email address" }
+                        input {
+                            class: "ml-input",
+                            r#type: "email",
+                            value: email(),
+                            placeholder: "you@example.com",
+                            autocomplete: "email",
+                            aria_label: "Email address",
+                            oninput: move |event| email.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Password" }
+                        input {
+                            class: "ml-input",
+                            r#type: "password",
+                            value: password(),
+                            placeholder: "Your password",
+                            autocomplete: "current-password",
+                            aria_label: "Password",
+                            oninput: move |event| password.set(event.value()),
+                        }
+                    }
+                    button { class: "ml-inline-button ml-forgot-link", onclick: move |_| { error.set(None); screen.set(Screen::ForgotPassword); }, "Forgot password?" }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: is_loading(),
+                        onclick: move |_| {
+                            error.set(None);
+                            notice.set(None);
+                            let normalized_email = match normalize_email(&email()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter the email address you registered with.".into())); return; }
+                            };
+                            if password().is_empty() {
+                                error.set(Some("Enter your password.".into()));
+                                return;
+                            }
+                            let api_client = match api.read().clone() {
+                                Ok(client) => client,
+                                Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
+                            };
+                            let password_value = password();
+                            is_loading.set(true);
+                            spawn(async move {
+                                let signin_result = api_client.sign_in(&normalized_email, &password_value).await;
+                                password.set(String::new());
+                                match signin_result {
+                                    Ok(new_session) => {
+                                        match api_client.get_patient_profile(&new_session).await {
+                                            Ok((refreshed_session, Some(saved_profile))) => {
+                                                session.set(Some(refreshed_session));
+                                                profile.set(Some(saved_profile));
+                                                is_new_profile.set(false);
+                                                selected.set(UserTab::Home);
+                                                screen.set(Screen::Main);
+                                            }
+                                            Ok((refreshed_session, None)) => {
+                                                let metadata_name = refreshed_session.user.user_metadata
+                                                    .get("full_name")
+                                                    .and_then(serde_json::Value::as_str)
+                                                    .unwrap_or("")
+                                                    .to_string();
+                                                session.set(Some(refreshed_session));
+                                                profile.set(None);
+                                                is_new_profile.set(true);
+                                                terms_accepted.set(false);
+                                                if !metadata_name.is_empty() { full_name.set(metadata_name); }
+                                                screen.set(Screen::CompleteProfile);
+                                            }
+                                            Err(api_error) => {
+                                                session.set(Some(new_session));
+                                                error.set(Some(api_error.to_string()));
+                                            }
+                                        }
+                                    }
+                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                                }
+                                is_loading.set(false);
+                            });
+                        },
+                        if is_loading() { "Signing in…" } else { "Sign in" }
+                    }
+                }
+                p { class: "ml-auth-switch",
+                    "New to Medlive? "
+                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, "Create account" }
+                }
+            }
+        },
+        Screen::EmailConfirmation => rsx! {
+            section { class: "ml-auth-main ml-auth-centred",
+                div { class: "ml-auth-success-icon", "✉" }
+                div { class: "ml-eyebrow", "ONE MORE STEP" }
+                h1 { class: "ml-page-heading", "Check your email" }
+                p { class: "ml-page-description",
+                    "We have requested an account confirmation link for "
+                    strong { "{confirmation_email}" }
+                    ". Open the message and confirm your address before signing in."
+                }
+                AuthMessages { error: error(), notice: notice() }
+                button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, "I have confirmed my email" }
+                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, "Back to registration" }
+            }
+        },
+        Screen::ForgotPassword => rsx! {
+            section { class: "ml-auth-main",
+                AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
+                div { class: "ml-auth-heading",
+                    div { class: "ml-eyebrow", "ACCOUNT RECOVERY" }
+                    h1 { class: "ml-page-heading", "Reset your password" }
+                    p { class: "ml-page-description", "We will send a recovery email to your registered address." }
+                }
+                AuthMessages { error: error(), notice: notice() }
+                div { class: "ml-form-card",
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Email address" }
+                        input {
+                            class: "ml-input",
+                            r#type: "email",
+                            value: email(),
+                            placeholder: "you@example.com",
+                            autocomplete: "email",
+                            aria_label: "Recovery email address",
+                            oninput: move |event| email.set(event.value()),
+                        }
+                    }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: is_loading(),
+                        onclick: move |_| {
+                            error.set(None);
+                            notice.set(None);
+                            let normalized_email = match normalize_email(&email()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter a valid email address.".into())); return; }
+                            };
+                            let api_client = match api.read().clone() {
+                                Ok(client) => client,
+                                Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
+                            };
+                            is_loading.set(true);
+                            spawn(async move {
+                                match api_client.request_password_reset(&normalized_email).await {
+                                    Ok(()) => notice.set(Some("If an account exists for this address, a recovery email has been sent. Follow its instructions to continue.".into())),
+                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                                }
+                                is_loading.set(false);
+                            });
+                        },
+                        if is_loading() { "Sending…" } else { "Send recovery email" }
+                    }
+                }
+                p { class: "ml-field-help ml-auth-footnote",
+                    "Password recovery deep-link handling and the approved redirect URL must be configured before production release. See docs/onboarding-auth.md."
+                }
+            }
+        },
+        Screen::CompleteProfile => rsx! {
+            section { class: "ml-auth-main",
+                AuthBackButton { on_click: move |_| {
+                    if is_new_profile() { error.set(None); screen.set(Screen::SignIn); }
+                    else { error.set(None); screen.set(Screen::Main); }
+                } }
+                div { class: "ml-auth-heading",
+                    div { class: "ml-eyebrow", if is_new_profile() { "PROFILE SETUP" } else { "YOUR ACCOUNT" } }
+                    h1 { class: "ml-page-heading", if is_new_profile() { "A little about you" } else { "Edit your profile" } }
+                    p { class: "ml-page-description", "Keep your patient details accurate so the care team can identify your account." }
+                }
+                AuthMessages { error: error(), notice: notice() }
+                div { class: "ml-form-card",
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Full name" }
+                        input {
+                            class: "ml-input",
+                            r#type: "text",
+                            value: full_name(),
+                            placeholder: "Your name",
+                            autocomplete: "name",
+                            aria_label: "Full name",
+                            oninput: move |event| full_name.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Mobile number" }
+                        input {
+                            class: "ml-input",
+                            r#type: "tel",
+                            value: phone(),
+                            placeholder: "+91 98765 43210",
+                            autocomplete: "tel",
+                            aria_label: "Mobile number",
+                            oninput: move |event| phone.set(event.value()),
+                        }
+                        p { class: "ml-field-help", "Contact number. Phone verification is a separate step and is not claimed as complete here." }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Date of birth (optional)" }
+                        input {
+                            class: "ml-input",
+                            r#type: "date",
+                            value: date_of_birth(),
+                            aria_label: "Date of birth",
+                            oninput: move |event| date_of_birth.set(event.value()),
+                        }
+                    }
+                    div { class: "ml-form-field",
+                        label { class: "ml-field-label", "Locality (optional)" }
+                        input {
+                            class: "ml-input",
+                            r#type: "text",
+                            value: locality(),
+                            placeholder: "Area or locality",
+                            autocomplete: "address-level3",
+                            aria_label: "Locality",
+                            oninput: move |event| locality.set(event.value()),
+                        }
+                    }
+                    if is_new_profile() {
+                        label { class: "ml-consent-row",
+                            input {
+                                r#type: "checkbox",
+                                checked: terms_accepted(),
+                                onchange: move |event| terms_accepted.set(event.checked()),
+                                aria_label: "Agree to Terms of Service and Privacy Policy"
+                            }
+                            span { "I accept the Medlive Terms of Service and Privacy Policy." }
+                        }
+                    }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: is_loading(),
+                        onclick: move |_| {
+                            error.set(None);
+                            notice.set(None);
+                            let name = match validate_full_name(&full_name()) {
+                                Ok(value) => value,
+                                Err(message) => { error.set(Some(message.into())); return; }
+                            };
+                            let normalized_phone = match normalize_phone(&phone()) {
+                                Some(value) => value,
+                                None => { error.set(Some("Enter a valid mobile number. Use a country code or a 10-digit Indian number.".into())); return; }
+                            };
+                            let normalized_locality = match validate_locality(&locality()) {
+                                Ok(value) => value,
+                                Err(message) => { error.set(Some(message.into())); return; }
+                            };
+                            let dob = date_of_birth().trim().to_string();
+                            if !dob.is_empty() && (dob.len() != 10 || dob.as_bytes().get(4) != Some(&b'-') || dob.as_bytes().get(7) != Some(&b'-')) {
+                                error.set(Some("Choose a valid date of birth.".into()));
+                                return;
+                            }
+                            if is_new_profile() && !terms_accepted() {
+                                error.set(Some("Please accept the Terms of Service and Privacy Policy to continue.".into()));
+                                return;
+                            }
+                            let Some(active_session) = session() else {
+                                error.set(Some("Your sign-in session has ended. Please sign in again.".into()));
+                                screen.set(Screen::SignIn);
+                                return;
+                            };
+                            let api_client = match api.read().clone() {
+                                Ok(client) => client,
+                                Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
+                            };
+                            let input = PatientProfileInput {
+                                full_name: name,
+                                phone: Some(normalized_phone),
+                                date_of_birth: if dob.is_empty() { None } else { Some(dob) },
+                                locality: normalized_locality,
+                            };
+                            let first_profile = is_new_profile();
+                            is_loading.set(true);
+                            spawn(async move {
+                                let result = async {
+                                    let (refreshed_session, saved_profile) =
+                                        api_client.upsert_patient_profile(&active_session, &input).await?;
+                                    let final_session = if first_profile {
+                                        api_client.record_initial_consents(
+                                            &refreshed_session,
+                                            TERMS_VERSION,
+                                            PRIVACY_VERSION,
+                                        ).await?
+                                    } else {
+                                        refreshed_session
+                                    };
+                                    Ok::<_, medlive_supabase::SupabaseError>((final_session, saved_profile))
+                                }.await;
+
+                                match result {
+                                    Ok((updated_session, saved_profile)) => {
+                                        session.set(Some(updated_session));
+                                        profile.set(Some(saved_profile));
+                                        is_new_profile.set(false);
+                                        selected.set(UserTab::Home);
+                                        notice.set(None);
+                                        screen.set(Screen::Main);
+                                    }
+                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                                }
+                                is_loading.set(false);
+                            });
+                        },
+                        if is_loading() { "Saving profile…" } else { "Save and continue" }
+                    }
+                    if !is_new_profile() {
+                        button {
+                            class: "ml-button ml-button--secondary ml-button--block",
+                            disabled: is_loading(),
+                            onclick: move |_| { error.set(None); screen.set(Screen::Main); },
+                            "Cancel"
+                        }
+                    }
+                }
+                p { class: "ml-auth-footnote", "Only the details above are required for this profile. You can add more health information when you use the relevant features." }
+            }
+        },
+        _ => rsx! {},
+    };
+
+    let main_page = match selected() {
+        UserTab::Home => rsx! {
+            section { class: "ml-main",
+                div { class: "ml-page-top",
+                    div { class: "ml-eyebrow", "YOUR HEALTH, IN ONE PLACE" }
+                    h1 { class: "ml-heading", "Care that keeps up with you." }
+                    p { class: "ml-subtitle", "Find a verified doctor, get guidance and keep your health information together." }
+                }
+                section { class: "ml-hero",
+                    div { class: "ml-hero-kicker", "MEDLIVE CARE NETWORK" }
+                    h2 { class: "ml-hero-title", "Talk to a doctor, wherever you are." }
+                    p { class: "ml-hero-copy", "Connect with a verified medical professional through a secure audio consultation." }
+                    button {
+                        class: "ml-button ml-button--on-blue",
+                        onclick: move |_| selected.set(UserTab::Doctors),
+                        "Explore doctors"
+                        span { "→" }
+                    }
+                }
+                section { class: "ml-section",
+                    div { class: "ml-emergency",
+                        div {
+                            h3 { class: "ml-emergency-title", "Need emergency help?" }
+                            p { class: "ml-emergency-copy", "For a life-threatening emergency, call India's emergency number." }
+                        }
+                        a { class: "ml-button ml-button--danger", href: "tel:112", "Call 112" }
+                        button {
+                            class: "ml-button ml-button--secondary",
+                            onclick: move |_| {
+                                let patient_client = api.read().as_ref().ok().cloned();
+                                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                let active_session = session();
+                                error.set(None); request_notice.set(None);
+                                spawn(async move {
+                                    if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                        let input = ConsultationRequestInput {
+                                            request_type: "emergency".to_string(),
+                                            specialty: None,
+                                            symptoms_summary: None,
+                                            patient_latitude: patient_location().map(|fix| fix.0),
+                                            patient_longitude: patient_location().map(|fix| fix.1),
+                                        };
+                                        match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
+                                            Ok((updated_session, created)) => {
+                                                session.set(Some(updated_session));
+                                                request_notice.set(Some(if created.request_status == "offered" {
+                                                    "Urgent request sent to an available verified doctor. Keep your phone available.".to_string()
+                                                } else {
+                                                    "Urgent request queued. If this is life-threatening, call 112 now.".to_string()
+                                                }));
+                                            }
+                                            Err(err) => error.set(Some(err.to_string())),
+                                        }
+                                    } else {
+                                        error.set(Some("Sign in and complete your patient profile to request an urgent doctor call. For immediate danger, call 112.".to_string()));
+                                    }
+                                });
+                            },
+                            "Request urgent doctor"
+                        }
+                    }
+                }
+                if let Some(message) = request_notice() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
+                }
+                if let Some(message) = error() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                }
+                section { class: "ml-section",
+                    div { class: "ml-section-head",
+                        h2 { class: "ml-section-title", "Explore healthcare" }
+                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Doctors), "View all" }
+                    }
+                    div { class: "ml-grid-3",
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✚" } span { class: "ml-category-label", "General physician" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "♡" } span { class: "ml-category-label", "Cardiology" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✿" } span { class: "ml-category-label", "Dermatology" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "⌂" } span { class: "ml-category-label", "Paediatrics" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "☼" } span { class: "ml-category-label", "Women's health" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "＋" } span { class: "ml-category-label", "All specialities" } }
+                    }
+                }
+                section { class: "ml-section",
+                    div { class: "ml-section-head",
+                        h2 { class: "ml-section-title", "Your care network" }
+                        span { class: "ml-pill", "Verified network" }
+                    }
+                    div { class: "ml-card",
+                        div { class: "ml-doctor-row",
+                            div { class: "ml-doctor-avatar", "MD" }
+                            div { style: "flex:1",
+                                strong { "A growing network of verified clinicians" }
+                                p { class: "ml-small ml-muted", "The directory shows only doctors whose professional verification is approved and who are accepting requests." }
+                            }
+                        }
+                    }
+                }
+                section { class: "ml-section",
+                    div { class: "ml-card ml-list",
+                        div { class: "ml-section-head",
+                            h2 { class: "ml-section-title", "Your health records" }
+                            span { class: "ml-muted ml-small", "Private" }
+                        }
+                        p { class: "ml-subtitle", "Keep prescriptions, reports and consultation summaries organised in one secure place." }
+                        button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| selected.set(UserTab::Health), "Open health records" }
+                    }
+                }
+            }
+        },
+        UserTab::Doctors => rsx! {
+            section { class: "ml-main",
+                div { class: "ml-page-top",
+                    div { class: "ml-eyebrow", "MEDLIVE DOCTOR NETWORK" }
+                    h1 { class: "ml-page-heading", "Find the right doctor." }
+                    p { class: "ml-page-description", "Browse specialities and request an audio consultation." }
+                }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Find verified doctors near you" }
+                    p { class: "ml-small ml-muted", "Location is requested only when you tap this button. Your exact coordinates are used for this search and emergency matching, not stored in your consultation record." }
+                    label { "Search radius" }
+                    select {
+                        value: "{location_radius_km}",
+                        oninput: move |e| location_radius_km.set(e.value()),
+                        option { value: "5", "5 km" }
+                        option { value: "10", "10 km" }
+                        option { value: "20", "20 km" }
+                        option { value: "30", "30 km" }
+                        option { value: "50", "50 km" }
+                        option { value: "100", "100 km" }
+                    }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: location_loading(),
+                        onclick: move |_| {
+                            location_loading.set(true);
+                            location_notice.set(None);
+                            spawn(async move {
+                                let result = {
+                                    let mut geo = geolocation.write();
+                                    geo.get_current_position_with_permission_request(PositionOptions {
+                                        enable_high_accuracy: true,
+                                        timeout: 12_000,
+                                        maximum_age: 30_000,
+                                    })
+                                };
+                                match result {
+                                    Ok(position) => {
+                                        let coords = position.coords;
+                                        if coords.accuracy > 10_000.0 {
+                                            location_notice.set(Some(format!("Location accuracy is approximately {:.0} metres. You can still search, but a manually selected locality may be more reliable.", coords.accuracy)));
+                                        } else {
+                                            location_notice.set(Some(format!("Nearby doctor search centred on your location, accuracy about {:.0} metres.", coords.accuracy)));
+                                        }
+                                        patient_location.set(Some((coords.latitude, coords.longitude, coords.accuracy)));
+                                    }
+                                    Err(err) => {
+                                        location_notice.set(Some(format!("Location is unavailable: {err}. Grant location access in the system prompt, then tap Use my current location again. You can also continue using your saved locality.")));
+                                        patient_location.set(None);
+                                    }
+                                }
+                                location_loading.set(false);
+                            });
+                        },
+                        if location_loading() { "Checking device location…" } else if patient_location().is_some() { "Refresh my location" } else { "Use my current location" }
+                    }
+                    if let Some(message) = location_notice() {
+                        div { class: "ml-alert ml-alert--info", "{message}" }
+                    }
+                    if let Some((_, _, accuracy)) = patient_location() {
+                        p { class: "ml-small ml-muted", "Location active for this search only. Accuracy: {accuracy:.0} m." }
+                    }
+                }
+                div { class: "ml-search",
+                    span { class: "ml-muted", "⌕" }
+                    input { r#type: "search", value: "{doctor_search}", placeholder: "Search doctors or specialities", aria_label: "Search doctors or specialities", oninput: move |e| doctor_search.set(e.value()) }
+                }
+                if let Some(message) = request_notice() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
+                }
+                section { class: "ml-section",
+                    div { class: "ml-section-head",
+                        h2 { class: "ml-section-title", "Verified doctors" }
+                        span { class: "ml-muted ml-small", "{doctors().len()} available" }
+                    }
+                    if doctor_loading() {
+                        div { class: "ml-card", p { class: "ml-muted", "Loading verified doctors…" } }
+                    } else if let Some(message) = doctor_error() {
+                        div { class: "ml-alert ml-alert--error", "{message}" }
+                    } else if visible_doctors.is_empty() {
+                        div { class: "ml-card", p { class: "ml-muted", "No verified doctors match this search yet. Try another speciality or check again later." } }
+                    } else {
+                        for doctor in visible_doctors.iter() {
+                            let requested_specialty = doctor.specialty.clone();
+                            let doctor_id_for_save = doctor.id.clone();
+                            let is_saved_doctor = favorite_doctors().contains(&doctor.id);
+                            let doctor_locality = doctor.locality.clone().unwrap_or_else(|| doctor.city.clone().unwrap_or_else(|| "Service area not listed".to_string()));
+                            div { class: "ml-card ml-list",
+                                div { class: "ml-doctor-row",
+                                    div { class: "ml-doctor-avatar", "DR" }
+                                    div { style: "flex:1",
+                                        strong { "{doctor.full_name}" }
+                                        p { class: "ml-small ml-muted", "{doctor.specialty} · {doctor.years_experience} years experience" }
+                                        p { class: "ml-small ml-muted", "{doctor_locality}" }
+                                        if let Some(distance) = doctor.distance_km {
+                                            p { class: "ml-small ml-muted", "{distance:.1} km away" }
+                                        }
+                                    }
+                                }
+                                if let Some(description) = doctor.bio.clone() { p { class: "ml-small ml-muted", "{description}" } }
+                                button {
+                                    class: "ml-button ml-button--secondary ml-button--block",
+                                    onclick: move |_| {
+                                        let patient_client = api.read().as_ref().ok().cloned();
+                                        let active_session = session();
+                                        let doctor_id = doctor_id_for_save.clone();
+                                        let is_saved = is_saved_doctor;
+                                        spawn(async move {
+                                            if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                                let result = if is_saved {
+                                                    client.remove_patient_favorite_doctor(&active_session, &doctor_id).await
+                                                } else {
+                                                    client.add_patient_favorite_doctor(&active_session, &doctor_id).await
+                                                };
+                                                match result {
+                                                    Ok(updated_session) => {
+                                                        session.set(Some(updated_session));
+                                                        let mut ids = favorite_doctors();
+                                                        if is_saved { ids.retain(|saved_id| saved_id != &doctor_id); }
+                                                        else if !ids.contains(&doctor_id) { ids.push(doctor_id); }
+                                                        favorite_doctors.set(ids);
+                                                    }
+                                                    Err(err) => doctor_error.set(Some(err.to_string())),
+                                                }
+                                            }
+                                        });
+                                    },
+                                    if is_saved_doctor { "Saved doctor" } else { "Save doctor" }
+                                }
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    onclick: move |_| {
+                                        let patient_client = api.read().as_ref().ok().cloned();
+                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let active_session = session();
+                                        let specialty = requested_specialty.clone();
+                                        request_notice.set(None); error.set(None);
+                                        spawn(async move {
+                                            if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                                let input = ConsultationRequestInput {
+                                                    request_type: "standard".to_string(),
+                                                    specialty: Some(specialty),
+                                                    symptoms_summary: None,
+                                                    patient_latitude: patient_location().map(|fix| fix.0),
+                                                    patient_longitude: patient_location().map(|fix| fix.1),
+                                                };
+                                                match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
+                                                    Ok((updated_session, created)) => {
+                                                        session.set(Some(updated_session));
+                                                        request_notice.set(Some(if created.request_status == "payment_pending" {
+                                                            "Your standard consultation is ₹200. Payment checkout is not connected yet, so no doctor has been assigned and no payment was taken.".to_string()
+                                                        } else if created.request_status == "offered" {
+                                                            "Your request has been matched with a doctor. Check Activity for updates.".to_string()
+                                                        } else {
+                                                            "Your request is queued. We will notify you when a verified doctor becomes available.".to_string()
+                                                        }));
+                                                    }
+                                                    Err(err) => error.set(Some(err.to_string())),
+                                                }
+                                            } else {
+                                                error.set(Some("Sign in to request a consultation.".to_string()));
+                                            }
+                                        });
+                                    },
+                                    "Request {requested_specialty} consultation"
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(message) = error() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                }
+            }
+        },
+        UserTab::Activity => rsx! {
+            section { class: "ml-main",
+                div { class: "ml-page-top",
+                    div { class: "ml-eyebrow", "YOUR CARE" }
+                    h1 { class: "ml-page-heading", "Consultation activity." }
+                    p { class: "ml-page-description", "Track your consultation requests and completed care." }
+                }
+                if consultation_loading() {
+                    div { class: "ml-card", p { class: "ml-muted", "Loading consultation history…" } }
+                } else if let Some(message) = consultation_error() {
+                    div { class: "ml-alert ml-alert--error", "{message}" }
+                } else if consultations().is_empty() {
+                    div { class: "ml-card ml-empty",
+                        h2 { class: "ml-section-title", "No consultations yet" }
+                        p { class: "ml-subtitle", "Your consultation requests and their status will appear here." }
+                        button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(UserTab::Doctors), "Find a doctor" }
+                    }
+                } else {
+                    for item in consultations().iter() {
+                        let consultation_specialty = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+                        let consultation_date = item.created_at.clone().unwrap_or_default();
+                        let consultation_id_for_chat = item.id.clone();
+                        let consultation_is_active = item.status == "in_progress";
+                        div { class: "ml-request-card",
+                            div { class: "ml-request-head",
+                                strong { "{consultation_specialty}" }
+                                span { class: "ml-pill", "{item.status.to_uppercase()}" }
+                            }
+                            p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
+                            p { class: "ml-small", if item.payment_status == "pending" { "Payment required: ₹200. No doctor has been assigned until payment confirmation." } else if item.payment_status == "deferred" { "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care." } else { "Payment status: {item.payment_status}" } }
+                            if item.request_type == "emergency" {
+                                p { class: "ml-small ml-muted", "Emergency escalation is not blocked by the standard upfront payment step. If this is life-threatening, call 112." }
+                            }
+                            if consultation_is_active {
+                                let audio_consultation_id = item.id.clone();
+                                let patient_id_for_call = current_patient_id.clone();
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined"),
+                                    onclick: move |_| {
+                                        let client = api.read().as_ref().ok().cloned();
+                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let active_session = session();
+                                        let consultation_id = audio_consultation_id.clone();
+                                        let patient_id = patient_id_for_call.clone();
+                                        audio_call_loading.set(true);
+                                        audio_call_error.set(String::new());
+                                        spawn(async move {
+                                            if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                let (mut current_session, call_result) =
+                                                    match client.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                                        Ok((updated_session, Some(call))) => (updated_session, Ok(call)),
+                                                        Ok((updated_session, None)) => match client.start_audio_call(&updated_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                                            Ok((next_session, call)) => (next_session, Ok(call)),
+                                                            Err(err) => (updated_session, Err(err)),
+                                                        },
+                                                        Err(err) => (active_session.clone(), Err(err)),
+                                                    };
+                                                match call_result {
+                                                    Ok(mut call) => {
+                                                        let role = if call.initiated_by.as_deref() == Some(patient_id.as_str()) {
+                                                            "initiator"
+                                                        } else if call.status == "ringing" {
+                                                            match client.accept_audio_call(&current_session, &doctor_url, &doctor_key, &call).await {
+                                                                Ok((updated_session, accepted)) => {
+                                                                    current_session = updated_session;
+                                                                    call = accepted;
+                                                                    "answerer"
+                                                                }
+                                                                Err(err) => {
+                                                                    audio_call_error.set(err.to_string());
+                                                                    audio_call_loading.set(false);
+                                                                    return;
+                                                                }
+                                                            }
+                                                        } else {
+                                                            "answerer"
+                                                        };
+                                                        match client.get_audio_ice_servers(&current_session, &doctor_url, &doctor_key, &call).await {
+                                                            Ok((updated_session, ice_servers)) => {
+                                                                let access_token = updated_session.access_token.clone();
+                                                                session.set(Some(updated_session));
+                                                                let config = serde_json::json!({
+                                                                    "endpoint": format!("{}/functions/v1/audio-call", doctor_url.trim_end_matches('/')),
+                                                                    "publishableKey": doctor_key,
+                                                                    "accessToken": access_token,
+                                                                    "call": call.clone(),
+                                                                    "role": role,
+                                                                    "iceServers": ice_servers,
+                                                                });
+                                                                active_audio_call.set(Some(call));
+                                                                audio_call_status.set("connecting".to_string());
+                                                                medlive_audio::launch_audio_client(
+                                                                    &config,
+                                                                    audio_call_status,
+                                                                    audio_call_error,
+                                                                    audio_call_muted,
+                                                                );
+                                                            }
+                                                            Err(err) => audio_call_error.set(err.to_string()),
+                                                        }
+                                                    }
+                                                    Err(err) => audio_call_error.set(err.to_string()),
+                                                }
+                                            } else {
+                                                audio_call_error.set("Sign in again to start an audio call.".to_string());
+                                            }
+                                            audio_call_loading.set(false);
+                                        });
+                                    },
+                                    if audio_call_loading() { "Preparing audio call…" } else { "Start or join audio call" }
+                                }
+                            }
+                            if consultation_is_active {
+                                button {
+                                    class: "ml-button ml-button--secondary ml-button--block",
+                                    onclick: move |_| selected_chat_id.set(Some(consultation_id_for_chat.clone())),
+                                    "Open consultation chat"
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(active_chat_id) = selected_chat_id() {
+                    let chat_id_for_attachment = active_chat_id.clone();
+                    let chat_id_for_text = active_chat_id.clone();
+                    div { class: "ml-card ml-list",
+                        div { class: "ml-request-head",
+                            h2 { class: "ml-section-title", "Consultation chat" }
+                            div { class: "ml-request-actions",
+                                button { class: "ml-section-link", onclick: move |_| {
+                                    let client = api.read().as_ref().ok().cloned();
+                                    let active_session = session();
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let consultation_id = chat_id_for_attachment.clone();
+                                    chat_loading.set(true);
+                                    spawn(async move {
+                                        if let (Some(client), Some(active_session)) = (client, active_session) {
+                                            match client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                                Ok((updated_session, messages)) => { session.set(Some(updated_session)); chat_messages.set(messages); }
+                                                Err(err) => consultation_error.set(Some(err.to_string())),
+                                            }
+                                        }
+                                        chat_loading.set(false);
+                                    });
+                                }, "Refresh" }
+                                button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, "Close" }
+                            }
+                        }
+                        p { class: "ml-small ml-muted", "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. Chat remains separate from the audio call, so messages stay available if a call reconnects." }
+                        if chat_loading() {
+                            p { class: "ml-small ml-muted", "Loading messages…" }
+                        } else if chat_messages().is_empty() {
+                            p { class: "ml-small ml-muted", "No messages yet. Start the conversation with your doctor." }
+                        } else {
+                            for message in chat_messages().iter() {
+                                let body = message.body.clone().unwrap_or_default();
+                                let attachment_url = message.attachment_url.clone();
+                                let message_type = message.message_type.clone();
+                                let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
+                                let own_message = message.sender_id == current_patient_id;
+                                ChatBubble { body: body_display, own: own_message, attachment_url }
+                            }
+                        }
+                        input {
+                            r#type: "file",
+                            accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
+                            aria_label: "Attach a report or image",
+                            disabled: chat_attachment_sending(),
+                            onchange: move |event| {
+                                let Some(file) = event.files().into_iter().next() else { return; };
+                                let patient_client = api.read().as_ref().ok().cloned();
+                                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                let active_session = session();
+                                let consultation_id = chat_id_for_attachment.clone();
+                                chat_attachment_sending.set(true); consultation_error.set(None);
+                                spawn(async move {
+                                    if file.size() == 0 || file.size() > 15 * 1024 * 1024 {
+                                        consultation_error.set(Some("Attachments must be smaller than 15 MB.".to_string()));
+                                    } else if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                        let file_name = file.name();
+                                        let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                            "pdf" => "application/pdf".to_string(),
+                                            "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                            "png" => "image/png".to_string(),
+                                            _ => "application/octet-stream".to_string(),
+                                        });
+                                        match file.read_bytes().await {
+                                            Ok(bytes) => match client.send_consultation_attachment(&active_session, &doctor_url, &doctor_key, &consultation_id, &file_name, &mime_type, bytes.to_vec()).await {
+                                                Ok((updated_session, message)) => {
+                                                    session.set(Some(updated_session));
+                                                    let mut rows = chat_messages(); rows.push(message); chat_messages.set(rows);
+                                                }
+                                                Err(err) => consultation_error.set(Some(err.to_string())),
+                                            },
+                                            Err(_) => consultation_error.set(Some("The selected attachment could not be read.".to_string())),
+                                        }
+                                    } else {
+                                        consultation_error.set(Some("Sign in again to send an attachment.".to_string()));
+                                    }
+                                    chat_attachment_sending.set(false);
+                                });
+                            }
+                        }
+                        if chat_attachment_sending() { p { class: "ml-small ml-muted", "Uploading attachment…" } }
+                        div { class: "ml-chat-composer",
+                            input { value: "{chat_input}", placeholder: "Write a message…", aria_label: "Consultation chat message", oninput: move |e| chat_input.set(e.value()) }
+                            button {
+                                class: "ml-button ml-button--primary",
+                                disabled: chat_sending() || chat_input().trim().is_empty(),
+                                onclick: move |_| {
+                                    let patient_client = api.read().as_ref().ok().cloned();
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let active_session = session();
+                                    let consultation_id = chat_id_for_text.clone();
+                                    let body = chat_input().trim().to_string();
+                                    chat_sending.set(true); consultation_error.set(None);
+                                    spawn(async move {
+                                        if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                            match client.send_consultation_message(&active_session, &doctor_url, &doctor_key, &consultation_id, &body).await {
+                                                Ok((updated_session, message)) => {
+                                                    session.set(Some(updated_session));
+                                                    let mut rows = chat_messages(); rows.push(message); chat_messages.set(rows);
+                                                    chat_input.set(String::new());
+                                                }
+                                                Err(err) => consultation_error.set(Some(err.to_string())),
+                                            }
+                                        }
+                                        chat_sending.set(false);
+                                    });
+                                },
+                                if chat_sending() { "Sending…" } else { "Send" }
+                            }
+                        }
+                        if let Some(message) = consultation_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
+                    }
+                }
+                if let Some(call) = active_audio_call() {
+                    div { class: "ml-call-panel",
+                        div { class: "ml-eyebrow", "SECURE AUDIO CONSULTATION" }
+                        h2 { class: "ml-section-title", "Audio call" }
+                        p { class: "ml-small", "Call status: {audio_call_status()}" }
+                        div { class: "ml-call-controls",
+                            button {
+                                class: "ml-call-control",
+                                onclick: move |_| {
+                                    let next = !audio_call_muted();
+                                    document::eval(&format!("window.medliveAudio?.mute({});", if next { "true" } else { "false" }));
+                                    audio_call_muted.set(next);
+                                },
+                                if audio_call_muted() { "Unmute" } else { "Mute" }
+                            }
+                            button {
+                                class: "ml-call-control",
+                                onclick: move |_| {
+                                    document::eval("window.medliveAudio?.hangup();");
+                                    active_audio_call.set(None);
+                                    audio_call_status.set("ended".to_string());
+                                    audio_call_muted.set(false);
+                                },
+                                "End call"
+                            }
+                        }
+                        if !audio_call_error().is_empty() {
+                            div { class: "ml-alert ml-alert--warning", "{audio_call_error()}" }
+                        }
+                    }
+                }
+                section { class: "ml-section",
+                    h2 { class: "ml-section-title", "Wellness data" }
+                    div { class: "ml-note", "Step tracking will use Health Connect on Android and HealthKit on iOS, with explicit permission. It is not connected yet." }
+                }
+            }
+        },
+        UserTab::Health => rsx! {
+            section { class: "ml-main",
+                div { class: "ml-page-top",
+                    div { class: "ml-eyebrow", "PERSONAL HEALTH" }
+                    h1 { class: "ml-page-heading", "Your health records." }
+                    p { class: "ml-page-description", "Private medical documents stored in your own account." }
+                }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Upload a medical document" }
+                    label { "Document title" }
+                    input { value: "{health_record_title}", placeholder: "e.g. Blood test report, March 2026", oninput: move |e| health_record_title.set(e.value()) }
+                    label { "Document type" }
+                    select {
+                        value: "{health_record_type}",
+                        oninput: move |e| health_record_type.set(e.value()),
+                        option { value: "lab_report", "Lab report" }
+                        option { value: "prescription", "Prescription" }
+                        option { value: "imaging", "Imaging" }
+                        option { value: "discharge_summary", "Discharge summary" }
+                        option { value: "other", "Other" }
+                    }
+                    input {
+                        r#type: "file",
+                        accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
+                        disabled: health_uploading(),
+                        onchange: move |event| {
+                            let files = event.files();
+                            let active_session = session();
+                            let client = api.read().as_ref().ok().cloned();
+                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                            let title = health_record_title().trim().to_string();
+                            let record_type = health_record_type();
+                            health_error.set(None);
+                            health_notice.set(None);
+                            if title.is_empty() {
+                                health_error.set(Some("Enter a document title before choosing a file.".to_string()));
+                                return;
+                            }
+                            health_uploading.set(true);
+                            spawn(async move {
+                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                    for file in files {
+                                        if file.size() == 0 || file.size() > 20 * 1024 * 1024 {
+                                            health_error.set(Some("Files must be smaller than 20 MB.".to_string()));
+                                            continue;
+                                        }
+                                        let file_name = file.name();
+                                        let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                            "pdf" => "application/pdf".to_string(),
+                                            "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                            "png" => "image/png".to_string(),
+                                            _ => "application/octet-stream".to_string(),
+                                        });
+                                        let bytes = match file.read_bytes().await {
+                                            Ok(bytes) => bytes,
+                                            Err(_) => {
+                                                health_error.set(Some("The selected file could not be read.".to_string()));
+                                                continue;
+                                            }
+                                        };
+                                        let input = PatientHealthRecordUpload {
+                                            title: title.clone(),
+                                            record_type: record_type.clone(),
+                                            file_name,
+                                            mime_type,
+                                            bytes: bytes.to_vec(),
+                                            recorded_on: None,
+                                        };
+                                        match client.upload_patient_health_record(&active_session, &doctor_url, &doctor_key, &input).await {
+                                            Ok((updated_session, saved)) => {
+                                                session.set(Some(updated_session));
+                                                let mut records = health_records();
+                                                records.insert(0, saved);
+                                                health_records.set(records);
+                                                health_record_title.set(String::new());
+                                                health_notice.set(Some("Your medical document was uploaded privately.".to_string()));
+                                            }
+                                            Err(err) => health_error.set(Some(err.to_string())),
+                                        }
+                                    }
+                                } else {
+                                    health_error.set(Some("Sign in again to upload medical documents.".to_string()));
+                                }
+                                health_uploading.set(false);
+                            });
+                        }
+                    }
+                    p { class: "ml-small ml-muted", "Private bucket. PDF, JPEG and PNG only. Maximum 20 MB per file. Do not upload an urgent emergency request or rely on this locker for emergency care." }
+                    if health_uploading() { p { class: "ml-small ml-muted", "Uploading and saving your document…" } }
+                    if let Some(message) = health_notice() { InlineAlert { message, tone: Some("success".to_string()) } }
+                    if let Some(message) = health_error() { InlineAlert { message, tone: Some("error".to_string()) } }
+                }
+                section { class: "ml-section",
+                    div { class: "ml-section-head",
+                        h2 { class: "ml-section-title", "Your health locker" }
+                        span { class: "ml-muted ml-small", "{health_records().len()} documents" }
+                    }
+                    if health_records().is_empty() {
+                        EmptyState {
+                            title: "No medical documents yet".to_string(),
+                            description: "Upload a report or prescription. Only your account can read these files.".to_string()
+                        }
+                    } else {
+                        for record in health_records().iter() {
+                            let record_id = record.id.clone();
+                            let storage_path = record.storage_path.clone();
+                            let record_title = record.title.clone();
+                            let record_type = record.record_type.replace('_', " ");
+                            let record_date = record.created_at.clone().unwrap_or_default();
+                            div { class: "ml-request-card",
+                                div { class: "ml-request-head",
+                                    div {
+                                        strong { "{record_title}" }
+                                        p { class: "ml-small ml-muted", "{record_type} · {record_date}" }
+                                    }
+                                    span { class: "ml-pill", "PRIVATE" }
+                                }
+                                div { class: "ml-request-actions",
+                                    button {
+                                        class: "ml-button ml-button--primary",
+                                        onclick: move |_| {
+                                            let client = api.read().as_ref().ok().cloned();
+                                            let active_session = session();
+                                            let id = record_id.clone();
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                            health_error.set(None);
+                                            spawn(async move {
+                                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                    match client.signed_patient_health_record_url(&active_session, &doctor_url, &doctor_key, &id).await {
+                                                        Ok((updated_session, url)) => {
+                                                            session.set(Some(updated_session));
+                                                            health_document_url.set(Some(url));
+                                                        }
+                                                        Err(err) => health_error.set(Some(err.to_string())),
+                                                    }
+                                                }
+                                            });
+                                        },
+                                        "Open securely"
+                                    }
+                                    button {
+                                        class: "ml-button ml-button--secondary",
+                                        onclick: move |_| {
+                                            let client = api.read().as_ref().ok().cloned();
+                                            let active_session = session();
+                                            let id = record_id.clone();
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                            spawn(async move {
+                                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                    match client.delete_patient_health_record(&active_session, &doctor_url, &doctor_key, &id).await {
+                                                        Ok(updated_session) => {
+                                                            session.set(Some(updated_session));
+                                                            health_records.set(health_records().into_iter().filter(|item| item.id != id).collect());
+                                                            health_notice.set(Some("Document deleted.".to_string()));
+                                                            health_document_url.set(None);
+                                                        }
+                                                        Err(err) => health_error.set(Some(err.to_string())),
+                                                    }
+                                                }
+                                            });
+                                        },
+                                        "Delete"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                section { class: "ml-section",
+                    h2 { class: "ml-section-title", "Prescriptions from your doctors" }
+                    if patient_prescriptions().is_empty() {
+                        div { class: "ml-card",
+                            p { class: "ml-small ml-muted", "No issued prescriptions are available yet." }
+                        }
+                    } else {
+                        for prescription in patient_prescriptions().iter() {
+                            let prescription_id = prescription.id.clone();
+                            let diagnosis = prescription.diagnosis.clone().unwrap_or_else(|| "Consultation prescription".to_string());
+                            let issued_date = prescription.signed_at.clone().unwrap_or_default();
+                            div { class: "ml-request-card",
+                                div { class: "ml-request-head",
+                                    strong { "{diagnosis}" }
+                                    span { class: "ml-pill ml-pill--success", "ISSUED" }
+                                }
+                                p { class: "ml-small ml-muted", "Issued {issued_date}" }
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    onclick: move |_| {
+                                        let client = api.read().as_ref().ok().cloned();
+                                        let active_session = session();
+                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let id = prescription_id.clone();
+                                        spawn(async move {
+                                            if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &id).await {
+                                                    Ok((updated_session, url)) => {
+                                                        session.set(Some(updated_session));
+                                                        health_document_url.set(Some(url));
+                                                    }
+                                                    Err(err) => health_error.set(Some(err.to_string())),
+                                                }
+                                            }
+                                        });
+                                    },
+                                    "Open prescription PDF"
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(url) = health_document_url() {
+                    div { class: "ml-card ml-list",
+                        p { class: "ml-small ml-muted", "This temporary document link expires after five minutes." }
+                        a { class: "ml-button ml-button--primary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", "Open selected document" }
+                    }
+                }
+            }
+        },
+        UserTab::Profile => rsx! {
+            section { class: "ml-main",
+                div { class: "ml-page-top",
+                    div { class: "ml-eyebrow", "ACCOUNT" }
+                    h1 { class: "ml-page-heading", "Your profile." }
+                    p { class: "ml-page-description", "Manage your contact details and account preferences." }
+                }
+                if profile().is_some() {
+                    div { class: "ml-card ml-list",
+                        div { class: "ml-doctor-row",
+                            div { class: "ml-avatar", "{profile_initial}" }
+                            div {
+                                strong { "{profile_name}" }
+                                p { class: "ml-small ml-muted", "{signed_in_email}" }
+                            }
+                        }
+                        div { class: "ml-divider" }
+                        div { class: "ml-profile-detail",
+                            span { class: "ml-profile-label", "Mobile number" }
+                            strong { "{profile_phone}" }
+                        }
+                        div { class: "ml-profile-detail",
+                            span { class: "ml-profile-label", "Date of birth" }
+                            strong { "{profile_dob}" }
+                        }
+                        div { class: "ml-profile-detail",
+                            span { class: "ml-profile-label", "Locality" }
+                            strong { "{profile_locality}" }
+                        }
+                        div { class: "ml-profile-detail",
+                            span { class: "ml-profile-label", "Saved doctors" }
+                            strong { "{favorite_doctors().len()}" }
+                        }
+                        button {
+                            class: "ml-button ml-button--secondary ml-button--block",
+                            onclick: move |_| {
+                                if let Some(saved) = profile() {
+                                    full_name.set(saved.full_name);
+                                    phone.set(saved.phone.unwrap_or_default());
+                                    date_of_birth.set(saved.date_of_birth.unwrap_or_default());
+                                    locality.set(saved.locality.unwrap_or_default());
+                                    is_new_profile.set(false);
+                                    error.set(None);
+                                    screen.set(Screen::CompleteProfile);
+                                }
+                            },
+                            "Edit profile"
+                        }
+                        button {
+                            class: "ml-button ml-button--danger ml-button--block",
+                            disabled: is_loading(),
+                            onclick: move |_| {
+                                let active_session = session();
+                                let api_client = api.read().clone();
+                                is_loading.set(true);
+                                spawn(async move {
+                                    if let (Some(active_session), Ok(client)) = (active_session, api_client) {
+                                        let _ = client.sign_out(&active_session).await;
+                                    }
+                                    session.set(None);
+                                    profile.set(None);
+                                    password.set(String::new());
+                                    confirm_password.set(String::new());
+                                    selected.set(UserTab::Home);
+                                    error.set(None);
+                                    notice.set(Some("You have been signed out on this device.".into()));
+                                    screen.set(Screen::Welcome);
+                                    is_loading.set(false);
+                                });
+                            },
+                            "Sign out"
+                        }
+                    }
+                } else {
+                    div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
+                }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "About and support" }
+                    div { class: "ml-profile-link-grid",
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
+                        button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, "Contact us" }
+                    }
+                    p { class: "ml-field-help", "Legal pages are pre-release drafts and must be completed before public launch." }
+                }
+                p { class: "ml-auth-footnote", "For your security, session credentials are kept in app memory in this development milestone. Persistent login will be enabled only after Android Keystore and iOS Keychain storage are integrated." }
+            }
+        },
+    };
+
+    rsx! {
+        style { "{styles}" }
+        div { class: "ml-app",
+            if screen() == Screen::Main {
+                header { class: "ml-topbar",
+                    div { class: "ml-brand",
+                        span { class: "ml-brand-mark", "M" }
+                        span { "{tokens::BRAND_NAME}" }
+                    }
+                    label { class: "ml-language-control", "Language",
+                        select {
+                            value: "{language}",
+                            aria_label: "Choose app language",
+                            onchange: move |event| language.set(event.value()),
+                            option { value: "en", "English" }
+                            option { value: "hi", "हिन्दी" }
+                            option { value: "bn", "বাংলা" }
+                        }
+                    }
+                    button {
+                        class: "ml-avatar",
+                        aria_label: "Open profile",
+                        onclick: move |_| selected.set(UserTab::Profile),
+                        "{profile_avatar}"
+                    }
+                }
+                main {
+                    if let Some(page_name) = info_page() {
+                        if page_name == "contact" {
+                            ContactPage {
+                                on_back: move |_| { info_page.set(None); },
+                                on_submit: move |data: ContactRequestData| {
+                                    let api_client = api.read().as_ref().ok().cloned();
+                                    let active_session = session();
+                                    support_busy.set(true);
+                                    support_error.set(None);
+                                    support_notice.set(None);
+                                    spawn(async move {
+                                        if let (Some(client), Some(active_session)) = (api_client, active_session) {
+                                            match client.submit_support_request(&active_session, &data.category, &data.subject, &data.message).await {
+                                                Ok((updated_session, _request)) => {
+                                                    session.set(Some(updated_session));
+                                                    support_notice.set(Some("Your support request was submitted successfully.".to_string()));
+                                                }
+                                                Err(err) => support_error.set(Some(err.to_string())),
+                                            }
+                                        } else {
+                                            support_error.set(Some("Sign in again before sending a support request.".to_string()));
+                                        }
+                                        support_busy.set(false);
+                                    });
+                                },
+                                busy: support_busy(),
+                                error: support_error(),
+                                notice: support_notice(),
+                            }
+                        } else {
+                            InformationPage {
+                                page: page_name,
+                                on_back: move |_| { info_page.set(None); },
+                            }
+                        }
+                    } else {
+                        {main_page}
+                    }
+                }
+                nav { class: "ml-bottom-nav", aria_label: "Main navigation",
+                    button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { {crate::i18n::text(&language(), "home")} } }
+                    button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { {crate::i18n::text(&language(), "doctors")} } }
+                    button { class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Activity", onclick: move |_| selected.set(UserTab::Activity), span { class: "ml-nav-icon", "↗" } span { {crate::i18n::text(&language(), "activity")} } }
+                    button { class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Health records", onclick: move |_| selected.set(UserTab::Health), span { class: "ml-nav-icon", "▤" } span { {crate::i18n::text(&language(), "health")} } }
+                    button { class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Profile", onclick: move |_| selected.set(UserTab::Profile), span { class: "ml-nav-icon", "◉" } span { {crate::i18n::text(&language(), "profile")} } }
+                }
+            } else if let Some(page_name) = info_page() {
+                InformationPage {
+                    page: page_name,
+                    on_back: move |_| info_page.set(None),
+                }
+            } else {
+                {auth_page}
+                div { class: "ml-main ml-auth-info-links",
+                    div { class: "ml-profile-link-grid",
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn AuthBackButton(on_click: EventHandler<()>) -> Element {
+    rsx! {
+        button { class: "ml-auth-back", onclick: move |_| on_click.call(()), "←  Back" }
+    }
+}
+
+#[component]
+fn AuthMessages(error: Option<String>, notice: Option<String>) -> Element {
+    rsx! {
+        if let Some(message) = error {
+            div { class: "ml-alert ml-alert--error", role: "alert", aria_live: "assertive", "{message}" }
+        }
+        if let Some(message) = notice {
+            div { class: "ml-alert ml-alert--success", role: "status", aria_live: "polite", "{message}" }
+        }
+    }
+}

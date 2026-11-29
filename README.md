@@ -1,71 +1,77 @@
 # Medlive
 
-Medlive is an India-first healthcare platform with two cross-platform mobile applications:
+Medlive is an India-first healthcare platform with two separate mobile applications.
 
-- **Medlive** — patient application for emergency coordination, doctor discovery, audio consultation, secure in-call chat and photo sharing, prescriptions, health records, and wellness features.
-- **Medlive Care** — doctor application for verified clinician onboarding, availability, consultation handling, audio calls, in-call chat, AI-assisted clinical documentation, prescriptions, and earnings.
+- **Medlive**: patient app for doctor discovery, consultation requests, consultation chat, private health records and prescriptions.
+- **Medlive Care**: doctor app for onboarding, verification status, availability, assigned requests, clinical notes, prescriptions and earnings.
 
-The web administration panel is a later phase. It will connect to the same backend after the two mobile applications and their core workflows have been implemented and integrated.
+The admin panel is a later phase. The two apps use Rust and Dioxus and share the Medlive design-system crate.
 
-## Product scope
+## Product rules
 
-### Applications
-1. Medlive (Android and iOS)
-2. Medlive Care (Android and iOS)
-3. Web administration panel (later phase)
+- Consultations are audio only. Video calling and camera-based calling are explicitly excluded.
+- In-call chat remains separate from the audio stream.
+- Standard consultation price: ₹200. Doctor gross entitlement: ₹190. Platform fee: ₹10.
+- Standard requests remain payment-pending until a payment provider is integrated and verified.
+- Emergency requests are not blocked by standard upfront payment.
+- Only verified doctors can go online or receive new assignments.
 
-### Consultation model
-- **Audio calls only.** Video calling and camera-based video-call controls are deliberately out of scope.
-- Each consultation has an authenticated audio session.
-- A separate in-call chat supports text messages and patient photo/document attachments.
-- Call state and chat state are persisted independently.
-- A doctor reviews all AI-generated clinical documentation and signs every prescription.
+## Architecture
 
-### Initial commercial rules
-- Standard paid consultation price: ₹200.
-- Doctor gross entitlement: ₹190.
-- Platform gross commission: ₹10.
-- The backend is authoritative for payment verification, allocation, refunds, and settlement records.
-- Emergency escalation must never be blocked behind the standard consultation payment flow.
+- Rust application logic and typed Supabase client.
+- Dioxus 0.7.4 UI for Android, iOS and web builds.
+- Two Supabase projects. Medlive patient Auth/database and Medlive Doctor Auth/database.
+- PostGIS for doctor service areas, distance matching, working hours and capacity constraints.
+- Cloudflare R2 for new medical documents, doctor credentials, consultation attachments and generated prescription PDFs.
+- Supabase Edge Functions authorize access and issue five-minute signed R2 URLs.
+- Audio-only WebRTC in the Dioxus WebView, using an authenticated signalling broker and Cloudflare TURN credentials.
+- Shared Astryx-inspired Rust components, semantic tokens, themes, animations and reduced-motion rules.
 
-## Technology direction
+Meta Astryx is a design reference, not a direct React component dependency. Its documented React/StyleX components are adapted into Rust/Dioxus components and CSS tokens.
 
-- Rust application and domain logic.
-- Dioxus 0.7.4 for Android, iOS, and web UI.
-- Axum and Tokio for the later backend integration.
-- SQLx and Supabase PostgreSQL/PostGIS for persistence and geospatial matching.
-- Firebase Cloud Messaging for push notifications.
-- WebRTC audio media, authenticated WebSocket signalling, and TURN fallback.
-- Supabase Storage for private, authorised chat attachments and medical documents.
+## Repository map
 
-Native operating-system integrations will be kept minimal and limited to capabilities such as audio permissions, photo/document picker, push registration, secure storage, and platform build configuration. Business logic remains in Rust.
+- `apps/medlive`: patient app.
+- `apps/medlive-care`: doctor app.
+- `crates/medlive-design-system`: shared UI components, tokens, CSS and motion.
+- `crates/medlive-supabase`: typed Auth, database, R2 broker, consultation and call APIs.
+- `crates/medlive-location`: native Android/iOS one-shot location permission and GPS bridge.
+- `crates/medlive-audio`: shared audio-only WebRTC client and Dioxus event bridge.
+- `supabase/sql`: database schema and security migrations.
+- `supabase/functions`: authenticated cross-project brokers.
+- `docs/app-feature-matrix.md`: current implementation tracker.
+- `docs/storage-and-calls-setup.md`: R2, TURN, deployment and device-test setup.
 
-## Design system
+## Configuration
 
-The interface is implemented in Rust/Dioxus using a shared Medlive design-system crate.
+Copy `.env.example` to `.env` in the repository root. The apps use only publishable Supabase keys. Never put Supabase service-role keys, Cloudflare R2 keys or TURN API tokens in an app, an `.env` compiled into a client, or Git.
 
-The design layer is an **Astryx-inspired translation**, not a direct dependency on Astryx React components. Meta Astryx currently documents React 19+ and StyleX for its primary component library. Its Apple-native work is SwiftUI-specific, and does not provide a matching Android native component package. We therefore translate the relevant public design foundations into reusable Rust components and shared tokens so the Android and iOS experiences remain consistent.
+The Doctor Supabase Edge Functions require server-side secrets for Cloudflare R2 and TURN. See [storage and calls setup](docs/storage-and-calls-setup.md).
 
-Reference: https://github.com/meta/astryx
+## Build and test
 
-Design principles to carry across:
-- Semantic colour, typography, spacing, radius, size, shadow, and motion tokens.
-- Consistent component variants and composition.
-- Light and dark themes.
-- Responsive layouts and touch-friendly interaction.
-- Accessible labels, focus/selection states, sufficient contrast, and reduced motion.
-- Explicit loading, empty, error, disabled, and success states.
+Install the pinned Rust toolchain and Dioxus CLI 0.7.4, then run from the repository root:
 
-See `docs/design-system.md` and `docs/product-scope.md` as the implementation grows.
+```bash
+cargo fmt --all --check
+cargo check --workspace
+cargo test --workspace
+```
 
-## Development order
+Build mobile targets explicitly from each app directory:
 
-1. Medlive user application.
-2. Medlive Care doctor application.
-3. Integrate both mobile applications with the shared Rust backend and Supabase.
-4. Build the web admin panel.
-5. Complete three-way integration, security testing, clinical workflow validation, and controlled pilot readiness.
+```bash
+cd apps/medlive
+dx build --platform android --release
+dx build --platform ios --release
+```
 
-## Safety and privacy
+Repeat from `apps/medlive-care` for the doctor app. Android/iOS signing, provisioning, secure-session storage and physical-device QA remain release tasks.
 
-Medlive is a healthcare product. AI output is draft documentation only. It cannot diagnose, prescribe, or sign on behalf of a registered medical practitioner. Audio/video recording is not assumed or enabled by default. Operational audit events, clinical records, consent records, and financial ledger entries have distinct access and retention rules.
+## Current release boundary
+
+The branch includes patient/doctor authentication and profiles, verified doctor discovery, PostGIS location matching, R2 file brokering, consultation chat, prescription PDF generation, support requests, shared informational pages and an audio-only WebRTC signalling/client path.
+
+The following must still be completed or verified before production: Cloudflare R2 and TURN secrets, two-account Android/iOS call tests, payment checkout and reconciliation, FCM notifications, secure session persistence, password recovery deep-link completion, malware scanning, doctor history/allergy context, AI clinical scribe, legal e-signature, account export/deletion and the admin panel. Privacy Policy and Terms pages are explicitly pre-release drafts and require legal review.
+
+See the complete [patient and doctor feature matrix](docs/app-feature-matrix.md). This repository branch is not yet a production-ready telehealth release.

@@ -1,0 +1,9 @@
+/target
+**/target
+.DS_Store
+.env
+.env.*
+!.env.example
+*.log
+.Dioxus
+dist

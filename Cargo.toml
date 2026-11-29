@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/medlive-design-system",
+    "crates/medlive-supabase",
+    "crates/medlive-location",
+    "crates/medlive-audio",
+    "apps/medlive",
+    "apps/medlive-care",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
+
+[workspace.dependencies]
+dioxus = { version = "=0.7.4", default-features = false, features = ["lib", "launch", "mobile", "web", "document"] }
