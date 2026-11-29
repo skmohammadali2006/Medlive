@@ -1188,12 +1188,13 @@ fn App() -> Element {
                                                         };
                                                         match client.get_audio_ice_servers(&current_session, &doctor_url, &doctor_key, &call).await {
                                                             Ok((updated_session, ice_servers)) => {
+                                                                let access_token = updated_session.access_token.clone();
                                                                 session.set(Some(updated_session));
                                                                 let config = serde_json::json!({
                                                                     "endpoint": format!("{}/functions/v1/audio-call", doctor_url.trim_end_matches('/')),
                                                                     "publishableKey": doctor_key,
-                                                                    "accessToken": session().map(|s| s.access_token).unwrap_or_default(),
-                                                                    "call": call,
+                                                                    "accessToken": access_token,
+                                                                    "call": call.clone(),
                                                                     "role": role,
                                                                 });
                                                                 active_audio_call.set(Some(call));
