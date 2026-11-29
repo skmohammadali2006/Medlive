@@ -4,5 +4,21 @@ default_platform = "web"
 out_dir = "dist"
 asset_dir = "assets"
 
+[bundle]
+identifier = "com.medlive.patient"
+publisher = "Medlive"
+
+[ios]
+deployment_target = "16.0"
+
+[android]
+min_sdk = 24
+target_sdk = 34
+features = ["android.hardware.location.gps"]
+
+[permissions]
+location = { precision = "fine", description = "Share your location to find nearby verified doctors and match consultations to service areas." }
+microphone = { description = "Use the microphone for audio-only consultations. Medlive does not start video calls." }
+
 [web.app]
 title = "Medlive"
