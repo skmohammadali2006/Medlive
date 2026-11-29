@@ -32,7 +32,7 @@ Deno.serve(async (req: Request) => {
   if (!doctorUrl || !serviceRoleKey) return reply(503, { error: "Consultation service is not configured." });
 
   const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
-  url.searchParams.set("select", "id,specialty,request_type,status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at");
+  url.searchParams.set("select", "id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at");
   url.searchParams.set("patient_id", `eq.${user.id}`);
   url.searchParams.set("order", "created_at.desc");
   url.searchParams.set("limit", "50");
