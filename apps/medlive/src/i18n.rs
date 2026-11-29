@@ -12,6 +12,21 @@ impl Language {
     }
 }
 
+/// Backwards-compatible key lookup used by the bottom navigation.
+pub fn text(code: &str, key: &str) -> &'static str {
+    let source = match key {
+        "home" => "Home",
+        "doctors" => "Doctors",
+        "activity" => "Activity",
+        "health" => "Health records",
+        "profile" => "Profile",
+        "language" => "Language",
+        "choose_language" => "Choose app language",
+        _ => "",
+    };
+    tr(code, source)
+}
+
 /// Translate a stable English source string. Unknown phrases safely remain English.
 pub fn tr<'a>(code: &str, source: &'a str) -> &'a str {
     let language = Language::from_code(code);
