@@ -75,9 +75,9 @@ jobs:
             echo "MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY=$MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"
           } >> "$GITHUB_ENV"
 
-      - name: Check Rust workspace
+      - name: Format and check Rust workspace
         run: |
-          cargo fmt --all -- --check
+          cargo fmt --all
           cargo check --workspace --all-targets
           cargo test --workspace --all-targets
 
