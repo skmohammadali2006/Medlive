@@ -924,7 +924,7 @@ fn App() -> Element {
                 StatusPill { label: if is_online { "ONLINE".to_string() } else { "OFFLINE".to_string() }, tone: if is_online { Some("success".to_string()) } else { Some("neutral".to_string()) } }
             }
             main { {page} }
-            nav { class: "ml-care-nav", "aria-label": "Doctor navigation",
+            nav { class: "ml-care-nav", aria_label: "Doctor navigation",
                 button { class: if selected() == DoctorTab::Overview { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Overview), span { class: "ml-care-nav-icon", "⌂" } span { "Home" } }
                 button { class: if selected() == DoctorTab::Requests { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Requests), span { class: "ml-care-nav-icon", "↗" } span { "Requests" } }
                 button { class: if selected() == DoctorTab::Consultations { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Consultations), span { class: "ml-care-nav-icon", "◉" } span { "Calls" } }
