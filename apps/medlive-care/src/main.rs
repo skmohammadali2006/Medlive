@@ -201,15 +201,15 @@ fn App() -> Element {
                                 } else if let (Some(c), Some(s)) = (c, s) {
                                     match c.create_doctor_profile(&s, &input).await {
                                         Ok((s, p)) => {
+                                            profile.set(Some(p));
                                             let s = match c.add_doctor_specialty(&s, &chosen_specialty).await {
                                                 Ok(s) => s,
-                                                Err(err) => { error.set(err.to_string()); loading.set(false); return; }
+                                                Err(err) => { session.set(Some(s)); error.set(format!("Profile saved, but speciality submission failed: {err}")); loading.set(false); return; }
                                             };
                                             match c.add_doctor_service_area(&s, &chosen_locality, &chosen_city, &chosen_state).await {
                                                 Ok(s) => session.set(Some(s)),
-                                                Err(err) => { error.set(err.to_string()); loading.set(false); return; }
+                                                Err(err) => { session.set(Some(s)); error.set(format!("Profile and speciality saved, but service area submission failed: {err}")); loading.set(false); return; }
                                             }
-                                            profile.set(Some(p));
                                             notice.set("Profile submitted. Verification is pending. You cannot accept patient requests yet.".to_string());
                                         }
                                         Err(err) => error.set(err.to_string()),
