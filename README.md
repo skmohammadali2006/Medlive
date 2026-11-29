@@ -2,8 +2,8 @@
 
 Medlive is an India-first healthcare platform with two cross-platform mobile applications:
 
-- **Medlive** — patient application for emergency coordination, doctor discovery, audio consultation, secure in-call chat and photo sharing, prescriptions, health records, and wellness features.
-- **Medlive Care** — doctor application for verified clinician onboarding, availability, consultation handling, audio calls, in-call chat, AI-assisted clinical documentation, prescriptions, and earnings.
+- **Medlive** — patient application for doctor discovery, consultation requests, text/attachment chat, private health records and consultation history. Live audio calling and wellness sensors remain outstanding.
+- **Medlive Care** — doctor application for clinician onboarding, verification status, schedule management, assigned requests, text/attachment chat, clinical notes, prescription drafts and earnings. Live audio calling and AI clinical scribe remain outstanding.
 
 The web administration panel is a later phase. It will connect to the same backend after the two mobile applications and their core workflows have been implemented and integrated.
 
@@ -16,10 +16,10 @@ The web administration panel is a later phase. It will connect to the same backe
 
 ### Consultation model
 - **Audio calls only.** Video calling and camera-based video-call controls are deliberately out of scope.
-- Each consultation has an authenticated audio session.
-- A separate in-call chat supports text messages and patient photo/document attachments.
+- The database has audio-session metadata. The WebRTC audio media/call lifecycle is not implemented yet.
+- Consultation chat supports text and PDF/JPEG/PNG attachments through a participant-validated server broker. Messages require manual refresh. Realtime delivery is not implemented yet.
 - Call state and chat state are persisted independently.
-- A doctor reviews all AI-generated clinical documentation and signs every prescription.
+- Doctors can save structured clinical notes and prescription drafts. There is no AI-generated clinical documentation service. The prescription approval timestamp is not a legally validated digital signature.
 
 ### Initial commercial rules
 - Standard paid consultation price: ₹200.
@@ -35,8 +35,8 @@ The web administration panel is a later phase. It will connect to the same backe
 - Axum and Tokio for the later backend integration.
 - SQLx and Supabase PostgreSQL/PostGIS for persistence and geospatial matching.
 - Firebase Cloud Messaging for push notifications.
-- WebRTC audio media, authenticated WebSocket signalling, and TURN fallback.
-- Supabase Storage for private, authorised chat attachments and medical documents.
+- Planned: audio-only WebRTC media, authenticated signalling, and TURN fallback.
+- Supabase Storage for private patient health records, doctor credentials and consultation attachments.
 
 Native operating-system integrations will be kept minimal and limited to capabilities such as audio permissions, photo/document picker, push registration, secure storage, and platform build configuration. Business logic remains in Rust.
 
@@ -68,7 +68,7 @@ See `docs/design-system.md` and `docs/product-scope.md` as the implementation gr
 
 ## Safety and privacy
 
-Medlive is a healthcare product. AI output is draft documentation only. It cannot diagnose, prescribe, or sign on behalf of a registered medical practitioner. Audio/video recording is not assumed or enabled by default. Operational audit events, clinical records, consent records, and financial ledger entries have distinct access and retention rules.
+Medlive is a healthcare product. The current app does not generate AI clinical output. Prescription approval is an app-level status and is not a legally validated e-signature. Live audio calling is not implemented. Audio/video recording is not enabled. Clinical records, consent records, document storage and financial ledger entries need formal clinical, privacy and retention review before pilot use.
 
 
 ## Supabase projects and app connection
@@ -80,9 +80,9 @@ The repository is configured for two separate Supabase projects:
 
 Copy .env.example to .env, then replace both placeholder publishable keys with the keys from the matching projects. The patient app reads MEDLIVE_SUPABASE_*. Medlive Care reads MEDLIVE_DOCTOR_SUPABASE_*. Each app is compiled against its own project. Do not put a secret or service-role key in either app.
 
-The patient and doctor database migrations are in supabase/sql/. The patient foundation covers profiles, consent, private health-record metadata and saved doctor IDs. The doctor foundation covers doctor onboarding and verification state, specialties, service areas, schedules, assigned requests, audio session metadata, in-call message metadata, clinical notes, prescriptions and a doctor earnings ledger.
+The patient and doctor database schema and security policies are in supabase/sql/. The patient project supports profiles, consent, private health-record metadata and saved doctors. The doctor project supports doctor onboarding and verification state, specialities, service areas, schedules, assigned requests, audio-session metadata, private consultation messaging, clinical notes, prescriptions and the doctor earnings ledger. Private storage buckets are configured in both projects.
 
-The doctor app uses the doctor project's Auth and profile/request/ledger APIs. Doctor verification is admin-controlled. Doctors cannot mark themselves verified, and cannot accept requests until verified. The patient and doctor projects are separate databases, so consultation request creation and patient-to-doctor chat still require the server-side cross-project broker before end-to-end production use.
+The doctor app uses the doctor project's Auth, profiles, requests, schedules, clinical notes, prescriptions and ledger. Doctor verification is admin-controlled. Doctors cannot mark themselves verified and cannot accept requests until verified. The patient app communicates across the separate databases through Edge Functions that validate patient/doctor identity and consultation membership.
 
 Only publishable keys belong in shipped apps. Never put a Supabase secret or service-role key in a client. See docs/onboarding-auth.md for patient auth setup and security boundaries. Both apps currently keep active sessions in memory, so native Keychain/Keystore persistence remains outstanding.
 
@@ -91,6 +91,6 @@ Only publishable keys belong in shipped apps. Never put a Supabase secret or ser
 
 See [docs/app-feature-matrix.md](docs/app-feature-matrix.md) for the complete patient, doctor and later admin feature list with implementation status. See [docs/supabase-integration.md](docs/supabase-integration.md) for the two connected projects, applied migrations, Edge Functions and deployment settings.
 
-The patient app reads verified doctors, persists favourite doctors, submits urgent requests through the cross-project broker, records standard requests as payment-pending, reads consultation history and uses text chat during in-progress consultations. Medlive Care signs doctors in against its dedicated project, manages profiles and weekly availability, processes assigned requests, saves clinical notes and prescription drafts, records doctor acknowledgement and exchanges consultation text messages.
+The patient app reads verified doctors, persists favourites, submits urgent requests, records standard requests as payment-pending, reads consultation history, uploads/opens/deletes private medical documents, and exchanges text messages and PDF/JPEG/PNG attachments during active consultations. Medlive Care handles doctor onboarding, credential uploads, profile editing, weekly schedule management, assigned requests, clinical notes, prescription drafts and app-level approval, earnings, and consultation text/attachment exchange.
 
-The WebRTC audio media layer, live Realtime subscriptions, chat attachments, secure medical file uploads, admin verification UI, standard checkout/payment confirmation, push notifications and native secure session storage are not yet implemented. The apps must not be treated as production-ready until those systems and end-to-end clinical/security tests are complete.
+The WebRTC audio media and microphone permissions, live Realtime subscriptions, standard checkout/payment confirmation, refunds/payout automation, push notifications, native secure session storage, service-area editing, admin verification UI, legal e-signature and AI clinical scribe are not yet implemented. Attachments and patient/credential document uploads are connected, but there is no antivirus scanning yet. The apps must not be treated as production-ready until those systems and end-to-end clinical/security tests are complete.
