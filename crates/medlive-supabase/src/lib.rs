@@ -418,12 +418,6 @@ pub struct UpiPaymentSubmission {
     pub message: String,
 }
 
-#[derive(Deserialize)]
-struct PaymentLinkEnvelope {
-    payment_url: String,
-    payment_status: Option<String>,
-}
-
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorLedgerEntry {
     pub id: String,
