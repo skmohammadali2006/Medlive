@@ -328,7 +328,8 @@ fn App() -> Element {
                     div { class: "ml-card", p { class: "ml-muted", "No assigned requests. New requests will appear here after the secure matching service assigns them." } }
                 }
                 for item in requests().iter() {
-                    let request_id = item.id.clone();
+                    let accept_request_id = item.id.clone();
+                    let decline_request_id = item.id.clone();
                     let specialty_label = item.specialty.clone().unwrap_or_else(|| "GENERAL CONSULTATION".to_string()).to_uppercase();
                     let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                     let patient_locality = item.patient_locality.clone().unwrap_or_else(|| "Locality not provided".to_string());
@@ -349,7 +350,7 @@ fn App() -> Element {
                         if item.status == "pending" || item.status == "offered" {
                             div { class: "ml-request-actions",
                                 button { class: "ml-button ml-button--primary", disabled: !is_online || current_profile.verification_status != "verified", onclick: move |_| {
-                                    let c = client.clone(); let s = session(); let id = request_id.clone();
+                                    let c = client.clone(); let s = session(); let id = accept_request_id.clone();
                                     spawn(async move { if let (Some(c), Some(s)) = (c, s) {
                                         match c.update_doctor_request_status(&s, &id, "accepted").await {
                                             Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
@@ -358,7 +359,7 @@ fn App() -> Element {
                                     }});
                                 }, "Accept" }
                                 button { class: "ml-button ml-button--secondary", onclick: move |_| {
-                                    let c = client.clone(); let s = session(); let id = request_id.clone();
+                                    let c = client.clone(); let s = session(); let id = decline_request_id.clone();
                                     spawn(async move { if let (Some(c), Some(s)) = (c, s) {
                                         match c.update_doctor_request_status(&s, &id, "declined").await {
                                             Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
