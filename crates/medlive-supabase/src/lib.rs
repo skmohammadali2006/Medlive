@@ -146,6 +146,13 @@ struct ConsentInsert<'a> {
     policy_version: &'a str,
 }
 
+#[derive(Serialize)]
+struct DoctorConsentInsert<'a> {
+    doctor_id: &'a str,
+    consent_type: &'a str,
+    policy_version: &'a str,
+}
+
 
 const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,created_at";
 const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
@@ -2095,6 +2102,42 @@ impl SupabaseClient {
         ).send().await.map_err(|_| SupabaseError::Network)?;
         let entries: Vec<DoctorLedgerEntry> = Self::read_json(response).await?;
         Ok((valid_session, entries))
+    }
+
+
+    pub async fn record_doctor_initial_consents(
+        &self,
+        session: &AuthSession,
+        terms_version: &str,
+        privacy_version: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let events = [
+            DoctorConsentInsert {
+                doctor_id: &valid_session.user.id,
+                consent_type: "terms",
+                policy_version: terms_version,
+            },
+            DoctorConsentInsert {
+                doctor_id: &valid_session.user.id,
+                consent_type: "privacy",
+                policy_version: privacy_version,
+            },
+        ];
+
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_consent_events"))
+                .query(&[("on_conflict", "doctor_id,consent_type,policy_version")])
+                .header("Prefer", "resolution=ignore-duplicates,return=minimal"),
+            &valid_session,
+        )
+        .json(&events)
+        .send()
+        .await
+        .map_err(|_| SupabaseError::Network)?;
+
+        Self::expect_success(response).await?;
+        Ok(valid_session)
     }
 
     pub async fn record_initial_consents(
