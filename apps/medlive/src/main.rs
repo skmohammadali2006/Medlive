@@ -1298,9 +1298,18 @@ fn App() -> Element {
                                     h3 { class: "ml-section-title", {crate::i18n::tr(&language(), "Pay securely using UPI")} }
                                     p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Scan this QR using any UPI app. Pay exactly ₹200.")} }
                                     img { class: "ml-upi-qr", src: "{intent.qr_code_data_url}", alt: "UPI payment QR code", width: "280", height: "280" }
-                                    p { class: "ml-small", "{crate::i18n::tr(&language(), "Payee:")} {intent.payee_name}" }
-                                    p { class: "ml-small", "{crate::i18n::tr(&language(), "UPI ID:")} {intent.upi_vpa}" }
-                                    p { class: "ml-small", "{crate::i18n::tr(&language(), "Transaction reference:")} {intent.transaction_reference}" }
+                                    p { class: "ml-small",
+                                        span { {crate::i18n::tr(&language(), "Payee:")} }
+                                        span { " {intent.payee_name}" }
+                                    }
+                                    p { class: "ml-small",
+                                        span { {crate::i18n::tr(&language(), "UPI ID:")} }
+                                        span { " {intent.upi_vpa}" }
+                                    }
+                                    p { class: "ml-small",
+                                        span { {crate::i18n::tr(&language(), "Transaction reference:")} }
+                                        span { " {intent.transaction_reference}" }
+                                    }
                                     a { class: "ml-button ml-button--secondary ml-button--block", href: "{intent.upi_uri}", {crate::i18n::tr(&language(), "Open UPI app")} }
                                     p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "After payment, enter the UTR/reference shown in your UPI receipt below. Do not submit your bank PIN or OTP.")} }
                                     label { {crate::i18n::tr(&language(), "UPI UTR / transaction reference")} }
