@@ -1065,6 +1065,46 @@ impl SupabaseClient {
         Ok((valid_session, envelope.message))
     }
 
+
+    pub async fn send_consultation_attachment(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+        file_name: &str,
+        mime_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(AuthSession, ConsultationMessage), SupabaseError> {
+        if !storage_content_type_allowed(mime_type) {
+            return Err(SupabaseError::Api("Only PDF, JPEG and PNG attachments are accepted.".into()));
+        }
+        if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
+            return Err(SupabaseError::Api("Attachments must be smaller than 15 MB.".into()));
+        }
+        if !file_signature_matches(mime_type, &bytes) {
+            return Err(SupabaseError::Api("The file contents do not match the selected PDF, JPEG or PNG type.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/consultation-attachment", doctor_project_url.trim().trim_end_matches('/'));
+        let safe_name = safe_storage_filename(file_name);
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .header("x-consultation-id", consultation_id)
+            .header("x-file-name", safe_name)
+            .header(header::CONTENT_TYPE, mime_type)
+            .body(bytes)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: ConsultationMessageEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.message))
+    }
+
     pub async fn list_patient_consultations(
         &self,
         session: &AuthSession,
