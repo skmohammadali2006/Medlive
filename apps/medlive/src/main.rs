@@ -1746,12 +1746,33 @@ fn App() -> Element {
                             let prescription_id = prescription.id.clone();
                             let diagnosis = prescription.diagnosis.clone().unwrap_or_else(|| "Consultation prescription".to_string());
                             let issued_date = prescription.signed_at.clone().unwrap_or_default();
+                            let medicine_lines = prescription.medicines.as_array().map(|rows| {
+                                rows.iter().map(|medicine| {
+                                    let name = medicine.get("name").and_then(serde_json::Value::as_str).unwrap_or("Medicine");
+                                    let dose = medicine.get("dose").and_then(serde_json::Value::as_str).unwrap_or("");
+                                    let frequency = medicine.get("frequency").and_then(serde_json::Value::as_str).unwrap_or("");
+                                    let duration = medicine.get("duration").and_then(serde_json::Value::as_str).unwrap_or("");
+                                    [name, dose, frequency, duration].into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" · ")
+                                }).collect::<Vec<_>>().join("\n")
+                            }).unwrap_or_default();
+                            let prescription_instructions = prescription.instructions.clone().unwrap_or_default();
+                            let prescription_follow_up = prescription.follow_up_on.clone().unwrap_or_default();
                             div { class: "ml-request-card",
                                 div { class: "ml-request-head",
                                     strong { "{diagnosis}" }
                                     span { class: "ml-pill ml-pill--success", "ISSUED" }
                                 }
                                 p { class: "ml-small ml-muted", "Issued {issued_date}" }
+                                if !medicine_lines.is_empty() {
+                                    p { class: "ml-small", "Medicines" }
+                                    p { class: "ml-small ml-muted", "{medicine_lines}" }
+                                }
+                                if !prescription_instructions.is_empty() {
+                                    p { class: "ml-small", "Instructions: {prescription_instructions}" }
+                                }
+                                if !prescription_follow_up.is_empty() {
+                                    p { class: "ml-small", "Follow-up: {prescription_follow_up}" }
+                                }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
                                     onclick: move |_| {
