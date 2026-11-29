@@ -85,7 +85,7 @@ Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return reply(405, { error: "Method not allowed" });
 
   const authorization = req.headers.get("Authorization") ?? "";
-  const token = authorization.replace(/^Bearer\\s+/i, "").trim();
+  const token = authorization.replace(/^Bearer\s+/i, "").trim();
   if (!token || token === authorization) return reply(401, { error: "A Medlive patient or doctor session is required." });
 
   const doctorUrl = Deno.env.get("SUPABASE_URL");
