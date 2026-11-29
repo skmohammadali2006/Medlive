@@ -264,6 +264,12 @@ pub struct DoctorLedgerEntry {
 
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientFavoriteDoctor {
+    pub doctor_id: String,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifiedDoctor {
     pub id: String,
     pub full_name: String,
@@ -717,6 +723,60 @@ impl SupabaseClient {
         Ok(valid_session)
     }
 
+
+
+    pub async fn list_patient_favorite_doctors(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<PatientFavoriteDoctor>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let patient_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("patient_favorite_doctors"))
+                .query(&[
+                    ("select", "doctor_id,created_at"),
+                    ("patient_id", patient_filter.as_str()),
+                    ("order", "created_at.desc"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<PatientFavoriteDoctor> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn add_patient_favorite_doctor(
+        &self,
+        session: &AuthSession,
+        doctor_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("patient_favorite_doctors"))
+                .query(&[("on_conflict", "patient_id,doctor_id")])
+                .header("Prefer", "resolution=ignore-duplicates,return=minimal"),
+            &valid_session,
+        ).json(&json!({"patient_id": valid_session.user.id, "doctor_id": doctor_id}))
+         .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn remove_patient_favorite_doctor(
+        &self,
+        session: &AuthSession,
+        doctor_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let patient_filter = format!("eq.{}", valid_session.user.id);
+        let doctor_filter = format!("eq.{doctor_id}");
+        let response = self.authenticated_headers(
+            self.http.delete(self.rest_url("patient_favorite_doctors"))
+                .query(&[("patient_id", patient_filter.as_str()), ("doctor_id", doctor_filter.as_str())]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
 
     pub async fn list_verified_doctors(&self) -> Result<Vec<VerifiedDoctor>, SupabaseError> {
         let response = self.public_headers(
