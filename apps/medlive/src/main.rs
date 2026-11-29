@@ -82,6 +82,7 @@ fn App() -> Element {
     let mut upi_payment_busy = use_signal(|| false);
     let mut upi_submission_busy = use_signal(|| false);
     let mut matching_resume_busy = use_signal(|| false);
+    let mut consultation_request_busy = use_signal(|| false);
     let mut upi_payment_error = use_signal(|| None::<String>);
     let mut upi_payment_notice = use_signal(|| None::<String>);
     let mut health_record_title = use_signal(String::new);
@@ -866,11 +867,13 @@ fn App() -> Element {
                         a { class: "ml-button ml-button--danger", href: "tel:112", {crate::i18n::tr(&language(), "Call 112")} }
                         button {
                             class: "ml-button ml-button--secondary",
+                            disabled: consultation_request_busy(),
                             onclick: move |_| {
                                 let patient_client = api.read().as_ref().ok().cloned();
                                 let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                 let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                 let active_session = session();
+                                consultation_request_busy.set(true);
                                 error.set(None); request_notice.set(None);
                                 spawn(async move {
                                     if let (Some(client), Some(active_session)) = (patient_client, active_session) {
@@ -895,9 +898,10 @@ fn App() -> Element {
                                     } else {
                                         error.set(Some("Sign in and complete your patient profile to request an urgent doctor call. For immediate danger, call 112.".to_string()));
                                     }
+                                    consultation_request_busy.set(false);
                                 });
                             },
-                            "Request urgent doctor"
+                            if consultation_request_busy() { "Sending urgent request…" } else { "Request urgent doctor" }
                         }
                     }
                 }
@@ -1079,6 +1083,7 @@ fn App() -> Element {
                                 }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: consultation_request_busy() || upi_payment_busy(),
                                     onclick: move |_| {
                                         let patient_client = api.read().as_ref().ok().cloned();
                                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
@@ -1086,6 +1091,7 @@ fn App() -> Element {
                                         let active_session = session();
                                         let specialty = requested_specialty.clone();
                                         request_notice.set(None); error.set(None);
+                                        consultation_request_busy.set(true);
                                         spawn(async move {
                                             if let (Some(client), Some(active_session)) = (patient_client, active_session) {
                                                 let input = ConsultationRequestInput {
@@ -1135,9 +1141,10 @@ fn App() -> Element {
                                             } else {
                                                 error.set(Some("Sign in to request a consultation.".to_string()));
                                             }
+                                            consultation_request_busy.set(false);
                                         });
                                     },
-                                    "Request {requested_specialty} consultation"
+                                    if consultation_request_busy() { {crate::i18n::tr(&language(), "Requesting consultation…")} } else { "Request {requested_specialty} consultation" }
                                 }
                             }
                         }
