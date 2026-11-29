@@ -238,7 +238,6 @@ begin
     update public.consultation_requests set status='accepted',accepted_at=now(),offer_expires_at=null where id=p_request_id;
   else
     update public.consultation_requests set status='declined',offer_expires_at=null where id=p_request_id;
-    perform public.offer_next_doctor(p_request_id,10);
   end if;
   return query select r.id,r.status,r.doctor_id,r.offer_expires_at,r.offer_attempt_count
     from public.consultation_requests r where r.id=p_request_id;
