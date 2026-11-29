@@ -730,6 +730,7 @@ fn App() -> Element {
                 }
                 if let Some(request) = active_request {
                     let note_consultation_id = request.id.clone();
+                    let completion_consultation_id = request.id.clone();
                     let prescription_consultation_id = request.id.clone();
                     let chat_consultation_id = request.id.clone();
                     let chat_id_for_attachment = chat_consultation_id.clone();
@@ -1172,7 +1173,7 @@ fn App() -> Element {
                                 onclick: move |_| {
                                     let c = client.clone();
                                     let active_session = session();
-                                    let consultation_id = request.id.clone();
+                                    let consultation_id = completion_consultation_id.clone();
                                     error.set(String::new());
                                     notice.set(String::new());
                                     spawn(async move {
