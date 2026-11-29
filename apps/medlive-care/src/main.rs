@@ -352,6 +352,9 @@ fn App() -> Element {
     let doctor_phone = current_profile.phone.clone().unwrap_or_else(|| "Not added".to_string());
     let doctor_registration = current_profile.registration_number.clone().unwrap_or_else(|| "Pending".to_string());
     let doctor_council = current_profile.registration_council.clone().unwrap_or_else(|| "Pending".to_string());
+    let active_request = active_consultation_id().and_then(|id| requests().into_iter().find(|request| request.id == id));
+    let active_patient_id = active_request.as_ref().map(|request| request.patient_id.clone()).unwrap_or_default();
+    let active_patient_name = active_request.as_ref().and_then(|request| request.patient_display_name.clone()).unwrap_or_else(|| "Patient".to_string());
 
     let page = match selected() {
         DoctorTab::Overview => rsx! {
@@ -496,37 +499,189 @@ fn App() -> Element {
         },
         DoctorTab::Consultations => rsx! {
             section { class: "ml-care-main",
-                SectionHeading { title: "Consultations".to_string(), subtitle: Some("Audio-only consultations. Video calling is not part of Medlive.".to_string()) }
-                div { class: "ml-card",
-                    h2 { class: "ml-section-title", "Clinical workflow" }
-                    div { class: "ml-list",
-                        div { "1. Review the assigned patient request and available history." }
-                        div { "2. Start an audio-only WebRTC session after the patient joins." }
-                        div { "3. Use in-call text chat for messages, reports and patient photos." }
-                        div { "4. Record findings, assessment and treatment plan." }
-                        div { "5. Review and sign the prescription. AI text remains a draft until you approve it." }
-                        div { "6. Close the consultation and complete follow-up instructions." }
+                SectionHeading { title: "Clinical workspace".to_string(), subtitle: Some("Consultation records and prescriptions. Audio media and in-call chat are separate integrations and are not active yet.".to_string()) }
+                if active_request.is_none() {
+                    div { class: "ml-card",
+                        h2 { class: "ml-section-title", "Choose an active consultation" }
+                        p { class: "ml-subtitle", "Open an accepted or in-progress request to record findings and prepare a prescription." }
                     }
                 }
                 for item in requests().iter().filter(|r| r.status == "accepted" || r.status == "in_progress") {
                     let request_id = item.id.clone();
                     let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
+                    let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
-                            strong { "{patient_name}" }
+                            div {
+                                strong { "{patient_name}" }
+                                p { class: "ml-small ml-muted", "{specialty}" }
+                            }
                             StatusPill { label: item.status.to_uppercase(), tone: Some("success".to_string()) }
                         }
-                        p { class: "ml-small ml-muted", "Audio call and in-call chat are not yet wired to a signalling/media service. No call is started from this screen." }
-                        button { class: "ml-button ml-button--secondary", onclick: move |_| {
-                            let c = client.clone(); let s = session(); let id = request_id.clone();
-                            spawn(async move { if let (Some(c), Some(s)) = (c, s) {
-                                match c.update_doctor_request_status(&s, &id, "completed").await {
-                                    Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
-                                    Err(err) => error.set(err.to_string())
+                        div { class: "ml-request-actions",
+                            button {
+                                class: "ml-button ml-button--primary",
+                                onclick: move |_| active_consultation_id.set(Some(request_id.clone())),
+                                "Open clinical record"
+                            }
+                            if item.status == "accepted" {
+                                let start_id = item.id.clone();
+                                button {
+                                    class: "ml-button ml-button--secondary",
+                                    onclick: move |_| {
+                                        let c = client.clone(); let s = session(); let id = start_id.clone();
+                                        spawn(async move {
+                                            if let (Some(c), Some(s)) = (c, s) {
+                                                match c.update_doctor_request_status(&s, &id, "in_progress").await {
+                                                    Ok(updated_session) => {
+                                                        session.set(Some(updated_session.clone()));
+                                                        if let Ok((refreshed, rows)) = c.list_doctor_requests(&updated_session).await {
+                                                            session.set(Some(refreshed)); requests.set(rows);
+                                                        }
+                                                    }
+                                                    Err(err) => error.set(err.to_string()),
+                                                }
+                                            }
+                                        });
+                                    },
+                                    "Mark care started"
                                 }
-                            }});
-                        }, "Mark consultation completed" }
+                            }
+                        }
                     }
+                }
+                if let Some(request) = active_request {
+                    div { class: "ml-card ml-list",
+                        div { class: "ml-request-head",
+                            div {
+                                div { class: "ml-eyebrow", "PATIENT RECORD" }
+                                h2 { class: "ml-section-title", "{active_patient_name}" }
+                            }
+                            StatusPill { label: request.status.to_uppercase(), tone: Some("success".to_string()) }
+                        }
+                        p { class: "ml-small ml-muted", "Record clinical findings for this assigned consultation. Save a draft before creating a prescription." }
+                        label { "Subjective findings" }
+                        textarea { value: "{note_subjective}", rows: 3, placeholder: "Patient-reported symptoms and history", oninput: move |e| note_subjective.set(e.value()) }
+                        label { "Objective findings" }
+                        textarea { value: "{note_objective}", rows: 3, placeholder: "Examination and observed findings", oninput: move |e| note_objective.set(e.value()) }
+                        label { "Assessment" }
+                        textarea { value: "{note_assessment}", rows: 3, placeholder: "Clinical assessment", oninput: move |e| note_assessment.set(e.value()) }
+                        label { "Plan" }
+                        textarea { value: "{note_plan}", rows: 3, placeholder: "Treatment plan and advice", oninput: move |e| note_plan.set(e.value()) }
+                        button {
+                            class: "ml-button ml-button--primary ml-button--block",
+                            disabled: note_saving(),
+                            onclick: move |_| {
+                                let c = client.clone(); let s = session();
+                                let input = ClinicalNoteInput {
+                                    consultation_id: request.id.clone(),
+                                    subjective: { let v = note_subjective().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                    objective: { let v = note_objective().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                    assessment: { let v = note_assessment().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                    plan: { let v = note_plan().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                };
+                                note_saving.set(true); error.set(String::new());
+                                spawn(async move {
+                                    if let (Some(c), Some(s)) = (c, s) {
+                                        match c.save_clinical_note(&s, &input).await {
+                                            Ok((updated_session, saved)) => {
+                                                session.set(Some(updated_session));
+                                                clinical_note.set(Some(saved));
+                                                notice.set("Clinical note saved.".to_string());
+                                            }
+                                            Err(err) => error.set(err.to_string()),
+                                        }
+                                    }
+                                    note_saving.set(false);
+                                });
+                            },
+                            if note_saving() { "Saving note…" } else { "Save clinical note" }
+                        }
+                    }
+                    div { class: "ml-card ml-list",
+                        h2 { class: "ml-section-title", "Prescription draft" }
+                        p { class: "ml-small ml-muted", "Enter one medicine per line using: medicine name | dose | frequency | duration. Review every field before acknowledging the prescription." }
+                        label { "Diagnosis" }
+                        input { value: "{prescription_diagnosis}", placeholder: "Diagnosis", oninput: move |e| prescription_diagnosis.set(e.value()) }
+                        label { "Medicines" }
+                        textarea { value: "{prescription_medicines}", rows: 5, placeholder: "Paracetamol | 500 mg | Twice daily | 3 days", oninput: move |e| prescription_medicines.set(e.value()) }
+                        label { "Instructions" }
+                        textarea { value: "{prescription_instructions}", rows: 3, placeholder: "Medicine timing, precautions and advice", oninput: move |e| prescription_instructions.set(e.value()) }
+                        label { "Follow-up date" }
+                        input { r#type: "date", value: "{prescription_follow_up}", oninput: move |e| prescription_follow_up.set(e.value()) }
+                        button {
+                            class: "ml-button ml-button--primary ml-button--block",
+                            disabled: prescription_saving(),
+                            onclick: move |_| {
+                                let c = client.clone(); let s = session();
+                                let medicines_text = prescription_medicines();
+                                let input = PrescriptionInput {
+                                    consultation_id: request.id.clone(),
+                                    patient_id: active_patient_id.clone(),
+                                    diagnosis: { let v = prescription_diagnosis().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                    medicines: medicine_payload(&medicines_text),
+                                    instructions: { let v = prescription_instructions().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                    follow_up_on: { let v = prescription_follow_up().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                };
+                                prescription_saving.set(true); error.set(String::new());
+                                spawn(async move {
+                                    if let (Some(c), Some(s)) = (c, s) {
+                                        match c.create_prescription_draft(&s, &input).await {
+                                            Ok((updated_session, prescription)) => {
+                                                session.set(Some(updated_session));
+                                                let mut current = prescriptions();
+                                                current.insert(0, prescription);
+                                                prescriptions.set(current);
+                                                notice.set("Prescription draft saved. It has not been acknowledged yet.".to_string());
+                                            }
+                                            Err(err) => error.set(err.to_string()),
+                                        }
+                                    }
+                                    prescription_saving.set(false);
+                                });
+                            },
+                            if prescription_saving() { "Saving draft…" } else { "Save prescription draft" }
+                        }
+                        for prescription in prescriptions().iter() {
+                            let prescription_id = prescription.id.clone();
+                            let prescription_status = prescription.status.clone();
+                            div { class: "ml-request-card",
+                                div { class: "ml-request-head",
+                                    strong { "Prescription" }
+                                    StatusPill { label: prescription_status.to_uppercase(), tone: Some(if prescription_status == "signed" { "success" } else { "warning" }.to_string()) }
+                                }
+                                if let Some(diagnosis) = prescription.diagnosis.clone() { p { class: "ml-small", "Diagnosis: {diagnosis}" } }
+                                if prescription.status == "draft" {
+                                    button {
+                                        class: "ml-button ml-button--secondary ml-button--block",
+                                        onclick: move |_| {
+                                            let c = client.clone(); let s = session(); let id = prescription_id.clone();
+                                            spawn(async move {
+                                                if let (Some(c), Some(s)) = (c, s) {
+                                                    match c.acknowledge_prescription(&s, &id).await {
+                                                        Ok(updated_session) => {
+                                                            session.set(Some(updated_session.clone()));
+                                                            if let Some(consultation_id) = active_consultation_id() {
+                                                                if let Ok((updated_session, rows)) = c.list_consultation_prescriptions(&updated_session, &consultation_id).await {
+                                                                    session.set(Some(updated_session)); prescriptions.set(rows);
+                                                                }
+                                                            }
+                                                        }
+                                                        Err(err) => error.set(err.to_string()),
+                                                    }
+                                                }
+                                            });
+                                        },
+                                        "Acknowledge and sign"
+                                    }
+                                } else {
+                                    p { class: "ml-small ml-muted", "Acknowledged at {prescription.signed_at.clone().unwrap_or_default()}" }
+                                }
+                            }
+                        }
+                    }
+                    if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
+                    if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
                 }
                 if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
             }
