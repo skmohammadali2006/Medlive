@@ -37,6 +37,9 @@ fn App() -> Element {
     let mut registration_number = use_signal(String::new);
     let mut registration_council = use_signal(String::new);
     let mut specialty = use_signal(String::new);
+    let mut service_locality_input = use_signal(String::new);
+    let mut service_city_input = use_signal(String::new);
+    let mut service_state_input = use_signal(String::new);
     let mut years_experience = use_signal(|| "0".to_string());
     let mut bio = use_signal(String::new());
 
@@ -163,6 +166,12 @@ fn App() -> Element {
                     input { value: "{registration_council}", placeholder: "State Medical Council / NMC", oninput: move |e| registration_council.set(e.value()) }
                     label { "Primary speciality" }
                     input { value: "{specialty}", placeholder: "General Medicine", oninput: move |e| specialty.set(e.value()) }
+                    label { "Service locality" }
+                    input { value: "{service_locality_input}", placeholder: "Neighbourhood or locality", oninput: move |e| service_locality_input.set(e.value()) }
+                    label { "City" }
+                    input { value: "{service_city_input}", placeholder: "City", oninput: move |e| service_city_input.set(e.value()) }
+                    label { "State" }
+                    input { value: "{service_state_input}", placeholder: "State", oninput: move |e| service_state_input.set(e.value()) }
                     label { "Years of experience" }
                     input { r#type: "number", value: "{years_experience}", oninput: move |e| years_experience.set(e.value()) }
                     label { "Professional biography" }
@@ -182,16 +191,23 @@ fn App() -> Element {
                                 registration_council: registration_council().trim().to_string(),
                             };
                             let chosen_specialty = specialty().trim().to_string();
+                            let chosen_locality = service_locality_input().trim().to_string();
+                            let chosen_city = service_city_input().trim().to_string();
+                            let chosen_state = service_state_input().trim().to_string();
                             loading.set(true); error.set(String::new());
                             spawn(async move {
-                                if input.full_name.len() < 2 || input.registration_number.is_empty() || input.registration_council.is_empty() || chosen_specialty.len() < 2 {
-                                    error.set("Enter your name, registration number, registration council and speciality.".to_string());
+                                if input.full_name.len() < 2 || input.registration_number.is_empty() || input.registration_council.is_empty() || chosen_specialty.len() < 2 || chosen_locality.len() < 2 || chosen_city.len() < 2 || chosen_state.len() < 2 {
+                                    error.set("Enter your name, registration number, registration council, speciality, locality, city and state.".to_string());
                                 } else if let (Some(c), Some(s)) = (c, s) {
                                     match c.create_doctor_profile(&s, &input).await {
                                         Ok((s, p)) => {
-                                            match c.add_doctor_specialty(&s, &chosen_specialty).await {
+                                            let s = match c.add_doctor_specialty(&s, &chosen_specialty).await {
+                                                Ok(s) => s,
+                                                Err(err) => { error.set(err.to_string()); loading.set(false); return; }
+                                            };
+                                            match c.add_doctor_service_area(&s, &chosen_locality, &chosen_city, &chosen_state).await {
                                                 Ok(s) => session.set(Some(s)),
-                                                Err(err) => error.set(err.to_string()),
+                                                Err(err) => { error.set(err.to_string()); loading.set(false); return; }
                                             }
                                             profile.set(Some(p));
                                             notice.set("Profile submitted. Verification is pending. You cannot accept patient requests yet.".to_string());
