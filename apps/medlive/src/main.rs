@@ -1391,7 +1391,7 @@ fn App() -> Element {
                                         let id = prescription_id.clone();
                                         spawn(async move {
                                             if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                match client.signed_prescription_url(&active_session, &id).await {
+                                                match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &id).await {
                                                     Ok((updated_session, url)) => {
                                                         session.set(Some(updated_session));
                                                         health_document_url.set(Some(url));
