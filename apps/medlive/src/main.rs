@@ -76,6 +76,7 @@ fn App() -> Element {
     let mut chat_input = use_signal(String::new);
     let mut chat_loading = use_signal(|| false);
     let mut chat_sending = use_signal(|| false);
+    let mut chat_attachment_sending = use_signal(|| false);
     let mut consultation_loading = use_signal(|| false);
     let mut consultation_error = use_signal(|| None::<String>);
     let mut doctor_loading = use_signal(|| false);
@@ -1053,7 +1054,7 @@ fn App() -> Element {
                             h2 { class: "ml-section-title", "Consultation chat" }
                             button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, "Close" }
                         }
-                        p { class: "ml-small ml-muted", "Secure text messages between you and your assigned doctor. The audio call media layer is not active in this build. Photo and document attachments are not enabled yet." }
+                        p { class: "ml-small ml-muted", "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. The audio call media layer is not active in this build." }
                         if chat_loading() {
                             p { class: "ml-small ml-muted", "Loading messages…" }
                         } else if chat_messages().is_empty() {
@@ -1061,11 +1062,60 @@ fn App() -> Element {
                         } else {
                             for message in chat_messages().iter() {
                                 let body = message.body.clone().unwrap_or_default();
+                                let attachment_url = message.attachment_url.clone();
+                                let message_type = message.message_type.clone();
                                 let own_message = message.sender_id == current_patient_id;
                                 let bubble_class = if own_message { "ml-chat-message is-doctor" } else { "ml-chat-message" };
-                                div { class: bubble_class, "{body}" }
+                                div { class: bubble_class,
+                                    if !body.is_empty() { p { "{if message_type == "text" { body.clone() } else { format!("Attachment: {body}") }}" } }
+                                    if let Some(url) = attachment_url {
+                                        a { href: "{url}", target: "_blank", rel: "noopener", "Open attachment" }
+                                    }
+                                }
                             }
                         }
+                        input {
+                            r#type: "file",
+                            accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
+                            aria_label: "Attach a report or image",
+                            disabled: chat_attachment_sending(),
+                            onchange: move |event| {
+                                let Some(file) = event.files().into_iter().next() else { return; };
+                                let patient_client = api.read().as_ref().ok().cloned();
+                                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                let active_session = session();
+                                let consultation_id = active_chat_id.clone();
+                                chat_attachment_sending.set(true); consultation_error.set(None);
+                                spawn(async move {
+                                    if file.size() == 0 || file.size() > 15 * 1024 * 1024 {
+                                        consultation_error.set(Some("Attachments must be smaller than 15 MB.".to_string()));
+                                    } else if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                        let file_name = file.name();
+                                        let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                            "pdf" => "application/pdf".to_string(),
+                                            "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                            "png" => "image/png".to_string(),
+                                            _ => "application/octet-stream".to_string(),
+                                        });
+                                        match file.read_bytes().await {
+                                            Ok(bytes) => match client.send_consultation_attachment(&active_session, &doctor_url, &doctor_key, &consultation_id, &file_name, &mime_type, bytes.to_vec()).await {
+                                                Ok((updated_session, message)) => {
+                                                    session.set(Some(updated_session));
+                                                    let mut rows = chat_messages(); rows.push(message); chat_messages.set(rows);
+                                                }
+                                                Err(err) => consultation_error.set(Some(err.to_string())),
+                                            },
+                                            Err(_) => consultation_error.set(Some("The selected attachment could not be read.".to_string())),
+                                        }
+                                    } else {
+                                        consultation_error.set(Some("Sign in again to send an attachment.".to_string()));
+                                    }
+                                    chat_attachment_sending.set(false);
+                                });
+                            }
+                        }
+                        if chat_attachment_sending() { p { class: "ml-small ml-muted", "Uploading attachment…" } }
                         div { class: "ml-chat-composer",
                             input { value: "{chat_input}", placeholder: "Write a message…", aria_label: "Consultation chat message", oninput: move |e| chat_input.set(e.value()) }
                             button {
