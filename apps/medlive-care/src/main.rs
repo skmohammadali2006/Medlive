@@ -120,6 +120,7 @@ fn App() -> Element {
     let mut support_error = use_signal(|| None::<String>);
     let mut support_notice = use_signal(|| None::<String>);
     let mut loading = use_signal(|| false);
+    let mut request_action_busy = use_signal(|| false);
     let mut is_signup = use_signal(|| false);
     let mut consent_accepted = use_signal(|| false);
     let mut notice = use_signal(String::new);
@@ -663,24 +664,70 @@ fn App() -> Element {
                         }
                         if item.status == "offered" {
                             div { class: "ml-request-actions",
-                                button { class: "ml-button ml-button--primary", disabled: !is_online || current_profile.verification_status != "verified", onclick: move |_| {
-                                    let c = client.clone(); let s = session(); let id = accept_request_id.clone();
-                                    spawn(async move { if let (Some(c), Some(s)) = (c, s) {
-                                        match c.update_doctor_request_status(&s, &id, "accepted").await {
-                                            Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
-                                            Err(err) => error.set(err.to_string())
-                                        }
-                                    }});
-                                }, "Accept" }
-                                button { class: "ml-button ml-button--secondary", onclick: move |_| {
-                                    let c = client.clone(); let s = session(); let id = decline_request_id.clone();
-                                    spawn(async move { if let (Some(c), Some(s)) = (c, s) {
-                                        match c.update_doctor_request_status(&s, &id, "declined").await {
-                                            Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
-                                            Err(err) => error.set(err.to_string())
-                                        }
-                                    }});
-                                }, "Decline" }
+                                button {
+                                    class: "ml-button ml-button--primary",
+                                    disabled: request_action_busy() || !is_online || current_profile.verification_status != "verified",
+                                    onclick: move |_| {
+                                        let c = client.clone();
+                                        let active_session = session();
+                                        let id = accept_request_id.clone();
+                                        request_action_busy.set(true);
+                                        error.set(String::new());
+                                        spawn(async move {
+                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                match c.update_doctor_request_status(&active_session, &id, "accepted").await {
+                                                    Ok(updated_session) => {
+                                                        session.set(Some(updated_session.clone()));
+                                                        match c.list_doctor_requests(&updated_session).await {
+                                                            Ok((next_session, rows)) => {
+                                                                session.set(Some(next_session));
+                                                                requests.set(rows);
+                                                            }
+                                                            Err(err) => error.set(format!("Offer accepted, but queue refresh failed: {err}")),
+                                                        }
+                                                    }
+                                                    Err(err) => error.set(err.to_string()),
+                                                }
+                                            } else {
+                                                error.set("Sign in again before accepting this request.".to_string());
+                                            }
+                                            request_action_busy.set(false);
+                                        });
+                                    },
+                                    if request_action_busy() { "Accepting…" } else { "Accept" }
+                                }
+                                button {
+                                    class: "ml-button ml-button--secondary",
+                                    disabled: request_action_busy(),
+                                    onclick: move |_| {
+                                        let c = client.clone();
+                                        let active_session = session();
+                                        let id = decline_request_id.clone();
+                                        request_action_busy.set(true);
+                                        error.set(String::new());
+                                        spawn(async move {
+                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                match c.update_doctor_request_status(&active_session, &id, "declined").await {
+                                                    Ok(updated_session) => {
+                                                        session.set(Some(updated_session.clone()));
+                                                        match c.list_doctor_requests(&updated_session).await {
+                                                            Ok((next_session, rows)) => {
+                                                                session.set(Some(next_session));
+                                                                requests.set(rows);
+                                                            }
+                                                            Err(err) => error.set(format!("Offer declined, but queue refresh failed: {err}")),
+                                                        }
+                                                    }
+                                                    Err(err) => error.set(err.to_string()),
+                                                }
+                                            } else {
+                                                error.set("Sign in again before declining this request.".to_string());
+                                            }
+                                            request_action_busy.set(false);
+                                        });
+                                    },
+                                    if request_action_busy() { "Declining…" } else { "Decline" }
+                                }
                             }
                         }
                         if item.status == "accepted" {
