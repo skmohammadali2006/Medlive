@@ -20,6 +20,9 @@ create table if not exists public.audio_call_signals (
 create index if not exists audio_call_signals_recipient_sequence_idx
   on public.audio_call_signals(audio_call_session_id, room_id, recipient_id, sequence);
 
+create index if not exists audio_call_signals_consultation_id_idx
+  on public.audio_call_signals(consultation_id);
+
 create index if not exists audio_call_sessions_consultation_status_idx
   on public.audio_call_sessions(consultation_id,status,last_activity_at desc);
 
