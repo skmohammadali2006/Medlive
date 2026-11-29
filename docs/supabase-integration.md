@@ -45,7 +45,10 @@ The two project URLs and publishable keys are set in .env.example. Copy it to .e
 5. 004_fix_trigger_search_path
 6. 005_require_standard_consultation_payment
 7. 006_defer_emergency_payment
-8. 007_doctor_clinical_workflow_security, executed against the live Doctor project using SQL Editor/MCP
+8. 007_doctor_clinical_workflow_security, applied directly to the live Doctor project
+9. 008_enforce_consultation_state_machine, applied directly
+10. 009_narrow_doctor_client_grants, applied directly
+11. 013_enforce_doctor_working_hours, applied directly
    - doctor verification cannot be self-approved
    - doctors cannot accept requests until verified
    - patient/doctor/fee ownership columns cannot be changed by the doctor client
@@ -54,15 +57,23 @@ The two project URLs and publishable keys are set in .env.example. Copy it to .e
    - verified directory read policy restricted to anon role
    - indexes for foreign-key lookups
 
-The schema uses explicit grants and RLS. The public directory exposes only verified, online doctor rows. Authenticated doctors can read their own profile and assigned requests. Patient consultation creation, patient history and text chat go through the Edge Functions below. Doctor availability, clinical notes and prescriptions use the Doctor project's authenticated REST API under owner and assigned-consultation RLS policies.
+The schema uses explicit grants and RLS. The public directory exposes only verified, online doctor rows. Authenticated doctors can read their own profile and assigned requests. Doctor clients cannot change verification, capacity, patient ownership, payment allocations or prescription signature timestamps. Consultation status transitions are enforced in PostgreSQL. Matching checks speciality, locality, capacity and the doctor's current local working-hours window.
+
+The following private Storage buckets are also created and applied directly:
+- Medlive patient project: patient-health-records, 20 MB per file, PDF/JPEG/PNG.
+- Medlive Doctor project: doctor-credentials, 20 MB per file, PDF/JPEG/PNG.
+- Medlive Doctor project: consultation-attachments, 15 MB per file, PDF/JPEG/PNG. Access is mediated by the consultation Edge Functions. The bucket is not public.
+
+Patient uploads and doctor credential uploads use authenticated folder-scoped storage policies. The apps validate MIME, file size and magic bytes before upload. Consultation attachments are validated again server-side.
 
 ## Deployed Edge Functions in Medlive Doctor
 
-- request-consultation, validates the Medlive patient access token against the Medlive Auth endpoint, reads the patient's own profile, then calls the server-only request RPC. Emergency requests can be assigned without upfront checkout; the agreed ₹200/₹190/₹10 settlement is deferred until after care. Standard requests are recorded as payment-pending and are not assigned until a payment provider is integrated.
-- my-consultations, validates the Medlive patient access token and returns only rows belonging to that verified patient id.
-- consultation-chat, validates either the Medlive patient Auth token or Medlive Doctor Auth token, checks consultation membership and in-progress status, and permits text-message reads/writes only for the assigned patient and doctor.
+- request-consultation validates the Medlive patient access token against Medlive Auth, reads the patient's own profile, and calls the server-only request RPC. Emergency requests can be assigned without upfront checkout; the ₹200/₹190/₹10 settlement is deferred until after care. Standard requests remain payment-pending and are not assigned until payment integration exists.
+- my-consultations validates the Medlive patient token and returns only rows belonging to that patient.
+- consultation-chat validates either a Medlive patient token or a Medlive Doctor token, checks consultation membership and in-progress status, and handles text-message reads/writes. It returns five-minute signed URLs only for attachments stored under the current consultation's folder.
+- consultation-attachment validates patient/doctor identity and consultation membership, enforces in-progress status, streams and size-limits uploads, checks the PDF/JPEG/PNG signature, stores the attachment privately and returns a five-minute signed URL.
 
-Both functions have gateway JWT verification disabled because the incoming bearer token belongs to the other Supabase project. Each function validates that token directly against Medlive Auth before doing anything else. They use the doctor project's built-in server-side service-role environment variable. That key is never included in app code.
+These functions have gateway JWT verification disabled because the bearer token can belong to either Supabase project. Each function validates the token against the correct project's Auth endpoint before using any server privilege. The doctor project's service-role key is accessed only from the Edge Function runtime and is never embedded in app code. Direct client SELECT/INSERT/UPDATE/DELETE privileges on consultation_messages have been revoked; the broker is the only message path.
 
 ## Build configuration
 
@@ -84,7 +95,7 @@ Both build scripts load the workspace-root .env file. Rebuild after changing it.
 2. Ensure public is included in the exposed schemas.
 3. Configure Auth email confirmation and production SMTP for both projects.
 4. Configure the correct Site URL and redirect URLs for the mobile deep-link schemes when those are added.
-5. Create private Storage buckets for patient health records and doctor credentials before implementing uploads. Do not make medical files public.
+5. Private Storage buckets for patient records, doctor credentials and consultation attachments are already created. Keep all three private. Do not make medical files public.
 6. Configure backups, log retention and alerting before pilot use.
 
 ## Doctor verification
@@ -93,10 +104,10 @@ The doctor app creates profiles in pending state. It cannot set verification_sta
 
 ## Remaining integration work
 
-- WebRTC audio signalling/media, TURN and call lifecycle.
-- Realtime chat subscriptions, private attachments, signed URLs, malware scanning and retention.
-- Doctor credentials upload/review and admin verification interface.
-- Doctor weekly schedule and service-area management.
+- WebRTC audio signalling/media, TURN and call lifecycle. No microphone or live call is wired yet.
+- Realtime chat subscriptions, antivirus/malware scanning, content-disarm/reconstruction where appropriate, retention and incident response. Attachments currently use manual refresh and signed links.
+- Doctor credential review decisions and admin verification interface. Doctor upload and signed viewing are connected.
+- Doctor service-area and speciality editing after initial onboarding. Weekly schedule and live schedule matching are connected.
 - Payment provider, refunds, settlement and payout ledger automation.
 - FCM notification registration and delivery.
 - Patient and doctor secure session persistence with Android Keystore/iOS Keychain.
