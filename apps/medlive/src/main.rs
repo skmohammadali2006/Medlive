@@ -379,7 +379,7 @@ fn App() -> Element {
                             value: phone(),
                             placeholder: "+91 98765 43210",
                             autocomplete: "tel",
-                            aria_label: "Mobile number",
+                            aria_label: {crate::i18n::tr(&language(), "Mobile number")},
                             oninput: move |event| phone.set(event.value()),
                         }
                         p { class: "ml-field-help", {crate::i18n::tr(&language(), "We use this for account contact. It is not phone-verified in this release.")} }
@@ -707,7 +707,7 @@ fn App() -> Element {
                             value: phone(),
                             placeholder: "+91 98765 43210",
                             autocomplete: "tel",
-                            aria_label: "Mobile number",
+                            aria_label: {crate::i18n::tr(&language(), "Mobile number")},
                             oninput: move |event| phone.set(event.value()),
                         }
                         p { class: "ml-field-help", {crate::i18n::tr(&language(), "Contact number. Phone verification is a separate step and is not claimed as complete here.")} }
@@ -718,7 +718,7 @@ fn App() -> Element {
                             class: "ml-input",
                             r#type: "date",
                             value: date_of_birth(),
-                            aria_label: "Date of birth",
+                            aria_label: {crate::i18n::tr(&language(), "Date of birth")},
                             oninput: move |event| date_of_birth.set(event.value()),
                         }
                     }
@@ -2048,7 +2048,7 @@ fn App() -> Element {
                     label { class: "ml-language-control", {crate::i18n::tr(&language(), "Language")}
                         select {
                             value: "{language}",
-                            aria_label: "Choose app language",
+                            aria_label: {crate::i18n::tr(&language(), "Choose app language")},
                             onchange: move |event| language.set(crate::i18n::Language::from_code(&event.value()).code().to_string()),
                             option { value: "en", "English" }
                             option { value: "hi", "हिन्दी" }
