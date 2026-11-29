@@ -19,7 +19,7 @@ This tracker separates code implemented in the repository from features that are
 |---|---|---|
 | Account | Email/password sign-up and sign-in | Implemented against the dedicated Medlive Auth project |
 | Account | Email confirmation and password recovery | Confirmation state and recovery email request implemented. Deep-link completion and new-password screen remain |
-| Account | Patient profile, phone, DOB, locality, preferred language, edit and sign-out | Implemented and connected. Language preference supports English, Hindi and Bengali and is saved to the patient profile. Translation coverage is expanding and needs screen-by-screen language QA |
+| Account | Patient profile, phone, DOB, locality, preferred language, edit and sign-out | Implemented and connected. English, Hindi and Bengali preference is saved to the patient profile. Static patient-facing copy in the core onboarding, discovery, payment, consultation, health and prescription screens is wired through the translation table. Dynamic server errors and device-specific rendering still need language QA |
 | Consent | Versioned terms/privacy acceptance events | Patient consent write path is implemented. Current legal pages are still pre-release drafts |
 | Discovery | Verified doctor directory, name/speciality/city search | Implemented from the Doctor project read view |
 | Discovery | Favourites | Add, remove and list are persisted |
@@ -58,7 +58,7 @@ This tracker separates code implemented in the repository from features that are
 | Availability | Online/offline control | Implemented. Only verified doctors can go online |
 | Availability | Weekly consulting hours | Implemented and stored with timezone |
 | Availability | Clinic/service-area centre and radius | Doctor can capture or enter clinic coordinates, set a radius and persist service areas to PostGIS |
-| Matching | Verified status, speciality, working hours, capacity and distance | Emergency matching RPC orders eligible doctors by distance and capacity. Standard assignment remains blocked until payment confirmation exists |
+| Matching | Verified status, speciality, working hours, capacity and distance | Shared offer RPC enforces verified status, speciality, service area, working hours and capacity. Standard requests enter this flow only after manual UPI verification. Each offer has a 10-second lease; the patient can restart matching if the eligible queue is exhausted |
 | Requests | Assigned request queue, accept and decline | Implemented. Offers expire after 10 seconds and the dispatcher advances to the next eligible doctor after decline or timeout |
 | Consultations | Clinical notes and assessment/plan | Implemented and linked to assigned consultation |
 | Consultations | Patient history, allergies, prior records and prior prescriptions | Not implemented. A secure cross-project patient-context API is still required |
