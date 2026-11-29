@@ -68,6 +68,10 @@ fn App() -> Element {
     let mut withdrawal_amount = use_signal(String::new);
     let mut withdrawal_method = use_signal(|| "online_upi".to_string());
     let mut withdrawal_upi = use_signal(String::new);
+    let mut withdrawal_bank_beneficiary = use_signal(String::new);
+    let mut withdrawal_bank_name = use_signal(String::new);
+    let mut withdrawal_bank_account = use_signal(String::new);
+    let mut withdrawal_bank_ifsc = use_signal(String::new);
     let mut withdrawal_busy = use_signal(|| false);
     let mut withdrawal_error = use_signal(String::new);
     let mut withdrawal_notice = use_signal(String::new);
@@ -1240,6 +1244,17 @@ fn App() -> Element {
                     if withdrawal_method() == "online_upi" {
                         label { "UPI ID" }
                         input { value: "{withdrawal_upi}", placeholder: "name@bank", oninput: move |e| withdrawal_upi.set(e.value()) }
+                        p { class: "ml-small ml-muted", "The payout team sends the transfer to this UPI ID and records the transfer UTR. This request does not initiate an automatic bank transfer." }
+                    } else {
+                        label { "Account holder name" }
+                        input { value: "{withdrawal_bank_beneficiary}", placeholder: "Name as registered with bank", oninput: move |e| withdrawal_bank_beneficiary.set(e.value()) }
+                        label { "Bank name" }
+                        input { value: "{withdrawal_bank_name}", placeholder: "e.g. State Bank of India", oninput: move |e| withdrawal_bank_name.set(e.value()) }
+                        label { "Account number" }
+                        input { r#type: "password", value: "{withdrawal_bank_account}", placeholder: "9 to 18 digit account number", oninput: move |e| withdrawal_bank_account.set(e.value()) }
+                        label { "IFSC code" }
+                        input { value: "{withdrawal_bank_ifsc}", placeholder: "e.g. SBIN0001234", oninput: move |e| withdrawal_bank_ifsc.set(e.value().to_ascii_uppercase()) }
+                        p { class: "ml-small ml-muted", "Bank details are stored with this private withdrawal request. Medlive staff use them only to process the requested transfer." }
                     }
                     if !withdrawal_error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{withdrawal_error}" } }
                     if !withdrawal_notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{withdrawal_notice}" } }
@@ -1252,11 +1267,23 @@ fn App() -> Element {
                                 .map(|v| (v * 100.0).round() as i32);
                             let method = withdrawal_method();
                             let upi = withdrawal_upi().trim().to_string();
+                            let bank_beneficiary = withdrawal_bank_beneficiary().trim().to_string();
+                            let bank_name = withdrawal_bank_name().trim().to_string();
+                            let bank_account = withdrawal_bank_account().trim().to_string();
+                            let bank_ifsc = withdrawal_bank_ifsc().trim().to_ascii_uppercase();
                             withdrawal_busy.set(true); withdrawal_error.set(String::new()); withdrawal_notice.set(String::new());
                             spawn(async move {
                                 if let (Some(c), Some(active_session), Some(amount_paise)) = (c, active_session, amount) {
                                     let upi_value = if method == "online_upi" { Some(upi.as_str()) } else { None };
-                                    match c.request_doctor_withdrawal(&active_session, amount_paise, &method, upi_value).await {
+                                    let bank_details = if method == "offline_manual" {
+                                        Some(DoctorBankPayoutDetails {
+                                            beneficiary_name: bank_beneficiary,
+                                            bank_name,
+                                            account_number: bank_account,
+                                            ifsc_code: bank_ifsc,
+                                        })
+                                    } else { None };
+                                    match c.request_doctor_withdrawal(&active_session, amount_paise, &method, upi_value, bank_details.as_ref()).await {
                                         Ok((updated_session, request)) => {
                                             session.set(Some(updated_session.clone()));
                                             match c.get_doctor_wallet_summary(&updated_session).await {
@@ -1266,6 +1293,13 @@ fn App() -> Element {
                                             let status = request.status.replace('_', " ");
                                             withdrawal_notice.set(format!("Withdrawal request submitted. Status: {status}."));
                                             withdrawal_amount.set(String::new());
+                                            if method == "online_upi" { withdrawal_upi.set(String::new()); }
+                                            else {
+                                                withdrawal_bank_beneficiary.set(String::new());
+                                                withdrawal_bank_name.set(String::new());
+                                                withdrawal_bank_account.set(String::new());
+                                                withdrawal_bank_ifsc.set(String::new());
+                                            }
                                             match c.list_doctor_withdrawals(&active_session).await {
                                                 Ok((next_session, rows)) => { session.set(Some(next_session)); withdrawals.set(rows); }
                                                 Err(err) => withdrawal_error.set(format!("Request submitted, but history refresh failed: {err}")),
