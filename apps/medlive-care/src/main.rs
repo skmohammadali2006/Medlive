@@ -970,22 +970,19 @@ fn App() -> Element {
                                 h3 { class: "ml-section-title", "Audio call" }
                                 if call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str()) && matches!(audio_call_status().as_str(), "not connected" | "incoming call") {
                                     p { class: "ml-small", "Incoming call. Accept it with the button above. Microphone access is requested only when you join." }
-                                    let call_for_decline = call.clone();
                                     button {
                                         class: "ml-call-control",
                                         onclick: move |_| {
                                             let c = client.read().as_ref().cloned();
-                                            let call_for_action = call_for_decline.clone();
+                                            let call_for_action = call.clone();
                                             let active_session = session();
                                             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                            let call_id = call.id.clone();
-                                            let consultation_id = call.consultation_id.clone();
                                             audio_call_loading.set(true);
                                             spawn(async move {
                                                 if let (Some(c), Some(s)) = (c, active_session) {
                                                     match c.end_audio_call(&s, &doctor_url, &doctor_key, &call_for_action, true).await {
-                                                        Ok((updated_session, ended)) => {
+                                                        Ok((updated_session, _ended)) => {
                                                             session.set(Some(updated_session));
                                                             active_audio_call.set(None);
                                                             audio_call_status.set("call declined".to_string());
