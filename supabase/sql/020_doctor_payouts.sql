@@ -1,6 +1,11 @@
 -- Apply only to the dedicated Medlive Doctor Supabase project,
 -- after migration 019_dispatch_payments_withdrawals.sql.
 
+-- Retire unused legacy checkout links before enforcing one open session per request.
+update public.consultation_payments
+set status = 'expired'
+where provider = 'razorpay' and status = 'created';
+
 -- Avoid concurrent creation of multiple open Payment Links for one request.
 create unique index if not exists consultation_payments_one_created_link_per_request
   on public.consultation_payments(consultation_id)
