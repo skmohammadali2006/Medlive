@@ -82,16 +82,16 @@ jobs:
           test -n "$apk"
           cp "$apk" artifacts/Medlive-patient.apk
 
+      - name: Clear patient bundle output before doctor build
+        run: find target/dx -type f -name '*.apk' -delete
+
       - name: Build doctor APK
         working-directory: apps/medlive-care
         run: dx bundle --android --release --package-types apk --target aarch64-linux-android
 
       - name: Collect doctor APK
         run: |
-          apk="$(find target/dx -type f -name '*.apk' | grep -v 'Medlive-patient.apk' | head -n 1)"
-          if [ -z "$apk" ]; then
-            apk="$(find target/dx -type f -name '*.apk' | tail -n 1)"
-          fi
+          apk="$(find target/dx -type f -name '*.apk' | head -n 1)"
           test -n "$apk"
           cp "$apk" artifacts/Medlive-care.apk
 
