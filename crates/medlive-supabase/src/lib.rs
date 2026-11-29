@@ -181,6 +181,76 @@ pub struct DoctorRequest {
     pub completed_at: Option<String>,
 }
 
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorAvailability {
+    pub id: String,
+    pub weekday: i16,
+    pub start_time: String,
+    pub end_time: String,
+    pub timezone: String,
+    pub is_enabled: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DoctorAvailabilityInput {
+    pub weekday: i16,
+    pub start_time: String,
+    pub end_time: String,
+    pub timezone: String,
+    pub is_enabled: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClinicalNote {
+    pub id: String,
+    pub consultation_id: String,
+    pub doctor_id: String,
+    pub subjective: Option<String>,
+    pub objective: Option<String>,
+    pub assessment: Option<String>,
+    pub plan: Option<String>,
+    pub ai_draft: Option<String>,
+    pub ai_draft_status: String,
+    pub approved_at: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClinicalNoteInput {
+    pub consultation_id: String,
+    pub subjective: Option<String>,
+    pub objective: Option<String>,
+    pub assessment: Option<String>,
+    pub plan: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prescription {
+    pub id: String,
+    pub consultation_id: String,
+    pub doctor_id: String,
+    pub patient_id: String,
+    pub diagnosis: Option<String>,
+    pub medicines: Value,
+    pub instructions: Option<String>,
+    pub follow_up_on: Option<String>,
+    pub status: String,
+    pub signed_at: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PrescriptionInput {
+    pub consultation_id: String,
+    pub patient_id: String,
+    pub diagnosis: Option<String>,
+    pub medicines: Value,
+    pub instructions: Option<String>,
+    pub follow_up_on: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorLedgerEntry {
     pub id: String,
@@ -710,6 +780,208 @@ impl SupabaseClient {
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: ConsultationRequestEnvelope = Self::read_json(response).await?;
         Ok((valid_session, envelope.request))
+    }
+
+
+    pub async fn update_doctor_profile(
+        &self,
+        session: &AuthSession,
+        input: &DoctorProfileInput,
+    ) -> Result<(AuthSession, DoctorProfile), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("doctor_profiles"))
+                .query(&[("id", id_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&json!({
+            "full_name": input.full_name,
+            "phone": input.phone,
+            "bio": input.bio,
+            "years_experience": input.years_experience,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        let (session, profile) = self.get_doctor_profile(&valid_session).await?;
+        let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
+        Ok((session, profile))
+    }
+
+    pub async fn list_doctor_availability(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorAvailability>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_availability"))
+                .query(&[
+                    ("select", "id,weekday,start_time,end_time,timezone,is_enabled"),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "weekday.asc,start_time.asc"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<DoctorAvailability> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn add_doctor_availability(
+        &self,
+        session: &AuthSession,
+        input: &DoctorAvailabilityInput,
+    ) -> Result<(AuthSession, DoctorAvailability), SupabaseError> {
+        if !(0..=6).contains(&input.weekday) || input.start_time >= input.end_time {
+            return Err(SupabaseError::Api("Choose a valid weekday and a start time before the end time.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_availability"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&json!({
+            "doctor_id": valid_session.user.id,
+            "weekday": input.weekday,
+            "start_time": input.start_time,
+            "end_time": input.end_time,
+            "timezone": input.timezone,
+            "is_enabled": input.is_enabled,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<DoctorAvailability> = Self::read_json(response).await?;
+        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, row))
+    }
+
+    pub async fn delete_doctor_availability(
+        &self,
+        session: &AuthSession,
+        availability_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{availability_id}");
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.delete(self.rest_url("doctor_availability"))
+                .query(&[("id", id_filter.as_str()), ("doctor_id", doctor_filter.as_str())]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn get_clinical_note(
+        &self,
+        session: &AuthSession,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, Option<ClinicalNote>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let consultation_filter = format!("eq.{consultation_id}");
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("clinical_notes"))
+                .query(&[
+                    ("select", "id,consultation_id,doctor_id,subjective,objective,assessment,plan,ai_draft,ai_draft_status,approved_at,created_at,updated_at"),
+                    ("consultation_id", consultation_filter.as_str()),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("limit", "1"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
+        Ok((valid_session, rows.pop()))
+    }
+
+    pub async fn save_clinical_note(
+        &self,
+        session: &AuthSession,
+        input: &ClinicalNoteInput,
+    ) -> Result<(AuthSession, ClinicalNote), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("clinical_notes"))
+                .query(&[("on_conflict", "consultation_id")])
+                .header("Prefer", "resolution=merge-duplicates,return=representation"),
+            &valid_session,
+        ).json(&json!({
+            "consultation_id": input.consultation_id,
+            "doctor_id": valid_session.user.id,
+            "subjective": input.subjective,
+            "objective": input.objective,
+            "assessment": input.assessment,
+            "plan": input.plan,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
+        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, row))
+    }
+
+    pub async fn create_prescription_draft(
+        &self,
+        session: &AuthSession,
+        input: &PrescriptionInput,
+    ) -> Result<(AuthSession, Prescription), SupabaseError> {
+        if !input.medicines.is_array() || input.medicines.as_array().is_some_and(Vec::is_empty) {
+            return Err(SupabaseError::Api("Add at least one medicine before saving the prescription.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("prescriptions"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&json!({
+            "consultation_id": input.consultation_id,
+            "doctor_id": valid_session.user.id,
+            "patient_id": input.patient_id,
+            "diagnosis": input.diagnosis,
+            "medicines": input.medicines,
+            "instructions": input.instructions,
+            "follow_up_on": input.follow_up_on,
+            "status": "draft",
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<Prescription> = Self::read_json(response).await?;
+        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, row))
+    }
+
+    pub async fn list_consultation_prescriptions(
+        &self,
+        session: &AuthSession,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, Vec<Prescription>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let consultation_filter = format!("eq.{consultation_id}");
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("prescriptions"))
+                .query(&[
+                    ("select", "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at"),
+                    ("consultation_id", consultation_filter.as_str()),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "created_at.desc"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<Prescription> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn acknowledge_prescription(
+        &self,
+        session: &AuthSession,
+        prescription_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{prescription_id}");
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("prescriptions"))
+                .query(&[("id", id_filter.as_str()), ("doctor_id", doctor_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&json!({"status": "signed", "signed_at": "now()"}))
+         .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
     }
 
     pub async fn get_doctor_profile(
