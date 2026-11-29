@@ -426,11 +426,11 @@ fn App() -> Element {
                             r#type: "checkbox",
                             checked: terms_accepted(),
                             onchange: move |event| terms_accepted.set(event.checked()),
-                            aria_label: "Agree to the Terms of Service and Privacy Policy"
+                            aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")}
                         }
                         span { {crate::i18n::tr(&language(), "I agree to the Medlive Terms of Service and Privacy Policy.")} }
                     }
-                    p { class: "ml-field-help", "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch." }
+                    p { class: "ml-field-help", {crate::i18n::tr(&language(), "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch.")} }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: is_loading(),
@@ -741,7 +741,7 @@ fn App() -> Element {
                                 r#type: "checkbox",
                                 checked: terms_accepted(),
                                 onchange: move |event| terms_accepted.set(event.checked()),
-                                aria_label: "Agree to Terms of Service and Privacy Policy"
+                                aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")}
                             }
                             span { {crate::i18n::tr(&language(), "I accept the Medlive Terms of Service and Privacy Policy.")} }
                         }
@@ -888,20 +888,20 @@ fn App() -> Element {
                                             Ok((updated_session, created)) => {
                                                 session.set(Some(updated_session));
                                                 request_notice.set(Some(if created.request_status == "offered" {
-                                                    "Urgent request sent to an available verified doctor. Keep your phone available.".to_string()
+                                                    crate::i18n::tr(&language(), "Urgent request sent to an available verified doctor. Keep your phone available.").to_string()
                                                 } else {
-                                                    "Urgent request queued. If this is life-threatening, call 112 now.".to_string()
+                                                    crate::i18n::tr(&language(), "Urgent request queued. If this is life-threatening, call 112 now.").to_string()
                                                 }));
                                             }
                                             Err(err) => error.set(Some(err.to_string())),
                                         }
                                     } else {
-                                        error.set(Some("Sign in and complete your patient profile to request an urgent doctor call. For immediate danger, call 112.".to_string()));
+                                        error.set(Some(crate::i18n::tr(&language(), "Sign in and complete your patient profile to request an urgent doctor call. For immediate danger, call 112.").to_string()));
                                     }
                                     consultation_request_busy.set(false);
                                 });
                             },
-                            if consultation_request_busy() { "Sending urgent request…" } else { "Request urgent doctor" }
+                            if consultation_request_busy() { crate::i18n::tr(&language(), "Sending urgent request…") } else { crate::i18n::tr(&language(), "Request urgent doctor") }
                         }
                     }
                 }
@@ -1114,7 +1114,7 @@ fn App() -> Element {
                                                                     upi_payment_intent.set(Some(intent));
                                                                     upi_payment_utr.set(String::new());
                                                                     selected.set(UserTab::Activity);
-                                                                    request_notice.set(Some("Scan the UPI QR and pay ₹200. Submit your UTR after payment. The doctor will be assigned after verification.".to_string()));
+                                                                    request_notice.set(Some(crate::i18n::tr(&language(), "Scan the UPI QR and pay ₹200. Submit your UTR after payment. The doctor will be assigned after verification.").to_string()));
                                                                     match client.list_patient_consultations(&next_session, &doctor_url, &doctor_key).await {
                                                                         Ok((refreshed_session, rows)) => {
                                                                             session.set(Some(refreshed_session));
@@ -1125,21 +1125,21 @@ fn App() -> Element {
                                                                 }
                                                                 Err(err) => {
                                                                     upi_payment_error.set(Some(err.to_string()));
-                                                                    request_notice.set(Some("Your ₹200 consultation request was created, but the UPI QR could not be loaded. Open Activity and tap Pay by UPI to retry.".to_string()));
+                                                                    request_notice.set(Some(crate::i18n::tr(&language(), "Your ₹200 consultation request was created, but the UPI QR could not be loaded. Open Activity and tap Pay by UPI to retry.").to_string()));
                                                                     selected.set(UserTab::Activity);
                                                                 }
                                                             }
                                                             upi_payment_busy.set(false);
                                                         } else if created.request_status == "offered" {
-                                                            request_notice.set(Some("Your request has been matched with a doctor. Check Activity for updates.".to_string()));
+                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request has been matched with a doctor. Check Activity for updates.").to_string()));
                                                         } else {
-                                                            request_notice.set(Some("Your request is queued. We will notify you when a verified doctor becomes available.".to_string()));
+                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request is queued. We will notify you when a verified doctor becomes available.").to_string()));
                                                         }
                                                     }
                                                     Err(err) => error.set(Some(err.to_string())),
                                                 }
                                             } else {
-                                                error.set(Some("Sign in to request a consultation.".to_string()));
+                                                error.set(Some(crate::i18n::tr(&language(), "Sign in to request a consultation.").to_string()));
                                             }
                                             consultation_request_busy.set(false);
                                         });
@@ -1250,12 +1250,12 @@ fn App() -> Element {
                                                         Err(err) => consultation_error.set(Some(err.to_string())),
                                                     }
                                                 } else {
-                                                    consultation_error.set(Some("Sign in again before restarting doctor matching.".to_string()));
+                                                    consultation_error.set(Some(crate::i18n::tr(&language(), "Sign in again before restarting doctor matching.").to_string()));
                                                 }
                                                 matching_resume_busy.set(false);
                                             });
                                         },
-                                        if matching_resume_busy() { "Searching for a doctor…" } else { "Search for an available doctor again" }
+                                        if matching_resume_busy() { crate::i18n::tr(&language(), "Searching for a doctor…") } else { crate::i18n::tr(&language(), "Search for an available doctor again") }
                                     }
                                 }
                             }
@@ -1285,7 +1285,7 @@ fn App() -> Element {
                                                     Err(err) => upi_payment_error.set(Some(err.to_string())),
                                                 }
                                             } else {
-                                                upi_payment_error.set(Some("Sign in again before creating a UPI payment.".to_string()));
+                                                upi_payment_error.set(Some(crate::i18n::tr(&language(), "Sign in again before creating a UPI payment.").to_string()));
                                             }
                                             upi_payment_busy.set(false);
                                         });
@@ -1359,7 +1359,7 @@ fn App() -> Element {
                                                 upi_submission_busy.set(false);
                                             });
                                         },
-                                        if upi_submission_busy() { "Submitting UTR…" } else { "Submit UTR for verification" }
+                                        if upi_submission_busy() { crate::i18n::tr(&language(), "Submitting UTR…") } else { crate::i18n::tr(&language(), "Submit UTR for verification") }
                                     }
                                     p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your doctor is assigned only after Medlive verifies the UPI payment. QR generation alone does not confirm payment.")} }
                                 }
