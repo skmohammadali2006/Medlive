@@ -135,8 +135,18 @@ fn App() -> Element {
                 if let Some(client) = client {
                     match client.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
                         Ok((updated_session, call)) => {
+                            let state = call.as_ref().map(|call| {
+                                if call.status == "ringing" && call.initiated_by.as_deref() != Some(active_session.user.id.as_str()) {
+                                    "incoming call"
+                                } else if call.status == "connected" {
+                                    "call active"
+                                } else {
+                                    "not connected"
+                                }
+                            }).unwrap_or("not connected");
                             session.set(Some(updated_session));
                             active_audio_call.set(call);
+                            audio_call_status.set(state.to_string());
                         }
                         Err(err) => error.set(err.to_string()),
                     }
@@ -638,6 +648,39 @@ fn App() -> Element {
                         }
                         if request.status == "in_progress" {
                             button {
+                                class: "ml-button ml-button--secondary ml-button--block",
+                                onclick: move |_| {
+                                    let c = client.clone();
+                                    let active_session = session();
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let consultation_id = request.id.clone();
+                                    spawn(async move {
+                                        if let (Some(c), Some(active_session)) = (c, active_session) {
+                                            match c.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                                Ok((updated_session, call)) => {
+                                                    let state = call.as_ref().map(|call| {
+                                                        if call.status == "ringing" && call.initiated_by.as_deref() != Some(updated_session.user.id.as_str()) {
+                                                            "incoming call"
+                                                        } else if call.status == "connected" {
+                                                            "call active"
+                                                        } else {
+                                                            "not connected"
+                                                        }
+                                                    }).unwrap_or("not connected");
+                                                    session.set(Some(updated_session));
+                                                    active_audio_call.set(call);
+                                                    audio_call_status.set(state.to_string());
+                                                    audio_call_error.set(String::new());
+                                                }
+                                                Err(err) => audio_call_error.set(err.to_string()),
+                                            }
+                                        }
+                                    });
+                                },
+                                "Refresh call status"
+                            }
+                            button {
                                 class: "ml-button ml-button--primary ml-button--block",
                                 disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined"),
                                 onclick: move |_| {
@@ -717,7 +760,7 @@ fn App() -> Element {
                                 },
                                 if audio_call_loading() {
                                     "Preparing audio call…"
-                                } else if active_audio_call().as_ref().is_some_and(|call| call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str())) {
+                                } else if audio_call_status() == "incoming call" || active_audio_call().as_ref().is_some_and(|call| call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str())) {
                                     "Accept incoming audio call"
                                 } else if active_audio_call().as_ref().is_some_and(|call| call.status == "connected") {
                                     "Join audio call"
@@ -730,7 +773,7 @@ fn App() -> Element {
                             div { class: "ml-call-panel",
                                 div { class: "ml-eyebrow", "SECURE AUDIO CONSULTATION" }
                                 h3 { class: "ml-section-title", "Audio call" }
-                                if call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str()) && audio_call_status() == "not connected" {
+                                if call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str()) && matches!(audio_call_status().as_str(), "not connected" | "incoming call") {
                                     p { class: "ml-small", "Incoming call. Accept it with the button above. Microphone access is requested only when you join." }
                                     button {
                                         class: "ml-call-control",
@@ -760,7 +803,7 @@ fn App() -> Element {
                                     }
                                 } else {
                                     p { class: "ml-small", "Status: {audio_call_status()}" }
-                                    if !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined") {
+                                    if !matches!(audio_call_status().as_str(), "not connected" | "incoming call" | "ended" | "failed" | "call declined") {
                                         div { class: "ml-call-controls",
                                             button {
                                                 class: "ml-call-control",
