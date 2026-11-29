@@ -9,7 +9,7 @@ use medlive_supabase::{
     AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
     DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
     DoctorProfile, DoctorProfileInput, DoctorRequest, Prescription, PrescriptionInput,
-    DoctorWalletSummary, DoctorWithdrawalRequest, SignUpOutcome, SupabaseClient,
+    DoctorWalletSummary, DoctorWithdrawalRequest, DoctorBankPayoutDetails, SignUpOutcome, SupabaseClient,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
