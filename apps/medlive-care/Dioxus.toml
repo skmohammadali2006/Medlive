@@ -16,6 +16,9 @@ min_sdk = 24
 target_sdk = 34
 features = ["android.hardware.location.gps"]
 
+[android.permissions]
+"android.permission.MODIFY_AUDIO_SETTINGS" = { description = "Route audio-only consultation sound through the device speaker or earpiece." }
+
 [permissions]
 location = { precision = "fine", description = "Share your location to find nearby verified doctors and match consultations to service areas." }
 microphone = { description = "Use the microphone for audio-only consultations. Medlive does not start video calls." }
