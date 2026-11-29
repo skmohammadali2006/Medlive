@@ -394,6 +394,14 @@ pub struct DoctorWalletSummary {
     pub available_paise: i64,
 }
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DoctorBankPayoutDetails {
+    pub beneficiary_name: String,
+    pub bank_name: String,
+    pub account_number: String,
+    pub ifsc_code: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct UpiPaymentIntent {
     pub payment_id: String,
@@ -2260,18 +2268,43 @@ impl SupabaseClient {
         amount_paise: i32,
         method: &str,
         upi_id: Option<&str>,
+        bank_details: Option<&DoctorBankPayoutDetails>,
     ) -> Result<(AuthSession, DoctorWithdrawalRequest), SupabaseError> {
         if amount_paise < 10_000 {
             return Err(SupabaseError::Api("Minimum withdrawal is ₹100.".into()));
         }
         if !matches!(method, "online_upi" | "offline_manual") {
-            return Err(SupabaseError::Api("Choose online UPI or offline manual withdrawal.".into()));
+            return Err(SupabaseError::Api("Choose online UPI or offline bank transfer.".into()));
         }
-        if method == "online_upi" && upi_id.is_none_or(|v| !v.contains('@') || v.len() > 128) {
-            return Err(SupabaseError::Api("Enter a valid UPI ID.".into()));
+        if method == "online_upi" {
+            if upi_id.is_none_or(|v| !v.contains('@') || v.len() > 128) {
+                return Err(SupabaseError::Api("Enter a valid UPI ID.".into()));
+            }
+            if bank_details.is_some() {
+                return Err(SupabaseError::Api("Bank details are not used for UPI payout.".into()));
+            }
         }
-        if method == "offline_manual" && upi_id.is_some() {
-            return Err(SupabaseError::Api("UPI ID is not used for offline withdrawal.".into()));
+        if method == "offline_manual" {
+            if upi_id.is_some() {
+                return Err(SupabaseError::Api("UPI ID is not used for offline bank transfer.".into()));
+            }
+            let Some(details) = bank_details else {
+                return Err(SupabaseError::Api("Enter your bank beneficiary details.".into()));
+            };
+            let account = details.account_number.trim();
+            let ifsc = details.ifsc_code.trim().to_ascii_uppercase();
+            if !(2..=120).contains(&details.beneficiary_name.trim().chars().count())
+                || !(2..=120).contains(&details.bank_name.trim().chars().count())
+                || !(9..=18).contains(&account.len())
+                || !account.chars().all(|c| c.is_ascii_digit())
+                || ifsc.len() != 11
+                || !ifsc.chars().enumerate().all(|(i,c)| {
+                    if i < 4 { c.is_ascii_alphabetic() }
+                    else if i == 4 { c == '0' }
+                    else { c.is_ascii_alphanumeric() }
+                }) {
+                return Err(SupabaseError::Api("Enter a valid account holder, bank name, account number and IFSC code.".into()));
+            }
         }
         let valid_session = self.refresh_if_expiring(session).await?;
         let response = self.authenticated_headers(
@@ -2281,6 +2314,10 @@ impl SupabaseClient {
             "p_amount_paise": amount_paise,
             "p_method": method,
             "p_upi_id": upi_id,
+            "p_bank_beneficiary_name": bank_details.map(|v| v.beneficiary_name.trim()),
+            "p_bank_name": bank_details.map(|v| v.bank_name.trim()),
+            "p_bank_account_number": bank_details.map(|v| v.account_number.trim()),
+            "p_bank_ifsc_code": bank_details.map(|v| v.ifsc_code.trim().to_ascii_uppercase()),
         })).send().await.map_err(|_| SupabaseError::Network)?;
         let value: Value = Self::read_json(response).await?;
         let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
