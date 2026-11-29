@@ -639,10 +639,7 @@ fn App() -> Element {
                         if request.status == "in_progress" {
                             button {
                                 class: "ml-button ml-button--primary ml-button--block",
-                                disabled: audio_call_loading() || (
-                                    active_audio_call().as_ref().is_some_and(|call| call.status == "connected")
-                                    && audio_call_status() != "not connected"
-                                ),
+                                disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined"),
                                 onclick: move |_| {
                                     let c = client.clone();
                                     let active_session = session();
@@ -763,7 +760,7 @@ fn App() -> Element {
                                     }
                                 } else {
                                     p { class: "ml-small", "Status: {audio_call_status()}" }
-                                    if audio_call_status() != "not connected" && audio_call_status() != "ended" && audio_call_status() != "call failed" {
+                                    if !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined") {
                                         div { class: "ml-call-controls",
                                             button {
                                                 class: "ml-call-control",
@@ -773,11 +770,6 @@ fn App() -> Element {
                                                     audio_call_muted.set(next);
                                                 },
                                                 if audio_call_muted() { "Unmute" } else { "Mute" }
-                                            }
-                                            button {
-                                                class: "ml-call-control",
-                                                onclick: move |_| { document::eval("window.medliveAudio?.speaker(true);"); },
-                                                "Speaker"
                                             }
                                             button {
                                                 class: "ml-call-control",
