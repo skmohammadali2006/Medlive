@@ -515,6 +515,10 @@ fn App() -> Element {
     let completed_count = requests().iter().filter(|r| r.status == "completed").count();
     let gross_paise: i64 = ledger().iter().map(|e| if e.entry_type == "payout" { -(e.amount_paise as i64).abs() } else { e.amount_paise as i64 }).sum();
     let gross_display = format!("₹{:.2}", gross_paise as f64 / 100.0);
+    let wallet_available_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.available_paise).unwrap_or(0) as f64 / 100.0);
+    let wallet_pending_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.pending_withdrawal_paise).unwrap_or(0) as f64 / 100.0);
+    let wallet_earned_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.earned_paise).unwrap_or(0) as f64 / 100.0);
+    let wallet_paid_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.paid_out_paise).unwrap_or(0) as f64 / 100.0);
     let doctor_phone = current_profile.phone.clone().unwrap_or_else(|| "Not added".to_string());
     let doctor_registration = current_profile.registration_number.clone().unwrap_or_else(|| "Pending".to_string());
     let doctor_council = current_profile.registration_council.clone().unwrap_or_else(|| "Pending".to_string());
@@ -1159,10 +1163,10 @@ fn App() -> Element {
             section { class: "ml-care-main",
                 SectionHeading { title: "Earnings".to_string(), subtitle: Some("Wallet balance, withdrawal requests and your ledger.".to_string()) }
                 div { class: "ml-grid ml-grid--2",
-                    div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "₹{wallet().as_ref().map(|v| v.available_paise).unwrap_or(0) as f64 / 100.0:.2}" } }
-                    div { class: "ml-card", div { class: "ml-eyebrow", "PENDING WITHDRAWAL" } h2 { class: "ml-heading", "₹{wallet().as_ref().map(|v| v.pending_withdrawal_paise).unwrap_or(0) as f64 / 100.0:.2}" } }
-                    div { class: "ml-card", div { class: "ml-eyebrow", "TOTAL EARNED" } h2 { class: "ml-heading", "₹{wallet().as_ref().map(|v| v.earned_paise).unwrap_or(0) as f64 / 100.0:.2}" } }
-                    div { class: "ml-card", div { class: "ml-eyebrow", "PAID OUT" } h2 { class: "ml-heading", "₹{wallet().as_ref().map(|v| v.paid_out_paise).unwrap_or(0) as f64 / 100.0:.2}" } }
+                    div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "{wallet_available_display}" } }
+                    div { class: "ml-card", div { class: "ml-eyebrow", "PENDING WITHDRAWAL" } h2 { class: "ml-heading", "{wallet_pending_display}" } }
+                    div { class: "ml-card", div { class: "ml-eyebrow", "TOTAL EARNED" } h2 { class: "ml-heading", "{wallet_earned_display}" } }
+                    div { class: "ml-card", div { class: "ml-eyebrow", "PAID OUT" } h2 { class: "ml-heading", "{wallet_paid_display}" } }
                 }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Request a withdrawal" }
@@ -1221,9 +1225,13 @@ fn App() -> Element {
                 }
                 h2 { class: "ml-section-title", "Withdrawal history" }
                 for item in withdrawals().iter() {
+                    let withdrawal_amount_display = format!("₹{:.2}", item.amount_paise as f64 / 100.0);
+                    let withdrawal_status_display = item.status.replace('_', " ").to_uppercase();
+                    let withdrawal_method_display = item.method.replace('_', " ");
+                    let withdrawal_requested_at = item.requested_at.clone().unwrap_or_default();
                     div { class: "ml-request-card",
-                        div { class: "ml-request-head", strong { "₹{item.amount_paise as f64 / 100.0:.2}" } strong { "{item.status.replace('_', " ").to_uppercase()}" } }
-                        p { class: "ml-small ml-muted", "{item.method.replace('_', " ")} · {item.requested_at.clone().unwrap_or_default()}" }
+                        div { class: "ml-request-head", strong { "{withdrawal_amount_display}" } strong { "{withdrawal_status_display}" } }
+                        p { class: "ml-small ml-muted", "{withdrawal_method_display} · {withdrawal_requested_at}" }
                         if let Some(note) = item.admin_note.as_ref() { p { class: "ml-small ml-muted", "Note: {note}" } }
                         if let Some(reference) = item.transfer_reference.as_ref() { p { class: "ml-small ml-muted", "Transfer reference: {reference}" } }
                     }
