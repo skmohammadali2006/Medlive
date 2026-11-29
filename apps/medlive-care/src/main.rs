@@ -640,8 +640,8 @@ fn App() -> Element {
                     let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                     let patient_locality = item.patient_locality.clone().unwrap_or_else(|| "Locality not provided".to_string());
                     let request_type = item.request_type.clone();
-                    rsx! {
                     let price_label = format!("Patient price ₹{:.2} · Your gross entitlement ₹{:.2}", item.patient_price_paise as f64 / 100.0, item.doctor_entitlement_paise as f64 / 100.0);
+                    rsx! {
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
                             div {
@@ -1165,9 +1165,9 @@ fn App() -> Element {
                                 {chat_messages().iter().map(|message| {
                                     let message_body = message.body.clone().unwrap_or_default();
                                     let message_type = message.message_type.clone();
-                                    rsx! {
                                     let body_display = if message_type == "text" { message_body.clone() } else { format!("Attachment: {message_body}") };
                                     let attachment_url = message.attachment_url.clone();
+                                    rsx! {
                                     ChatBubble { body: body_display, own: message.sender_id == current_profile.id, attachment_url }
                                     }
                                 })}
@@ -1445,10 +1445,10 @@ fn App() -> Element {
                 p { class: "ml-small ml-muted", "Standard consultation split: ₹200 patient price, ₹190 gross doctor entitlement and ₹10 platform fee. Net settlement may differ." }
                 {ledger().iter().map(|entry| {
                     let entry_label = entry.entry_type.replace('_', " ").to_uppercase();
-                    rsx! {
                     let entry_amount = format!("₹{:.2}", entry.amount_paise as f64 / 100.0);
                     let entry_description = entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string());
                     let entry_created_at = entry.created_at.clone().unwrap_or_default();
+                    rsx! {
                     div { class: "ml-request-card",
                         div { class: "ml-request-head", strong { "{entry_label}" } strong { "{entry_amount}" } }
                         p { class: "ml-small ml-muted", "{entry_description}" }
@@ -1636,8 +1636,8 @@ fn App() -> Element {
                         {availability().iter().map(|entry| {
                             let availability_id = entry.id.clone();
                             let day_label = weekday_name(entry.weekday);
-                            rsx! {
                             let hours_label = format!("{} to {}", entry.start_time, entry.end_time);
+                            rsx! {
                             div { class: "ml-profile-row",
                                 div { style: "flex:1",
                                     strong { "{day_label}" }

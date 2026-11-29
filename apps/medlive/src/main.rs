@@ -1502,9 +1502,9 @@ fn App() -> Element {
                                 let body = message.body.clone().unwrap_or_default();
                                 let attachment_url = message.attachment_url.clone();
                                 let message_type = message.message_type.clone();
-                                rsx! {
                                 let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
+                                rsx! {
                                 ChatBubble { body: body_display, own: own_message, attachment_url }
                                 }
                             })}
@@ -1825,7 +1825,6 @@ fn App() -> Element {
                             let prescription_id = prescription.id.clone();
                             let diagnosis = prescription.diagnosis.clone().unwrap_or_else(|| "Consultation prescription".to_string());
                             let issued_date = prescription.signed_at.clone().unwrap_or_default();
-                            rsx! {
                             let medicine_lines = prescription.medicines.as_array().map(|rows| {
                                 rows.iter().map(|medicine| {
                                     let name = medicine.get("name").and_then(serde_json::Value::as_str).unwrap_or("Medicine");
@@ -1837,6 +1836,7 @@ fn App() -> Element {
                             }).unwrap_or_default();
                             let prescription_instructions = prescription.instructions.clone().unwrap_or_default();
                             let prescription_follow_up = prescription.follow_up_on.clone().unwrap_or_default();
+                            rsx! {
                             div { class: "ml-request-card",
                                 div { class: "ml-request-head",
                                     strong { "{diagnosis}" }
