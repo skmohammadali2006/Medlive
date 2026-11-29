@@ -201,18 +201,41 @@ fn App() -> Element {
                                     };
                                     match result {
                                         Ok(Some(s)) => {
-                                            let (s, p) = match c.get_doctor_profile(&s).await {
+                                            let (mut current_session, current_profile) = match c.get_doctor_profile(&s).await {
                                                 Ok(v) => v,
                                                 Err(err) => { error.set(err.to_string()); loading.set(false); return; }
                                             };
-                                            session.set(Some(s.clone()));
-                                            profile.set(p);
-                                            match c.list_doctor_requests(&s).await {
-                                                Ok((s, rows)) => { session.set(Some(s)); requests.set(rows); }
+                                            if let Some(ref saved) = current_profile {
+                                                full_name.set(saved.full_name.clone());
+                                                phone.set(saved.phone.clone().unwrap_or_default());
+                                                bio.set(saved.bio.clone().unwrap_or_default());
+                                                years_experience.set(saved.years_experience.to_string());
+                                                registration_number.set(saved.registration_number.clone().unwrap_or_default());
+                                                registration_council.set(saved.registration_council.clone().unwrap_or_default());
+                                            }
+                                            session.set(Some(current_session.clone()));
+                                            profile.set(current_profile);
+                                            match c.list_doctor_requests(&current_session).await {
+                                                Ok((updated_session, rows)) => {
+                                                    current_session = updated_session;
+                                                    session.set(Some(current_session.clone()));
+                                                    requests.set(rows);
+                                                }
                                                 Err(err) => error.set(err.to_string()),
                                             }
-                                            match c.list_doctor_ledger(&s).await {
-                                                Ok((s, rows)) => { session.set(Some(s)); ledger.set(rows); }
+                                            match c.list_doctor_ledger(&current_session).await {
+                                                Ok((updated_session, rows)) => {
+                                                    current_session = updated_session;
+                                                    session.set(Some(current_session.clone()));
+                                                    ledger.set(rows);
+                                                }
+                                                Err(err) => error.set(err.to_string()),
+                                            }
+                                            match c.list_doctor_availability(&current_session).await {
+                                                Ok((updated_session, rows)) => {
+                                                    session.set(Some(updated_session));
+                                                    availability.set(rows);
+                                                }
                                                 Err(err) => error.set(err.to_string()),
                                             }
                                         }
