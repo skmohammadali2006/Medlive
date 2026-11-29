@@ -541,6 +541,57 @@ struct R2PatientPrescriptionsEnvelope {
     prescriptions: Vec<PatientPrescription>,
 }
 
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioCallSession {
+    pub id: String,
+    pub consultation_id: String,
+    pub doctor_id: String,
+    pub patient_id: String,
+    pub status: String,
+    pub room_id: Option<String>,
+    pub initiated_by: Option<String>,
+    pub started_at: Option<String>,
+    pub ended_at: Option<String>,
+    pub duration_seconds: Option<i32>,
+    pub patient_joined_at: Option<String>,
+    pub doctor_joined_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioCallSignal {
+    pub sequence: i64,
+    pub signal_type: String,
+    pub payload: Value,
+    pub created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AudioCallEnvelope {
+    call: AudioCallSession,
+}
+
+#[derive(Deserialize)]
+struct ActiveAudioCallEnvelope {
+    call: Option<AudioCallSession>,
+}
+
+#[derive(Deserialize)]
+struct AudioIceServersEnvelope {
+    ice_servers: Value,
+}
+
+#[derive(Deserialize)]
+struct AudioSignalSentEnvelope {
+    sequence: Option<i64>,
+    sent: bool,
+}
+
+#[derive(Deserialize)]
+struct AudioSignalsEnvelope {
+    signals: Vec<AudioCallSignal>,
+}
+
 pub enum SignUpOutcome {
     Session(AuthSession),
     EmailConfirmationRequired,
@@ -1139,6 +1190,161 @@ impl SupabaseClient {
     }
 
 
+
+
+    async fn call_audio_broker<T: DeserializeOwned>(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        payload: Value,
+    ) -> Result<(AuthSession, T), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/audio-call", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&payload)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let parsed: T = Self::read_json(response).await?;
+        Ok((valid_session, parsed))
+    }
+
+    pub async fn start_audio_call(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        let (valid_session, envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({"action":"start","consultation_id":consultation_id}),
+        ).await?;
+        Ok((valid_session, envelope.call))
+    }
+
+    pub async fn get_active_audio_call(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, Option<AudioCallSession>), SupabaseError> {
+        let (valid_session, envelope): (AuthSession, ActiveAudioCallEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({"action":"active","consultation_id":consultation_id}),
+        ).await?;
+        Ok((valid_session, envelope.call))
+    }
+
+    pub async fn accept_audio_call(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+    ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({"action":"accept","session_id":call.id,"room_id":room_id}),
+        ).await?;
+        Ok((valid_session, envelope.call))
+    }
+
+    pub async fn get_audio_ice_servers(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+    ) -> Result<(AuthSession, Value), SupabaseError> {
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioIceServersEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({"action":"ice-config","session_id":call.id,"room_id":room_id}),
+        ).await?;
+        Ok((valid_session, envelope.ice_servers))
+    }
+
+    pub async fn send_audio_signal(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+        signal_type: &str,
+        payload: Value,
+    ) -> Result<(AuthSession, Option<i64>), SupabaseError> {
+        if !matches!(signal_type,"offer"|"answer"|"ice-candidate"|"peer-state") {
+            return Err(SupabaseError::Api("Invalid audio signaling event.".into()));
+        }
+        if payload.to_string().len() > 48_000 {
+            return Err(SupabaseError::Api("The audio signaling message is too large.".into()));
+        }
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioSignalSentEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({
+                "action":"signal",
+                "session_id":call.id,
+                "room_id":room_id,
+                "signal_type":signal_type,
+                "payload":payload,
+            }),
+        ).await?;
+        if !envelope.sent {
+            return Err(SupabaseError::Api("The audio signaling message was not accepted.".into()));
+        }
+        Ok((valid_session, envelope.sequence))
+    }
+
+    pub async fn poll_audio_signals(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+        after_sequence: i64,
+    ) -> Result<(AuthSession, Vec<AudioCallSignal>), SupabaseError> {
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioSignalsEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({
+                "action":"poll",
+                "session_id":call.id,
+                "room_id":room_id,
+                "after_sequence":after_sequence,
+            }),
+        ).await?;
+        Ok((valid_session, envelope.signals))
+    }
+
+    pub async fn end_audio_call(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+        failed: bool,
+    ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let (valid_session, envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
+            session, doctor_project_url, doctor_publishable_key,
+            json!({
+                "action": if failed { "fail" } else { "end" },
+                "session_id":call.id,
+                "room_id":room_id,
+            }),
+        ).await?;
+        Ok((valid_session, envelope.call))
+    }
 
     pub async fn list_consultation_messages(
         &self,
