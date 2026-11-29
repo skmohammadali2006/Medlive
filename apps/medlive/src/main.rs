@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 
 mod validation;
 mod i18n;
-use medlive_design_system::{tokens, ChatBubble, ContactPage, ContactRequestData, EmptyState, InformationPage, InlineAlert};
+use medlive_design_system::{tokens, ChatBubble, ContactPage, ContactRequestData, EmptyState, InformationPage, InlineAlert, BRAND_NAME};
 use medlive_location::{Geolocation, PositionOptions};
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
@@ -351,7 +351,7 @@ fn App() -> Element {
         },
         Screen::SignUp => rsx! {
             section { class: "ml-auth-main",
-                AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
+                AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", "GET STARTED" }
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Create your Medlive account")} }
@@ -507,7 +507,7 @@ fn App() -> Element {
         },
         Screen::SignIn => rsx! {
             section { class: "ml-auth-main",
-                AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
+                AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", "WELCOME BACK" }
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Sign in to Medlive")} }
@@ -624,7 +624,7 @@ fn App() -> Element {
         },
         Screen::ForgotPassword => rsx! {
             section { class: "ml-auth-main",
-                AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
+                AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", "ACCOUNT RECOVERY" }
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Reset your password")} }
@@ -677,7 +677,7 @@ fn App() -> Element {
         },
         Screen::CompleteProfile => rsx! {
             section { class: "ml-auth-main",
-                AuthBackButton { on_click: move |_| {
+                AuthBackButton { language: language(), on_click: move |_| {
                     if is_new_profile() { error.set(None); screen.set(Screen::SignIn); }
                     else { error.set(None); screen.set(Screen::Main); }
                 } }
@@ -1991,7 +1991,7 @@ fn App() -> Element {
                 header { class: "ml-topbar",
                     div { class: "ml-brand",
                         span { class: "ml-brand-mark", "M" }
-                        span { "{tokens::BRAND_NAME}" }
+                        span { "{BRAND_NAME}" }
                     }
                     label { class: "ml-language-control", {crate::i18n::tr(&language(), "Language")}
                         select {
@@ -2102,9 +2102,9 @@ fn App() -> Element {
 }
 
 #[component]
-fn AuthBackButton(on_click: EventHandler<()>) -> Element {
+fn AuthBackButton(language: String, on_click: EventHandler<()>) -> Element {
     rsx! {
-        button { class: "ml-auth-back", onclick: move |_| on_click.call(()), {crate::i18n::tr(&language(), "←  Back")} }
+        button { class: "ml-auth-back", onclick: move |_| on_click.call(()), {crate::i18n::tr(&language, "←  Back")} }
     }
 }
 

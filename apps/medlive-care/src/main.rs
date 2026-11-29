@@ -137,7 +137,7 @@ fn App() -> Element {
     let mut service_city_input = use_signal(String::new);
     let mut service_state_input = use_signal(String::new);
     let mut years_experience = use_signal(|| "0".to_string());
-    let mut bio = use_signal(String::new());
+    let mut bio = use_signal(String::new);
 
     use_effect(move || {
         let selected_id = active_consultation_id();
