@@ -192,6 +192,40 @@ pub struct DoctorLedgerEntry {
 }
 
 
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedDoctor {
+    pub id: String,
+    pub full_name: String,
+    pub avatar_path: Option<String>,
+    pub bio: Option<String>,
+    pub years_experience: i16,
+    pub specialty: String,
+    pub locality: Option<String>,
+    pub city: Option<String>,
+    pub state: Option<String>,
+    pub country_code: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConsultationRequestInput {
+    pub request_type: String,
+    pub specialty: Option<String>,
+    pub symptoms_summary: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct ConsultationRequestCreated {
+    pub request_id: String,
+    pub assigned_doctor_id: Option<String>,
+    pub request_status: String,
+}
+
+#[derive(Deserialize)]
+struct ConsultationRequestEnvelope {
+    request: ConsultationRequestCreated,
+}
+
 #[derive(Serialize)]
 struct DoctorSpecialtyInsert<'a> {
     doctor_id: &'a str,
@@ -549,6 +583,49 @@ impl SupabaseClient {
         }]).send().await.map_err(|_| SupabaseError::Network)?;
         Self::expect_success(response).await?;
         Ok(valid_session)
+    }
+
+
+    pub async fn list_verified_doctors(&self) -> Result<Vec<VerifiedDoctor>, SupabaseError> {
+        let response = self.public_headers(
+            self.http.get(self.rest_url("verified_doctor_directory"))
+                .query(&[
+                    ("select", "id,full_name,avatar_path,bio,years_experience,specialty,locality,city,state,country_code"),
+                    ("order", "full_name.asc"),
+                    ("limit", "100"),
+                ]),
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::read_json(response).await
+    }
+
+    pub async fn request_consultation(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        input: &ConsultationRequestInput,
+    ) -> Result<(AuthSession, ConsultationRequestCreated), SupabaseError> {
+        if !matches!(input.request_type.as_str(), "standard" | "emergency") {
+            return Err(SupabaseError::Api("Invalid consultation type.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/request-consultation", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "request_type": input.request_type,
+                "specialty": input.specialty,
+                "symptoms_summary": input.symptoms_summary,
+            }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: ConsultationRequestEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.request))
     }
 
     pub async fn get_doctor_profile(
