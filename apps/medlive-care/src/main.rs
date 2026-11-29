@@ -253,7 +253,7 @@ fn App() -> Element {
                     }
                     button {
                         class: if is_online { "ml-switch is-on" } else { "ml-switch" },
-                        "aria-label": if is_online { "Go offline" } else { "Go online" },
+                        aria_label: if is_online { "Go offline" } else { "Go online" },
                         disabled: current_profile.verification_status != "verified",
                         onclick: move |_| {
                             let c = client.clone(); let s = session(); let next = !is_online;
