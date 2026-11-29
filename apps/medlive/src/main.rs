@@ -4,7 +4,7 @@ mod validation;
 use medlive_design_system::tokens;
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
-    PatientConsultation, SupabaseClient, SupabaseError, VerifiedDoctor,
+    ConsultationMessage, PatientConsultation, SupabaseClient, SupabaseError, VerifiedDoctor,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -62,6 +62,11 @@ fn App() -> Element {
     });
     let mut doctors = use_signal(Vec::<VerifiedDoctor>::new);
     let mut consultations = use_signal(Vec::<PatientConsultation>::new);
+    let mut selected_chat_id = use_signal(|| None::<String>);
+    let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
+    let mut chat_input = use_signal(String::new);
+    let mut chat_loading = use_signal(|| false);
+    let mut chat_sending = use_signal(|| false);
     let mut consultation_loading = use_signal(|| false);
     let mut consultation_error = use_signal(|| None::<String>);
     let mut doctor_loading = use_signal(|| false);
@@ -117,6 +122,39 @@ fn App() -> Element {
             }
         } else {
             consultations.set(Vec::new());
+        }
+    });
+
+    use_effect(move || {
+        let selected_id = selected_chat_id();
+        let active_session = session();
+        let consultation_is_active = selected_id.as_ref().is_some_and(|id| {
+            consultations().iter().any(|item| &item.id == id && item.status == "in_progress")
+        });
+        if let (Some(consultation_id), Some(active_session)) = (selected_id, active_session) {
+            let client = api.read().as_ref().ok().cloned();
+            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+            if consultation_is_active {
+                if let Some(client) = client {
+                    chat_loading.set(true);
+                    spawn(async move {
+                        match client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                            Ok((updated_session, rows)) => {
+                                session.set(Some(updated_session));
+                                chat_messages.set(rows);
+                                consultation_error.set(None);
+                            }
+                            Err(err) => consultation_error.set(Some(err.to_string())),
+                        }
+                        chat_loading.set(false);
+                    });
+                }
+            } else {
+                chat_messages.set(Vec::new());
+            }
+        } else {
+            chat_messages.set(Vec::new());
         }
     });
 
