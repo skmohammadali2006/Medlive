@@ -151,8 +151,10 @@ async function start() {
       video: false,
     });
 
-    const ice = await broker({ action: "ice-config" });
-    pc = new RTCPeerConnection({ iceServers: ice.ice_servers });
+    if (!Array.isArray(cfg.iceServers) || cfg.iceServers.length === 0) {
+      throw new Error("The audio relay configuration is missing. Check TURN setup.");
+    }
+    pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
     remoteStream = new MediaStream();
     audioElement().srcObject = remoteStream;
 
