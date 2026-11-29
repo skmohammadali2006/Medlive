@@ -1294,20 +1294,36 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &ClinicalNoteInput,
     ) -> Result<(AuthSession, ClinicalNote), SupabaseError> {
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let response = self.authenticated_headers(
-            self.http.post(self.rest_url("clinical_notes"))
-                .query(&[("on_conflict", "consultation_id")])
-                .header("Prefer", "resolution=merge-duplicates,return=representation"),
-            &valid_session,
-        ).json(&json!({
-            "consultation_id": input.consultation_id,
-            "doctor_id": valid_session.user.id,
+        let (valid_session, existing) = self.get_clinical_note(session, &input.consultation_id).await?;
+        let note_values = json!({
             "subjective": input.subjective,
             "objective": input.objective,
             "assessment": input.assessment,
             "plan": input.plan,
-        })).send().await.map_err(|_| SupabaseError::Network)?;
+        });
+
+        if let Some(existing_note) = existing {
+            let id_filter = format!("eq.{}", existing_note.id);
+            let doctor_filter = format!("eq.{}", valid_session.user.id);
+            let response = self.authenticated_headers(
+                self.http.patch(self.rest_url("clinical_notes"))
+                    .query(&[("id", id_filter.as_str()), ("doctor_id", doctor_filter.as_str())])
+                    .header("Prefer", "return=minimal"),
+                &valid_session,
+            ).json(&note_values).send().await.map_err(|_| SupabaseError::Network)?;
+            Self::expect_success(response).await?;
+            let (updated_session, updated_note) = self.get_clinical_note(&valid_session, &input.consultation_id).await?;
+            return Ok((updated_session, updated_note.ok_or(SupabaseError::InvalidResponse)?));
+        }
+
+        let mut insert_values = note_values;
+        insert_values["consultation_id"] = json!(input.consultation_id);
+        insert_values["doctor_id"] = json!(valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("clinical_notes"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&insert_values).send().await.map_err(|_| SupabaseError::Network)?;
         let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
         let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
         Ok((valid_session, row))
@@ -1334,7 +1350,6 @@ impl SupabaseClient {
             "medicines": input.medicines,
             "instructions": input.instructions,
             "follow_up_on": input.follow_up_on,
-            "status": "draft",
         })).send().await.map_err(|_| SupabaseError::Network)?;
         let mut rows: Vec<Prescription> = Self::read_json(response).await?;
         let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
