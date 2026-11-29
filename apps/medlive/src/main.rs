@@ -1218,6 +1218,7 @@ fn App() -> Element {
                         let consultation_id_for_chat = item.id.clone();
                         let consultation_is_active = item.status == "in_progress";
                                     let resume_request_id = item.id.clone();
+                                    let pay_consultation_id = item.id.clone();
                                     let audio_consultation_id = item.id.clone();
                                     let patient_id_for_call = current_patient_id.clone();
                         rsx! {
@@ -1269,7 +1270,6 @@ fn App() -> Element {
                             }
                             if item.payment_status == "pending" || item.payment_status == "failed"
                                 || (item.payment_status == "deferred" && item.status == "completed" && item.request_type == "emergency") {
-                                let pay_consultation_id = item.id.clone();
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
                                     disabled: upi_payment_busy(),

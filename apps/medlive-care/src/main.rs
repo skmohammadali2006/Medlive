@@ -104,6 +104,8 @@ fn App() -> Element {
     let mut chat_input = use_signal(String::new);
     let mut chat_sending = use_signal(|| false);
     let mut chat_attachment_sending = use_signal(|| false);
+    let mut note_saving = use_signal(|| false);
+    let mut prescription_saving = use_signal(|| false);
     let mut note_subjective = use_signal(String::new);
     let mut note_objective = use_signal(String::new);
     let mut note_assessment = use_signal(String::new);
