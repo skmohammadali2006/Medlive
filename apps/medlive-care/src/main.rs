@@ -571,7 +571,7 @@ fn App() -> Element {
         },
         DoctorTab::Consultations => rsx! {
             section { class: "ml-care-main",
-                SectionHeading { title: "Clinical workspace".to_string(), subtitle: Some("Consultation records and prescriptions. Audio media and in-call chat are separate integrations and are not active yet.".to_string()) }
+                SectionHeading { title: "Clinical workspace".to_string(), subtitle: Some("Consultation records, prescriptions, audio-only calling and a separate in-call chat.".to_string()) }
                 if active_request.is_none() {
                     div { class: "ml-card",
                         h2 { class: "ml-section-title", "Choose an active consultation" }
@@ -639,7 +639,10 @@ fn App() -> Element {
                         if request.status == "in_progress" {
                             button {
                                 class: "ml-button ml-button--primary ml-button--block",
-                                disabled: audio_call_loading() || active_audio_call().is_some(),
+                                disabled: audio_call_loading() || (
+                                    active_audio_call().as_ref().is_some_and(|call| call.status == "connected")
+                                    && audio_call_status() != "not connected"
+                                ),
                                 onclick: move |_| {
                                     let c = client.clone();
                                     let active_session = session();
@@ -715,38 +718,78 @@ fn App() -> Element {
                                         audio_call_loading.set(false);
                                     });
                                 },
-                                if audio_call_loading() { "Preparing audio call…" } else { "Start or join audio call" }
+                                if audio_call_loading() {
+                                    "Preparing audio call…"
+                                } else if active_audio_call().as_ref().is_some_and(|call| call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str())) {
+                                    "Accept incoming audio call"
+                                } else if active_audio_call().as_ref().is_some_and(|call| call.status == "connected") {
+                                    "Join audio call"
+                                } else {
+                                    "Start audio call"
+                                }
                             }
                         }
                         if let Some(call) = active_audio_call() {
                             div { class: "ml-call-panel",
                                 div { class: "ml-eyebrow", "SECURE AUDIO CONSULTATION" }
                                 h3 { class: "ml-section-title", "Audio call" }
-                                p { class: "ml-small", "Status: {audio_call_status()}" }
-                                div { class: "ml-call-controls",
+                                if call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str()) && audio_call_status() == "not connected" {
+                                    p { class: "ml-small", "Incoming call. Accept it with the button above. Microphone access is requested only when you join." }
                                     button {
                                         class: "ml-call-control",
                                         onclick: move |_| {
-                                            let next = !audio_call_muted();
-                                            document::eval(&format!("window.medliveAudio?.mute({});", if next { "true" } else { "false" }));
-                                            audio_call_muted.set(next);
+                                            let c = client.clone();
+                                            let active_session = session();
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                            let call_id = call.id.clone();
+                                            let consultation_id = call.consultation_id.clone();
+                                            audio_call_loading.set(true);
+                                            spawn(async move {
+                                                if let (Some(c), Some(s)) = (c, active_session) {
+                                                    match c.end_audio_call(&s, &doctor_url, &doctor_key, &call, true).await {
+                                                        Ok((updated_session, ended)) => {
+                                                            session.set(Some(updated_session));
+                                                            active_audio_call.set(None);
+                                                            audio_call_status.set("call declined".to_string());
+                                                        }
+                                                        Err(err) => audio_call_error.set(err.to_string()),
+                                                    }
+                                                }
+                                                audio_call_loading.set(false);
+                                            });
                                         },
-                                        if audio_call_muted() { "Unmute" } else { "Mute" }
+                                        "Decline call"
                                     }
-                                    button {
-                                        class: "ml-call-control",
-                                        onclick: move |_| { document::eval("window.medliveAudio?.speaker(true);"); },
-                                        "Speaker"
-                                    }
-                                    button {
-                                        class: "ml-call-control",
-                                        onclick: move |_| {
-                                            document::eval("window.medliveAudio?.hangup();");
-                                            active_audio_call.set(None);
-                                            audio_call_status.set("ended".to_string());
-                                            audio_call_muted.set(false);
-                                        },
-                                        "End call"
+                                } else {
+                                    p { class: "ml-small", "Status: {audio_call_status()}" }
+                                    if audio_call_status() != "not connected" && audio_call_status() != "ended" && audio_call_status() != "call failed" {
+                                        div { class: "ml-call-controls",
+                                            button {
+                                                class: "ml-call-control",
+                                                onclick: move |_| {
+                                                    let next = !audio_call_muted();
+                                                    document::eval(&format!("window.medliveAudio?.mute({});", if next { "true" } else { "false" }));
+                                                    audio_call_muted.set(next);
+                                                },
+                                                if audio_call_muted() { "Unmute" } else { "Mute" }
+                                            }
+                                            button {
+                                                class: "ml-call-control",
+                                                onclick: move |_| { document::eval("window.medliveAudio?.speaker(true);"); },
+                                                "Speaker"
+                                            }
+                                            button {
+                                                class: "ml-call-control",
+                                                onclick: move |_| {
+                                                    document::eval("window.medliveAudio?.hangup();");
+                                                    active_audio_call.set(None);
+                                                    audio_call_status.set("ended".to_string());
+                                                    audio_call_muted.set(false);
+                                                },
+                                                "End call"
+                                            }
+                                        }
                                     }
                                 }
                                 if !audio_call_error().is_empty() {
