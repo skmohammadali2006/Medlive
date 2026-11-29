@@ -44,6 +44,7 @@ Meta Astryx is a design reference, not a direct React component dependency. Its 
 - `docs/app-feature-matrix.md`: current implementation tracker.
 - `docs/storage-and-calls-setup.md`: R2, TURN, deployment and device-test setup.
 - `docs/upi-and-doctor-payouts-setup.md`: UPI QR, UTR verification, migrations, admin review and doctor payout operations.
+- `supabase/sql/024_atomic_doctor_offer_response.sql`: records each 10-second doctor offer accept/decline atomically with request state.
 - `docs/android-apk-testing-termux.md`: build both Android APKs from a Linux host controlled by Termux, install them on a test phone and run the device QA checklist.
 
 ## Configuration
