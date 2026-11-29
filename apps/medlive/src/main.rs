@@ -866,6 +866,8 @@ fn App() -> Element {
                                             request_type: "emergency".to_string(),
                                             specialty: None,
                                             symptoms_summary: None,
+                                            patient_latitude: patient_location().map(|fix| fix.0),
+                                            patient_longitude: patient_location().map(|fix| fix.1),
                                         };
                                         match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
                                             Ok((updated_session, created)) => {
@@ -1369,13 +1371,6 @@ fn App() -> Element {
                             button {
                                 class: "ml-call-control",
                                 onclick: move |_| {
-                                    document::eval("window.medliveAudio?.speaker(true);");
-                                },
-                                "Speaker"
-                            }
-                            button {
-                                class: "ml-call-control",
-                                onclick: move |_| {
                                     document::eval("window.medliveAudio?.hangup();");
                                     active_audio_call.set(None);
                                     audio_call_status.set("ended".to_string());
@@ -1740,7 +1735,7 @@ fn App() -> Element {
                                             match client.submit_support_request(&active_session, &data.category, &data.subject, &data.message).await {
                                                 Ok((updated_session, _request)) => {
                                                     session.set(Some(updated_session));
-                                                    support_notice.set(Some("Your support request was submitted. Keep this account signed in to view future updates.".to_string()));
+                                                    support_notice.set(Some("Your support request was submitted successfully.".to_string()));
                                                 }
                                                 Err(err) => support_error.set(Some(err.to_string())),
                                             }
