@@ -81,6 +81,7 @@ fn App() -> Element {
     let mut upi_payment_utr = use_signal(String::new);
     let mut upi_payment_busy = use_signal(|| false);
     let mut upi_submission_busy = use_signal(|| false);
+    let mut matching_resume_busy = use_signal(|| false);
     let mut upi_payment_error = use_signal(|| None::<String>);
     let mut upi_payment_notice = use_signal(|| None::<String>);
     let mut health_record_title = use_signal(String::new);
@@ -1103,11 +1104,18 @@ fn App() -> Element {
                                                             upi_payment_notice.set(None);
                                                             match client.create_upi_payment(&updated_session, &doctor_url, &doctor_key, &created.request_id).await {
                                                                 Ok((next_session, intent)) => {
-                                                                    session.set(Some(next_session));
+                                                                    session.set(Some(next_session.clone()));
                                                                     upi_payment_intent.set(Some(intent));
                                                                     upi_payment_utr.set(String::new());
                                                                     selected.set(UserTab::Activity);
                                                                     request_notice.set(Some("Scan the UPI QR and pay ₹200. Submit your UTR after payment. The doctor will be assigned after verification.".to_string()));
+                                                                    match client.list_patient_consultations(&next_session, &doctor_url, &doctor_key).await {
+                                                                        Ok((refreshed_session, rows)) => {
+                                                                            session.set(Some(refreshed_session));
+                                                                            consultations.set(rows);
+                                                                        }
+                                                                        Err(err) => consultation_error.set(Some(format!("UPI QR is ready, but Activity could not refresh: {err}"))),
+                                                                    }
                                                                 }
                                                                 Err(err) => {
                                                                     upi_payment_error.set(Some(err.to_string()));
@@ -1194,7 +1202,47 @@ fn App() -> Element {
                                 span { class: "ml-pill", "{item.status.to_uppercase()}" }
                             }
                             p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
-                            p { class: "ml-small", if item.payment_status == "pending" || item.payment_status == "failed" { "Payment required: ₹200. No doctor has been assigned until payment confirmation." } else if item.payment_status == "pending_verification" { "UPI reference submitted. Waiting for payment verification. A doctor has not been assigned yet." } else if item.payment_status == "deferred" { "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care." } else { "Payment status: {item.payment_status}" } }
+                            p { class: "ml-small", if item.payment_status == "pending" || item.payment_status == "failed" { "Payment required: ₹200. No doctor has been assigned until payment confirmation." } else if item.payment_status == "pending_verification" { "UPI reference submitted. Waiting for payment verification. A doctor has not been assigned yet." } else if item.payment_status == "deferred" { "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care." } else if item.payment_status == "paid" { "Payment verified. Doctor matching is in progress." } else { "Payment status: {item.payment_status}" } }
+                            if item.payment_status == "paid" || item.payment_status == "deferred" {
+                                if item.status == "pending" || item.status == "declined" || item.status == "offered" {
+                                    let resume_request_id = item.id.clone();
+                                    button {
+                                        class: "ml-button ml-button--secondary ml-button--block",
+                                        disabled: matching_resume_busy(),
+                                        onclick: move |_| {
+                                            let client = api.read().as_ref().ok().cloned();
+                                            let active_session = session();
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                            let request_id = resume_request_id.clone();
+                                            matching_resume_busy.set(true);
+                                            consultation_error.set(None);
+                                            spawn(async move {
+                                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                    match client.resume_consultation_matching(&active_session, &doctor_url, &doctor_key, &request_id).await {
+                                                        Ok(updated_session) => {
+                                                            session.set(Some(updated_session.clone()));
+                                                            request_notice.set(Some("Doctor matching has been restarted. Check Activity again for the next offer.".to_string()));
+                                                            match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
+                                                                Ok((next_session, rows)) => {
+                                                                    session.set(Some(next_session));
+                                                                    consultations.set(rows);
+                                                                }
+                                                                Err(err) => consultation_error.set(Some(format!("Matching resumed, but Activity refresh failed: {err}"))),
+                                                            }
+                                                        }
+                                                        Err(err) => consultation_error.set(Some(err.to_string())),
+                                                    }
+                                                } else {
+                                                    consultation_error.set(Some("Sign in again before restarting doctor matching.".to_string()));
+                                                }
+                                                matching_resume_busy.set(false);
+                                            });
+                                        },
+                                        if matching_resume_busy() { "Searching for a doctor…" } else { "Search for an available doctor again" }
+                                    }
+                                }
+                            }
                             if item.payment_status == "pending" || item.payment_status == "failed"
                                 || (item.payment_status == "deferred" && item.status == "completed" && item.request_type == "emergency") {
                                 let pay_consultation_id = item.id.clone();
