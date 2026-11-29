@@ -1010,10 +1010,11 @@ fn App() -> Element {
                             let credential_path = credential.storage_path.clone();
                             let credential_title_value = credential.title.clone();
                             let credential_status = credential.review_status.clone();
+                            let credential_type_label = credential.credential_type.replace('_', " ");
                             div { class: "ml-profile-row",
                                 div { style: "flex:1",
                                     strong { "{credential_title_value}" }
-                                    p { class: "ml-small ml-muted", "{credential.credential_type.replace('_', " ")}" }
+                                    p { class: "ml-small ml-muted", "{credential_type_label}" }
                                 }
                                 StatusPill { label: credential_status.to_uppercase(), tone: Some(if credential_status == "approved" { "success" } else if credential_status == "rejected" { "danger" } else { "warning" }.to_string()) }
                                 button {
