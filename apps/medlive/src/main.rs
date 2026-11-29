@@ -160,6 +160,7 @@ fn App() -> Element {
 
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
     let signed_in_email = session().and_then(|active| active.user.email).unwrap_or_default();
+    let current_patient_id = session().map(|active| active.user.id).unwrap_or_default();
     let profile_name = profile().as_ref().map(|saved| saved.full_name.clone()).unwrap_or_default();
     let profile_phone = profile().as_ref().and_then(|saved| saved.phone.clone()).unwrap_or_else(|| "Not added".into());
     let profile_dob = profile().as_ref().and_then(|saved| saved.date_of_birth.clone()).unwrap_or_else(|| "Not added".into());
@@ -944,6 +945,8 @@ fn App() -> Element {
                     for item in consultations().iter() {
                         let consultation_specialty = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
                         let consultation_date = item.created_at.clone().unwrap_or_default();
+                        let consultation_id_for_chat = item.id.clone();
+                        let consultation_is_active = item.status == "in_progress";
                         div { class: "ml-request-card",
                             div { class: "ml-request-head",
                                 strong { "{consultation_specialty}" }
@@ -954,7 +957,66 @@ fn App() -> Element {
                             if item.request_type == "emergency" {
                                 p { class: "ml-small ml-muted", "Emergency escalation is not blocked by the standard upfront payment step. If this is life-threatening, call 112." }
                             }
+                            if consultation_is_active {
+                                button {
+                                    class: "ml-button ml-button--secondary ml-button--block",
+                                    onclick: move |_| selected_chat_id.set(Some(consultation_id_for_chat.clone())),
+                                    "Open consultation chat"
+                                }
+                            }
                         }
+                    }
+                }
+                if let Some(active_chat_id) = selected_chat_id() {
+                    div { class: "ml-card ml-list",
+                        div { class: "ml-request-head",
+                            h2 { class: "ml-section-title", "Consultation chat" }
+                            button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, "Close" }
+                        }
+                        p { class: "ml-small ml-muted", "Secure text messages between you and your assigned doctor. The audio call media layer is not active in this build. Photo and document attachments are not enabled yet." }
+                        if chat_loading() {
+                            p { class: "ml-small ml-muted", "Loading messages…" }
+                        } else if chat_messages().is_empty() {
+                            p { class: "ml-small ml-muted", "No messages yet. Start the conversation with your doctor." }
+                        } else {
+                            for message in chat_messages().iter() {
+                                let body = message.body.clone().unwrap_or_default();
+                                let own_message = message.sender_id == current_patient_id;
+                                let bubble_class = if own_message { "ml-chat-message is-doctor" } else { "ml-chat-message" };
+                                div { class: bubble_class, "{body}" }
+                            }
+                        }
+                        div { class: "ml-chat-composer",
+                            input { value: "{chat_input}", placeholder: "Write a message…", aria_label: "Consultation chat message", oninput: move |e| chat_input.set(e.value()) }
+                            button {
+                                class: "ml-button ml-button--primary",
+                                disabled: chat_sending() || chat_input().trim().is_empty(),
+                                onclick: move |_| {
+                                    let patient_client = api.read().as_ref().ok().cloned();
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let active_session = session();
+                                    let consultation_id = active_chat_id.clone();
+                                    let body = chat_input().trim().to_string();
+                                    chat_sending.set(true); consultation_error.set(None);
+                                    spawn(async move {
+                                        if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                            match client.send_consultation_message(&active_session, &doctor_url, &doctor_key, &consultation_id, &body).await {
+                                                Ok((updated_session, message)) => {
+                                                    session.set(Some(updated_session));
+                                                    let mut rows = chat_messages(); rows.push(message); chat_messages.set(rows);
+                                                    chat_input.set(String::new());
+                                                }
+                                                Err(err) => consultation_error.set(Some(err.to_string())),
+                                            }
+                                        }
+                                        chat_sending.set(false);
+                                    });
+                                },
+                                if chat_sending() { "Sending…" } else { "Send" }
+                            }
+                        }
+                        if let Some(message) = consultation_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
                     }
                 }
                 section { class: "ml-section",
