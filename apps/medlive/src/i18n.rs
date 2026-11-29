@@ -13,7 +13,7 @@ impl Language {
 }
 
 /// Translate a stable English source string. Unknown phrases safely remain English.
-pub fn tr(code: &str, source: &str) -> &'static str {
+pub fn tr<'a>(code: &str, source: &'a str) -> &'a str {
     let language = Language::from_code(code);
     match (language, source) {
         (Language::Hindi, "Home") => "होम",
@@ -189,62 +189,7 @@ pub fn tr(code: &str, source: &str) -> &'static str {
         (Language::Bengali, "Privacy policy") => "গোপনীয়তা নীতি",
         (Language::Bengali, "Terms and conditions") => "শর্তাবলি",
         (Language::Bengali, "Contact us") => "যোগাযোগ করুন",
-        (_, _) => {
-            // The returned value must have static lifetime for use inside Dioxus RSX.
-            source_static_fallback(source)
-        }
-    }
-}
-
-fn source_static_fallback(source: &str) -> &'static str {
-    // Known UI strings are static literals. This leak is avoided by using a tiny
-    // bounded cache alternative: return a static mapping for common strings and
-    // an empty string for unknown dynamic content.
-    match source {
-        "Home" => "Home", "Doctors" => "Doctors", "Activity" => "Activity",
-        "Health records" => "Health records", "Profile" => "Profile",
-        "Language" => "Language", "Choose app language" => "Choose app language",
-        "Care that keeps up with you." => "Care that keeps up with you.",
-        "Find a verified doctor, get guidance and keep your health information together." => "Find a verified doctor, get guidance and keep your health information together.",
-        "Talk to a doctor, wherever you are." => "Talk to a doctor, wherever you are.",
-        "Connect with a verified medical professional through a secure audio consultation." => "Connect with a verified medical professional through a secure audio consultation.",
-        "Explore doctors" => "Explore doctors", "Need emergency help?" => "Need emergency help?",
-        "For a life-threatening emergency, call India's emergency number." => "For a life-threatening emergency, call India's emergency number.",
-        "Call 112" => "Call 112", "Explore healthcare" => "Explore healthcare", "View all" => "View all",
-        "General physician" => "General physician", "Cardiology" => "Cardiology", "Dermatology" => "Dermatology",
-        "Paediatrics" => "Paediatrics", "Women's health" => "Women's health", "All specialities" => "All specialities",
-        "Your care network" => "Your care network", "Verified network" => "Verified network",
-        "A growing network of verified clinicians" => "A growing network of verified clinicians",
-        "Find the right doctor." => "Find the right doctor.", "Browse specialities and request an audio consultation." => "Browse specialities and request an audio consultation.",
-        "Find verified doctors near you" => "Find verified doctors near you", "Search radius" => "Search radius",
-        "Verified doctors" => "Verified doctors", "Loading verified doctors…" => "Loading verified doctors…",
-        "Search doctors or specialities" => "Search doctors or specialities", "Save doctor" => "Save doctor",
-        "Saved doctor" => "Saved doctor", "Consultation activity." => "Consultation activity.",
-        "Track your consultation requests and completed care." => "Track your consultation requests and completed care.",
-        "Loading consultation history…" => "Loading consultation history…", "No consultations yet" => "No consultations yet",
-        "Your consultation requests and their status will appear here." => "Your consultation requests and their status will appear here.",
-        "Find a doctor" => "Find a doctor",
-        "Payment required: ₹200. No doctor has been assigned until payment confirmation." => "Payment required: ₹200. No doctor has been assigned until payment confirmation.",
-        "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care." => "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care.",
-        "Consultation chat" => "Consultation chat", "Refresh" => "Refresh", "Close" => "Close",
-        "No messages yet. Start the conversation with your doctor." => "No messages yet. Start the conversation with your doctor.",
-        "Write a message…" => "Write a message…", "Send" => "Send", "Audio call" => "Audio call",
-        "Mute" => "Mute", "Unmute" => "Unmute", "End call" => "End call", "Wellness data" => "Wellness data",
-        "Your health records." => "Your health records.", "Private medical documents stored in your own account." => "Private medical documents stored in your own account.",
-        "Upload a medical document" => "Upload a medical document", "Document title" => "Document title",
-        "Document type" => "Document type", "Lab report" => "Lab report", "Prescription" => "Prescription",
-        "Imaging" => "Imaging", "Discharge summary" => "Discharge summary", "Other" => "Other",
-        "Your health locker" => "Your health locker", "No medical documents yet" => "No medical documents yet",
-        "Open securely" => "Open securely", "Delete" => "Delete",
-        "Prescriptions from your doctors" => "Prescriptions from your doctors",
-        "No issued prescriptions are available yet." => "No issued prescriptions are available yet.",
-        "Open prescription PDF" => "Open prescription PDF", "Open selected document" => "Open selected document",
-        "Your profile." => "Your profile.", "Manage your contact details and account preferences." => "Manage your contact details and account preferences.",
-        "Mobile number" => "Mobile number", "Date of birth" => "Date of birth", "Locality" => "Locality",
-        "Saved doctors" => "Saved doctors", "Edit profile" => "Edit profile", "Sign out" => "Sign out",
-        "About and support" => "About and support", "About Medlive" => "About Medlive",
-        "Privacy policy" => "Privacy policy", "Terms and conditions" => "Terms and conditions", "Contact us" => "Contact us",
-        _ => "",
+        (_, _) => source,
     }
 }
 
