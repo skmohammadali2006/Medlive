@@ -1305,6 +1305,111 @@ impl SupabaseClient {
         Ok(valid_session)
     }
 
+
+    pub async fn list_doctor_credentials(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorCredential>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_credentials"))
+                .query(&[
+                    ("select", "id,doctor_id,credential_type,title,storage_path,review_status,reviewer_note,submitted_at,reviewed_at"),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "submitted_at.desc"),
+                    ("limit", "50"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<DoctorCredential> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn upload_doctor_credential(
+        &self,
+        session: &AuthSession,
+        input: &DoctorCredentialUpload,
+    ) -> Result<(AuthSession, DoctorCredential), SupabaseError> {
+        let title = input.title.trim();
+        if title.is_empty() || title.chars().count() > 160 {
+            return Err(SupabaseError::Api("Credential title must contain 1 to 160 characters.".into()));
+        }
+        if !matches!(input.credential_type.as_str(), "medical_registration" | "degree" | "identity" | "specialty_certificate" | "other") {
+            return Err(SupabaseError::Api("Choose a valid credential type.".into()));
+        }
+        if !storage_content_type_allowed(&input.mime_type) {
+            return Err(SupabaseError::Api("Only PDF, JPEG and PNG files are accepted.".into()));
+        }
+        if input.bytes.is_empty() || input.bytes.len() > 20 * 1024 * 1024 {
+            return Err(SupabaseError::Api("Choose a file smaller than 20 MB.".into()));
+        }
+
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let file_name = safe_storage_filename(&input.file_name);
+        let object_path = format!("{}/{:x}-{}", valid_session.user.id, unique_storage_suffix(), file_name);
+        let upload_url = format!("{}/storage/v1/object/doctor-credentials/{}", self.base_url, object_path);
+        let upload_response = self.http.post(upload_url)
+            .header("apikey", &self.publishable_key)
+            .bearer_auth(&valid_session.access_token)
+            .header(header::CONTENT_TYPE, &input.mime_type)
+            .header("x-upsert", "false")
+            .body(input.bytes.clone())
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(upload_response).await?;
+
+        let insert_response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_credentials"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&json!({
+            "doctor_id": valid_session.user.id,
+            "credential_type": input.credential_type,
+            "title": title,
+            "storage_path": object_path,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+
+        match Self::read_json::<Vec<DoctorCredential>>(insert_response).await {
+            Ok(mut rows) => {
+                let credential = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+                Ok((valid_session, credential))
+            }
+            Err(error) => {
+                let delete_url = format!("{}/storage/v1/object/doctor-credentials", self.base_url);
+                let _ = self.http.delete(delete_url)
+                    .header("apikey", &self.publishable_key)
+                    .bearer_auth(&valid_session.access_token)
+                    .json(&json!({"prefixes": [object_path]}))
+                    .send().await;
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn signed_doctor_credential_url(
+        &self,
+        session: &AuthSession,
+        storage_path: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        if !storage_path.starts_with(&format!("{}/", valid_session.user.id)) {
+            return Err(SupabaseError::Api("You can only open your own credentials.".into()));
+        }
+        let url = format!("{}/storage/v1/object/sign/doctor-credentials/{}", self.base_url, storage_path);
+        let response = self.http.post(url)
+            .header("apikey", &self.publishable_key)
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({"expiresIn": 300}))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let signed: SignedStorageUrl = Self::read_json(response).await?;
+        let signed_url = if signed.signed_url.starts_with("http") {
+            signed.signed_url
+        } else {
+            format!("{}/storage/v1{}", self.base_url, signed.signed_url)
+        };
+        Ok((valid_session, signed_url))
+    }
+
     pub async fn get_doctor_profile(
         &self,
         session: &AuthSession,
