@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use medlive_design_system::{MetricCard, SectionHeading, StatusPill};
+use medlive_design_system::{ChatBubble, EmptyState, MetricCard, SectionHeading, StatusPill};
 use medlive_supabase::{
     AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
     DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry,
@@ -737,12 +737,7 @@ fn App() -> Element {
                                     let body_display = if message_type == "text" { message_body.clone() } else { format!("Attachment: {message_body}") };
                                     let attachment_url = message.attachment_url.clone();
                                     let message_class = if message.sender_id == current_profile.id { "ml-chat-message is-doctor" } else { "ml-chat-message" };
-                                    div { class: message_class,
-                                        if !body_display.is_empty() { p { "{body_display}" } }
-                                        if let Some(url) = attachment_url {
-                                            a { href: "{url}", target: "_blank", rel: "noopener", "Open attachment" }
-                                        }
-                                    }
+                                    ChatBubble { body: body_display, own: message.sender_id == current_profile.id, attachment_url }
                                 }
                             }
                             input {
