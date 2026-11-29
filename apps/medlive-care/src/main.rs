@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use medlive_design_system::{MetricCard, SectionHeading, StatusPill};
 use medlive_supabase::{
-    AuthSession, ClinicalNote, ClinicalNoteInput, DoctorAvailability,
+    AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
     DoctorAvailabilityInput, DoctorLedgerEntry, DoctorProfile, DoctorProfileInput,
     DoctorRequest, Prescription, PrescriptionInput, SignUpOutcome, SupabaseClient,
 };
@@ -61,6 +61,9 @@ fn App() -> Element {
     let mut active_consultation_id = use_signal(|| None::<String>);
     let mut clinical_note = use_signal(|| None::<ClinicalNote>);
     let mut prescriptions = use_signal(Vec::<Prescription>::new);
+    let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
+    let mut chat_input = use_signal(String::new);
+    let mut chat_sending = use_signal(|| false);
     let mut note_subjective = use_signal(String::new);
     let mut note_objective = use_signal(String::new);
     let mut note_assessment = use_signal(String::new);
@@ -94,8 +97,13 @@ fn App() -> Element {
     use_effect(move || {
         let selected_id = active_consultation_id();
         let active_session = session();
+        let active_request_in_progress = selected_id.as_ref().is_some_and(|id| {
+            requests().iter().any(|request| &request.id == id && request.status == "in_progress")
+        });
         if let (Some(consultation_id), Some(active_session)) = (selected_id, active_session) {
             let client = client.clone();
+            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
             spawn(async move {
                 if let Some(client) = client {
                     let refreshed_session = match client.get_clinical_note(&active_session, &consultation_id).await {
@@ -123,8 +131,19 @@ fn App() -> Element {
                     if let Some(refreshed_session) = refreshed_session {
                         match client.list_consultation_prescriptions(&refreshed_session, &consultation_id).await {
                             Ok((updated_session, rows)) => {
-                                session.set(Some(updated_session));
+                                session.set(Some(updated_session.clone()));
                                 prescriptions.set(rows);
+                                if active_request_in_progress {
+                                    match client.list_consultation_messages(&updated_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                        Ok((updated_session, rows)) => {
+                                            session.set(Some(updated_session));
+                                            chat_messages.set(rows);
+                                        }
+                                        Err(err) => error.set(err.to_string()),
+                                    }
+                                } else {
+                                    chat_messages.set(Vec::new());
+                                }
                             }
                             Err(err) => error.set(err.to_string()),
                         }
@@ -134,6 +153,7 @@ fn App() -> Element {
         } else {
             clinical_note.set(None);
             prescriptions.set(Vec::new());
+            chat_messages.set(Vec::new());
         }
     });
 
@@ -683,6 +703,52 @@ fn App() -> Element {
                                 }
                             }
                         }
+                    }
+                    if request.status == "in_progress" {
+                        div { class: "ml-card ml-list",
+                            h3 { class: "ml-section-title", "Consultation chat" }
+                            p { class: "ml-small ml-muted", "Text messages are private to the patient and assigned doctor. Photo and document uploads will be enabled after private Storage integration." }
+                            if chat_messages().is_empty() {
+                                p { class: "ml-small ml-muted", "No messages yet." }
+                            } else {
+                                for message in chat_messages().iter() {
+                                    let message_body = message.body.clone().unwrap_or_default();
+                                    let message_class = if message.sender_id == current_profile.id { "ml-chat-message is-doctor" } else { "ml-chat-message" };
+                                    div { class: message_class, "{message_body}" }
+                                }
+                            }
+                            div { class: "ml-chat-composer",
+                                input { value: "{chat_input}", placeholder: "Write a message to the patient", aria_label: "Consultation message", oninput: move |e| chat_input.set(e.value()) }
+                                button {
+                                    class: "ml-button ml-button--primary",
+                                    disabled: chat_sending() || chat_input().trim().is_empty(),
+                                    onclick: move |_| {
+                                        let c = client.clone(); let s = session();
+                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let consultation_id = request.id.clone();
+                                        let body = chat_input().trim().to_string();
+                                        chat_sending.set(true); error.set(String::new());
+                                        spawn(async move {
+                                            if let (Some(c), Some(s)) = (c, s) {
+                                                match c.send_consultation_message(&s, &doctor_url, &doctor_key, &consultation_id, &body).await {
+                                                    Ok((updated_session, message)) => {
+                                                        session.set(Some(updated_session));
+                                                        let mut rows = chat_messages(); rows.push(message); chat_messages.set(rows);
+                                                        chat_input.set(String::new());
+                                                    }
+                                                    Err(err) => error.set(err.to_string()),
+                                                }
+                                            }
+                                            chat_sending.set(false);
+                                        });
+                                    },
+                                    if chat_sending() { "Sending…" } else { "Send" }
+                                }
+                            }
+                        }
+                    } else {
+                        div { class: "ml-note", "Start the consultation status to enable its secure text chat. Audio calling is not connected yet." }
                     }
                     if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
                     if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
