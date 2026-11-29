@@ -183,10 +183,9 @@ Deno.serve(async (req: Request) => {
     const consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
 
     if (action === "start") {
-      if (participant.role !== "patient") return reply(403, { error: "Only the patient can start the call." });
       const consultation = await requireConsultation(consultationId, participant);
       const existing = await getRows("audio_call_sessions", {
-        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at",
+        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by",
         consultation_id: `eq.${consultationId}`,
         limit: "1",
       });
@@ -205,8 +204,9 @@ Deno.serve(async (req: Request) => {
           started_at: null,
           ended_at: null,
           duration_seconds: null,
-          patient_joined_at: new Date().toISOString(),
-          doctor_joined_at: null,
+          patient_joined_at: participant.role === "patient" ? new Date().toISOString() : null,
+          doctor_joined_at: participant.role === "doctor" ? new Date().toISOString() : null,
+          initiated_by: participant.id,
           last_activity_at: new Date().toISOString(),
         });
         call = updated?.[0];
@@ -217,7 +217,9 @@ Deno.serve(async (req: Request) => {
           patient_id: consultation.patient_id,
           status: "ringing",
           room_id: roomId,
-          patient_joined_at: new Date().toISOString(),
+          patient_joined_at: participant.role === "patient" ? new Date().toISOString() : null,
+          doctor_joined_at: participant.role === "doctor" ? new Date().toISOString() : null,
+          initiated_by: participant.id,
           last_activity_at: new Date().toISOString(),
         });
         call = created?.[0];
@@ -229,7 +231,7 @@ Deno.serve(async (req: Request) => {
     if (action === "active") {
       const consultation = await requireConsultation(consultationId, participant);
       const rows = await getRows("audio_call_sessions", {
-        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,duration_seconds,patient_joined_at,doctor_joined_at",
+        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,duration_seconds,patient_joined_at,doctor_joined_at,initiated_by",
         consultation_id: `eq.${consultationId}`,
         status: "in.(ringing,connected)",
         limit: "1",
@@ -242,19 +244,24 @@ Deno.serve(async (req: Request) => {
     const { call } = await requireCallSession(sessionId, roomId, participant);
 
     if (action === "accept") {
-      if (participant.role !== "doctor" || call.doctor_id !== participant.id) {
-        return reply(403, { error: "Only the assigned doctor can accept this audio call." });
+      if (participant.id === call.initiated_by) {
+        return reply(403, { error: "The other participant must accept this call." });
+      }
+      if (participant.id !== call.doctor_id && participant.id !== call.patient_id) {
+        return reply(403, { error: "You are not a participant in this audio call." });
       }
       if (call.status !== "ringing") return reply(409, { error: "This call is no longer ringing." });
       const now = new Date().toISOString();
+      const joinColumn = participant.id === call.doctor_id ? "doctor_joined_at" : "patient_joined_at";
       const rows = await patchRows("audio_call_sessions", {
         id: `eq.${sessionId}`,
         room_id: `eq.${roomId}`,
         status: "eq.ringing",
+        initiated_by: `neq.${participant.id}`,
       }, {
         status: "connected",
         started_at: now,
-        doctor_joined_at: now,
+        [joinColumn]: now,
         last_activity_at: now,
       });
       if (!rows?.[0]) return reply(409, { error: "The call was already accepted or ended." });
@@ -290,6 +297,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === "poll") {
+      if (!["ringing", "connected", "ended", "failed"].includes(call.status)) return reply(409, { error: "This call is not available." });
       const after = Number(input.after_sequence ?? 0);
       if (!Number.isSafeInteger(after) || after < 0) return reply(400, { error: "Invalid signaling cursor." });
       const recipientFilter = `eq.${participant.id}`;
@@ -321,6 +329,15 @@ Deno.serve(async (req: Request) => {
       const duration = call.started_at
         ? Math.max(0, Math.floor((endedAt.getTime() - new Date(String(call.started_at)).getTime()) / 1000))
         : 0;
+      await postRows("audio_call_signals", {
+        audio_call_session_id: sessionId,
+        room_id: roomId,
+        consultation_id: call.consultation_id,
+        sender_id: participant.id,
+        recipient_id: participant.id === call.patient_id ? call.doctor_id : call.patient_id,
+        signal_type: "peer-state",
+        payload: { state: action === "end" ? "ended" : "failed", at: endedAt.toISOString() },
+      });
       const rows = await patchRows("audio_call_sessions", {
         id: `eq.${sessionId}`,
         room_id: `eq.${roomId}`,
