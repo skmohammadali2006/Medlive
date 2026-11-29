@@ -289,7 +289,7 @@ fn App() -> Element {
                 }
                 div { class: "ml-auth-intro",
                     div { class: "ml-eyebrow", "YOUR HEALTH, MORE CONNECTED" }
-                    h1 { class: "ml-auth-title", "Good care starts with a conversation." }
+                    h1 { class: "ml-auth-title", {crate::i18n::tr(&language(), "Good care starts with a conversation.")} }
                     p { class: "ml-page-description",
                         "Connect with verified doctors through secure audio consultations. Keep your prescriptions and health information together."
                     }
@@ -299,21 +299,21 @@ fn App() -> Element {
                         span { class: "ml-auth-feature-icon", "＋" }
                         div {
                             strong { "Verified medical professionals" }
-                            p { "Find clinicians available for your locality." }
+                            p { {crate::i18n::tr(&language(), "Find clinicians available for your locality.")} }
                         }
                     }
                     div { class: "ml-auth-feature",
                         span { class: "ml-auth-feature-icon", "◖" }
                         div {
                             strong { "Private audio consultations" }
-                            p { "Speak with a doctor and share reports in call chat." }
+                            p { {crate::i18n::tr(&language(), "Speak with a doctor and share reports in call chat.")} }
                         }
                     }
                     div { class: "ml-auth-feature",
                         span { class: "ml-auth-feature-icon", "▤" }
                         div {
                             strong { "Your health records" }
-                            p { "Keep prescriptions and consultation history organised." }
+                            p { {crate::i18n::tr(&language(), "Keep prescriptions and consultation history organised.")} }
                         }
                     }
                 }
@@ -353,14 +353,14 @@ fn App() -> Element {
                 AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", "GET STARTED" }
-                    h1 { class: "ml-page-heading", "Create your Medlive account" }
-                    p { class: "ml-page-description", "Use your email to create a secure patient account." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Create your Medlive account")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Use your email to create a secure patient account.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
 
                 div { class: "ml-form-card",
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Full name" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Full name")} }
                         input {
                             class: "ml-input",
                             r#type: "text",
@@ -385,7 +385,7 @@ fn App() -> Element {
                         p { class: "ml-field-help", "We use this for account contact. It is not phone-verified in this release." }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Email address" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
                         input {
                             class: "ml-input",
                             r#type: "email",
@@ -397,7 +397,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Password" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Password")} }
                         input {
                             class: "ml-input",
                             r#type: "password",
@@ -409,7 +409,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Confirm password" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Confirm password")} }
                         input {
                             class: "ml-input",
                             r#type: "password",
@@ -427,7 +427,7 @@ fn App() -> Element {
                             onchange: move |event| terms_accepted.set(event.checked()),
                             aria_label: "Agree to the Terms of Service and Privacy Policy"
                         }
-                        span { "I agree to the Medlive Terms of Service and Privacy Policy." }
+                        span { {crate::i18n::tr(&language(), "I agree to the Medlive Terms of Service and Privacy Policy.")} }
                     }
                     p { class: "ml-field-help", "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch." }
                     button {
@@ -500,7 +500,7 @@ fn App() -> Element {
                 }
                 p { class: "ml-auth-switch",
                     "Already registered? "
-                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, "Sign in" }
+                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "Sign in")} }
                 }
             }
         },
@@ -509,8 +509,8 @@ fn App() -> Element {
                 AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", "WELCOME BACK" }
-                    h1 { class: "ml-page-heading", "Sign in to Medlive" }
-                    p { class: "ml-page-description", "Access your consultations, profile and health records." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Sign in to Medlive")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Access your consultations, profile and health records.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
@@ -538,7 +538,7 @@ fn App() -> Element {
                             oninput: move |event| password.set(event.value()),
                         }
                     }
-                    button { class: "ml-inline-button ml-forgot-link", onclick: move |_| { error.set(None); screen.set(Screen::ForgotPassword); }, "Forgot password?" }
+                    button { class: "ml-inline-button ml-forgot-link", onclick: move |_| { error.set(None); screen.set(Screen::ForgotPassword); }, {crate::i18n::tr(&language(), "Forgot password?")} }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: is_loading(),
@@ -602,7 +602,7 @@ fn App() -> Element {
                 }
                 p { class: "ml-auth-switch",
                     "New to Medlive? "
-                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, "Create account" }
+                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Create account")} }
                 }
             }
         },
@@ -610,7 +610,7 @@ fn App() -> Element {
             section { class: "ml-auth-main ml-auth-centred",
                 div { class: "ml-auth-success-icon", "✉" }
                 div { class: "ml-eyebrow", "ONE MORE STEP" }
-                h1 { class: "ml-page-heading", "Check your email" }
+                h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Check your email")} }
                 p { class: "ml-page-description",
                     "We have requested an account confirmation link for "
                     strong { "{confirmation_email}" }
@@ -626,8 +626,8 @@ fn App() -> Element {
                 AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", "ACCOUNT RECOVERY" }
-                    h1 { class: "ml-page-heading", "Reset your password" }
-                    p { class: "ml-page-description", "We will send a recovery email to your registered address." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Reset your password")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "We will send a recovery email to your registered address.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
@@ -682,8 +682,8 @@ fn App() -> Element {
                 } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", if is_new_profile() { "PROFILE SETUP" } else { "YOUR ACCOUNT" } }
-                    h1 { class: "ml-page-heading", if is_new_profile() { "A little about you" } else { "Edit your profile" } }
-                    p { class: "ml-page-description", "Keep your patient details accurate so the care team can identify your account." }
+                    h1 { class: "ml-page-heading", if is_new_profile() { crate::i18n::tr(&language(), "A little about you") } else { crate::i18n::tr(&language(), "Edit your profile") } }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Keep your patient details accurate so the care team can identify your account.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
@@ -713,7 +713,7 @@ fn App() -> Element {
                         p { class: "ml-field-help", "Contact number. Phone verification is a separate step and is not claimed as complete here." }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Date of birth (optional)" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Date of birth (optional)")} }
                         input {
                             class: "ml-input",
                             r#type: "date",
@@ -723,7 +723,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Locality (optional)" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Locality (optional)")} }
                         input {
                             class: "ml-input",
                             r#type: "text",
@@ -742,7 +742,7 @@ fn App() -> Element {
                                 onchange: move |event| terms_accepted.set(event.checked()),
                                 aria_label: "Agree to Terms of Service and Privacy Policy"
                             }
-                            span { "I accept the Medlive Terms of Service and Privacy Policy." }
+                            span { {crate::i18n::tr(&language(), "I accept the Medlive Terms of Service and Privacy Policy.")} }
                         }
                     }
                     button {
@@ -2035,6 +2035,18 @@ fn App() -> Element {
                     on_back: move |_| info_page.set(None),
                 }
             } else {
+                div { class: "ml-main ml-auth-info-links",
+                    label { class: "ml-language-control", {crate::i18n::tr(&language(), "Language")}
+                        select {
+                            value: "{language}",
+                            aria_label: "Choose app language",
+                            onchange: move |event| language.set(crate::i18n::Language::from_code(&event.value()).code().to_string()),
+                            option { value: "en", "English" }
+                            option { value: "hi", "हिन्दी" }
+                            option { value: "bn", "বাংলা" }
+                        }
+                    }
+                }
                 {auth_page}
                 div { class: "ml-main ml-auth-info-links",
                     div { class: "ml-profile-link-grid",
