@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 
 mod validation;
+mod i18n;
 use medlive_design_system::{tokens, ChatBubble, ContactPage, ContactRequestData, EmptyState, InformationPage, InlineAlert};
 use medlive_location::{Geolocation, PositionOptions};
 use medlive_supabase::{
@@ -51,6 +52,7 @@ fn App() -> Element {
     });
     let mut screen = use_signal(|| Screen::Welcome);
     let mut selected = use_signal(|| UserTab::Home);
+    let mut language = use_signal(|| "en".to_string());
     let mut info_page = use_signal(|| None::<String>);
     let mut support_busy = use_signal(|| false);
     let mut support_error = use_signal(|| None::<String>);
@@ -1712,6 +1714,16 @@ fn App() -> Element {
                         span { class: "ml-brand-mark", "M" }
                         span { "{tokens::BRAND_NAME}" }
                     }
+                    label { class: "ml-language-control", "Language",
+                        select {
+                            value: "{language}",
+                            aria_label: "Choose app language",
+                            onchange: move |event| language.set(event.value()),
+                            option { value: "en", "English" }
+                            option { value: "hi", "हिन्दी" }
+                            option { value: "bn", "বাংলা" }
+                        }
+                    }
                     button {
                         class: "ml-avatar",
                         aria_label: "Open profile",
@@ -1760,11 +1772,11 @@ fn App() -> Element {
                     }
                 }
                 nav { class: "ml-bottom-nav", aria_label: "Main navigation",
-                    button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { "Home" } }
-                    button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { "Doctors" } }
-                    button { class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Activity", onclick: move |_| selected.set(UserTab::Activity), span { class: "ml-nav-icon", "↗" } span { "Activity" } }
-                    button { class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Health records", onclick: move |_| selected.set(UserTab::Health), span { class: "ml-nav-icon", "▤" } span { "Health" } }
-                    button { class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Profile", onclick: move |_| selected.set(UserTab::Profile), span { class: "ml-nav-icon", "◉" } span { "Profile" } }
+                    button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { "{crate::i18n::text(&language(), "home")}" } }
+                    button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { "{crate::i18n::text(&language(), "doctors")}" } }
+                    button { class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Activity", onclick: move |_| selected.set(UserTab::Activity), span { class: "ml-nav-icon", "↗" } span { "{crate::i18n::text(&language(), "activity")}" } }
+                    button { class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Health records", onclick: move |_| selected.set(UserTab::Health), span { class: "ml-nav-icon", "▤" } span { "{crate::i18n::text(&language(), "health")}" } }
+                    button { class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Profile", onclick: move |_| selected.set(UserTab::Profile), span { class: "ml-nav-icon", "◉" } span { "{crate::i18n::text(&language(), "profile")}" } }
                 }
             } else if let Some(page_name) = info_page() {
                 InformationPage {
