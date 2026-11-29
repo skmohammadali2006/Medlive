@@ -71,17 +71,17 @@ See `docs/design-system.md` and `docs/product-scope.md` as the implementation gr
 Medlive is a healthcare product. AI output is draft documentation only. It cannot diagnose, prescribe, or sign on behalf of a registered medical practitioner. Audio/video recording is not assumed or enabled by default. Operational audit events, clinical records, consent records, and financial ledger entries have distinct access and retention rules.
 
 
-## Patient onboarding and Supabase setup
+## Supabase projects and app connection
 
-The Medlive patient app includes email/password registration and sign-in, email-confirmation state, password-reset email requests, profile completion, profile editing and sign-out.
+The repository is configured for two separate Supabase projects:
 
-Before connecting it to a real backend:
+- **Medlive patient project:** psfbuzkgbvusqmiogrmt
+- **Medlive Doctor project:** tmnweivuerlpjypoddsd
 
-1. Create a dedicated Supabase project for Medlive.
-2. Copy `.env.example` to `.env` and add the Medlive project URL and publishable key.
-3. Run `supabase/sql/001_patient_auth_profile.sql` in that project's SQL editor.
-4. Configure email confirmation, SMTP, the Site URL and redirect URLs.
+Copy .env.example to .env, then replace both placeholder publishable keys with the keys from the matching projects. The patient app reads MEDLIVE_SUPABASE_*. Medlive Care reads MEDLIVE_DOCTOR_SUPABASE_*. Each app is compiled against its own project. Do not put a secret or service-role key in either app.
 
-Only the publishable key belongs in the shipped app. Never place a Supabase secret or service-role key in the client.
+The patient and doctor database migrations are in supabase/sql/. The patient foundation covers profiles, consent, private health-record metadata and saved doctor IDs. The doctor foundation covers doctor onboarding and verification state, specialties, service areas, schedules, assigned requests, audio session metadata, in-call message metadata, clinical notes, prescriptions and a doctor earnings ledger.
 
-See [docs/onboarding-auth.md](docs/onboarding-auth.md) for the setup, security boundaries, RLS model and items that remain before production. The app currently keeps the active session in memory and requires sign-in again after a full app restart until native secure storage is added.
+The doctor app uses the doctor project's Auth and profile/request/ledger APIs. Doctor verification is admin-controlled. Doctors cannot mark themselves verified, and cannot accept requests until verified. The patient and doctor projects are separate databases, so consultation request creation and patient-to-doctor chat still require the server-side cross-project broker before end-to-end production use.
+
+Only publishable keys belong in shipped apps. Never put a Supabase secret or service-role key in a client. See docs/onboarding-auth.md for patient auth setup and security boundaries. Both apps currently keep active sessions in memory, so native Keychain/Keystore persistence remains outstanding.
