@@ -66,6 +66,8 @@ Deno.serve(async (req: Request) => {
       p_patient_locality: profile.locality ?? null,
       p_request_type: requestType,
       p_symptoms_summary: symptoms || null,
+      p_patient_latitude: latitude,
+      p_patient_longitude: longitude,
     }),
   });
   if (!rpcResponse.ok) {
