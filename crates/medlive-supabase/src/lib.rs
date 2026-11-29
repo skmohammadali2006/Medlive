@@ -191,6 +191,13 @@ pub struct DoctorLedgerEntry {
     pub created_at: Option<String>,
 }
 
+
+#[derive(Serialize)]
+struct DoctorSpecialtyInsert<'a> {
+    doctor_id: &'a str,
+    specialty: &'a str,
+}
+
 #[derive(Serialize)]
 struct DoctorProfileInsert<'a> {
     id: &'a str,
@@ -519,6 +526,30 @@ impl SupabaseClient {
         Ok((valid_session, profile))
     }
 
+
+
+    pub async fn add_doctor_specialty(
+        &self,
+        session: &AuthSession,
+        specialty: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let specialty = specialty.trim();
+        if specialty.len() < 2 || specialty.len() > 80 {
+            return Err(SupabaseError::Api("Enter a valid medical speciality.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_specialties"))
+                .query(&[("on_conflict", "doctor_id,specialty")])
+                .header("Prefer", "resolution=ignore-duplicates,return=minimal"),
+            &valid_session,
+        ).json(&[DoctorSpecialtyInsert {
+            doctor_id: &valid_session.user.id,
+            specialty,
+        }]).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
 
     pub async fn get_doctor_profile(
         &self,
