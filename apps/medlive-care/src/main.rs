@@ -1,191 +1,421 @@
 use dioxus::prelude::*;
 use medlive_design_system::{MetricCard, SectionHeading, StatusPill};
+use medlive_supabase::{
+    AuthSession, DoctorLedgerEntry, DoctorProfile, DoctorProfileInput, DoctorRequest,
+    SignUpOutcome, SupabaseClient,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DoctorTab { Overview, Requests, Consultations, Earnings, Profile }
 
-fn main() {
-    dioxus::launch(App);
-}
+fn main() { dioxus::launch(App); }
 
 fn App() -> Element {
+    let client = use_hook(|| {
+        match (
+            option_env!("MEDLIVE_DOCTOR_SUPABASE_URL"),
+            option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"),
+        ) {
+            (Some(url), Some(key)) => SupabaseClient::new(url, key).ok(),
+            _ => None,
+        }
+    });
+    let mut session = use_signal(|| None::<AuthSession>);
+    let mut profile = use_signal(|| None::<DoctorProfile>);
+    let mut requests = use_signal(Vec::<DoctorRequest>::new);
+    let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
     let mut selected = use_signal(|| DoctorTab::Overview);
-    let mut is_online = use_signal(|| false);
-    let mut request_state = use_signal(|| 0_u8);
+    let mut loading = use_signal(|| false);
+    let mut is_signup = use_signal(|| false);
+    let mut notice = use_signal(String::new);
+    let mut error = use_signal(String::new);
+
+    let mut email = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let mut full_name = use_signal(String::new);
+    let mut phone = use_signal(String::new);
+    let mut registration_number = use_signal(String::new);
+    let mut registration_council = use_signal(String::new);
+    let mut specialty = use_signal(String::new);
+    let mut years_experience = use_signal(|| "0".to_string());
+    let mut bio = use_signal(String::new());
+
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
+
+    if client.is_none() {
+        return rsx! {
+            style { "{styles}" }
+            div { class: "ml-care-app",
+                div { class: "ml-care-main",
+                    h1 { "Medlive Care setup required" }
+                    p { "Add MEDLIVE_DOCTOR_SUPABASE_URL and MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY to the workspace .env file, then rebuild." }
+                }
+            }
+        };
+    }
+
+    if session().is_none() {
+        return rsx! {
+            style { "{styles}" }
+            div { class: "ml-care-app",
+                header { class: "ml-care-topbar",
+                    div { class: "ml-brand",
+                        span { class: "ml-brand-mark", "M" }
+                        div { "Medlive Care" p { class: "ml-care-subtitle", "Doctor workspace" } }
+                    }
+                }
+                main { class: "ml-care-main",
+                    div { class: "ml-care-greeting",
+                        div { class: "ml-eyebrow", "DOCTOR PORTAL" }
+                        h1 { if is_signup() { "Create your doctor account" } else { "Welcome back" } }
+                        p { "Secure access for registered medical practitioners." }
+                    }
+                    if is_signup() {
+                        label { "Full name" }
+                        input { value: "{full_name}", placeholder: "Dr. Full name", oninput: move |e| full_name.set(e.value()) }
+                        label { "Phone number" }
+                        input { value: "{phone}", placeholder: "+91...", oninput: move |e| phone.set(e.value()) }
+                    }
+                    label { "Email address" }
+                    input { r#type: "email", value: "{email}", placeholder: "name@example.com", oninput: move |e| email.set(e.value()) }
+                    label { "Password" }
+                    input { r#type: "password", value: "{password}", placeholder: "Your password", oninput: move |e| password.set(e.value()) }
+                    if !error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{error}" } }
+                    if !notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{notice}" } }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: loading(),
+                        onclick: move |_| {
+                            let c = client.clone();
+                            let e = email().trim().to_string();
+                            let p = password();
+                            let n = full_name().trim().to_string();
+                            let ph = phone().trim().to_string();
+                            loading.set(true); error.set(String::new()); notice.set(String::new());
+                            spawn(async move {
+                                if let Some(c) = c {
+                                    let result = if is_signup() {
+                                        c.sign_up(&e, &p, &n).await.map(|outcome| match outcome {
+                                            SignUpOutcome::Session(s) => Some(s),
+                                            SignUpOutcome::EmailConfirmationRequired => None,
+                                        })
+                                    } else {
+                                        c.sign_in(&e, &p).await.map(Some)
+                                    };
+                                    match result {
+                                        Ok(Some(s)) => {
+                                            let (s, p) = match c.get_doctor_profile(&s).await {
+                                                Ok(v) => v,
+                                                Err(err) => { error.set(err.to_string()); loading.set(false); return; }
+                                            };
+                                            session.set(Some(s.clone()));
+                                            profile.set(p);
+                                            match c.list_doctor_requests(&s).await {
+                                                Ok((s, rows)) => { session.set(Some(s)); requests.set(rows); }
+                                                Err(err) => error.set(err.to_string()),
+                                            }
+                                            match c.list_doctor_ledger(&s).await {
+                                                Ok((s, rows)) => { session.set(Some(s)); ledger.set(rows); }
+                                                Err(err) => error.set(err.to_string()),
+                                            }
+                                        }
+                                        Ok(None) => notice.set("Account created. Confirm your email, then sign in to complete professional verification.".to_string()),
+                                        Err(err) => error.set(err.to_string()),
+                                    }
+                                }
+                                password.set(String::new());
+                                loading.set(false);
+                            });
+                        },
+                        if loading() { "Please wait…" } else if is_signup() { "Create account" } else { "Sign in" }
+                    }
+                    button {
+                        class: "ml-button ml-button--secondary ml-button--block",
+                        onclick: move |_| { is_signup.set(!is_signup()); error.set(String::new()); notice.set(String::new()); },
+                        if is_signup() { "Already registered? Sign in" } else { "New doctor? Create account" }
+                    }
+                    p { class: "ml-small ml-muted", "New accounts remain pending until the professional registration and submitted documents are reviewed by an authorised administrator." }
+                }
+            }
+        };
+    }
+
+    if profile().is_none() {
+        return rsx! {
+            style { "{styles}" }
+            div { class: "ml-care-app",
+                header { class: "ml-care-topbar",
+                    div { class: "ml-brand" span { class: "ml-brand-mark", "M" } div { "Medlive Care" p { class: "ml-care-subtitle", "Professional onboarding" } } }
+                    button { class: "ml-section-link", onclick: move |_| {
+                        let c = client.clone(); let s = session();
+                        spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
+                    }, "Sign out" }
+                }
+                main { class: "ml-care-main",
+                    SectionHeading { title: "Complete your professional profile".to_string(), subtitle: Some("Your account remains pending until an authorised review is complete.".to_string()) }
+                    label { "Full name" }
+                    input { value: "{full_name}", placeholder: "Dr. Full name", oninput: move |e| full_name.set(e.value()) }
+                    label { "Phone number" }
+                    input { value: "{phone}", placeholder: "+91...", oninput: move |e| phone.set(e.value()) }
+                    label { "Medical registration number" }
+                    input { value: "{registration_number}", placeholder: "Registration number", oninput: move |e| registration_number.set(e.value()) }
+                    label { "Registration council" }
+                    input { value: "{registration_council}", placeholder: "State Medical Council / NMC", oninput: move |e| registration_council.set(e.value()) }
+                    label { "Primary speciality" }
+                    input { value: "{specialty}", placeholder: "General Medicine", oninput: move |e| specialty.set(e.value()) }
+                    label { "Years of experience" }
+                    input { r#type: "number", value: "{years_experience}", oninput: move |e| years_experience.set(e.value()) }
+                    label { "Professional biography" }
+                    textarea { value: "{bio}", placeholder: "Qualifications, clinical experience and practice focus", oninput: move |e| bio.set(e.value()) }
+                    if !error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{error}" } }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: loading(),
+                        onclick: move |_| {
+                            let c = client.clone(); let s = session();
+                            let input = DoctorProfileInput {
+                                full_name: full_name().trim().to_string(),
+                                phone: if phone().trim().is_empty() { None } else { Some(phone().trim().to_string()) },
+                                bio: if bio().trim().is_empty() { None } else { Some(bio().trim().to_string()) },
+                                years_experience: years_experience().parse::<i16>().unwrap_or(0).clamp(0, 70),
+                                registration_number: registration_number().trim().to_string(),
+                                registration_council: registration_council().trim().to_string(),
+                            };
+                            let chosen_specialty = specialty().trim().to_string();
+                            loading.set(true); error.set(String::new());
+                            spawn(async move {
+                                if input.full_name.len() < 2 || input.registration_number.is_empty() || input.registration_council.is_empty() || chosen_specialty.len() < 2 {
+                                    error.set("Enter your name, registration number, registration council and speciality.".to_string());
+                                } else if let (Some(c), Some(s)) = (c, s) {
+                                    match c.create_doctor_profile(&s, &input).await {
+                                        Ok((s, p)) => {
+                                            session.set(Some(s.clone())); profile.set(Some(p));
+                                            notice.set("Profile submitted. Verification is pending. You cannot accept patient requests yet.".to_string());
+                                        }
+                                        Err(err) => error.set(err.to_string()),
+                                    }
+                                }
+                                loading.set(false);
+                            });
+                        },
+                        if loading() { "Submitting…" } else { "Submit for verification" }
+                    }
+                    p { class: "ml-small ml-muted", "Upload of registration certificates, identity proof, degree documents and administrator review controls are managed in the verification workflow. Do not upload documents over an untrusted public link." }
+                }
+            }
+        };
+    }
+
+    let current_profile = profile().unwrap();
+    let is_online = current_profile.is_accepting_requests;
+    let pending_count = requests().iter().filter(|r| r.status == "pending" || r.status == "offered").count();
+    let completed_count = requests().iter().filter(|r| r.status == "completed").count();
+    let gross_paise: i64 = ledger().iter().map(|e| if e.entry_type == "payout" { -(e.amount_paise as i64).abs() } else { e.amount_paise as i64 }).sum();
 
     let page = match selected() {
         DoctorTab::Overview => rsx! {
             section { class: "ml-care-main",
                 div { class: "ml-care-greeting",
                     div { class: "ml-eyebrow", "MEDLIVE CARE" }
-                    h1 { "Good morning, Doctor." }
-                    p { "Your consultations, availability and clinical work in one place." }
+                    h1 { "Welcome, {current_profile.full_name}" }
+                    p { "Your clinical workspace and consultation activity." }
                 }
-                div { class: if is_online() { "ml-availability is-online" } else { "ml-availability" },
+                div { class: if is_online { "ml-availability is-online" } else { "ml-availability" },
                     div {
-                        div { class: "ml-availability-title", if is_online() { "You are online" } else { "You are offline" } }
+                        div { class: "ml-availability-title", if is_online { "Accepting requests" } else { "Not accepting requests" } }
                         p { class: "ml-availability-description",
-                            if is_online() { "Preview state only. Backend availability is not connected yet." } else { "Turn on availability when you are ready to accept requests." }
+                            if current_profile.verification_status == "verified" { "Control your live request availability." } else { "Verification is required before you can go online." }
                         }
                     }
                     button {
-                        class: if is_online() { "ml-switch is-on" } else { "ml-switch" },
-                        "aria-label": if is_online() { "Go offline" } else { "Go online" },
-                        "aria-pressed": "{is_online()}",
-                        onclick: move |_| { let next = !is_online(); is_online.set(next); },
+                        class: if is_online { "ml-switch is-on" } else { "ml-switch" },
+                        "aria-label": if is_online { "Go offline" } else { "Go online" },
+                        disabled: current_profile.verification_status != "verified",
+                        onclick: move |_| {
+                            let c = client.clone(); let s = session(); let next = !is_online;
+                            loading.set(true); error.set(String::new());
+                            spawn(async move {
+                                if let (Some(c), Some(s)) = (c, s) {
+                                    match c.set_doctor_online(&s, next).await {
+                                        Ok(s) => {
+                                            session.set(Some(s));
+                                            if let Some(mut p) = profile() { p.is_accepting_requests = next; profile.set(Some(p)); }
+                                        }
+                                        Err(err) => error.set(err.to_string()),
+                                    }
+                                }
+                                loading.set(false);
+                            });
+                        },
                         span {}
                     }
                 }
-                div { class: "ml-note", style: "margin-top:12px;",
-                    "Local UI preview only. This does not publish your availability or send real patient requests."
+                if current_profile.verification_status != "verified" {
+                    div { class: "ml-note", "Verification status: {current_profile.verification_status}. An administrator must approve your registration before patient requests can be accepted." }
                 }
+                if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
+                if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Today's overview" }
-                        StatusPill { label: "Sample data".to_string(), tone: Some("info".to_string()) }
+                        h2 { class: "ml-section-title", "Your activity" }
+                        StatusPill { label: current_profile.verification_status.to_uppercase(), tone: Some(if current_profile.verification_status == "verified" { "success" } else { "warning" }.to_string()) }
                     }
                     div { class: "ml-stat-grid",
-                        MetricCard { label: "Requests".to_string(), value: "04".to_string(), helper: Some("Illustrative".to_string()) }
-                        MetricCard { label: "Completed".to_string(), value: "08".to_string(), helper: Some("Illustrative".to_string()) }
-                        MetricCard { label: "Patient rating".to_string(), value: "4.9".to_string(), helper: Some("Sample metric".to_string()) }
-                        MetricCard { label: "Gross earnings".to_string(), value: "₹1,520".to_string(), helper: Some("8 × ₹190 gross entitlement".to_string()) }
+                        MetricCard { label: "Open requests".to_string(), value: pending_count.to_string(), helper: Some("Assigned to you".to_string()) }
+                        MetricCard { label: "Completed".to_string(), value: completed_count.to_string(), helper: Some("From your request history".to_string()) }
+                        MetricCard { label: "Ledger balance".to_string(), value: format!("₹{:.2}", gross_paise as f64 / 100.0), helper: Some("Based on ledger entries".to_string()) }
+                        MetricCard { label: "Doctor entitlement".to_string(), value: "₹190".to_string(), helper: Some("Per standard completed consultation, gross".to_string()) }
                     }
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Next request" }
-                        button { class: "ml-section-link", onclick: move |_| selected.set(DoctorTab::Requests), "View queue" }
+                        h2 { class: "ml-section-title", "Recent requests" }
+                        button { class: "ml-section-link", onclick: move |_| selected.set(DoctorTab::Requests), "Open queue" }
                     }
-                    div { class: "ml-request-card",
-                        div { class: "ml-request-head",
-                            div {
-                                strong { "General consultation" }
-                                p { class: "ml-small ml-muted", "Patient details appear after an assigned request." }
+                    if requests().is_empty() {
+                        div { class: "ml-card", p { class: "ml-muted", "No assigned requests yet." } }
+                    } else {
+                        for item in requests().iter().take(3) {
+                            div { class: "ml-request-card",
+                                div { class: "ml-request-head",
+                                    strong { "{item.specialty.clone().unwrap_or_else(|| "Consultation".to_string())}" }
+                                    StatusPill { label: item.status.to_uppercase(), tone: Some(if item.status == "completed" { "success" } else { "info" }.to_string()) }
+                                }
+                                p { class: "ml-small ml-muted", "{item.request_type} · {item.patient_locality.clone().unwrap_or_else(|| "Location not provided".to_string())}" }
                             }
-                            StatusPill { label: "Preview".to_string(), tone: Some("warning".to_string()) }
                         }
-                        div { class: "ml-soft-divider" }
-                        div { class: "ml-small ml-muted", "Audio consultation · In-call text and photo attachments" }
                     }
                 }
             }
         },
         DoctorTab::Requests => rsx! {
             section { class: "ml-care-main",
-                SectionHeading { title: "Consultation requests".to_string(), subtitle: Some("Review and respond to incoming patient requests.".to_string()) }
-                div { class: "ml-request-card",
-                    div { class: "ml-request-head",
-                        div {
-                            div { class: "ml-eyebrow", "GENERAL MEDICINE" }
-                            h2 { class: "ml-section-title", "New consultation request" }
-                            p { class: "ml-small ml-muted", "Illustrative request. No real patient data." }
+                SectionHeading { title: "Consultation requests".to_string(), subtitle: Some("Only requests assigned to your verified doctor account are shown.".to_string()) }
+                button { class: "ml-button ml-button--secondary", onclick: move |_| {
+                    let c = client.clone(); let s = session();
+                    spawn(async move { if let (Some(c), Some(s)) = (c, s) {
+                        match c.list_doctor_requests(&s).await { Ok((s, rows)) => { session.set(Some(s)); requests.set(rows); }, Err(err) => error.set(err.to_string()) }
+                    }});
+                }, "Refresh requests" }
+                if requests().is_empty() {
+                    div { class: "ml-card", p { class: "ml-muted", "No assigned requests. New requests will appear here after the secure matching service assigns them." } }
+                }
+                for item in requests().iter() {
+                    div { class: "ml-request-card",
+                        div { class: "ml-request-head",
+                            div {
+                                div { class: "ml-eyebrow", "{item.specialty.clone().unwrap_or_else(|| "GENERAL CONSULTATION".to_string()).to_uppercase()}" }
+                                h2 { class: "ml-section-title", "{item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string())}" }
+                                p { class: "ml-small ml-muted", "{item.patient_locality.clone().unwrap_or_else(|| "Locality not provided".to_string())}" }
+                            }
+                            StatusPill { label: item.status.to_uppercase(), tone: Some(if item.status == "accepted" || item.status == "in_progress" { "success" } else if item.status == "declined" { "danger" } else { "warning" }.to_string()) }
                         }
-                        StatusPill {
-                            label: match request_state() { 0 => "New", 1 => "Accepted (preview)", _ => "Declined (preview)" }.to_string(),
-                            tone: Some(if request_state() == 1 { "success" } else if request_state() == 2 { "danger" } else { "warning" }.to_string())
+                        p { class: "ml-small", "{item.request_type} consultation" }
+                        if let Some(summary) = item.symptoms_summary.clone() { p { class: "ml-small ml-muted", "{summary}" } }
+                        p { class: "ml-small ml-muted", "Patient price ₹{:.2} · Your gross entitlement ₹{:.2}", item.patient_price_paise as f64 / 100.0, item.doctor_entitlement_paise as f64 / 100.0 }
+                        if item.status == "pending" || item.status == "offered" {
+                            div { class: "ml-request-actions",
+                                button { class: "ml-button ml-button--primary", disabled: !is_online || current_profile.verification_status != "verified", onclick: move |_| {
+                                    let c = client.clone(); let s = session(); let id = item.id.clone();
+                                    spawn(async move { if let (Some(c), Some(s)) = (c, s) {
+                                        match c.update_doctor_request_status(&s, &id, "accepted").await {
+                                            Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
+                                            Err(err) => error.set(err.to_string())
+                                        }
+                                    }});
+                                }, "Accept" }
+                                button { class: "ml-button ml-button--secondary", onclick: move |_| {
+                                    let c = client.clone(); let s = session(); let id = item.id.clone();
+                                    spawn(async move { if let (Some(c), Some(s)) = (c, s) {
+                                        match c.update_doctor_request_status(&s, &id, "declined").await {
+                                            Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
+                                            Err(err) => error.set(err.to_string())
+                                        }
+                                    }});
+                                }, "Decline" }
+                            }
+                        }
+                        if item.status == "accepted" {
+                            button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(DoctorTab::Consultations), "Open consultation workspace" }
                         }
                     }
-                    div { class: "ml-soft-divider" }
-                    p { class: "ml-small ml-muted", "Patient identity and medical details will only be shown after secure backend assignment and access checks." }
-                    if request_state() == 0 {
-                        div { class: "ml-request-actions",
-                            button { class: "ml-button ml-button--primary", onclick: move |_| request_state.set(1), "Accept preview" }
-                            button { class: "ml-button ml-button--secondary", onclick: move |_| request_state.set(2), "Decline preview" }
-                        }
-                    } else {
-                        button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| request_state.set(0), "Reset preview" }
-                    }
                 }
-                section { class: "ml-section",
-                    h2 { class: "ml-section-title", "Request handling" }
-                    div { class: "ml-note", "Production matching will use verified speciality, approved locality coverage, active availability, capacity and atomic server-side assignment." }
-                }
+                if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
             }
         },
         DoctorTab::Consultations => rsx! {
             section { class: "ml-care-main",
-                SectionHeading { title: "Consultations".to_string(), subtitle: Some("Audio-only clinical sessions and patient follow-up.".to_string()) }
-                div { class: "ml-call-panel",
-                    div { style: "text-align:center;",
-                        div { class: "ml-eyebrow", style: "color:rgba(255,255,255,.75);", "AUDIO CONSULTATION PREVIEW" }
-                        div { class: "ml-call-avatar", "PT" }
-                        h2 { style: "margin:0;font-size:20px;", "Patient consultation" }
-                        p { style: "margin:5px 0 0;color:rgba(255,255,255,.74);font-size:12px;", "No live call is connected in this build." }
-                    }
-                    div { class: "ml-call-controls",
-                        button { class: "ml-call-control", "aria-label": "Microphone preview", "♩" span { "Mic" } }
-                        button { class: "ml-call-control", "aria-label": "Speaker preview", "◖" span { "Speaker" } }
-                        button { class: "ml-call-control", "aria-label": "End call preview", "×" span { "End" } }
+                SectionHeading { title: "Consultations".to_string(), subtitle: Some("Audio-only consultations. Video calling is not part of Medlive.".to_string()) }
+                div { class: "ml-card",
+                    h2 { class: "ml-section-title", "Clinical workflow" }
+                    div { class: "ml-list",
+                        div { "1. Review the assigned patient request and available history." }
+                        div { "2. Start an audio-only WebRTC session after the patient joins." }
+                        div { "3. Use in-call text chat for messages, reports and patient photos." }
+                        div { "4. Record findings, assessment and treatment plan." }
+                        div { "5. Review and sign the prescription. AI text remains a draft until you approve it." }
+                        div { "6. Close the consultation and complete follow-up instructions." }
                     }
                 }
-                section { class: "ml-section",
-                    h2 { class: "ml-section-title", "In-call chat preview" }
-                    div { class: "ml-list", style: "margin-top:12px;",
-                        div { class: "ml-chat-message", "Doctor, I have attached my recent report." }
-                        div { class: "ml-chat-message is-doctor", "Thank you. I will review the report during the consultation." }
-                    }
-                    div { class: "ml-chat-composer",
-                        input { placeholder: "Write a message…", "aria-label": "Message preview" }
-                        button { class: "ml-button ml-button--quiet", "aria-label": "Attach a photo preview", "＋" }
-                        button { class: "ml-button ml-button--primary", "aria-label": "Send message preview", "➤" }
-                    }
-                    p { class: "ml-small ml-muted", style: "margin-top:10px;", "These are visual previews. WebRTC audio, authenticated chat, uploads and delivery states are part of backend integration." }
-                }
-                section { class: "ml-section",
-                    h2 { class: "ml-section-title", "After the call" }
-                    div { class: "ml-card ml-list",
-                        div { "Review AI-generated clinical summary" }
-                        div { "Edit and approve consultation notes" }
-                        div { "Create and digitally sign prescription" }
-                        div { "Set follow-up instructions" }
+                for item in requests().iter().filter(|r| r.status == "accepted" || r.status == "in_progress") {
+                    div { class: "ml-request-card",
+                        div { class: "ml-request-head",
+                            strong { "{item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string())}" }
+                            StatusPill { label: item.status.to_uppercase(), tone: Some("success".to_string()) }
+                        }
+                        p { class: "ml-small ml-muted", "Audio call and in-call chat are not yet wired to a signalling/media service. No call is started from this screen." }
+                        button { class: "ml-button ml-button--secondary", onclick: move |_| {
+                            let c = client.clone(); let s = session(); let id = item.id.clone();
+                            spawn(async move { if let (Some(c), Some(s)) = (c, s) {
+                                match c.update_doctor_request_status(&s, &id, "completed").await {
+                                    Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
+                                    Err(err) => error.set(err.to_string())
+                                }
+                            }});
+                        }, "Mark consultation completed" }
                     }
                 }
+                if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
             }
         },
         DoctorTab::Earnings => rsx! {
             section { class: "ml-care-main",
-                SectionHeading { title: "Earnings".to_string(), subtitle: Some("Your consultation entitlements and payout history.".to_string()) }
+                SectionHeading { title: "Earnings".to_string(), subtitle: Some("Read-only entries from the doctor ledger.".to_string()) }
                 div { class: "ml-card",
-                    div { class: "ml-eyebrow", "GROSS DOCTOR ENTITLEMENT" }
-                    h2 { class: "ml-heading", "₹190" }
-                    p { class: "ml-subtitle", "Per eligible completed standard consultation, before applicable tax or settlement adjustments." }
+                    div { class: "ml-eyebrow", "LEDGER BALANCE" }
+                    h2 { class: "ml-heading", "₹{:.2}", gross_paise as f64 / 100.0 }
+                    p { class: "ml-subtitle", "The standard consultation split is ₹200 patient price, ₹190 gross doctor entitlement and ₹10 platform fee. Payouts and taxes may change net settlement." }
                 }
-                section { class: "ml-section",
-                    div { class: "ml-stat-grid",
-                        MetricCard { label: "This month".to_string(), value: "₹1,520".to_string(), helper: Some("Illustrative only".to_string()) }
-                        MetricCard { label: "Completed calls".to_string(), value: "08".to_string(), helper: Some("Sample data".to_string()) }
+                for entry in ledger().iter() {
+                    div { class: "ml-request-card",
+                        div { class: "ml-request-head",
+                            strong { "{entry.entry_type.replace('_', " ").to_uppercase()}" }
+                            strong { "₹{:.2}", entry.amount_paise as f64 / 100.0 }
+                        }
+                        p { class: "ml-small ml-muted", "{entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string())}" }
+                        p { class: "ml-small ml-muted", "{entry.created_at.clone().unwrap_or_default()}" }
                     }
                 }
-                section { class: "ml-section",
-                    h2 { class: "ml-section-title", "Settlement information" }
-                    div { class: "ml-note", "The payment ledger, gateway reconciliation, refunds and payouts are not connected yet. ₹190 is the agreed gross doctor entitlement, not a guaranteed net bank credit." }
-                }
+                if ledger().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No ledger entries yet." } } }
             }
         },
         DoctorTab::Profile => rsx! {
             section { class: "ml-care-main",
-                SectionHeading { title: "Doctor profile".to_string(), subtitle: Some("Your verified professional identity and practice settings.".to_string()) }
-                div { class: "ml-card",
-                    div { class: "ml-doctor-row",
-                        div { class: "ml-doctor-avatar", "DR" }
-                        div {
-                            strong { "Doctor account" }
-                            p { class: "ml-small ml-muted", "Verification details will load from the secure backend." }
-                        }
-                    }
+                SectionHeading { title: "Professional profile".to_string(), subtitle: Some("Your identity and verification status.".to_string()) }
+                div { class: "ml-card ml-list",
+                    div { class: "ml-profile-row", strong { "{current_profile.full_name}" } }
+                    div { class: "ml-profile-row", "Phone: {current_profile.phone.clone().unwrap_or_else(|| "Not added".to_string())}" }
+                    div { class: "ml-profile-row", "Registration: {current_profile.registration_number.clone().unwrap_or_else(|| "Pending".to_string())}" }
+                    div { class: "ml-profile-row", "Council: {current_profile.registration_council.clone().unwrap_or_else(|| "Pending".to_string())}" }
+                    div { class: "ml-profile-row", "Experience: {current_profile.years_experience} years" }
+                    div { class: "ml-profile-row", "Verification: {current_profile.verification_status}" }
+                    div { class: "ml-profile-row", "Maximum concurrent consultations: {current_profile.max_concurrent_consultations}" }
                 }
-                section { class: "ml-section",
-                    div { class: "ml-card ml-list",
-                        div { class: "ml-profile-row", "Professional registration" }
-                        div { class: "ml-profile-row", "Qualifications and speciality" }
-                        div { class: "ml-profile-row", "Languages and locality coverage" }
-                        div { class: "ml-profile-row", "Working hours and capacity" }
-                        div { class: "ml-profile-row", "Bank and payout details" }
-                        div { class: "ml-profile-row", "Security and devices" }
-                        div { class: "ml-profile-row", "Help and support" }
-                    }
-                }
+                div { class: "ml-note", "Credential uploads, speciality editing, service-area management, recurring availability, bank payout onboarding, push notifications and device security are planned integration steps. Verification status is controlled outside this app." }
+                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| {
+                    let c = client.clone(); let s = session();
+                    spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); });
+                }, "Sign out" }
             }
         },
     };
@@ -196,14 +426,11 @@ fn App() -> Element {
             header { class: "ml-care-topbar",
                 div { class: "ml-brand",
                     span { class: "ml-brand-mark", "M" }
-                    div {
-                        div { "Medlive Care" }
-                        p { class: "ml-care-subtitle", "Doctor workspace" }
-                    }
+                    div { "Medlive Care" p { class: "ml-care-subtitle", "Doctor workspace" } }
                 }
-                StatusPill { label: if is_online() { "ONLINE".to_string() } else { "OFFLINE".to_string() }, tone: if is_online() { Some("success".to_string()) } else { Some("neutral".to_string()) } }
+                StatusPill { label: if is_online { "ONLINE".to_string() } else { "OFFLINE".to_string() }, tone: if is_online { Some("success".to_string()) } else { Some("neutral".to_string()) } }
             }
-            html::main { {page} }
+            main { {page} }
             nav { class: "ml-care-nav", "aria-label": "Doctor navigation",
                 button { class: if selected() == DoctorTab::Overview { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Overview), span { class: "ml-care-nav-icon", "⌂" } span { "Home" } }
                 button { class: if selected() == DoctorTab::Requests { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Requests), span { class: "ml-care-nav-icon", "↗" } span { "Requests" } }
