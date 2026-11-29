@@ -4,9 +4,11 @@ grant update (full_name,phone,avatar_path,bio,years_experience,is_accepting_requ
 revoke insert on public.doctor_profiles from authenticated;
 grant insert (id,full_name,phone,avatar_path,bio,years_experience,registration_number,registration_council,max_concurrent_consultations) on public.doctor_profiles to authenticated;
 drop policy if exists "doctor creates own profile" on public.doctor_profiles;
+drop policy if exists "doctor creates own pending profile" on public.doctor_profiles;
 create policy "doctor creates own pending profile" on public.doctor_profiles for insert to authenticated
  with check((select auth.uid())=id and verification_status='pending' and is_accepting_requests=false);
 drop policy if exists "doctor updates own profile" on public.doctor_profiles;
+drop policy if exists "doctor updates own profile safely" on public.doctor_profiles;
 create policy "doctor updates own profile safely" on public.doctor_profiles for update to authenticated
  using((select auth.uid())=id) with check((select auth.uid())=id and (is_accepting_requests=false or verification_status='verified'));
 
@@ -15,12 +17,12 @@ grant insert (doctor_id,credential_type,title,storage_path) on public.doctor_cre
 revoke update on public.consultation_requests from authenticated;
 grant update (status,accepted_at,completed_at) on public.consultation_requests to authenticated;
 drop policy if exists "public reads verified accepting doctors" on public.doctor_profiles;
-create policy "public reads verified accepting doctors" on public.doctor_profiles for select to anon,authenticated
+create policy "public reads verified accepting doctors" on public.doctor_profiles for select to anon
  using(verification_status='verified' and is_accepting_requests=true);
 grant select (id,full_name,avatar_path,bio,years_experience,verification_status,is_accepting_requests) on public.doctor_profiles to anon;
 grant select on public.doctor_profiles to authenticated;
 drop policy if exists "public reads specialties of verified doctors" on public.doctor_specialties;
-create policy "public reads specialties of verified doctors" on public.doctor_specialties for select to anon,authenticated
+create policy "public reads specialties of verified doctors" on public.doctor_specialties for select to anon
  using(exists(select 1 from public.doctor_profiles p where p.id=doctor_id and p.verification_status='verified' and p.is_accepting_requests=true));
 grant select on public.doctor_specialties to anon,authenticated;
 drop policy if exists "public reads service areas of verified doctors" on public.doctor_service_areas;
