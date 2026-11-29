@@ -9,7 +9,7 @@ use medlive_supabase::{
     AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
     DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
     DoctorProfile, DoctorProfileInput, DoctorRequest, Prescription, PrescriptionInput,
-    DoctorWalletSummary, DoctorWithdrawalRequest, SignUpOutcome, SupabaseClient,
+    DoctorWalletSummary, DoctorWithdrawalRequest, DoctorBankPayoutDetails, SignUpOutcome, SupabaseClient,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,10 +64,15 @@ fn App() -> Element {
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
     let mut wallet = use_signal(|| None::<DoctorWalletSummary>);
+    let mut wallet_refreshing = use_signal(|| false);
     let mut withdrawals = use_signal(Vec::<DoctorWithdrawalRequest>::new);
     let mut withdrawal_amount = use_signal(String::new);
     let mut withdrawal_method = use_signal(|| "online_upi".to_string());
     let mut withdrawal_upi = use_signal(String::new);
+    let mut withdrawal_bank_beneficiary = use_signal(String::new);
+    let mut withdrawal_bank_name = use_signal(String::new);
+    let mut withdrawal_bank_account = use_signal(String::new);
+    let mut withdrawal_bank_ifsc = use_signal(String::new);
     let mut withdrawal_busy = use_signal(|| false);
     let mut withdrawal_error = use_signal(String::new);
     let mut withdrawal_notice = use_signal(String::new);
@@ -115,6 +120,7 @@ fn App() -> Element {
     let mut support_error = use_signal(|| None::<String>);
     let mut support_notice = use_signal(|| None::<String>);
     let mut loading = use_signal(|| false);
+    let mut request_action_busy = use_signal(|| false);
     let mut is_signup = use_signal(|| false);
     let mut consent_accepted = use_signal(|| false);
     let mut notice = use_signal(String::new);
@@ -616,6 +622,12 @@ fn App() -> Element {
                         match c.list_doctor_requests(&s).await { Ok((s, rows)) => { session.set(Some(s)); requests.set(rows); }, Err(err) => error.set(err.to_string()) }
                     }});
                 }, "Refresh requests" }
+                if !notice().is_empty() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{notice}" }
+                }
+                if !error().is_empty() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{error}" }
+                }
                 if requests().is_empty() {
                     div { class: "ml-card", p { class: "ml-muted", "No assigned requests. New requests will appear here after the secure matching service assigns them." } }
                 }
@@ -639,26 +651,83 @@ fn App() -> Element {
                         p { class: "ml-small", "{request_type} consultation" }
                         if let Some(summary) = item.symptoms_summary.clone() { p { class: "ml-small ml-muted", "{summary}" } }
                         p { class: "ml-small ml-muted", "{price_label}" }
-                        if item.status == "pending" || item.status == "offered" {
+                        p { class: "ml-small ml-muted",
+                            if item.payment_status == "paid" { "Patient payment verified." }
+                            else if item.payment_status == "deferred" { "Emergency payment is deferred until after care." }
+                            else if item.payment_status == "pending_verification" { "Patient UPI payment is awaiting manual verification." }
+                            else { "Payment status: {item.payment_status}" }
+                        }
+                        if item.status == "offered" {
+                            if let Some(deadline) = item.offer_expires_at.as_ref() {
+                                p { class: "ml-small ml-muted", "Accept or decline before {deadline}. Offer attempt {item.offer_attempt_count}." }
+                            }
+                        }
+                        if item.status == "offered" {
                             div { class: "ml-request-actions",
-                                button { class: "ml-button ml-button--primary", disabled: !is_online || current_profile.verification_status != "verified", onclick: move |_| {
-                                    let c = client.clone(); let s = session(); let id = accept_request_id.clone();
-                                    spawn(async move { if let (Some(c), Some(s)) = (c, s) {
-                                        match c.update_doctor_request_status(&s, &id, "accepted").await {
-                                            Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
-                                            Err(err) => error.set(err.to_string())
-                                        }
-                                    }});
-                                }, "Accept" }
-                                button { class: "ml-button ml-button--secondary", onclick: move |_| {
-                                    let c = client.clone(); let s = session(); let id = decline_request_id.clone();
-                                    spawn(async move { if let (Some(c), Some(s)) = (c, s) {
-                                        match c.update_doctor_request_status(&s, &id, "declined").await {
-                                            Ok(s) => { session.set(Some(s.clone())); if let Ok((s, rows)) = c.list_doctor_requests(&s).await { session.set(Some(s)); requests.set(rows); } }
-                                            Err(err) => error.set(err.to_string())
-                                        }
-                                    }});
-                                }, "Decline" }
+                                button {
+                                    class: "ml-button ml-button--primary",
+                                    disabled: request_action_busy() || !is_online || current_profile.verification_status != "verified",
+                                    onclick: move |_| {
+                                        let c = client.clone();
+                                        let active_session = session();
+                                        let id = accept_request_id.clone();
+                                        request_action_busy.set(true);
+                                        error.set(String::new());
+                                        spawn(async move {
+                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                match c.update_doctor_request_status(&active_session, &id, "accepted").await {
+                                                    Ok(updated_session) => {
+                                                        session.set(Some(updated_session.clone()));
+                                                        match c.list_doctor_requests(&updated_session).await {
+                                                            Ok((next_session, rows)) => {
+                                                                session.set(Some(next_session));
+                                                                requests.set(rows);
+                                                            }
+                                                            Err(err) => error.set(format!("Offer accepted, but queue refresh failed: {err}")),
+                                                        }
+                                                    }
+                                                    Err(err) => error.set(err.to_string()),
+                                                }
+                                            } else {
+                                                error.set("Sign in again before accepting this request.".to_string());
+                                            }
+                                            request_action_busy.set(false);
+                                        });
+                                    },
+                                    if request_action_busy() { "Accepting…" } else { "Accept" }
+                                }
+                                button {
+                                    class: "ml-button ml-button--secondary",
+                                    disabled: request_action_busy(),
+                                    onclick: move |_| {
+                                        let c = client.clone();
+                                        let active_session = session();
+                                        let id = decline_request_id.clone();
+                                        request_action_busy.set(true);
+                                        error.set(String::new());
+                                        spawn(async move {
+                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                match c.update_doctor_request_status(&active_session, &id, "declined").await {
+                                                    Ok(updated_session) => {
+                                                        session.set(Some(updated_session.clone()));
+                                                        match c.list_doctor_requests(&updated_session).await {
+                                                            Ok((next_session, rows)) => {
+                                                                session.set(Some(next_session));
+                                                                requests.set(rows);
+                                                            }
+                                                            Err(err) => error.set(format!("Offer declined, but queue refresh failed: {err}")),
+                                                        }
+                                                    }
+                                                    Err(err) => error.set(err.to_string()),
+                                                }
+                                            } else {
+                                                error.set("Sign in again before declining this request.".to_string());
+                                            }
+                                            request_action_busy.set(false);
+                                        });
+                                    },
+                                    if request_action_busy() { "Declining…" } else { "Decline" }
+                                }
                             }
                         }
                         if item.status == "accepted" {
@@ -700,23 +769,36 @@ fn App() -> Element {
                                 let start_id = item.id.clone();
                                 button {
                                     class: "ml-button ml-button--secondary",
+                                    disabled: request_action_busy(),
                                     onclick: move |_| {
-                                        let c = client.clone(); let s = session(); let id = start_id.clone();
+                                        let c = client.clone();
+                                        let active_session = session();
+                                        let id = start_id.clone();
+                                        request_action_busy.set(true);
+                                        error.set(String::new());
                                         spawn(async move {
-                                            if let (Some(c), Some(s)) = (c, s) {
-                                                match c.update_doctor_request_status(&s, &id, "in_progress").await {
+                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                match c.update_doctor_request_status(&active_session, &id, "in_progress").await {
                                                     Ok(updated_session) => {
                                                         session.set(Some(updated_session.clone()));
-                                                        if let Ok((refreshed, rows)) = c.list_doctor_requests(&updated_session).await {
-                                                            session.set(Some(refreshed)); requests.set(rows);
+                                                        match c.list_doctor_requests(&updated_session).await {
+                                                            Ok((refreshed, rows)) => {
+                                                                session.set(Some(refreshed));
+                                                                requests.set(rows);
+                                                                notice.set("Consultation marked as started.".to_string());
+                                                            }
+                                                            Err(err) => error.set(format!("Care started, but request queue refresh failed: {err}")),
                                                         }
                                                     }
                                                     Err(err) => error.set(err.to_string()),
                                                 }
+                                            } else {
+                                                error.set("Sign in again before starting care.".to_string());
                                             }
+                                            request_action_busy.set(false);
                                         });
                                     },
-                                    "Mark care started"
+                                    if request_action_busy() { "Starting care…" } else { "Mark care started" }
                                 }
                             }
                         }
@@ -724,6 +806,7 @@ fn App() -> Element {
                 }
                 if let Some(request) = active_request {
                     let note_consultation_id = request.id.clone();
+                    let completion_consultation_id = request.id.clone();
                     let prescription_consultation_id = request.id.clone();
                     let chat_consultation_id = request.id.clone();
                     let chat_id_for_attachment = chat_consultation_id.clone();
@@ -1153,6 +1236,54 @@ fn App() -> Element {
                     } else {
                         div { class: "ml-note", "Start the consultation status to enable its secure text chat. Audio calling is not connected yet." }
                     }
+                    if request.status == "in_progress" {
+                        div { class: "ml-card ml-list",
+                            p { class: "ml-small ml-muted",
+                                if request.payment_status == "paid" { "Payment verified. Your ₹190 entitlement is credited when this consultation is completed." }
+                                else if request.payment_status == "deferred" { "Emergency payment is deferred. Patient can pay ₹200 by UPI after the consultation." }
+                                else { "Payment status: {request.payment_status}" }
+                            }
+                            button {
+                                class: "ml-button ml-button--primary ml-button--block",
+                                disabled: request_action_busy() || active_audio_call().is_some(),
+                                onclick: move |_| {
+                                    let c = client.clone();
+                                    let active_session = session();
+                                    let consultation_id = completion_consultation_id.clone();
+                                    request_action_busy.set(true);
+                                    error.set(String::new());
+                                    notice.set(String::new());
+                                    spawn(async move {
+                                        if let (Some(c), Some(active_session)) = (c, active_session) {
+                                            match c.update_doctor_request_status(&active_session, &consultation_id, "completed").await {
+                                                Ok(updated_session) => {
+                                                    session.set(Some(updated_session.clone()));
+                                                    match c.list_doctor_requests(&updated_session).await {
+                                                        Ok((next_session, rows)) => {
+                                                            session.set(Some(next_session));
+                                                            requests.set(rows);
+                                                            active_consultation_id.set(None);
+                                                            notice.set("Consultation completed. The patient can now view issued prescriptions. Paid entitlements are credited by the ledger.".to_string());
+                                                            selected.set(DoctorTab::Requests);
+                                                        }
+                                                        Err(err) => error.set(format!("Consultation completed, but request history could not refresh: {err}")),
+                                                    }
+                                                }
+                                                Err(err) => error.set(err.to_string()),
+                                            }
+                                        } else {
+                                            error.set("Sign in again before completing the consultation.".to_string());
+                                        }
+                                        request_action_busy.set(false);
+                                    });
+                                },
+                                if request_action_busy() { "Completing consultation…" } else { "Complete consultation" }
+                            }
+                            if active_audio_call().is_some() {
+                                p { class: "ml-small ml-muted", "End the audio call before completing this consultation." }
+                            }
+                        }
+                    }
                     if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
                     if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
                 }
@@ -1162,6 +1293,37 @@ fn App() -> Element {
         DoctorTab::Earnings => rsx! {
             section { class: "ml-care-main",
                 SectionHeading { title: "Earnings".to_string(), subtitle: Some("Wallet balance, withdrawal requests and your ledger.".to_string()) }
+                button {
+                    class: "ml-button ml-button--secondary",
+                    disabled: wallet_refreshing(),
+                    onclick: move |_| {
+                        let c = client.clone();
+                        let active_session = session();
+                        wallet_refreshing.set(true);
+                        error.set(String::new());
+                        spawn(async move {
+                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                let refreshed = async {
+                                    let (session_after_wallet, summary) = c.get_doctor_wallet_summary(&active_session).await?;
+                                    wallet.set(Some(summary));
+                                    let (session_after_ledger, entries) = c.list_doctor_ledger(&session_after_wallet).await?;
+                                    ledger.set(entries);
+                                    let (session_after_withdrawals, rows) = c.list_doctor_withdrawals(&session_after_ledger).await?;
+                                    withdrawals.set(rows);
+                                    Ok::<AuthSession, medlive_supabase::SupabaseError>(session_after_withdrawals)
+                                }.await;
+                                match refreshed {
+                                    Ok(updated_session) => session.set(Some(updated_session)),
+                                    Err(err) => error.set(format!("Earnings refresh failed: {err}")),
+                                }
+                            } else {
+                                error.set("Sign in again to refresh earnings.".to_string());
+                            }
+                            wallet_refreshing.set(false);
+                        });
+                    },
+                    if wallet_refreshing() { "Refreshing…" } else { "Refresh earnings and withdrawals" }
+                }
                 div { class: "ml-grid ml-grid--2",
                     div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "{wallet_available_display}" } }
                     div { class: "ml-card", div { class: "ml-eyebrow", "PENDING WITHDRAWAL" } h2 { class: "ml-heading", "{wallet_pending_display}" } }
@@ -1170,7 +1332,7 @@ fn App() -> Element {
                 }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Request a withdrawal" }
-                    p { class: "ml-small ml-muted", "Minimum withdrawal ₹100. Requests are reviewed and processed by the Medlive payout team. This screen does not transfer money automatically." }
+                    p { class: "ml-small ml-muted", "Minimum withdrawal ₹100. UPI payouts are sent to the UPI ID you provide. Offline payouts use your bank beneficiary details. Medlive reviews each request and records the transfer reference before marking it paid. Transfers are not initiated automatically from this app." }
                     label { "Amount in rupees" }
                     input { r#type: "number", min: "100", step: "0.01", value: "{withdrawal_amount}", placeholder: "100.00", oninput: move |e| withdrawal_amount.set(e.value()) }
                     label { "Withdrawal method" }
@@ -1181,6 +1343,17 @@ fn App() -> Element {
                     if withdrawal_method() == "online_upi" {
                         label { "UPI ID" }
                         input { value: "{withdrawal_upi}", placeholder: "name@bank", oninput: move |e| withdrawal_upi.set(e.value()) }
+                        p { class: "ml-small ml-muted", "The payout team sends the transfer to this UPI ID and records the transfer UTR. This request does not initiate an automatic bank transfer." }
+                    } else {
+                        label { "Account holder name" }
+                        input { value: "{withdrawal_bank_beneficiary}", placeholder: "Name as registered with bank", oninput: move |e| withdrawal_bank_beneficiary.set(e.value()) }
+                        label { "Bank name" }
+                        input { value: "{withdrawal_bank_name}", placeholder: "e.g. State Bank of India", oninput: move |e| withdrawal_bank_name.set(e.value()) }
+                        label { "Account number" }
+                        input { r#type: "password", value: "{withdrawal_bank_account}", placeholder: "9 to 18 digit account number", oninput: move |e| withdrawal_bank_account.set(e.value()) }
+                        label { "IFSC code" }
+                        input { value: "{withdrawal_bank_ifsc}", placeholder: "e.g. SBIN0001234", oninput: move |e| withdrawal_bank_ifsc.set(e.value().to_ascii_uppercase()) }
+                        p { class: "ml-small ml-muted", "Bank details are stored with this private withdrawal request. Medlive staff use them only to process the requested transfer." }
                     }
                     if !withdrawal_error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{withdrawal_error}" } }
                     if !withdrawal_notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{withdrawal_notice}" } }
@@ -1193,11 +1366,23 @@ fn App() -> Element {
                                 .map(|v| (v * 100.0).round() as i32);
                             let method = withdrawal_method();
                             let upi = withdrawal_upi().trim().to_string();
+                            let bank_beneficiary = withdrawal_bank_beneficiary().trim().to_string();
+                            let bank_name = withdrawal_bank_name().trim().to_string();
+                            let bank_account = withdrawal_bank_account().trim().to_string();
+                            let bank_ifsc = withdrawal_bank_ifsc().trim().to_ascii_uppercase();
                             withdrawal_busy.set(true); withdrawal_error.set(String::new()); withdrawal_notice.set(String::new());
                             spawn(async move {
                                 if let (Some(c), Some(active_session), Some(amount_paise)) = (c, active_session, amount) {
                                     let upi_value = if method == "online_upi" { Some(upi.as_str()) } else { None };
-                                    match c.request_doctor_withdrawal(&active_session, amount_paise, &method, upi_value).await {
+                                    let bank_details = if method == "offline_manual" {
+                                        Some(DoctorBankPayoutDetails {
+                                            beneficiary_name: bank_beneficiary,
+                                            bank_name,
+                                            account_number: bank_account,
+                                            ifsc_code: bank_ifsc,
+                                        })
+                                    } else { None };
+                                    match c.request_doctor_withdrawal(&active_session, amount_paise, &method, upi_value, bank_details.as_ref()).await {
                                         Ok((updated_session, request)) => {
                                             session.set(Some(updated_session.clone()));
                                             match c.get_doctor_wallet_summary(&updated_session).await {
@@ -1207,6 +1392,13 @@ fn App() -> Element {
                                             let status = request.status.replace('_', " ");
                                             withdrawal_notice.set(format!("Withdrawal request submitted. Status: {status}."));
                                             withdrawal_amount.set(String::new());
+                                            if method == "online_upi" { withdrawal_upi.set(String::new()); }
+                                            else {
+                                                withdrawal_bank_beneficiary.set(String::new());
+                                                withdrawal_bank_name.set(String::new());
+                                                withdrawal_bank_account.set(String::new());
+                                                withdrawal_bank_ifsc.set(String::new());
+                                            }
                                             match c.list_doctor_withdrawals(&active_session).await {
                                                 Ok((next_session, rows)) => { session.set(Some(next_session)); withdrawals.set(rows); }
                                                 Err(err) => withdrawal_error.set(format!("Request submitted, but history refresh failed: {err}")),
@@ -1594,9 +1786,50 @@ fn App() -> Element {
                     }
                     p { class: "ml-field-help", "Legal pages are pre-release drafts and must be completed before public launch." }
                 }
-                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| {
-                    let c = client.clone(); let s = session();
-                    spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); availability.set(Vec::new()); credentials.set(Vec::new()); credential_signed_url.set(None); service_areas.set(Vec::new()); service_area_latitude.set(String::new()); service_area_longitude.set(String::new()); });
+                button { class: "ml-button ml-button--secondary ml-button--block", disabled: loading(), onclick: move |_| {
+                    let c = client.clone(); let active_session = session();
+                    loading.set(true);
+                    error.set(String::new());
+                    spawn(async move {
+                        if let (Some(c), Some(active_session)) = (c, active_session) {
+                            if let Err(err) = c.set_doctor_online(&active_session, false).await {
+                                error.set(format!("Could not confirm offline status before sign-out: {err}"));
+                            }
+                            if let Err(err) = c.sign_out(&active_session).await {
+                                error.set(format!("Sign-out request failed: {err}"));
+                            }
+                        }
+                        session.set(None);
+                        profile.set(None);
+                        requests.set(Vec::new());
+                        ledger.set(Vec::new());
+                        wallet.set(None);
+                        withdrawals.set(Vec::new());
+                        availability.set(Vec::new());
+                        credentials.set(Vec::new());
+                        credential_signed_url.set(None);
+                        service_areas.set(Vec::new());
+                        service_area_latitude.set(String::new());
+                        service_area_longitude.set(String::new());
+                        active_consultation_id.set(None);
+                        active_audio_call.set(None);
+                        audio_call_status.set("not connected".to_string());
+                        audio_call_error.set(String::new());
+                        chat_messages.set(Vec::new());
+                        chat_input.set(String::new());
+                        clinical_note.set(None);
+                        prescriptions.set(Vec::new());
+                        note_subjective.set(String::new());
+                        note_objective.set(String::new());
+                        note_assessment.set(String::new());
+                        note_plan.set(String::new());
+                        prescription_diagnosis.set(String::new());
+                        prescription_medicines.set(String::new());
+                        prescription_instructions.set(String::new());
+                        prescription_follow_up.set(String::new());
+                        audio_call_muted.set(false);
+                        loading.set(false);
+                    });
                 }, "Sign out" }
             }
         },

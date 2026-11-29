@@ -77,6 +77,14 @@ fn App() -> Element {
     let mut favorite_doctors = use_signal(Vec::<String>::new);
     let mut health_records = use_signal(Vec::<PatientHealthRecord>::new);
     let mut patient_prescriptions = use_signal(Vec::<medlive_supabase::PatientPrescription>::new);
+    let mut upi_payment_intent = use_signal(|| None::<medlive_supabase::UpiPaymentIntent>);
+    let mut upi_payment_utr = use_signal(String::new);
+    let mut upi_payment_busy = use_signal(|| false);
+    let mut upi_submission_busy = use_signal(|| false);
+    let mut matching_resume_busy = use_signal(|| false);
+    let mut consultation_request_busy = use_signal(|| false);
+    let mut upi_payment_error = use_signal(|| None::<String>);
+    let mut upi_payment_notice = use_signal(|| None::<String>);
     let mut health_record_title = use_signal(String::new);
     let mut health_record_type = use_signal(|| "lab_report".to_string());
     let mut health_uploading = use_signal(|| false);
@@ -282,39 +290,39 @@ fn App() -> Element {
                 }
                 div { class: "ml-auth-intro",
                     div { class: "ml-eyebrow", "YOUR HEALTH, MORE CONNECTED" }
-                    h1 { class: "ml-auth-title", "Good care starts with a conversation." }
+                    h1 { class: "ml-auth-title", {crate::i18n::tr(&language(), "Good care starts with a conversation.")} }
                     p { class: "ml-page-description",
-                        "Connect with verified doctors through secure audio consultations. Keep your prescriptions and health information together."
+                        {crate::i18n::tr(&language(), "Connect with verified doctors through secure audio consultations. Keep your prescriptions and health information together.")}
                     }
                 }
                 div { class: "ml-auth-feature-list",
                     div { class: "ml-auth-feature",
                         span { class: "ml-auth-feature-icon", "＋" }
                         div {
-                            strong { "Verified medical professionals" }
-                            p { "Find clinicians available for your locality." }
+                            strong { {crate::i18n::tr(&language(), "Verified medical professionals")} }
+                            p { {crate::i18n::tr(&language(), "Find clinicians available for your locality.")} }
                         }
                     }
                     div { class: "ml-auth-feature",
                         span { class: "ml-auth-feature-icon", "◖" }
                         div {
-                            strong { "Private audio consultations" }
-                            p { "Speak with a doctor and share reports in call chat." }
+                            strong { {crate::i18n::tr(&language(), "Private audio consultations")} }
+                            p { {crate::i18n::tr(&language(), "Speak with a doctor and share reports in call chat.")} }
                         }
                     }
                     div { class: "ml-auth-feature",
                         span { class: "ml-auth-feature-icon", "▤" }
                         div {
-                            strong { "Your health records" }
-                            p { "Keep prescriptions and consultation history organised." }
+                            strong { {crate::i18n::tr(&language(), "Your health records")} }
+                            p { {crate::i18n::tr(&language(), "Keep prescriptions and consultation history organised.")} }
                         }
                     }
                 }
                 if let Some(message) = config_error {
                     div { class: "ml-alert ml-alert--warning", role: "status",
-                        strong { "Backend configuration required" }
+                        strong { {crate::i18n::tr(&language(), "Backend configuration required")} }
                         p { "{message}" }
-                        p { "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild." }
+                        p { {crate::i18n::tr(&language(), "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild.")} }
                     }
                 }
                 button {
@@ -346,70 +354,70 @@ fn App() -> Element {
                 AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", "GET STARTED" }
-                    h1 { class: "ml-page-heading", "Create your Medlive account" }
-                    p { class: "ml-page-description", "Use your email to create a secure patient account." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Create your Medlive account")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Use your email to create a secure patient account.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
 
                 div { class: "ml-form-card",
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Full name" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Full name")} }
                         input {
                             class: "ml-input",
                             r#type: "text",
                             value: full_name(),
-                            placeholder: "Your name",
+                            placeholder: {crate::i18n::tr(&language(), "Your name")},
                             autocomplete: "name",
-                            aria_label: "Full name",
+                            aria_label: {crate::i18n::tr(&language(), "Full name")},
                             oninput: move |event| full_name.set(event.value()),
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Mobile number" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Mobile number")} }
                         input {
                             class: "ml-input",
                             r#type: "tel",
                             value: phone(),
                             placeholder: "+91 98765 43210",
                             autocomplete: "tel",
-                            aria_label: "Mobile number",
+                            aria_label: {crate::i18n::tr(&language(), "Mobile number")},
                             oninput: move |event| phone.set(event.value()),
                         }
-                        p { class: "ml-field-help", "We use this for account contact. It is not phone-verified in this release." }
+                        p { class: "ml-field-help", {crate::i18n::tr(&language(), "We use this for account contact. It is not phone-verified in this release.")} }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Email address" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
                         input {
                             class: "ml-input",
                             r#type: "email",
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
-                            aria_label: "Email address",
+                            aria_label: {crate::i18n::tr(&language(), "Email address")},
                             oninput: move |event| email.set(event.value()),
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Password" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Password")} }
                         input {
                             class: "ml-input",
                             r#type: "password",
                             value: password(),
-                            placeholder: "At least 8 characters",
+                            placeholder: {crate::i18n::tr(&language(), "At least 8 characters")},
                             autocomplete: "new-password",
-                            aria_label: "Password",
+                            aria_label: {crate::i18n::tr(&language(), "Password")},
                             oninput: move |event| password.set(event.value()),
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Confirm password" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Confirm password")} }
                         input {
                             class: "ml-input",
                             r#type: "password",
                             value: confirm_password(),
-                            placeholder: "Enter your password again",
+                            placeholder: {crate::i18n::tr(&language(), "Enter your password again")},
                             autocomplete: "new-password",
-                            aria_label: "Confirm password",
+                            aria_label: {crate::i18n::tr(&language(), "Confirm password")},
                             oninput: move |event| confirm_password.set(event.value()),
                         }
                     }
@@ -418,11 +426,11 @@ fn App() -> Element {
                             r#type: "checkbox",
                             checked: terms_accepted(),
                             onchange: move |event| terms_accepted.set(event.checked()),
-                            aria_label: "Agree to the Terms of Service and Privacy Policy"
+                            aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")}
                         }
-                        span { "I agree to the Medlive Terms of Service and Privacy Policy." }
+                        span { {crate::i18n::tr(&language(), "I agree to the Medlive Terms of Service and Privacy Policy.")} }
                     }
-                    p { class: "ml-field-help", "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch." }
+                    p { class: "ml-field-help", {crate::i18n::tr(&language(), "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch.")} }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: is_loading(),
@@ -493,7 +501,7 @@ fn App() -> Element {
                 }
                 p { class: "ml-auth-switch",
                     "Already registered? "
-                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, "Sign in" }
+                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "Sign in")} }
                 }
             }
         },
@@ -502,36 +510,36 @@ fn App() -> Element {
                 AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", "WELCOME BACK" }
-                    h1 { class: "ml-page-heading", "Sign in to Medlive" }
-                    p { class: "ml-page-description", "Access your consultations, profile and health records." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Sign in to Medlive")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Access your consultations, profile and health records.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Email address" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
                         input {
                             class: "ml-input",
                             r#type: "email",
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
-                            aria_label: "Email address",
+                            aria_label: {crate::i18n::tr(&language(), "Email address")},
                             oninput: move |event| email.set(event.value()),
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Password" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Password")} }
                         input {
                             class: "ml-input",
                             r#type: "password",
                             value: password(),
-                            placeholder: "Your password",
+                            placeholder: {crate::i18n::tr(&language(), "Your password")},
                             autocomplete: "current-password",
-                            aria_label: "Password",
+                            aria_label: {crate::i18n::tr(&language(), "Password")},
                             oninput: move |event| password.set(event.value()),
                         }
                     }
-                    button { class: "ml-inline-button ml-forgot-link", onclick: move |_| { error.set(None); screen.set(Screen::ForgotPassword); }, "Forgot password?" }
+                    button { class: "ml-inline-button ml-forgot-link", onclick: move |_| { error.set(None); screen.set(Screen::ForgotPassword); }, {crate::i18n::tr(&language(), "Forgot password?")} }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: is_loading(),
@@ -559,6 +567,7 @@ fn App() -> Element {
                                     Ok(new_session) => {
                                         match api_client.get_patient_profile(&new_session).await {
                                             Ok((refreshed_session, Some(saved_profile))) => {
+                                                language.set(crate::i18n::Language::from_code(&saved_profile.preferred_language).code().to_string());
                                                 session.set(Some(refreshed_session));
                                                 profile.set(Some(saved_profile));
                                                 is_new_profile.set(false);
@@ -594,7 +603,7 @@ fn App() -> Element {
                 }
                 p { class: "ml-auth-switch",
                     "New to Medlive? "
-                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, "Create account" }
+                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Create account")} }
                 }
             }
         },
@@ -602,15 +611,15 @@ fn App() -> Element {
             section { class: "ml-auth-main ml-auth-centred",
                 div { class: "ml-auth-success-icon", "✉" }
                 div { class: "ml-eyebrow", "ONE MORE STEP" }
-                h1 { class: "ml-page-heading", "Check your email" }
+                h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Check your email")} }
                 p { class: "ml-page-description",
                     "We have requested an account confirmation link for "
                     strong { "{confirmation_email}" }
                     ". Open the message and confirm your address before signing in."
                 }
                 AuthMessages { error: error(), notice: notice() }
-                button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, "I have confirmed my email" }
-                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, "Back to registration" }
+                button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "I have confirmed my email")} }
+                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Back to registration")} }
             }
         },
         Screen::ForgotPassword => rsx! {
@@ -618,20 +627,20 @@ fn App() -> Element {
                 AuthBackButton { on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", "ACCOUNT RECOVERY" }
-                    h1 { class: "ml-page-heading", "Reset your password" }
-                    p { class: "ml-page-description", "We will send a recovery email to your registered address." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Reset your password")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "We will send a recovery email to your registered address.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Email address" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
                         input {
                             class: "ml-input",
                             r#type: "email",
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
-                            aria_label: "Recovery email address",
+                            aria_label: {crate::i18n::tr(&language(), "Recovery email address")},
                             oninput: move |event| email.set(event.value()),
                         }
                     }
@@ -674,55 +683,55 @@ fn App() -> Element {
                 } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", if is_new_profile() { "PROFILE SETUP" } else { "YOUR ACCOUNT" } }
-                    h1 { class: "ml-page-heading", if is_new_profile() { "A little about you" } else { "Edit your profile" } }
-                    p { class: "ml-page-description", "Keep your patient details accurate so the care team can identify your account." }
+                    h1 { class: "ml-page-heading", if is_new_profile() { crate::i18n::tr(&language(), "A little about you") } else { crate::i18n::tr(&language(), "Edit your profile") } }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Keep your patient details accurate so the care team can identify your account.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Full name" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Full name")} }
                         input {
                             class: "ml-input",
                             r#type: "text",
                             value: full_name(),
-                            placeholder: "Your name",
+                            placeholder: {crate::i18n::tr(&language(), "Your name")},
                             autocomplete: "name",
-                            aria_label: "Full name",
+                            aria_label: {crate::i18n::tr(&language(), "Full name")},
                             oninput: move |event| full_name.set(event.value()),
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Mobile number" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Mobile number")} }
                         input {
                             class: "ml-input",
                             r#type: "tel",
                             value: phone(),
                             placeholder: "+91 98765 43210",
                             autocomplete: "tel",
-                            aria_label: "Mobile number",
+                            aria_label: {crate::i18n::tr(&language(), "Mobile number")},
                             oninput: move |event| phone.set(event.value()),
                         }
-                        p { class: "ml-field-help", "Contact number. Phone verification is a separate step and is not claimed as complete here." }
+                        p { class: "ml-field-help", {crate::i18n::tr(&language(), "Contact number. Phone verification is a separate step and is not claimed as complete here.")} }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Date of birth (optional)" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Date of birth (optional)")} }
                         input {
                             class: "ml-input",
                             r#type: "date",
                             value: date_of_birth(),
-                            aria_label: "Date of birth",
+                            aria_label: {crate::i18n::tr(&language(), "Date of birth")},
                             oninput: move |event| date_of_birth.set(event.value()),
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Locality (optional)" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Locality (optional)")} }
                         input {
                             class: "ml-input",
                             r#type: "text",
                             value: locality(),
-                            placeholder: "Area or locality",
+                            placeholder: {crate::i18n::tr(&language(), "Area or locality")},
                             autocomplete: "address-level3",
-                            aria_label: "Locality",
+                            aria_label: {crate::i18n::tr(&language(), "Locality")},
                             oninput: move |event| locality.set(event.value()),
                         }
                     }
@@ -732,9 +741,9 @@ fn App() -> Element {
                                 r#type: "checkbox",
                                 checked: terms_accepted(),
                                 onchange: move |event| terms_accepted.set(event.checked()),
-                                aria_label: "Agree to Terms of Service and Privacy Policy"
+                                aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")}
                             }
-                            span { "I accept the Medlive Terms of Service and Privacy Policy." }
+                            span { {crate::i18n::tr(&language(), "I accept the Medlive Terms of Service and Privacy Policy.")} }
                         }
                     }
                     button {
@@ -778,6 +787,7 @@ fn App() -> Element {
                                 phone: Some(normalized_phone),
                                 date_of_birth: if dob.is_empty() { None } else { Some(dob) },
                                 locality: normalized_locality,
+                                preferred_language: language(),
                             };
                             let first_profile = is_new_profile();
                             is_loading.set(true);
@@ -799,6 +809,7 @@ fn App() -> Element {
 
                                 match result {
                                     Ok((updated_session, saved_profile)) => {
+                                        language.set(crate::i18n::Language::from_code(&saved_profile.preferred_language).code().to_string());
                                         session.set(Some(updated_session));
                                         profile.set(Some(saved_profile));
                                         is_new_profile.set(false);
@@ -822,7 +833,7 @@ fn App() -> Element {
                         }
                     }
                 }
-                p { class: "ml-auth-footnote", "Only the details above are required for this profile. You can add more health information when you use the relevant features." }
+                p { class: "ml-auth-footnote", {crate::i18n::tr(&language(), "Only the details above are required for this profile. You can add more health information when you use the relevant features.")} }
             }
         },
         _ => rsx! {},
@@ -833,13 +844,13 @@ fn App() -> Element {
             section { class: "ml-main",
                 div { class: "ml-page-top",
                     div { class: "ml-eyebrow", "YOUR HEALTH, IN ONE PLACE" }
-                    h1 { class: "ml-heading", "Care that keeps up with you." }
-                    p { class: "ml-subtitle", "Find a verified doctor, get guidance and keep your health information together." }
+                    h1 { class: "ml-heading", {crate::i18n::tr(&language(), "Care that keeps up with you.")} }
+                    p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Find a verified doctor, get guidance and keep your health information together.")} }
                 }
                 section { class: "ml-hero",
                     div { class: "ml-hero-kicker", "MEDLIVE CARE NETWORK" }
-                    h2 { class: "ml-hero-title", "Talk to a doctor, wherever you are." }
-                    p { class: "ml-hero-copy", "Connect with a verified medical professional through a secure audio consultation." }
+                    h2 { class: "ml-hero-title", {crate::i18n::tr(&language(), "Talk to a doctor, wherever you are.")} }
+                    p { class: "ml-hero-copy", {crate::i18n::tr(&language(), "Connect with a verified medical professional through a secure audio consultation.")} }
                     button {
                         class: "ml-button ml-button--on-blue",
                         onclick: move |_| selected.set(UserTab::Doctors),
@@ -850,17 +861,19 @@ fn App() -> Element {
                 section { class: "ml-section",
                     div { class: "ml-emergency",
                         div {
-                            h3 { class: "ml-emergency-title", "Need emergency help?" }
-                            p { class: "ml-emergency-copy", "For a life-threatening emergency, call India's emergency number." }
+                            h3 { class: "ml-emergency-title", {crate::i18n::tr(&language(), "Need emergency help?")} }
+                            p { class: "ml-emergency-copy", {crate::i18n::tr(&language(), "For a life-threatening emergency, call India's emergency number.")} }
                         }
-                        a { class: "ml-button ml-button--danger", href: "tel:112", "Call 112" }
+                        a { class: "ml-button ml-button--danger", href: "tel:112", {crate::i18n::tr(&language(), "Call 112")} }
                         button {
                             class: "ml-button ml-button--secondary",
+                            disabled: consultation_request_busy(),
                             onclick: move |_| {
                                 let patient_client = api.read().as_ref().ok().cloned();
                                 let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                 let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                 let active_session = session();
+                                consultation_request_busy.set(true);
                                 error.set(None); request_notice.set(None);
                                 spawn(async move {
                                     if let (Some(client), Some(active_session)) = (patient_client, active_session) {
@@ -875,19 +888,20 @@ fn App() -> Element {
                                             Ok((updated_session, created)) => {
                                                 session.set(Some(updated_session));
                                                 request_notice.set(Some(if created.request_status == "offered" {
-                                                    "Urgent request sent to an available verified doctor. Keep your phone available.".to_string()
+                                                    crate::i18n::tr(&language(), "Urgent request sent to an available verified doctor. Keep your phone available.").to_string()
                                                 } else {
-                                                    "Urgent request queued. If this is life-threatening, call 112 now.".to_string()
+                                                    crate::i18n::tr(&language(), "Urgent request queued. If this is life-threatening, call 112 now.").to_string()
                                                 }));
                                             }
                                             Err(err) => error.set(Some(err.to_string())),
                                         }
                                     } else {
-                                        error.set(Some("Sign in and complete your patient profile to request an urgent doctor call. For immediate danger, call 112.".to_string()));
+                                        error.set(Some(crate::i18n::tr(&language(), "Sign in and complete your patient profile to request an urgent doctor call. For immediate danger, call 112.").to_string()));
                                     }
+                                    consultation_request_busy.set(false);
                                 });
                             },
-                            "Request urgent doctor"
+                            if consultation_request_busy() { crate::i18n::tr(&language(), "Sending urgent request…") } else { crate::i18n::tr(&language(), "Request urgent doctor") }
                         }
                     }
                 }
@@ -899,29 +913,29 @@ fn App() -> Element {
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Explore healthcare" }
-                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Doctors), "View all" }
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Explore healthcare")} }
+                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Doctors), {crate::i18n::tr(&language(), "View all")} }
                     }
                     div { class: "ml-grid-3",
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✚" } span { class: "ml-category-label", "General physician" } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "♡" } span { class: "ml-category-label", "Cardiology" } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✿" } span { class: "ml-category-label", "Dermatology" } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "⌂" } span { class: "ml-category-label", "Paediatrics" } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "☼" } span { class: "ml-category-label", "Women's health" } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "＋" } span { class: "ml-category-label", "All specialities" } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✚" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "General physician")} } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "♡" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "Cardiology")} } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✿" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "Dermatology")} } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "⌂" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "Paediatrics")} } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "☼" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "Women's health")} } }
+                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "＋" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "All specialities")} } }
                     }
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Your care network" }
-                        span { class: "ml-pill", "Verified network" }
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Your care network")} }
+                        span { class: "ml-pill", {crate::i18n::tr(&language(), "Verified network")} }
                     }
                     div { class: "ml-card",
                         div { class: "ml-doctor-row",
                             div { class: "ml-doctor-avatar", "MD" }
                             div { style: "flex:1",
-                                strong { "A growing network of verified clinicians" }
-                                p { class: "ml-small ml-muted", "The directory shows only doctors whose professional verification is approved and who are accepting requests." }
+                                strong { {crate::i18n::tr(&language(), "A growing network of verified clinicians")} }
+                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "The directory shows only doctors whose professional verification is approved and who are accepting requests.")} }
                             }
                         }
                     }
@@ -929,11 +943,11 @@ fn App() -> Element {
                 section { class: "ml-section",
                     div { class: "ml-card ml-list",
                         div { class: "ml-section-head",
-                            h2 { class: "ml-section-title", "Your health records" }
-                            span { class: "ml-muted ml-small", "Private" }
+                            h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Your health records")} }
+                            span { class: "ml-muted ml-small", {crate::i18n::tr(&language(), "Private")} }
                         }
-                        p { class: "ml-subtitle", "Keep prescriptions, reports and consultation summaries organised in one secure place." }
-                        button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| selected.set(UserTab::Health), "Open health records" }
+                        p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Keep prescriptions, reports and consultation summaries organised in one secure place.")} }
+                        button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| selected.set(UserTab::Health), {crate::i18n::tr(&language(), "Open health records")} }
                     }
                 }
             }
@@ -942,13 +956,13 @@ fn App() -> Element {
             section { class: "ml-main",
                 div { class: "ml-page-top",
                     div { class: "ml-eyebrow", "MEDLIVE DOCTOR NETWORK" }
-                    h1 { class: "ml-page-heading", "Find the right doctor." }
-                    p { class: "ml-page-description", "Browse specialities and request an audio consultation." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Find the right doctor.")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Browse specialities and request an audio consultation.")} }
                 }
                 div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "Find verified doctors near you" }
-                    p { class: "ml-small ml-muted", "Location is requested only when you tap this button. Your exact coordinates are used for this search and emergency matching, not stored in your consultation record." }
-                    label { "Search radius" }
+                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Find verified doctors near you")} }
+                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Location is requested only when you tap this button. Your exact coordinates are used for this search and emergency matching, not stored in your consultation record.")} }
+                    label { {crate::i18n::tr(&language(), "Search radius")} }
                     select {
                         value: "{location_radius_km}",
                         oninput: move |e| location_radius_km.set(e.value()),
@@ -1003,22 +1017,22 @@ fn App() -> Element {
                 }
                 div { class: "ml-search",
                     span { class: "ml-muted", "⌕" }
-                    input { r#type: "search", value: "{doctor_search}", placeholder: "Search doctors or specialities", aria_label: "Search doctors or specialities", oninput: move |e| doctor_search.set(e.value()) }
+                    input { r#type: "search", value: "{doctor_search}", placeholder: {crate::i18n::tr(&language(), "Search doctors or specialities")}, aria_label: {crate::i18n::tr(&language(), "Search doctors or specialities")}, oninput: move |e| doctor_search.set(e.value()) }
                 }
                 if let Some(message) = request_notice() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Verified doctors" }
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Verified doctors")} }
                         span { class: "ml-muted ml-small", "{doctors().len()} available" }
                     }
                     if doctor_loading() {
-                        div { class: "ml-card", p { class: "ml-muted", "Loading verified doctors…" } }
+                        div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "Loading verified doctors…")} } }
                     } else if let Some(message) = doctor_error() {
                         div { class: "ml-alert ml-alert--error", "{message}" }
                     } else if visible_doctors.is_empty() {
-                        div { class: "ml-card", p { class: "ml-muted", "No verified doctors match this search yet. Try another speciality or check again later." } }
+                        div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "No verified doctors match this search yet. Try another speciality or check again later.")} } }
                     } else {
                         for doctor in visible_doctors.iter() {
                             let requested_specialty = doctor.specialty.clone();
@@ -1065,10 +1079,11 @@ fn App() -> Element {
                                             }
                                         });
                                     },
-                                    if is_saved_doctor { "Saved doctor" } else { "Save doctor" }
+                                    if is_saved_doctor { {crate::i18n::tr(&language(), "Saved doctor")} } else { {crate::i18n::tr(&language(), "Save doctor")} }
                                 }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: consultation_request_busy() || upi_payment_busy(),
                                     onclick: move |_| {
                                         let patient_client = api.read().as_ref().ok().cloned();
                                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
@@ -1076,6 +1091,7 @@ fn App() -> Element {
                                         let active_session = session();
                                         let specialty = requested_specialty.clone();
                                         request_notice.set(None); error.set(None);
+                                        consultation_request_busy.set(true);
                                         spawn(async move {
                                             if let (Some(client), Some(active_session)) = (patient_client, active_session) {
                                                 let input = ConsultationRequestInput {
@@ -1087,23 +1103,48 @@ fn App() -> Element {
                                                 };
                                                 match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
                                                     Ok((updated_session, created)) => {
-                                                        session.set(Some(updated_session));
-                                                        request_notice.set(Some(if created.request_status == "payment_pending" {
-                                                            "Your standard consultation is ₹200. Payment checkout is not connected yet, so no doctor has been assigned and no payment was taken.".to_string()
+                                                        session.set(Some(updated_session.clone()));
+                                                        if created.request_status == "payment_pending" {
+                                                            upi_payment_busy.set(true);
+                                                            upi_payment_error.set(None);
+                                                            upi_payment_notice.set(None);
+                                                            match client.create_upi_payment(&updated_session, &doctor_url, &doctor_key, &created.request_id).await {
+                                                                Ok((next_session, intent)) => {
+                                                                    session.set(Some(next_session.clone()));
+                                                                    upi_payment_intent.set(Some(intent));
+                                                                    upi_payment_utr.set(String::new());
+                                                                    selected.set(UserTab::Activity);
+                                                                    request_notice.set(Some(crate::i18n::tr(&language(), "Scan the UPI QR and pay ₹200. Submit your UTR after payment. The doctor will be assigned after verification.").to_string()));
+                                                                    match client.list_patient_consultations(&next_session, &doctor_url, &doctor_key).await {
+                                                                        Ok((refreshed_session, rows)) => {
+                                                                            session.set(Some(refreshed_session));
+                                                                            consultations.set(rows);
+                                                                        }
+                                                                        Err(err) => consultation_error.set(Some(format!("UPI QR is ready, but Activity could not refresh: {err}"))),
+                                                                    }
+                                                                }
+                                                                Err(err) => {
+                                                                    upi_payment_error.set(Some(err.to_string()));
+                                                                    request_notice.set(Some(crate::i18n::tr(&language(), "Your ₹200 consultation request was created, but the UPI QR could not be loaded. Open Activity and tap Pay by UPI to retry.").to_string()));
+                                                                    selected.set(UserTab::Activity);
+                                                                }
+                                                            }
+                                                            upi_payment_busy.set(false);
                                                         } else if created.request_status == "offered" {
-                                                            "Your request has been matched with a doctor. Check Activity for updates.".to_string()
+                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request has been matched with a doctor. Check Activity for updates.").to_string()));
                                                         } else {
-                                                            "Your request is queued. We will notify you when a verified doctor becomes available.".to_string()
-                                                        }));
+                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request is queued. We will notify you when a verified doctor becomes available.").to_string()));
+                                                        }
                                                     }
                                                     Err(err) => error.set(Some(err.to_string())),
                                                 }
                                             } else {
-                                                error.set(Some("Sign in to request a consultation.".to_string()));
+                                                error.set(Some(crate::i18n::tr(&language(), "Sign in to request a consultation.").to_string()));
                                             }
+                                            consultation_request_busy.set(false);
                                         });
                                     },
-                                    "Request {requested_specialty} consultation"
+                                    if consultation_request_busy() { {crate::i18n::tr(&language(), "Requesting consultation…")} } else { "Request {requested_specialty} consultation" }
                                 }
                             }
                         }
@@ -1118,18 +1159,55 @@ fn App() -> Element {
             section { class: "ml-main",
                 div { class: "ml-page-top",
                     div { class: "ml-eyebrow", "YOUR CARE" }
-                    h1 { class: "ml-page-heading", "Consultation activity." }
-                    p { class: "ml-page-description", "Track your consultation requests and completed care." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Consultation activity.")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Track your consultation requests and completed care.")} }
+                }
+                if let Some(message) = request_notice() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
+                }
+                if let Some(message) = upi_payment_error() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                }
+                if let Some(message) = upi_payment_notice() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
+                }
+                if let Some(message) = consultation_error() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                }
+                button {
+                    class: "ml-button ml-button--secondary",
+                    disabled: consultation_loading(),
+                    onclick: move |_| {
+                        let client = api.read().as_ref().ok().cloned();
+                        let active_session = session();
+                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                        consultation_loading.set(true);
+                        consultation_error.set(None);
+                        spawn(async move {
+                            if let (Some(client), Some(active_session)) = (client, active_session) {
+                                match client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
+                                    Ok((updated_session, rows)) => {
+                                        session.set(Some(updated_session));
+                                        consultations.set(rows);
+                                    }
+                                    Err(err) => consultation_error.set(Some(err.to_string())),
+                                }
+                            }
+                            consultation_loading.set(false);
+                        });
+                    },
+                    {crate::i18n::tr(&language(), "Refresh")}
                 }
                 if consultation_loading() {
-                    div { class: "ml-card", p { class: "ml-muted", "Loading consultation history…" } }
+                    div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "Loading consultation history…")} } }
                 } else if let Some(message) = consultation_error() {
                     div { class: "ml-alert ml-alert--error", "{message}" }
                 } else if consultations().is_empty() {
                     div { class: "ml-card ml-empty",
-                        h2 { class: "ml-section-title", "No consultations yet" }
-                        p { class: "ml-subtitle", "Your consultation requests and their status will appear here." }
-                        button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(UserTab::Doctors), "Find a doctor" }
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "No consultations yet")} }
+                        p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Your consultation requests and their status will appear here.")} }
+                        button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(UserTab::Doctors), {crate::i18n::tr(&language(), "Find a doctor")} }
                     }
                 } else {
                     for item in consultations().iter() {
@@ -1143,9 +1221,154 @@ fn App() -> Element {
                                 span { class: "ml-pill", "{item.status.to_uppercase()}" }
                             }
                             p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
-                            p { class: "ml-small", if item.payment_status == "pending" { "Payment required: ₹200. No doctor has been assigned until payment confirmation." } else if item.payment_status == "deferred" { "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care." } else { "Payment status: {item.payment_status}" } }
+                            p { class: "ml-small", if item.payment_status == "pending" || item.payment_status == "failed" { crate::i18n::tr(&language(), "Payment required: ₹200. No doctor has been assigned until payment confirmation.") } else if item.payment_status == "pending_verification" { crate::i18n::tr(&language(), "UPI reference submitted. Waiting for payment verification. A doctor has not been assigned yet.") } else if item.payment_status == "deferred" { crate::i18n::tr(&language(), "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care.") } else if item.payment_status == "paid" { crate::i18n::tr(&language(), "Payment verified. Doctor matching is in progress.") } else { "Payment status: {item.payment_status}" } }
+                            if item.payment_status == "paid" || item.payment_status == "deferred" {
+                                if item.status == "pending" || item.status == "declined" || item.status == "offered" {
+                                    let resume_request_id = item.id.clone();
+                                    button {
+                                        class: "ml-button ml-button--secondary ml-button--block",
+                                        disabled: matching_resume_busy(),
+                                        onclick: move |_| {
+                                            let client = api.read().as_ref().ok().cloned();
+                                            let active_session = session();
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                            let request_id = resume_request_id.clone();
+                                            matching_resume_busy.set(true);
+                                            consultation_error.set(None);
+                                            spawn(async move {
+                                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                    match client.resume_consultation_matching(&active_session, &doctor_url, &doctor_key, &request_id).await {
+                                                        Ok(updated_session) => {
+                                                            session.set(Some(updated_session.clone()));
+                                                            request_notice.set(Some("Doctor matching has been restarted. Check Activity again for the next offer.".to_string()));
+                                                            match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
+                                                                Ok((next_session, rows)) => {
+                                                                    session.set(Some(next_session));
+                                                                    consultations.set(rows);
+                                                                }
+                                                                Err(err) => consultation_error.set(Some(format!("Matching resumed, but Activity refresh failed: {err}"))),
+                                                            }
+                                                        }
+                                                        Err(err) => consultation_error.set(Some(err.to_string())),
+                                                    }
+                                                } else {
+                                                    consultation_error.set(Some(crate::i18n::tr(&language(), "Sign in again before restarting doctor matching.").to_string()));
+                                                }
+                                                matching_resume_busy.set(false);
+                                            });
+                                        },
+                                        if matching_resume_busy() { crate::i18n::tr(&language(), "Searching for a doctor…") } else { crate::i18n::tr(&language(), "Search for an available doctor again") }
+                                    }
+                                }
+                            }
+                            if item.payment_status == "pending" || item.payment_status == "failed"
+                                || (item.payment_status == "deferred" && item.status == "completed" && item.request_type == "emergency") {
+                                let pay_consultation_id = item.id.clone();
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: upi_payment_busy(),
+                                    onclick: move |_| {
+                                        let client = api.read().as_ref().ok().cloned();
+                                        let active_session = session();
+                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let request_id = pay_consultation_id.clone();
+                                        upi_payment_busy.set(true);
+                                        upi_payment_error.set(None);
+                                        upi_payment_notice.set(None);
+                                        spawn(async move {
+                                            if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                match client.create_upi_payment(&active_session, &doctor_url, &doctor_key, &request_id).await {
+                                                    Ok((updated_session, intent)) => {
+                                                        session.set(Some(updated_session));
+                                                        upi_payment_intent.set(Some(intent));
+                                                        upi_payment_utr.set(String::new());
+                                                    }
+                                                    Err(err) => upi_payment_error.set(Some(err.to_string())),
+                                                }
+                                            } else {
+                                                upi_payment_error.set(Some(crate::i18n::tr(&language(), "Sign in again before creating a UPI payment.").to_string()));
+                                            }
+                                            upi_payment_busy.set(false);
+                                        });
+                                    },
+                                    if upi_payment_busy() { "Preparing UPI QR…" } else { "Pay ₹200 by UPI" }
+                                }
+                            }
+                            if let Some(intent) = upi_payment_intent().filter(|intent| intent.consultation_id == item.id) {
+                                div { class: "ml-card ml-list",
+                                    h3 { class: "ml-section-title", {crate::i18n::tr(&language(), "Pay securely using UPI")} }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Scan this QR using any UPI app. Pay exactly ₹200.")} }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Use this QR for one ₹200 payment only. Do not scan and pay again while this transaction is awaiting verification.")} }
+                                    img { class: "ml-upi-qr", src: "{intent.qr_code_data_url}", alt: "UPI payment QR code", width: "280", height: "280" }
+                                    p { class: "ml-small",
+                                        span { {crate::i18n::tr(&language(), "Payee:")} }
+                                        span { " {intent.payee_name}" }
+                                    }
+                                    p { class: "ml-small",
+                                        span { {crate::i18n::tr(&language(), "UPI ID:")} }
+                                        span { " {intent.upi_vpa}" }
+                                    }
+                                    p { class: "ml-small",
+                                        span { {crate::i18n::tr(&language(), "Transaction reference:")} }
+                                        span { " {intent.transaction_reference}" }
+                                    }
+                                    a { class: "ml-button ml-button--secondary ml-button--block", href: "{intent.upi_uri}", {crate::i18n::tr(&language(), "Open UPI app")} }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "After payment, enter the UTR/reference shown in your UPI receipt below. Do not submit your bank PIN or OTP.")} }
+                                    label { {crate::i18n::tr(&language(), "UPI UTR / transaction reference")} }
+                                    input {
+                                        value: "{upi_payment_utr}",
+                                        placeholder: {crate::i18n::tr(&language(), "Enter UTR from payment receipt")},
+                                        oninput: move |e| upi_payment_utr.set(e.value())
+                                    }
+                                    if let Some(message) = upi_payment_error() {
+                                        div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                                    }
+                                    button {
+                                        class: "ml-button ml-button--primary ml-button--block",
+                                        disabled: upi_submission_busy() || upi_payment_utr().trim().len() < 6 || upi_payment_notice().is_some(),
+                                        onclick: move |_| {
+                                            let client = api.read().as_ref().ok().cloned();
+                                            let active_session = session();
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                            let payment_id = intent.payment_id.clone();
+                                            let utr = upi_payment_utr().trim().to_string();
+                                            upi_submission_busy.set(true);
+                                            upi_payment_error.set(None);
+                                            upi_payment_notice.set(None);
+                                            spawn(async move {
+                                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                    match client.submit_upi_payment(&active_session, &doctor_url, &doctor_key, &payment_id, &utr).await {
+                                                        Ok((updated_session, result)) => {
+                                                            session.set(Some(updated_session.clone()));
+                                                            upi_payment_notice.set(Some(result.message));
+                                                            upi_payment_intent.set(None);
+                                                            upi_payment_utr.set(String::new());
+                                                            match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
+                                                                Ok((next_session, rows)) => {
+                                                                    session.set(Some(next_session));
+                                                                    consultations.set(rows);
+                                                                }
+                                                                Err(err) => upi_payment_error.set(Some(format!("UTR submitted, but status refresh failed: {err}"))),
+                                                            }
+                                                        }
+                                                        Err(err) => upi_payment_error.set(Some(err.to_string())),
+                                                    }
+                                                } else {
+                                                    upi_payment_error.set(Some("Sign in again before submitting your UTR.".to_string()));
+                                                }
+                                                upi_submission_busy.set(false);
+                                            });
+                                        },
+                                        if upi_submission_busy() { crate::i18n::tr(&language(), "Submitting UTR…") } else { crate::i18n::tr(&language(), "Submit UTR for verification") }
+                                    }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your doctor is assigned only after Medlive verifies the UPI payment. QR generation alone does not confirm payment.")} }
+                                }
+                            }
                             if item.request_type == "emergency" {
-                                p { class: "ml-small ml-muted", "Emergency escalation is not blocked by the standard upfront payment step. If this is life-threatening, call 112." }
+                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Emergency escalation is not blocked by the standard upfront payment step. If this is life-threatening, call 112.")} }
                             }
                             if consultation_is_active {
                                 let audio_consultation_id = item.id.clone();
@@ -1243,7 +1466,7 @@ fn App() -> Element {
                     let chat_id_for_text = active_chat_id.clone();
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
-                            h2 { class: "ml-section-title", "Consultation chat" }
+                            h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Consultation chat")} }
                             div { class: "ml-request-actions",
                                 button { class: "ml-section-link", onclick: move |_| {
                                     let client = api.read().as_ref().ok().cloned();
@@ -1262,14 +1485,14 @@ fn App() -> Element {
                                         chat_loading.set(false);
                                     });
                                 }, "Refresh" }
-                                button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, "Close" }
+                                button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, {crate::i18n::tr(&language(), "Close")} }
                             }
                         }
-                        p { class: "ml-small ml-muted", "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. Chat remains separate from the audio call, so messages stay available if a call reconnects." }
+                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. Chat remains separate from the audio call, so messages stay available if a call reconnects.")} }
                         if chat_loading() {
-                            p { class: "ml-small ml-muted", "Loading messages…" }
+                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Loading messages…")} }
                         } else if chat_messages().is_empty() {
-                            p { class: "ml-small ml-muted", "No messages yet. Start the conversation with your doctor." }
+                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No messages yet. Start the conversation with your doctor.")} }
                         } else {
                             for message in chat_messages().iter() {
                                 let body = message.body.clone().unwrap_or_default();
@@ -1283,7 +1506,7 @@ fn App() -> Element {
                         input {
                             r#type: "file",
                             accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
-                            aria_label: "Attach a report or image",
+                            aria_label: {crate::i18n::tr(&language(), "Attach a report or image")},
                             disabled: chat_attachment_sending(),
                             onchange: move |event| {
                                 let Some(file) = event.files().into_iter().next() else { return; };
@@ -1321,9 +1544,9 @@ fn App() -> Element {
                                 });
                             }
                         }
-                        if chat_attachment_sending() { p { class: "ml-small ml-muted", "Uploading attachment…" } }
+                        if chat_attachment_sending() { p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Uploading attachment…")} } }
                         div { class: "ml-chat-composer",
-                            input { value: "{chat_input}", placeholder: "Write a message…", aria_label: "Consultation chat message", oninput: move |e| chat_input.set(e.value()) }
+                            input { value: "{chat_input}", placeholder: {crate::i18n::tr(&language(), "Write a message…")}, aria_label: {crate::i18n::tr(&language(), "Consultation chat message")}, oninput: move |e| chat_input.set(e.value()) }
                             button {
                                 class: "ml-button ml-button--primary",
                                 disabled: chat_sending() || chat_input().trim().is_empty(),
@@ -1349,7 +1572,7 @@ fn App() -> Element {
                                         chat_sending.set(false);
                                     });
                                 },
-                                if chat_sending() { "Sending…" } else { "Send" }
+                                if chat_sending() { "Sending…" } else { {crate::i18n::tr(&language(), "Send")} }
                             }
                         }
                         if let Some(message) = consultation_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
@@ -1358,7 +1581,7 @@ fn App() -> Element {
                 if let Some(call) = active_audio_call() {
                     div { class: "ml-call-panel",
                         div { class: "ml-eyebrow", "SECURE AUDIO CONSULTATION" }
-                        h2 { class: "ml-section-title", "Audio call" }
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Audio call")} }
                         p { class: "ml-small", "Call status: {audio_call_status()}" }
                         div { class: "ml-call-controls",
                             button {
@@ -1368,7 +1591,7 @@ fn App() -> Element {
                                     document::eval(&format!("window.medliveAudio?.mute({});", if next { "true" } else { "false" }));
                                     audio_call_muted.set(next);
                                 },
-                                if audio_call_muted() { "Unmute" } else { "Mute" }
+                                if audio_call_muted() { {crate::i18n::tr(&language(), "Unmute")} } else { {crate::i18n::tr(&language(), "Mute")} }
                             }
                             button {
                                 class: "ml-call-control",
@@ -1377,8 +1600,7 @@ fn App() -> Element {
                                     active_audio_call.set(None);
                                     audio_call_status.set("ended".to_string());
                                     audio_call_muted.set(false);
-                                },
-                                "End call"
+                                }, {crate::i18n::tr(&language(), "End call")}
                             }
                         }
                         if !audio_call_error().is_empty() {
@@ -1387,7 +1609,7 @@ fn App() -> Element {
                     }
                 }
                 section { class: "ml-section",
-                    h2 { class: "ml-section-title", "Wellness data" }
+                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Wellness data")} }
                     div { class: "ml-note", "Step tracking will use Health Connect on Android and HealthKit on iOS, with explicit permission. It is not connected yet." }
                 }
             }
@@ -1396,22 +1618,22 @@ fn App() -> Element {
             section { class: "ml-main",
                 div { class: "ml-page-top",
                     div { class: "ml-eyebrow", "PERSONAL HEALTH" }
-                    h1 { class: "ml-page-heading", "Your health records." }
-                    p { class: "ml-page-description", "Private medical documents stored in your own account." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Your health records.")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Private medical documents stored in your own account.")} }
                 }
                 div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "Upload a medical document" }
-                    label { "Document title" }
-                    input { value: "{health_record_title}", placeholder: "e.g. Blood test report, March 2026", oninput: move |e| health_record_title.set(e.value()) }
-                    label { "Document type" }
+                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Upload a medical document")} }
+                    label { {crate::i18n::tr(&language(), "Document title")} }
+                    input { value: "{health_record_title}", placeholder: {crate::i18n::tr(&language(), "e.g. Blood test report, March 2026")}, oninput: move |e| health_record_title.set(e.value()) }
+                    label { {crate::i18n::tr(&language(), "Document type")} }
                     select {
                         value: "{health_record_type}",
                         oninput: move |e| health_record_type.set(e.value()),
-                        option { value: "lab_report", "Lab report" }
-                        option { value: "prescription", "Prescription" }
-                        option { value: "imaging", "Imaging" }
-                        option { value: "discharge_summary", "Discharge summary" }
-                        option { value: "other", "Other" }
+                        option { value: "lab_report", {crate::i18n::tr(&language(), "Lab report")} }
+                        option { value: "prescription", {crate::i18n::tr(&language(), "Prescription")} }
+                        option { value: "imaging", {crate::i18n::tr(&language(), "Imaging")} }
+                        option { value: "discharge_summary", {crate::i18n::tr(&language(), "Discharge summary")} }
+                        option { value: "other", {crate::i18n::tr(&language(), "Other")} }
                     }
                     input {
                         r#type: "file",
@@ -1480,20 +1702,20 @@ fn App() -> Element {
                             });
                         }
                     }
-                    p { class: "ml-small ml-muted", "Private bucket. PDF, JPEG and PNG only. Maximum 20 MB per file. Do not upload an urgent emergency request or rely on this locker for emergency care." }
-                    if health_uploading() { p { class: "ml-small ml-muted", "Uploading and saving your document…" } }
+                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Private bucket. PDF, JPEG and PNG only. Maximum 20 MB per file. Do not upload an urgent emergency request or rely on this locker for emergency care.")} }
+                    if health_uploading() { p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Uploading and saving your document…")} } }
                     if let Some(message) = health_notice() { InlineAlert { message, tone: Some("success".to_string()) } }
                     if let Some(message) = health_error() { InlineAlert { message, tone: Some("error".to_string()) } }
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Your health locker" }
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Your health locker")} }
                         span { class: "ml-muted ml-small", "{health_records().len()} documents" }
                     }
                     if health_records().is_empty() {
                         EmptyState {
-                            title: "No medical documents yet".to_string(),
-                            description: "Upload a report or prescription. Only your account can read these files.".to_string()
+                            title: crate::i18n::tr(&language(), "No medical documents yet").to_string(),
+                            description: crate::i18n::tr(&language(), "Upload a report or prescription. Only your account can read these files.").to_string()
                         }
                     } else {
                         for record in health_records().iter() {
@@ -1508,7 +1730,7 @@ fn App() -> Element {
                                         strong { "{record_title}" }
                                         p { class: "ml-small ml-muted", "{record_type} · {record_date}" }
                                     }
-                                    span { class: "ml-pill", "PRIVATE" }
+                                    span { class: "ml-pill", {crate::i18n::tr(&language(), "PRIVATE")} }
                                 }
                                 div { class: "ml-request-actions",
                                     button {
@@ -1531,8 +1753,7 @@ fn App() -> Element {
                                                     }
                                                 }
                                             });
-                                        },
-                                        "Open securely"
+                                        }, {crate::i18n::tr(&language(), "Open securely")}
                                     }
                                     button {
                                         class: "ml-button ml-button--secondary",
@@ -1555,8 +1776,7 @@ fn App() -> Element {
                                                     }
                                                 }
                                             });
-                                        },
-                                        "Delete"
+                                        }, {crate::i18n::tr(&language(), "Delete")}
                                     }
                                 }
                             }
@@ -1564,22 +1784,66 @@ fn App() -> Element {
                     }
                 }
                 section { class: "ml-section",
-                    h2 { class: "ml-section-title", "Prescriptions from your doctors" }
+                    div { class: "ml-section-head",
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Prescriptions from your doctors")} }
+                        button {
+                            class: "ml-section-link",
+                            onclick: move |_| {
+                                let client = api.read().as_ref().ok().cloned();
+                                let active_session = session();
+                                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                    spawn(async move {
+                                        match client.list_patient_prescriptions(&active_session, &doctor_url, &doctor_key).await {
+                                            Ok((updated_session, rows)) => {
+                                                session.set(Some(updated_session));
+                                                patient_prescriptions.set(rows);
+                                            }
+                                            Err(err) => health_error.set(Some(err.to_string())),
+                                        }
+                                    });
+                                }
+                            },
+                            "Refresh prescriptions"
+                        }
+                    }
                     if patient_prescriptions().is_empty() {
                         div { class: "ml-card",
-                            p { class: "ml-small ml-muted", "No issued prescriptions are available yet." }
+                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No issued prescriptions are available yet.")} }
                         }
                     } else {
                         for prescription in patient_prescriptions().iter() {
                             let prescription_id = prescription.id.clone();
                             let diagnosis = prescription.diagnosis.clone().unwrap_or_else(|| "Consultation prescription".to_string());
                             let issued_date = prescription.signed_at.clone().unwrap_or_default();
+                            let medicine_lines = prescription.medicines.as_array().map(|rows| {
+                                rows.iter().map(|medicine| {
+                                    let name = medicine.get("name").and_then(serde_json::Value::as_str).unwrap_or("Medicine");
+                                    let dose = medicine.get("dose").and_then(serde_json::Value::as_str).unwrap_or("");
+                                    let frequency = medicine.get("frequency").and_then(serde_json::Value::as_str).unwrap_or("");
+                                    let duration = medicine.get("duration").and_then(serde_json::Value::as_str).unwrap_or("");
+                                    [name, dose, frequency, duration].into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" · ")
+                                }).collect::<Vec<_>>().join("\n")
+                            }).unwrap_or_default();
+                            let prescription_instructions = prescription.instructions.clone().unwrap_or_default();
+                            let prescription_follow_up = prescription.follow_up_on.clone().unwrap_or_default();
                             div { class: "ml-request-card",
                                 div { class: "ml-request-head",
                                     strong { "{diagnosis}" }
-                                    span { class: "ml-pill ml-pill--success", "ISSUED" }
+                                    span { class: "ml-pill ml-pill--success", {crate::i18n::tr(&language(), "ISSUED")} }
                                 }
                                 p { class: "ml-small ml-muted", "Issued {issued_date}" }
+                                if !medicine_lines.is_empty() {
+                                    p { class: "ml-small", {crate::i18n::tr(&language(), "Medicines")} }
+                                    p { class: "ml-small ml-muted", "{medicine_lines}" }
+                                }
+                                if !prescription_instructions.is_empty() {
+                                    p { class: "ml-small", "Instructions: {prescription_instructions}" }
+                                }
+                                if !prescription_follow_up.is_empty() {
+                                    p { class: "ml-small", "Follow-up: {prescription_follow_up}" }
+                                }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
                                     onclick: move |_| {
@@ -1599,8 +1863,7 @@ fn App() -> Element {
                                                 }
                                             }
                                         });
-                                    },
-                                    "Open prescription PDF"
+                                    }, {crate::i18n::tr(&language(), "Open prescription PDF")}
                                 }
                             }
                         }
@@ -1608,8 +1871,8 @@ fn App() -> Element {
                 }
                 if let Some(url) = health_document_url() {
                     div { class: "ml-card ml-list",
-                        p { class: "ml-small ml-muted", "This temporary document link expires after five minutes." }
-                        a { class: "ml-button ml-button--primary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", "Open selected document" }
+                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "This temporary document link expires after five minutes.")} }
+                        a { class: "ml-button ml-button--primary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", {crate::i18n::tr(&language(), "Open selected document")} }
                     }
                 }
             }
@@ -1618,8 +1881,8 @@ fn App() -> Element {
             section { class: "ml-main",
                 div { class: "ml-page-top",
                     div { class: "ml-eyebrow", "ACCOUNT" }
-                    h1 { class: "ml-page-heading", "Your profile." }
-                    p { class: "ml-page-description", "Manage your contact details and account preferences." }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Your profile.")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Manage your contact details and account preferences.")} }
                 }
                 if profile().is_some() {
                     div { class: "ml-card ml-list",
@@ -1632,19 +1895,19 @@ fn App() -> Element {
                         }
                         div { class: "ml-divider" }
                         div { class: "ml-profile-detail",
-                            span { class: "ml-profile-label", "Mobile number" }
+                            span { class: "ml-profile-label", {crate::i18n::tr(&language(), "Mobile number")} }
                             strong { "{profile_phone}" }
                         }
                         div { class: "ml-profile-detail",
-                            span { class: "ml-profile-label", "Date of birth" }
+                            span { class: "ml-profile-label", {crate::i18n::tr(&language(), "Date of birth")} }
                             strong { "{profile_dob}" }
                         }
                         div { class: "ml-profile-detail",
-                            span { class: "ml-profile-label", "Locality" }
+                            span { class: "ml-profile-label", {crate::i18n::tr(&language(), "Locality")} }
                             strong { "{profile_locality}" }
                         }
                         div { class: "ml-profile-detail",
-                            span { class: "ml-profile-label", "Saved doctors" }
+                            span { class: "ml-profile-label", {crate::i18n::tr(&language(), "Saved doctors")} }
                             strong { "{favorite_doctors().len()}" }
                         }
                         button {
@@ -1659,8 +1922,7 @@ fn App() -> Element {
                                     error.set(None);
                                     screen.set(Screen::CompleteProfile);
                                 }
-                            },
-                            "Edit profile"
+                            }, {crate::i18n::tr(&language(), "Edit profile")}
                         }
                         button {
                             class: "ml-button ml-button--danger ml-button--block",
@@ -1677,30 +1939,47 @@ fn App() -> Element {
                                     profile.set(None);
                                     password.set(String::new());
                                     confirm_password.set(String::new());
+                                    consultations.set(Vec::new());
+                                    favorite_doctors.set(Vec::new());
+                                    health_records.set(Vec::new());
+                                    patient_prescriptions.set(Vec::new());
+                                    upi_payment_intent.set(None);
+                                    upi_payment_utr.set(String::new());
+                                    upi_payment_error.set(None);
+                                    upi_payment_notice.set(None);
+                                    active_audio_call.set(None);
+                                    audio_call_status.set("not connected".to_string());
+                                    audio_call_error.set(String::new());
+                                    audio_call_muted.set(false);
+                                    selected_chat_id.set(None);
+                                    chat_messages.set(Vec::new());
+                                    chat_input.set(String::new());
+                                    health_document_url.set(None);
                                     selected.set(UserTab::Home);
                                     error.set(None);
+                                    consultation_error.set(None);
+                                    health_error.set(None);
                                     notice.set(Some("You have been signed out on this device.".into()));
                                     screen.set(Screen::Welcome);
                                     is_loading.set(false);
                                 });
-                            },
-                            "Sign out"
+                            }, {crate::i18n::tr(&language(), "Sign out")}
                         }
                     }
                 } else {
                     div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
                 }
                 div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "About and support" }
+                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "About and support")} }
                     div { class: "ml-profile-link-grid",
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive" }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
-                        button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, "Contact us" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), {crate::i18n::tr(&language(), "About Medlive")} }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), {crate::i18n::tr(&language(), "Privacy policy")} }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), {crate::i18n::tr(&language(), "Terms and conditions")} }
+                        button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, {crate::i18n::tr(&language(), "Contact us")} }
                     }
-                    p { class: "ml-field-help", "Legal pages are pre-release drafts and must be completed before public launch." }
+                    p { class: "ml-field-help", {crate::i18n::tr(&language(), "Legal pages are pre-release drafts and must be completed before public launch.")} }
                 }
-                p { class: "ml-auth-footnote", "For your security, session credentials are kept in app memory in this development milestone. Persistent login will be enabled only after Android Keystore and iOS Keychain storage are integrated." }
+                p { class: "ml-auth-footnote", {crate::i18n::tr(&language(), "For your security, session credentials are kept in app memory in this development milestone. Persistent login will be enabled only after Android Keystore and iOS Keychain storage are integrated.")} }
             }
         },
     };
@@ -1714,11 +1993,24 @@ fn App() -> Element {
                         span { class: "ml-brand-mark", "M" }
                         span { "{tokens::BRAND_NAME}" }
                     }
-                    label { class: "ml-language-control", "Language",
+                    label { class: "ml-language-control", {crate::i18n::tr(&language(), "Language")}
                         select {
                             value: "{language}",
-                            aria_label: "Choose app language",
-                            onchange: move |event| language.set(event.value()),
+                            aria_label: {crate::i18n::tr(&language(), "Choose app language")},
+                            onchange: move |event| {
+                                let next_language = crate::i18n::Language::from_code(&event.value()).code().to_string();
+                                language.set(next_language.clone());
+                                let client = api.read().as_ref().ok().cloned();
+                                let active_session = session();
+                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                    spawn(async move {
+                                        match client.set_patient_language(&active_session, &next_language).await {
+                                            Ok(updated_session) => session.set(Some(updated_session)),
+                                            Err(err) => error.set(Some(format!("Language changed on this screen but could not be saved to your account: {err}"))),
+                                        }
+                                    });
+                                }
+                            },
                             option { value: "en", "English" }
                             option { value: "hi", "हिन्दी" }
                             option { value: "bn", "বাংলা" }
@@ -1726,7 +2018,7 @@ fn App() -> Element {
                     }
                     button {
                         class: "ml-avatar",
-                        aria_label: "Open profile",
+                        aria_label: {crate::i18n::tr(&language(), "Open profile")},
                         onclick: move |_| selected.set(UserTab::Profile),
                         "{profile_avatar}"
                     }
@@ -1771,7 +2063,7 @@ fn App() -> Element {
                         {main_page}
                     }
                 }
-                nav { class: "ml-bottom-nav", aria_label: "Main navigation",
+                nav { class: "ml-bottom-nav", aria_label: {crate::i18n::tr(&language(), "Main navigation")},
                     button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { {crate::i18n::text(&language(), "home")} } }
                     button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { {crate::i18n::text(&language(), "doctors")} } }
                     button { class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Activity", onclick: move |_| selected.set(UserTab::Activity), span { class: "ml-nav-icon", "↗" } span { {crate::i18n::text(&language(), "activity")} } }
@@ -1784,12 +2076,24 @@ fn App() -> Element {
                     on_back: move |_| info_page.set(None),
                 }
             } else {
+                div { class: "ml-main ml-auth-info-links",
+                    label { class: "ml-language-control", {crate::i18n::tr(&language(), "Language")}
+                        select {
+                            value: "{language}",
+                            aria_label: {crate::i18n::tr(&language(), "Choose app language")},
+                            onchange: move |event| language.set(crate::i18n::Language::from_code(&event.value()).code().to_string()),
+                            option { value: "en", "English" }
+                            option { value: "hi", "हिन्दी" }
+                            option { value: "bn", "বাংলা" }
+                        }
+                    }
+                }
                 {auth_page}
                 div { class: "ml-main ml-auth-info-links",
                     div { class: "ml-profile-link-grid",
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive" }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), {crate::i18n::tr(&language(), "About Medlive")} }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), {crate::i18n::tr(&language(), "Privacy policy")} }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), {crate::i18n::tr(&language(), "Terms and conditions")} }
                     }
                 }
             }
@@ -1800,7 +2104,7 @@ fn App() -> Element {
 #[component]
 fn AuthBackButton(on_click: EventHandler<()>) -> Element {
     rsx! {
-        button { class: "ml-auth-back", onclick: move |_| on_click.call(()), "←  Back" }
+        button { class: "ml-auth-back", onclick: move |_| on_click.call(()), {crate::i18n::tr(&language(), "←  Back")} }
     }
 }
 

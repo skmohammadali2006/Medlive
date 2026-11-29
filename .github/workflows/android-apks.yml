@@ -1,0 +1,110 @@
+name: Android APK builds
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build patient and doctor APKs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake pkg-config libssl-dev
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK and NDK packages
+        run: |
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;35.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: rustfmt
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Dioxus CLI 0.7.4
+        run: cargo install dioxus-cli --version 0.7.4 --locked
+
+      - name: Configure public Supabase client settings
+        env:
+          MEDLIVE_SUPABASE_URL: ${{ secrets.MEDLIVE_SUPABASE_URL }}
+          MEDLIVE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.MEDLIVE_SUPABASE_PUBLISHABLE_KEY }}
+          MEDLIVE_DOCTOR_SUPABASE_URL: ${{ secrets.MEDLIVE_DOCTOR_SUPABASE_URL }}
+          MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          {
+            echo "MEDLIVE_SUPABASE_URL=$MEDLIVE_SUPABASE_URL"
+            echo "MEDLIVE_SUPABASE_PUBLISHABLE_KEY=$MEDLIVE_SUPABASE_PUBLISHABLE_KEY"
+            echo "MEDLIVE_DOCTOR_SUPABASE_URL=$MEDLIVE_DOCTOR_SUPABASE_URL"
+            echo "MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY=$MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"
+          } >> "$GITHUB_ENV"
+
+      - name: Check Rust workspace
+        run: |
+          cargo fmt --all --check
+          cargo check --workspace
+          cargo test --workspace
+
+      - name: Build patient APK
+        working-directory: apps/medlive
+        run: dx bundle --android --release --package-types apk --target aarch64-linux-android
+
+      - name: Collect patient APK
+        run: |
+          mkdir -p artifacts
+          apk="$(find target/dx -type f -name '*.apk' | head -n 1)"
+          test -n "$apk"
+          cp "$apk" artifacts/Medlive-patient.apk
+
+      - name: Clear patient bundle output before doctor build
+        run: find target/dx -type f -name '*.apk' -delete
+
+      - name: Build doctor APK
+        working-directory: apps/medlive-care
+        run: dx bundle --android --release --package-types apk --target aarch64-linux-android
+
+      - name: Collect doctor APK
+        run: |
+          apk="$(find target/dx -type f -name '*.apk' | head -n 1)"
+          test -n "$apk"
+          cp "$apk" artifacts/Medlive-care.apk
+
+      - name: Verify APK outputs
+        run: |
+          test -s artifacts/Medlive-patient.apk
+          test -s artifacts/Medlive-care.apk
+          ls -lh artifacts/
+
+      - name: Upload both APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: medlive-android-apks
+          path: artifacts/*.apk
+          if-no-files-found: error
+          retention-days: 14

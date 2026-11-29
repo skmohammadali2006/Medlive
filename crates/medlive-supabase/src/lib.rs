@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 const PROFILE_SELECT: &str =
-    "id,full_name,phone,date_of_birth,locality,created_at";
+    "id,full_name,phone,date_of_birth,locality,preferred_language,created_at";
 
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum SupabaseError {
@@ -119,8 +119,12 @@ pub struct PatientProfile {
     pub phone: Option<String>,
     pub date_of_birth: Option<String>,
     pub locality: Option<String>,
+    #[serde(default = "default_patient_language")]
+    pub preferred_language: String,
     pub created_at: Option<String>,
 }
+
+fn default_patient_language() -> String { "en".to_string() }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PatientProfileInput {
@@ -128,6 +132,7 @@ pub struct PatientProfileInput {
     pub phone: Option<String>,
     pub date_of_birth: Option<String>,
     pub locality: Option<String>,
+    pub preferred_language: String,
 }
 
 #[derive(Serialize)]
@@ -137,6 +142,7 @@ struct ProfileUpsert<'a> {
     phone: &'a Option<String>,
     date_of_birth: &'a Option<String>,
     locality: &'a Option<String>,
+    preferred_language: &'a str,
 }
 
 #[derive(Serialize)]
@@ -388,10 +394,36 @@ pub struct DoctorWalletSummary {
     pub available_paise: i64,
 }
 
-#[derive(Deserialize)]
-struct PaymentLinkEnvelope {
-    payment_url: String,
-    payment_status: Option<String>,
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DoctorBankPayoutDetails {
+    pub beneficiary_name: String,
+    pub bank_name: String,
+    pub account_number: String,
+    pub ifsc_code: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct UpiPaymentIntent {
+    pub payment_id: String,
+    pub consultation_id: String,
+    pub transaction_reference: String,
+    pub amount_paise: i32,
+    pub currency: String,
+    pub upi_vpa: String,
+    pub payee_name: String,
+    pub upi_uri: String,
+    pub qr_code_data_url: String,
+    pub expires_at: Option<String>,
+    pub status: String,
+    pub instructions: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct UpiPaymentSubmission {
+    pub payment_id: String,
+    pub consultation_id: String,
+    pub status: String,
+    pub message: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1008,6 +1040,7 @@ impl SupabaseClient {
             phone: &input.phone,
             date_of_birth: &input.date_of_birth,
             locality: &input.locality,
+            preferred_language: &input.preferred_language,
         })
         .send()
         .await
@@ -2150,27 +2183,60 @@ impl SupabaseClient {
 
 
 
-    pub async fn create_consultation_payment_link(
+    pub async fn create_upi_payment(
         &self,
         session: &AuthSession,
         doctor_project_url: &str,
         doctor_publishable_key: &str,
         consultation_id: &str,
-    ) -> Result<(AuthSession, String), SupabaseError> {
+    ) -> Result<(AuthSession, UpiPaymentIntent), SupabaseError> {
         let valid_session = self.refresh_if_expiring(session).await?;
         let base = reqwest::Url::parse(doctor_project_url.trim())
             .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
         if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
             return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
         }
-        let url = format!("{}/functions/v1/create-payment", doctor_project_url.trim().trim_end_matches('/'));
+        let url = format!("{}/functions/v1/create-upi-payment", doctor_project_url.trim().trim_end_matches('/'));
         let response = self.http.post(url)
             .header("apikey", doctor_publishable_key.trim())
             .bearer_auth(&valid_session.access_token)
             .json(&json!({ "consultation_id": consultation_id }))
             .send().await.map_err(|_| SupabaseError::Network)?;
-        let envelope: PaymentLinkEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.payment_url))
+        let intent: UpiPaymentIntent = Self::read_json(response).await?;
+        if intent.amount_paise != 20_000 || !intent.upi_uri.starts_with("upi://pay?")
+            || !intent.qr_code_data_url.starts_with("data:image/") {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        Ok((valid_session, intent))
+    }
+
+    pub async fn submit_upi_payment(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        payment_id: &str,
+        utr: &str,
+    ) -> Result<(AuthSession, UpiPaymentSubmission), SupabaseError> {
+        let clean_utr: String = utr.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+        if clean_utr.len() < 6 || clean_utr.len() > 35
+            || !clean_utr.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(SupabaseError::Api("Enter a valid UPI UTR or transaction reference.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/submit-upi-payment", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "payment_id": payment_id, "utr": clean_utr }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let result: UpiPaymentSubmission = Self::read_json(response).await?;
+        Ok((valid_session, result))
     }
 
     pub async fn resume_consultation_matching(
@@ -2202,18 +2268,43 @@ impl SupabaseClient {
         amount_paise: i32,
         method: &str,
         upi_id: Option<&str>,
+        bank_details: Option<&DoctorBankPayoutDetails>,
     ) -> Result<(AuthSession, DoctorWithdrawalRequest), SupabaseError> {
         if amount_paise < 10_000 {
             return Err(SupabaseError::Api("Minimum withdrawal is ₹100.".into()));
         }
         if !matches!(method, "online_upi" | "offline_manual") {
-            return Err(SupabaseError::Api("Choose online UPI or offline manual withdrawal.".into()));
+            return Err(SupabaseError::Api("Choose online UPI or offline bank transfer.".into()));
         }
-        if method == "online_upi" && upi_id.is_none_or(|v| !v.contains('@') || v.len() > 128) {
-            return Err(SupabaseError::Api("Enter a valid UPI ID.".into()));
+        if method == "online_upi" {
+            if upi_id.is_none_or(|v| !v.contains('@') || v.len() > 128) {
+                return Err(SupabaseError::Api("Enter a valid UPI ID.".into()));
+            }
+            if bank_details.is_some() {
+                return Err(SupabaseError::Api("Bank details are not used for UPI payout.".into()));
+            }
         }
-        if method == "offline_manual" && upi_id.is_some() {
-            return Err(SupabaseError::Api("UPI ID is not used for offline withdrawal.".into()));
+        if method == "offline_manual" {
+            if upi_id.is_some() {
+                return Err(SupabaseError::Api("UPI ID is not used for offline bank transfer.".into()));
+            }
+            let Some(details) = bank_details else {
+                return Err(SupabaseError::Api("Enter your bank beneficiary details.".into()));
+            };
+            let account = details.account_number.trim();
+            let ifsc = details.ifsc_code.trim().to_ascii_uppercase();
+            if !(2..=120).contains(&details.beneficiary_name.trim().chars().count())
+                || !(2..=120).contains(&details.bank_name.trim().chars().count())
+                || !(9..=18).contains(&account.len())
+                || !account.chars().all(|c| c.is_ascii_digit())
+                || ifsc.len() != 11
+                || !ifsc.chars().enumerate().all(|(i,c)| {
+                    if i < 4 { c.is_ascii_alphabetic() }
+                    else if i == 4 { c == '0' }
+                    else { c.is_ascii_alphanumeric() }
+                }) {
+                return Err(SupabaseError::Api("Enter a valid account holder, bank name, account number and IFSC code.".into()));
+            }
         }
         let valid_session = self.refresh_if_expiring(session).await?;
         let response = self.authenticated_headers(
@@ -2223,11 +2314,36 @@ impl SupabaseClient {
             "p_amount_paise": amount_paise,
             "p_method": method,
             "p_upi_id": upi_id,
+            "p_bank_beneficiary_name": bank_details.map(|v| v.beneficiary_name.trim()),
+            "p_bank_name": bank_details.map(|v| v.bank_name.trim()),
+            "p_bank_account_number": bank_details.map(|v| v.account_number.trim()),
+            "p_bank_ifsc_code": bank_details.map(|v| v.ifsc_code.trim().to_ascii_uppercase()),
         })).send().await.map_err(|_| SupabaseError::Network)?;
         let value: Value = Self::read_json(response).await?;
         let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
         let request: DoctorWithdrawalRequest = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
         Ok((valid_session, request))
+    }
+
+    pub async fn set_patient_language(
+        &self,
+        session: &AuthSession,
+        language: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        if !matches!(language, "en" | "hi" | "bn") {
+            return Err(SupabaseError::Api("Choose English, Hindi or Bengali.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("patient_profiles"))
+                .query(&[("id", id_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&json!({ "preferred_language": language }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
     }
 
     pub async fn list_doctor_withdrawals(
