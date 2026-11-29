@@ -4,113 +4,65 @@
 
 | Application | Supabase project | Project ref |
 |---|---|---|
-| Medlive patient app | Medlive | psfbuzkgbvusqmiogrmt |
-| Medlive Care doctor app | Medlive Doctor | tmnweivuerlpjypoddsd |
+| Medlive patient app | Medlive | `psfbuzkgbvusqmiogrmt` |
+| Medlive Care doctor app | Medlive Doctor | `tmnweivuerlpjypoddsd` |
 
-The two project URLs and publishable keys are set in .env.example. Copy it to .env for local builds. The publishable keys are public client identifiers. Never use a secret or service-role key in a mobile app.
+The URLs and publishable keys are in `.env.example`. Both apps compile only publishable keys. Service-role credentials remain in Supabase Edge Function environments.
 
-## Database migrations applied
+## Patient project
 
-### Medlive patient project
+The patient project contains:
+- `patient_profiles` and append-only `patient_consent_events`.
+- `patient_health_records` metadata.
+- `patient_favorite_doctors`.
+- `support_requests`.
 
-1. 001_patient_platform_foundation
-   - patient_profiles
-   - patient_consent_events
-   - RLS and owner-only access
-2. 002_patient_health_records_and_favorites
-   - patient_health_records
-   - patient_favorite_doctors
-   - RLS and owner-only access
+RLS limits profile, health-record, favourite and support-request access to the authenticated owner. New medical files are uploaded to R2 through the Doctor project broker. Existing private Supabase Storage patient files remain readable through a legacy signed-link fallback while the migration is in progress.
 
-### Medlive Doctor project
+## Doctor project
 
-1. 001_doctor_platform_foundation
-   - doctor_profiles
-   - doctor_credentials
-   - doctor_specialties
-   - doctor_service_areas
-   - doctor_availability
-   - consultation_requests
-   - audio_call_sessions
-   - consultation_messages
-   - clinical_notes
-   - prescriptions
-   - doctor_ledger_entries
-   - doctor_consent_events
-   - verified_doctor_directory view
-2. 002_secure_patient_request_broker
-   - create_matched_consultation_request RPC
-3. 002_doctor_security_and_matching
-4. 003_restrict_public_directory_to_anon
-5. 004_fix_trigger_search_path
-6. 005_require_standard_consultation_payment
-7. 006_defer_emergency_payment
-8. 007_doctor_clinical_workflow_security, applied directly to the live Doctor project
-9. 008_enforce_consultation_state_machine, applied directly
-10. 009_narrow_doctor_client_grants, applied directly
-11. 013_enforce_doctor_working_hours, applied directly
-   - doctor verification cannot be self-approved
-   - doctors cannot accept requests until verified
-   - patient/doctor/fee ownership columns cannot be changed by the doctor client
-   - emergency service-area/speciality matching, capacity check, duplicate active-request guard
-   - server-stamped accepted/completed timestamps
-   - verified directory read policy restricted to anon role
-   - indexes for foreign-key lookups
+The Doctor project contains:
+- `doctor_profiles`, `doctor_credentials`, `doctor_specialties`.
+- `doctor_service_areas` with PostGIS geography centre and service radius.
+- `doctor_availability`.
+- `consultation_requests`, `consultation_messages`, `audio_call_sessions`, `audio_call_signals`.
+- `clinical_notes`, `prescriptions`, `doctor_ledger_entries`.
+- `support_requests`.
 
-The schema uses explicit grants and RLS. The public directory exposes only verified, online doctor rows. Authenticated doctors can read their own profile and assigned requests. Doctor clients cannot change verification, capacity, patient ownership, payment allocations or prescription signature timestamps. Consultation status transitions are enforced in PostgreSQL. Matching checks speciality, locality, capacity and the doctor's current local working-hours window.
+PostGIS is enabled in the `extensions` schema. Matching validates doctor verification, speciality, working-hours window, capacity and service radius. Patient coordinates are passed into the matching function and are not saved to the consultation row.
 
-The following private Storage buckets are also created and applied directly:
-- Medlive patient project: patient-health-records, 20 MB per file, PDF/JPEG/PNG.
-- Medlive Doctor project: doctor-credentials, 20 MB per file, PDF/JPEG/PNG.
-- Medlive Doctor project: consultation-attachments, 15 MB per file, PDF/JPEG/PNG. Access is mediated by the consultation Edge Functions. The bucket is not public.
+## Deployed Doctor Edge Functions
 
-Patient uploads and doctor credential uploads use authenticated folder-scoped storage policies. The apps validate MIME, file size and magic bytes before upload. Consultation attachments are validated again server-side.
+- `request-consultation`: validates a Medlive patient access token, reads the patient's own profile and calls the server-only matching RPC. Emergency requests can be assigned without upfront payment. Standard requests remain payment-pending until a payment provider is integrated.
+- `my-consultations`: returns only consultations belonging to the validated patient.
+- `consultation-chat`: validates patient/doctor identity and consultation membership for text history and writes. New R2 attachments receive short-lived R2 download links. Old Supabase Storage chat attachments retain a legacy fallback.
+- `consultation-attachment`: legacy attachment endpoint retained for older clients during migration.
+- `r2-files`: validates either patient or doctor identity and consultation membership, then creates presigned R2 upload/download links, persists file metadata, supports legacy storage fallback, and generates issued prescription PDFs in R2.
+- `audio-call`: validates both participants, handles call initiation/accept/end, offers/answers/ICE signalling, TURN credential generation, heartbeat and stale-call expiry.
 
-## Deployed Edge Functions in Medlive Doctor
+These functions have gateway JWT verification disabled because the bearer token may belong to either Supabase project. Each function validates the token against the correct Auth endpoint before using any server privilege. The Doctor service-role key is read only in the Edge Function runtime.
 
-- request-consultation validates the Medlive patient access token against Medlive Auth, reads the patient's own profile, and calls the server-only request RPC. Emergency requests can be assigned without upfront checkout; the ₹200/₹190/₹10 settlement is deferred until after care. Standard requests remain payment-pending and are not assigned until payment integration exists.
-- my-consultations validates the Medlive patient token and returns only rows belonging to that patient.
-- consultation-chat validates either a Medlive patient token or a Medlive Doctor token, checks consultation membership and in-progress status, and handles text-message reads/writes. It returns five-minute signed URLs only for attachments stored under the current consultation's folder.
-- consultation-attachment validates patient/doctor identity and consultation membership, enforces in-progress status, streams and size-limits uploads, checks the PDF/JPEG/PNG signature, stores the attachment privately and returns a five-minute signed URL.
+## Storage layout
 
-These functions have gateway JWT verification disabled because the bearer token can belong to either Supabase project. Each function validates the token against the correct project's Auth endpoint before using any server privilege. The doctor project's service-role key is accessed only from the Edge Function runtime and is never embedded in app code. Direct client SELECT/INSERT/UPDATE/DELETE privileges on consultation_messages have been revoked; the broker is the only message path.
+The private Cloudflare R2 bucket is named `medlive-private-files` in the APAC region. New object keys are grouped by owner and function:
+- `patients/{patient_id}/records/...`
+- `doctors/{doctor_id}/credentials/...`
+- `consultations/{consultation_id}/attachments/...`
+- `prescriptions/{prescription_id}/...`
 
-## Build configuration
+Database columns store object keys, not public URLs. Signed links expire after five minutes. Existing Supabase Storage buckets remain private and are used only for legacy reads/deletes until the migration is complete.
 
-The patient app reads:
-- MEDLIVE_SUPABASE_URL
-- MEDLIVE_SUPABASE_PUBLISHABLE_KEY
-- MEDLIVE_DOCTOR_SUPABASE_URL
-- MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY
+## Required Edge Function secrets
 
-Medlive Care reads:
-- MEDLIVE_DOCTOR_SUPABASE_URL
-- MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY
+The Doctor Supabase project requires R2 and Cloudflare TURN secrets. See [storage-and-calls-setup.md](storage-and-calls-setup.md). Do not add these values to `.env.example`, application build variables or Git.
 
-Both build scripts load the workspace-root .env file. Rebuild after changing it.
+## Remaining backend work
 
-## Required dashboard settings
-
-1. Enable the Data API for both projects.
-2. Ensure public is included in the exposed schemas.
-3. Configure Auth email confirmation and production SMTP for both projects.
-4. Configure the correct Site URL and redirect URLs for the mobile deep-link schemes when those are added.
-5. Private Storage buckets for patient records, doctor credentials and consultation attachments are already created. Keep all three private. Do not make medical files public.
-6. Configure backups, log retention and alerting before pilot use.
-
-## Doctor verification
-
-The doctor app creates profiles in pending state. It cannot set verification_status or enable availability until an administrator has approved the profile. Until the admin panel exists, verification must be performed by an authorised operator through a controlled server-side process. Do not change verification status from the mobile client.
-
-## Remaining integration work
-
-- WebRTC audio signalling/media, TURN and call lifecycle. No microphone or live call is wired yet.
-- Realtime chat subscriptions, antivirus/malware scanning, content-disarm/reconstruction where appropriate, retention and incident response. Attachments currently use manual refresh and signed links.
-- Doctor credential review decisions and admin verification interface. Doctor upload and signed viewing are connected.
-- Doctor service-area and speciality editing after initial onboarding. Weekly schedule and live schedule matching are connected.
-- Payment provider, refunds, settlement and payout ledger automation.
-- FCM notification registration and delivery.
-- Patient and doctor secure session persistence with Android Keystore/iOS Keychain.
-- Password reset deep-link completion.
-- End-to-end tests using separate patient and doctor test accounts.
-- Clinical, privacy, security and operational review before production.
+- Payment provider, webhook signature verification, idempotent collection, refunds and doctor payout.
+- FCM device registration, incoming request/call alerts and reminders.
+- Supabase Realtime chat subscriptions and notification delivery.
+- Patient history/allergy/report context API for the assigned doctor.
+- Malware scanning, retention, orphan-object cleanup and audit review.
+- Account export/deletion and secure-session lifecycle.
+- Admin verification, support operations and settlement UI.
+- End-to-end security and clinical validation with separate patient and doctor accounts.
