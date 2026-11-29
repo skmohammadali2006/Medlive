@@ -1212,7 +1212,7 @@ fn App() -> Element {
                         button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(UserTab::Doctors), {crate::i18n::tr(&language(), "Find a doctor")} }
                     }
                 } else {
-                    {consultations().iter().map(|item| {
+                    {consultations().into_iter().map(|item| {
                         let consultation_specialty = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
                         let consultation_date = item.created_at.clone().unwrap_or_default();
                         let consultation_id_for_chat = item.id.clone();
@@ -1467,6 +1467,7 @@ fn App() -> Element {
                 }
                 {selected_chat_id().map(|active_chat_id| {
                     let chat_id_for_attachment = active_chat_id.clone();
+                    let chat_id_for_refresh = active_chat_id.clone();
                     let chat_id_for_text = active_chat_id.clone();
                     rsx! {
                     div { class: "ml-card ml-list",
@@ -1478,7 +1479,7 @@ fn App() -> Element {
                                     let active_session = session();
                                     let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                     let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                    let consultation_id = chat_id_for_attachment.clone();
+                                    let consultation_id = chat_id_for_refresh.clone();
                                     chat_loading.set(true);
                                     spawn(async move {
                                         if let (Some(client), Some(active_session)) = (client, active_session) {
@@ -1499,7 +1500,7 @@ fn App() -> Element {
                         } else if chat_messages().is_empty() {
                             p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No messages yet. Start the conversation with your doctor.")} }
                         } else {
-                            {chat_messages().iter().map(|message| {
+                            {chat_messages().into_iter().map(|message| {
                                 let body = message.body.clone().unwrap_or_default();
                                 let attachment_url = message.attachment_url.clone();
                                 let message_type = message.message_type.clone();
@@ -1726,9 +1727,9 @@ fn App() -> Element {
                             description: crate::i18n::tr(&language(), "Upload a report or prescription. Only your account can read these files.").to_string()
                         }
                     } else {
-                        {health_records().iter().map(|record| {
-                            let record_id = record.id.clone();
-                            let storage_path = record.storage_path.clone();
+                        {health_records().into_iter().map(|record| {
+                            let record_id_for_open = record.id.clone();
+                            let record_id_for_delete = record.id.clone();
                             let record_title = record.title.clone();
                             let record_type = record.record_type.replace('_', " ");
                             let record_date = record.created_at.clone().unwrap_or_default();
@@ -1747,7 +1748,7 @@ fn App() -> Element {
                                         onclick: move |_| {
                                             let client = api.read().as_ref().ok().cloned();
                                             let active_session = session();
-                                            let id = record_id.clone();
+                                            let id = record_id_for_open.clone();
                                             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                             health_error.set(None);
@@ -1769,7 +1770,7 @@ fn App() -> Element {
                                         onclick: move |_| {
                                             let client = api.read().as_ref().ok().cloned();
                                             let active_session = session();
-                                            let id = record_id.clone();
+                                            let id = record_id_for_delete.clone();
                                             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                             spawn(async move {
@@ -1823,7 +1824,7 @@ fn App() -> Element {
                             p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No issued prescriptions are available yet.")} }
                         }
                     } else {
-                        {patient_prescriptions().iter().map(|prescription| {
+                        {patient_prescriptions().into_iter().map(|prescription| {
                             let prescription_id = prescription.id.clone();
                             let diagnosis = prescription.diagnosis.clone().unwrap_or_else(|| "Consultation prescription".to_string());
                             let issued_date = prescription.signed_at.clone().unwrap_or_default();
