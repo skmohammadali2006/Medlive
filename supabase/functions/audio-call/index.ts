@@ -116,12 +116,30 @@ async function requireConsultation(consultationId: string, participant: Particip
   return consultation;
 }
 
+function elapsedSince(value: unknown) {
+  const timestamp = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(timestamp) ? Math.max(0, Date.now() - timestamp) : Number.POSITIVE_INFINITY;
+}
+
+async function expireCall(call: Record<string, unknown>) {
+  const endedAt = new Date().toISOString();
+  await patchRows("audio_call_sessions", {
+    id: `eq.${call.id}`,
+    room_id: `eq.${call.room_id}`,
+    status: `in.(ringing,connected)`,
+  }, {
+    status: "failed",
+    ended_at: endedAt,
+    last_activity_at: endedAt,
+  });
+}
+
 async function requireCallSession(sessionId: string, roomId: string, participant: Participant) {
   if (!/^[0-9a-f-]{36}$/i.test(sessionId) || !/^[0-9a-f-]{36}$/i.test(roomId)) {
     throw new Error("The call session is invalid. Refresh the consultation and try again.");
   }
   const rows = await getRows("audio_call_sessions", {
-    select: "id,consultation_id,doctor_id,patient_id,status,room_id,initiated_by,started_at,ended_at",
+    select: "id,consultation_id,doctor_id,patient_id,status,room_id,initiated_by,started_at,ended_at,last_activity_at,created_at",
     id: `eq.${sessionId}`,
     room_id: `eq.${roomId}`,
     limit: "1",
@@ -231,12 +249,20 @@ Deno.serve(async (req: Request) => {
     if (action === "active") {
       const consultation = await requireConsultation(consultationId, participant);
       const rows = await getRows("audio_call_sessions", {
-        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,duration_seconds,patient_joined_at,doctor_joined_at,initiated_by",
+        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,duration_seconds,patient_joined_at,doctor_joined_at,initiated_by,last_activity_at,created_at",
         consultation_id: `eq.${consultationId}`,
         status: "in.(ringing,connected)",
         limit: "1",
       });
-      return reply(200, { consultation_id: consultation.id, call: rows?.[0] ?? null });
+      let activeCall = rows?.[0] ?? null;
+      if (activeCall && (
+        (activeCall.status === "ringing" && elapsedSince(activeCall.last_activity_at) > 120_000) ||
+        (activeCall.status === "connected" && elapsedSince(activeCall.last_activity_at) > 7_200_000)
+      )) {
+        await expireCall(activeCall);
+        activeCall = null;
+      }
+      return reply(200, { consultation_id: consultation.id, call: activeCall });
     }
 
     const sessionId = typeof input.session_id === "string" ? input.session_id : "";
@@ -298,6 +324,13 @@ Deno.serve(async (req: Request) => {
 
     if (action === "poll") {
       if (!["ringing", "connected", "ended", "failed"].includes(call.status)) return reply(409, { error: "This call is not available." });
+      if (
+        (call.status === "ringing" && elapsedSince(call.last_activity_at) > 120_000) ||
+        (call.status === "connected" && elapsedSince(call.last_activity_at) > 7_200_000)
+      ) {
+        await expireCall(call);
+        return reply(200, { signals: [], call_expired: true });
+      }
       const after = Number(input.after_sequence ?? 0);
       if (!Number.isSafeInteger(after) || after < 0) return reply(400, { error: "Invalid signaling cursor." });
       const recipientFilter = `eq.${participant.id}`;
@@ -315,10 +348,16 @@ Deno.serve(async (req: Request) => {
       const response = await fetch(url, { headers: adminHeaders() });
       if (!response.ok) return reply(502, { error: "Audio signaling could not be read." });
       const signals = await response.json();
-      await patchRows("audio_call_sessions", { id: `eq.${sessionId}` }, {
-        last_activity_at: new Date().toISOString(),
-      });
-      return reply(200, { signals });
+      if (elapsedSince(call.last_activity_at) > 30_000) {
+        await patchRows("audio_call_sessions", {
+          id: `eq.${sessionId}`,
+          room_id: `eq.${roomId}`,
+          status: `in.(ringing,connected)`,
+        }, {
+          last_activity_at: new Date().toISOString(),
+        });
+      }
+      return reply(200, { signals, call_expired: false });
     }
 
     if (action === "end" || action === "fail") {
