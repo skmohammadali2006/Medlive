@@ -27,6 +27,9 @@ let remoteDescriptionReady = false;
 let localAudioElement = null;
 let pollTask = null;
 let commandTask = null;
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+const MAX_ICE_RESTARTS = 3;
 
 function audioElement() {
   if (!localAudioElement) {
@@ -98,6 +101,39 @@ async function handleSignal(signal) {
   }
 }
 
+async function restartIce() {
+  if (stopped || !pc || cfg.role !== "initiator") return;
+  if (reconnectAttempts >= MAX_ICE_RESTARTS) {
+    emit("warning", { message: "The audio connection could not recover. End the call and try again on a stable network." });
+    return;
+  }
+  if (pc.signalingState !== "stable") {
+    scheduleIceRestart(1800);
+    return;
+  }
+  reconnectAttempts += 1;
+  try {
+    emit("status", { status: "reconnecting" });
+    pc.restartIce();
+    const offer = await pc.createOffer({ iceRestart: true });
+    await pc.setLocalDescription(offer);
+    await sendSignal("offer", pc.localDescription.toJSON());
+  } catch (error) {
+    emit("warning", { message: error.message || "The audio network restart failed." });
+    scheduleIceRestart(2500);
+  }
+}
+
+function scheduleIceRestart(delay = 1800) {
+  if (stopped || reconnectTimer || cfg.role !== "initiator") return;
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (!stopped && pc && ["disconnected", "failed"].includes(pc.iceConnectionState)) {
+      await restartIce();
+    }
+  }, delay);
+}
+
 async function pollSignals() {
   while (!stopped) {
     try {
@@ -117,6 +153,8 @@ async function cleanup(finalState, notifyPeer = true) {
   if (stopped) return;
   stopped = true;
   try {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     if (notifyPeer) {
       await broker({ action: finalState === "failed" ? "fail" : "end" });
     }
@@ -182,15 +220,31 @@ async function start() {
     pc.onconnectionstatechange = () => {
       const state = pc?.connectionState || "closed";
       emit("connection", { state });
-      if (state === "connected") emit("status", { status: "connected" });
+      if (state === "connected") {
+        reconnectAttempts = 0;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+        emit("status", { status: "connected" });
+      }
       if (state === "failed" || state === "disconnected") {
-        emit("warning", { message: state === "failed" ? "Audio connection failed. Check your network and TURN configuration." : "Audio connection interrupted. Attempting to reconnect." });
+        emit("warning", { message: state === "failed" ? "Audio connection failed. Attempting an ICE restart." : "Audio connection interrupted. Attempting to reconnect." });
+        scheduleIceRestart(state === "failed" ? 600 : 1800);
       }
       if (state === "closed") emit("status", { status: "closed" });
     };
 
     pc.oniceconnectionstatechange = () => {
-      emit("ice", { state: pc?.iceConnectionState || "closed" });
+      const state = pc?.iceConnectionState || "closed";
+      emit("ice", { state });
+      if (state === "connected" || state === "completed") {
+        reconnectAttempts = 0;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      } else if (state === "failed") {
+        scheduleIceRestart(600);
+      } else if (state === "disconnected") {
+        scheduleIceRestart(1800);
+      }
     };
 
     // Start receiving signals before sending an offer.
