@@ -72,6 +72,7 @@ fn App() -> Element {
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
     let mut chat_input = use_signal(String::new);
     let mut chat_sending = use_signal(|| false);
+    let mut chat_attachment_sending = use_signal(|| false);
     let mut note_subjective = use_signal(String::new);
     let mut note_objective = use_signal(String::new);
     let mut note_assessment = use_signal(String::new);
@@ -592,6 +593,8 @@ fn App() -> Element {
                     let note_consultation_id = request.id.clone();
                     let prescription_consultation_id = request.id.clone();
                     let chat_consultation_id = request.id.clone();
+                    let chat_id_for_attachment = chat_consultation_id.clone();
+                    let chat_id_for_text = chat_consultation_id.clone();
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
                             div {
@@ -724,16 +727,65 @@ fn App() -> Element {
                     if request.status == "in_progress" {
                         div { class: "ml-card ml-list",
                             h3 { class: "ml-section-title", "Consultation chat" }
-                            p { class: "ml-small ml-muted", "Text messages are private to the patient and assigned doctor. Photo and document uploads will be enabled after private Storage integration." }
+                            p { class: "ml-small ml-muted", "Private text messages and PDF/JPEG/PNG attachments are shared only with the assigned patient. Audio calling remains a separate integration." }
                             if chat_messages().is_empty() {
                                 p { class: "ml-small ml-muted", "No messages yet." }
                             } else {
                                 for message in chat_messages().iter() {
                                     let message_body = message.body.clone().unwrap_or_default();
+                                    let message_type = message.message_type.clone();
+                                    let body_display = if message_type == "text" { message_body.clone() } else { format!("Attachment: {message_body}") };
+                                    let attachment_url = message.attachment_url.clone();
                                     let message_class = if message.sender_id == current_profile.id { "ml-chat-message is-doctor" } else { "ml-chat-message" };
-                                    div { class: message_class, "{message_body}" }
+                                    div { class: message_class,
+                                        if !body_display.is_empty() { p { "{body_display}" } }
+                                        if let Some(url) = attachment_url {
+                                            a { href: "{url}", target: "_blank", rel: "noopener", "Open attachment" }
+                                        }
+                                    }
                                 }
                             }
+                            input {
+                                r#type: "file",
+                                accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
+                                aria_label: "Attach a patient report or image",
+                                disabled: chat_attachment_sending(),
+                                onchange: move |event| {
+                                    let Some(file) = event.files().into_iter().next() else { return; };
+                                    let c = client.clone(); let s = session();
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let consultation_id = chat_id_for_attachment.clone();
+                                    chat_attachment_sending.set(true); error.set(String::new());
+                                    spawn(async move {
+                                        if file.size() == 0 || file.size() > 15 * 1024 * 1024 {
+                                            error.set("Attachments must be smaller than 15 MB.".to_string());
+                                        } else if let (Some(c), Some(s)) = (c, s) {
+                                            let file_name = file.name();
+                                            let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                                "pdf" => "application/pdf".to_string(),
+                                                "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                                "png" => "image/png".to_string(),
+                                                _ => "application/octet-stream".to_string(),
+                                            });
+                                            match file.read_bytes().await {
+                                                Ok(bytes) => match c.send_consultation_attachment(&s, &doctor_url, &doctor_key, &consultation_id, &file_name, &mime_type, bytes.to_vec()).await {
+                                                    Ok((updated_session, message)) => {
+                                                        session.set(Some(updated_session));
+                                                        let mut rows = chat_messages(); rows.push(message); chat_messages.set(rows);
+                                                    }
+                                                    Err(err) => error.set(err.to_string()),
+                                                },
+                                                Err(_) => error.set("The selected attachment could not be read.".to_string()),
+                                            }
+                                        } else {
+                                            error.set("Sign in again to send an attachment.".to_string());
+                                        }
+                                        chat_attachment_sending.set(false);
+                                    });
+                                }
+                            }
+                            if chat_attachment_sending() { p { class: "ml-small ml-muted", "Uploading attachment…" } }
                             div { class: "ml-chat-composer",
                                 input { value: "{chat_input}", placeholder: "Write a message to the patient", aria_label: "Consultation message", oninput: move |e| chat_input.set(e.value()) }
                                 button {
@@ -743,7 +795,7 @@ fn App() -> Element {
                                         let c = client.clone(); let s = session();
                                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                        let consultation_id = chat_consultation_id.clone();
+                                        let consultation_id = chat_id_for_text.clone();
                                         let body = chat_input().trim().to_string();
                                         chat_sending.set(true); error.set(String::new());
                                         spawn(async move {
