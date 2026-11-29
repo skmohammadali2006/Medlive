@@ -167,6 +167,52 @@ async function verifyUploadedObject(r2: ReturnType<typeof getR2>, key: string, m
   return { size, etag: head.ETag ?? null };
 }
 
+
+async function signLegacyStorageObject(
+  projectUrl: string,
+  publishableKey: string,
+  token: string,
+  bucket: string,
+  objectKey: string,
+) {
+  const response = await fetch(
+    `${projectUrl}/storage/v1/object/sign/${bucket}/${objectKey}`,
+    {
+      method: "POST",
+      headers: {
+        apikey: publishableKey,
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ expiresIn: 300 }),
+    },
+  );
+  if (!response.ok) throw new Error("The legacy private document could not be opened.");
+  const body = await response.json();
+  const signed = typeof body?.signedURL === "string" ? body.signedURL : "";
+  if (!signed) throw new Error("The legacy private document link was not returned.");
+  return signed.startsWith("http") ? signed : `${projectUrl}/storage/v1${signed}`;
+}
+
+async function deleteLegacyStorageObject(
+  projectUrl: string,
+  publishableKey: string,
+  token: string,
+  bucket: string,
+  objectKey: string,
+) {
+  const response = await fetch(`${projectUrl}/storage/v1/object/${bucket}`, {
+    method: "DELETE",
+    headers: {
+      apikey: publishableKey,
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ prefixes: [objectKey] }),
+  });
+  if (!response.ok) throw new Error("The legacy private document could not be deleted.");
+}
+
 async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Participant, prescriptionId: string) {
   if (participant.role !== "doctor") throw new Error("Only the assigned doctor can issue a prescription.");
   if (!/^[0-9a-f-]{36}$/i.test(prescriptionId)) throw new Error("A valid prescription ID is required.");
@@ -460,11 +506,33 @@ Deno.serve(async (req: Request) => {
       if (kind === "patient_record" && participant.role === "patient") {
         const rows = await patientRows(token, "GET", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}&select=id,storage_path`);
         key = rows?.[0]?.storage_path ?? "";
+        if (!key) return response(404, { error: "Medical record not found." });
+        if (!key.startsWith(`patients/${participant.id}/records/`)) {
+          const downloadUrl = await signLegacyStorageObject(
+            PATIENT_URL,
+            PATIENT_KEY,
+            token,
+            "patient-health-records",
+            key,
+          );
+          return response(200, { download_url: downloadUrl, expires_in: 300, legacy: true });
+        }
       } else if (kind === "doctor_credential" && participant.role === "doctor") {
         const rows = await doctorRows("doctor_credentials", {
           id: `eq.${id}`, doctor_id: `eq.${participant.id}`, select: "id,storage_path", limit: "1",
         });
         key = rows?.[0]?.storage_path ?? "";
+        if (!key) return response(404, { error: "Doctor credential not found." });
+        if (!key.startsWith(`doctors/${participant.id}/credentials/`)) {
+          const downloadUrl = await signLegacyStorageObject(
+            Deno.env.get("SUPABASE_URL")!,
+            DOCTOR_KEY,
+            token,
+            "doctor-credentials",
+            key,
+          );
+          return response(200, { download_url: downloadUrl, expires_in: 300, legacy: true });
+        }
       } else if (kind === "consultation_attachment") {
         const rows = await doctorRows("consultation_messages", {
           id: `eq.${id}`, select: "id,consultation_id,storage_path", limit: "1",
@@ -496,7 +564,17 @@ Deno.serve(async (req: Request) => {
       const rows = await patientRows(token, "GET", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}&select=id,storage_path`);
       const key = rows?.[0]?.storage_path;
       if (!key || !key.startsWith(`patients/${participant.id}/records/`)) return response(404, { error: "Medical record not found." });
-      await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+      if (key.startsWith(`patients/${participant.id}/records/`)) {
+        await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+      } else {
+        await deleteLegacyStorageObject(
+          PATIENT_URL,
+          PATIENT_KEY,
+          token,
+          "patient-health-records",
+          key,
+        );
+      }
       await patientRows(token, "DELETE", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}`);
       return response(200, { deleted: true });
     }
