@@ -1155,6 +1155,15 @@ fn App() -> Element {
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Consultation activity.")} }
                     p { class: "ml-page-description", {crate::i18n::tr(&language(), "Track your consultation requests and completed care.")} }
                 }
+                if let Some(message) = request_notice() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
+                }
+                if let Some(message) = upi_payment_error() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                }
+                if let Some(message) = consultation_error() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                }
                 button {
                     class: "ml-button ml-button--secondary",
                     disabled: consultation_loading(),
