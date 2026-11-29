@@ -11,10 +11,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-apks-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-android:
     name: Build patient and doctor APKs
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -72,9 +77,9 @@ jobs:
 
       - name: Check Rust workspace
         run: |
-          cargo fmt --all
-          cargo check --workspace
-          cargo test --workspace
+          cargo fmt --all -- --check
+          cargo check --workspace --all-targets
+          cargo test --workspace --all-targets
 
       - name: Build patient APK
         working-directory: apps/medlive

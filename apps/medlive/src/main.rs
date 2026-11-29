@@ -741,7 +741,7 @@ fn App() -> Element {
                                 r#type: "checkbox",
                                 checked: terms_accepted(),
                                 onchange: move |event| terms_accepted.set(event.checked()),
-                                aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")}
+                                aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")},
                             }
                             span { {crate::i18n::tr(&language(), "I accept the Medlive Terms of Service and Privacy Policy.")} }
                         }

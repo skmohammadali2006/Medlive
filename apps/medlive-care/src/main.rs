@@ -406,7 +406,7 @@ fn App() -> Element {
             style { "{styles}" }
             div { class: "ml-care-app",
                 header { class: "ml-care-topbar",
-                    div { class: "ml-brand" span { class: "ml-brand-mark", "M" } div { "Medlive Care" p { class: "ml-care-subtitle", "Professional onboarding" } } }
+                    div { class: "ml-brand", span { class: "ml-brand-mark", "M" } div { "Medlive Care" p { class: "ml-care-subtitle", "Professional onboarding" } } }
                     button { class: "ml-section-link", onclick: move |_| {
                         let c = client.clone(); let s = session();
                         spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });

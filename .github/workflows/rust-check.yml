@@ -1,5 +1,12 @@
 name: Rust checks
 
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-check-${{ github.ref }}
+  cancel-in-progress: false
+
 on:
   push:
     branches:
@@ -11,7 +18,8 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -35,10 +43,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
-        run: cargo fmt --all
+        run: cargo fmt --all -- --check
 
       - name: Check workspace
-        run: cargo check --workspace
+        run: cargo check --workspace --all-targets
 
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --workspace --all-targets
