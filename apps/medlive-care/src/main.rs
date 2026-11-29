@@ -216,6 +216,17 @@ fn App() -> Element {
     }
 
     if session().is_none() {
+        if let Some(page_name) = info_page() {
+            return rsx! {
+                style { "{styles}" }
+                div { class: "ml-care-app",
+                    InformationPage {
+                        page: page_name,
+                        on_back: move |_| info_page.set(None),
+                    }
+                }
+            };
+        }
         return rsx! {
             style { "{styles}" }
             div { class: "ml-care-app",
@@ -335,6 +346,11 @@ fn App() -> Element {
                         if is_signup() { "Already registered? Sign in" } else { "New doctor? Create account" }
                     }
                     p { class: "ml-small ml-muted", "New accounts remain pending until the professional registration and submitted documents are reviewed by an authorised administrator." }
+                    div { class: "ml-profile-link-grid",
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive Care" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
+                    }
                 }
             }
         };
