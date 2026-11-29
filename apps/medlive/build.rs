@@ -3,6 +3,8 @@ use std::path::Path;
 fn main() {
     println!("cargo:rerun-if-env-changed=MEDLIVE_SUPABASE_URL");
     println!("cargo:rerun-if-env-changed=MEDLIVE_SUPABASE_PUBLISHABLE_KEY");
+    println!("cargo:rerun-if-env-changed=MEDLIVE_DOCTOR_SUPABASE_URL");
+    println!("cargo:rerun-if-env-changed=MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY");
 
     // The .env file lives at the workspace root, not inside apps/medlive.
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
