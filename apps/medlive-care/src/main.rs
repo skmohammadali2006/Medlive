@@ -352,6 +352,8 @@ fn App() -> Element {
     let doctor_phone = current_profile.phone.clone().unwrap_or_else(|| "Not added".to_string());
     let doctor_registration = current_profile.registration_number.clone().unwrap_or_else(|| "Pending".to_string());
     let doctor_council = current_profile.registration_council.clone().unwrap_or_else(|| "Pending".to_string());
+    let profile_registration_for_update = current_profile.registration_number.clone().unwrap_or_default();
+    let profile_council_for_update = current_profile.registration_council.clone().unwrap_or_default();
     let active_request = active_consultation_id().and_then(|id| requests().into_iter().find(|request| request.id == id));
     let active_patient_id = active_request.as_ref().map(|request| request.patient_id.clone()).unwrap_or_default();
     let active_patient_name = active_request.as_ref().and_then(|request| request.patient_display_name.clone()).unwrap_or_else(|| "Patient".to_string());
@@ -739,8 +741,8 @@ fn App() -> Element {
                                 phone: { let v = phone().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
                                 bio: { let v = bio().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
                                 years_experience: years_experience().parse::<i16>().unwrap_or(0).clamp(0, 70),
-                                registration_number: current_profile.registration_number.clone().unwrap_or_default(),
-                                registration_council: current_profile.registration_council.clone().unwrap_or_default(),
+                                registration_number: profile_registration_for_update.clone(),
+                                registration_council: profile_council_for_update.clone(),
                             };
                             profile_saving.set(true); error.set(String::new());
                             spawn(async move {
