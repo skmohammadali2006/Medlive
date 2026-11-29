@@ -2231,29 +2231,6 @@ impl SupabaseClient {
         Ok((valid_session, result))
     }
 
-    pub async fn create_consultation_payment_link(
-        &self,
-        session: &AuthSession,
-        doctor_project_url: &str,
-        doctor_publishable_key: &str,
-        consultation_id: &str,
-    ) -> Result<(AuthSession, String), SupabaseError> {
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let base = reqwest::Url::parse(doctor_project_url.trim())
-            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
-        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
-            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
-        }
-        let url = format!("{}/functions/v1/create-payment", doctor_project_url.trim().trim_end_matches('/'));
-        let response = self.http.post(url)
-            .header("apikey", doctor_publishable_key.trim())
-            .bearer_auth(&valid_session.access_token)
-            .json(&json!({ "consultation_id": consultation_id }))
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        let envelope: PaymentLinkEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.payment_url))
-    }
-
     pub async fn resume_consultation_matching(
         &self,
         session: &AuthSession,
