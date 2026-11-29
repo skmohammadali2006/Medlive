@@ -1049,6 +1049,8 @@ fn App() -> Element {
                     }
                 }
                 if let Some(active_chat_id) = selected_chat_id() {
+                    let chat_id_for_attachment = active_chat_id.clone();
+                    let chat_id_for_text = active_chat_id.clone();
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
                             h2 { class: "ml-section-title", "Consultation chat" }
@@ -1064,10 +1066,11 @@ fn App() -> Element {
                                 let body = message.body.clone().unwrap_or_default();
                                 let attachment_url = message.attachment_url.clone();
                                 let message_type = message.message_type.clone();
+                                let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
                                 let bubble_class = if own_message { "ml-chat-message is-doctor" } else { "ml-chat-message" };
                                 div { class: bubble_class,
-                                    if !body.is_empty() { p { "{if message_type == "text" { body.clone() } else { format!("Attachment: {body}") }}" } }
+                                    if !body_display.is_empty() { p { "{body_display}" } }
                                     if let Some(url) = attachment_url {
                                         a { href: "{url}", target: "_blank", rel: "noopener", "Open attachment" }
                                     }
@@ -1085,7 +1088,7 @@ fn App() -> Element {
                                 let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                 let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                 let active_session = session();
-                                let consultation_id = active_chat_id.clone();
+                                let consultation_id = chat_id_for_attachment.clone();
                                 chat_attachment_sending.set(true); consultation_error.set(None);
                                 spawn(async move {
                                     if file.size() == 0 || file.size() > 15 * 1024 * 1024 {
@@ -1126,7 +1129,7 @@ fn App() -> Element {
                                     let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                     let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                     let active_session = session();
-                                    let consultation_id = active_chat_id.clone();
+                                    let consultation_id = chat_id_for_text.clone();
                                     let body = chat_input().trim().to_string();
                                     chat_sending.set(true); consultation_error.set(None);
                                     spawn(async move {
