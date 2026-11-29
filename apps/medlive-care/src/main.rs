@@ -657,6 +657,11 @@ fn App() -> Element {
                             else { "Payment status: {item.payment_status}" }
                         }
                         if item.status == "offered" {
+                            if let Some(deadline) = item.offer_expires_at.as_ref() {
+                                p { class: "ml-small ml-muted", "Accept or decline before {deadline}. Offer attempt {item.offer_attempt_count}." }
+                            }
+                        }
+                        if item.status == "offered" {
                             div { class: "ml-request-actions",
                                 button { class: "ml-button ml-button--primary", disabled: !is_online || current_profile.verification_status != "verified", onclick: move |_| {
                                     let c = client.clone(); let s = session(); let id = accept_request_id.clone();
