@@ -446,7 +446,7 @@ fn App() -> Element {
                                 r#type: "checkbox",
                                 checked: consent_accepted(),
                                 onchange: move |event| consent_accepted.set(event.checked()),
-                                aria_label: "Accept Medlive Care Terms and Privacy Policy"
+                                aria_label: "Accept Medlive Care Terms and Privacy Policy",
                             }
                             span { "I have read and accept the Medlive Care Terms and Conditions and Privacy Policy." }
                         }
