@@ -19,13 +19,13 @@ This tracker separates code implemented in the repository from features that are
 |---|---|---|
 | Account | Email/password sign-up and sign-in | Implemented against the dedicated Medlive Auth project |
 | Account | Email confirmation and password recovery | Confirmation state and recovery email request implemented. Deep-link completion and new-password screen remain |
-| Account | Patient profile, phone, DOB, locality, edit and sign-out | Implemented and connected |
+| Account | Patient profile, phone, DOB, locality, preferred language, edit and sign-out | Implemented and connected. Language preference supports English, Hindi and Bengali and is saved to the patient profile. Translation coverage is expanding and needs screen-by-screen language QA |
 | Consent | Versioned terms/privacy acceptance events | Patient consent write path is implemented. Current legal pages are still pre-release drafts |
 | Discovery | Verified doctor directory, name/speciality/city search | Implemented from the Doctor project read view |
 | Discovery | Favourites | Add, remove and list are persisted |
 | Discovery | Nearby doctor search | Native Android/iOS location bridge, optional permission request, PostGIS distance search and radius selector implemented. Real-device location QA remains |
-| Requests | Standard request | Creates a payment-pending request. No doctor is assigned until a verified payment checkout is implemented |
-| Requests | Emergency request | Cross-project broker and distance/service-area matching implemented. No standard upfront payment. Settlement remains deferred and requires a later payment workflow |
+| Requests | Standard request | Creates a payment-pending request and displays a ₹200 UPI QR. Patient submits the UTR. The request is not matched until an operator verifies the actual UPI credit |
+| Requests | Emergency request | Cross-project broker and distance/service-area matching implemented. No upfront payment. ₹200 is deferred until after care and can then be settled through the UPI QR and UTR review flow |
 | Requests | Patient consultation history/status | Implemented through the authenticated patient-to-doctor broker |
 | Health locker | New PDF/JPEG/PNG uploads | Rust client now uploads to private Cloudflare R2 through the Doctor Supabase broker. R2 credentials must be configured before live uploads work |
 | Health locker | Existing documents | Legacy private Supabase Storage download/delete fallback is retained during the R2 migration |
@@ -38,7 +38,7 @@ This tracker separates code implemented in the repository from features that are
 | Audio | Incoming-call notifications | No FCM/background push yet. Patient joins from Activity. Doctor can refresh call status in the active clinical workspace |
 | Chat | Consultation text | Authenticated patient/doctor text path implemented. Manual refresh only, no Supabase Realtime subscription |
 | Chat | Attachments | New PDF/JPEG/PNG attachments use R2 presigned uploads and participant-checked signed downloads. Existing chat files retain legacy fallback |
-| Payments | UPI/card checkout, verification, receipts and refunds | Not implemented. No payment is collected by this build |
+| Payments | Patient UPI QR checkout and UTR submission | Implemented in the patient UI and Edge Functions. Manual operator verification is required. No automatic bank API verification, refund automation or card checkout is included |
 | Notifications | FCM request alerts, call alerts and reminders | Not implemented |
 | Wellness | Health Connect/HealthKit activity, goals and rewards | Not implemented |
 | Safety | Emergency 112 action | Present in the patient app. Medlive is not an emergency dispatch provider |
@@ -59,7 +59,7 @@ This tracker separates code implemented in the repository from features that are
 | Availability | Weekly consulting hours | Implemented and stored with timezone |
 | Availability | Clinic/service-area centre and radius | Doctor can capture or enter clinic coordinates, set a radius and persist service areas to PostGIS |
 | Matching | Verified status, speciality, working hours, capacity and distance | Emergency matching RPC orders eligible doctors by distance and capacity. Standard assignment remains blocked until payment confirmation exists |
-| Requests | Assigned request queue, accept and decline | Implemented |
+| Requests | Assigned request queue, accept and decline | Implemented. Offers expire after 10 seconds and the dispatcher advances to the next eligible doctor after decline or timeout |
 | Consultations | Clinical notes and assessment/plan | Implemented and linked to assigned consultation |
 | Consultations | Patient history, allergies, prior records and prior prescriptions | Not implemented. A secure cross-project patient-context API is still required |
 | Audio | Audio-only WebRTC client and call controls | Shared client and authenticated signalling are wired. Live audio still requires TURN secrets and physical-device verification |
@@ -69,9 +69,9 @@ This tracker separates code implemented in the repository from features that are
 | Prescriptions | Medicine list, dose, frequency, duration, instructions, follow-up | Draft editor implemented |
 | Prescriptions | Issue prescription PDF to patient | Server-side PDF generation, SHA-256 checksum and R2 object metadata path implemented. Requires configured R2 secrets and end-to-end validation |
 | Prescriptions | Legal digital signature | Not implemented. Application approval must not be described as a cryptographic or legally validated e-signature |
-| Earnings | Doctor ledger | Read-only ledger display implemented |
-| Earnings | ₹190 entitlement calculation | Stored in request data; payment reconciliation and payout are not implemented |
-| Earnings | Bank onboarding, payout, invoices and tax reporting | Not implemented |
+| Earnings | Doctor ledger | Ledger display implemented. Refresh action reloads wallet, ledger and withdrawal history |
+| Earnings | ₹190 entitlement calculation | Standard entitlement is credited idempotently after a paid consultation is completed. Emergency entitlement is credited after the deferred payment is approved |
+| Earnings | UPI and offline bank withdrawal requests | UPI ID or validated bank beneficiary details can be submitted. Available-balance checks and idempotent ledger debit are implemented. Operator must execute the transfer and record its UTR; automatic payout provider integration, invoices and tax reporting remain |
 | Information | About, Privacy, Terms and Contact | Shared pages are present. Privacy and Terms are pre-release drafts |
 | Support | Authenticated support requests | Doctor-owned support request create/list API and RLS-backed table implemented |
 | Notifications | New request, call, follow-up and payout alerts | Not implemented |
@@ -85,6 +85,8 @@ This tracker separates code implemented in the repository from features that are
 - R2 upload and download access uses short-lived, object-specific signed URLs.
 - The `medlive-private-files` bucket exists in Cloudflare R2. The Doctor project still needs `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET_NAME` Edge Function secrets.
 - The audio broker expects `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` in the Doctor project's Edge Function secrets.
+- The UPI payment functions expect `MEDLIVE_UPI_VPA`, `MEDLIVE_UPI_PAYEE_NAME` and a separate `MEDLIVE_PAYMENT_ADMIN_TOKEN` in the Doctor project's Edge Function secrets. Doctor payout review expects `MEDLIVE_PAYOUT_ADMIN_TOKEN`.
+- Patient language is stored in the Medlive Patient project; payout and payment records are stored in the Medlive Doctor project.
 - Malware scanning, retention enforcement, scheduled cleanup, backup deletion policy and a formal audit trail still need production implementation.
 
 ## Later web admin panel
@@ -100,4 +102,4 @@ This tracker separates code implemented in the repository from features that are
 
 ## Release boundary
 
-The current branch contains substantially more than a visual prototype: authentication, patient profiles, doctor discovery, geospatial matching, text chat, R2 file brokering, prescription PDF generation, support requests, and an audio-only WebRTC signalling/client path are in the codebase. Some of these integrations remain dependent on Cloudflare secrets and must pass authenticated end-to-end tests on real Android and iOS devices. Standard payments, FCM, secure session storage, patient-history access for doctors, AI clinical scribe, legally validated signing, account export/deletion and the admin panel remain incomplete. This is not yet a production-ready telehealth release.
+The current branch adds patient English/Hindi/Bengali language preference, UPI QR checkout with manual UTR review, ten-second doctor offer rotation, patient matching retry, prescription details and refresh, and doctor UPI/bank withdrawal requests with operator settlement. These paths remain dependent on database migrations, Edge Function deployment, secret configuration and authenticated tests on real Android devices. Automatic UPI/bank payment verification, automatic doctor payouts, FCM, secure session persistence, doctor access to patient history/allergies, AI clinical scribe, legally validated signing, account export/deletion and the admin panel remain incomplete. The audio workflow also needs two-device verification. This is not yet a production-ready telehealth release.
