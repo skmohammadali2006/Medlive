@@ -52,6 +52,7 @@ This tracker separates code implemented in the repository from features that are
 |---|---|---|
 | Account | Doctor email/password sign-up and sign-in | Implemented against the dedicated Doctor Auth project |
 | Onboarding | Name, phone, registration number/council and profile | Implemented. Registration verification is an external admin task |
+| Consent | Doctor Terms and Privacy acceptance | Required during professional profile submission and recorded idempotently in doctor_consent_events. Policy content remains pre-release draft |
 | Verification | Pending/under-review/verified/rejected/suspended states | Database states are enforced. Admin review UI and verification automation remain |
 | Verification | Registration certificate, degree and identity uploads | New uploads use the R2 broker. Existing Supabase Storage documents retain legacy signed-link fallback. R2 secrets remain a deployment requirement |
 | Availability | Online/offline control | Implemented. Only verified doctors can go online |
