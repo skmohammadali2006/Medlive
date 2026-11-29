@@ -912,9 +912,9 @@ fn App() -> Element {
                                 span { class: "ml-pill", "{item.status.to_uppercase()}" }
                             }
                             p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
-                            p { class: "ml-small", if item.payment_status == "pending" { "Payment required: ₹200. No doctor has been assigned until payment confirmation." } else { "Emergency consultation. No standard payment required." } }
+                            p { class: "ml-small", if item.payment_status == "pending" { "Payment required: ₹200. No doctor has been assigned until payment confirmation." } else if item.payment_status == "deferred" { "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care." } else { "Payment status: {item.payment_status}" } }
                             if item.request_type == "emergency" {
-                                p { class: "ml-small ml-muted", "Emergency request. Standard payment is not required to submit this request." }
+                                p { class: "ml-small ml-muted", "Emergency escalation is not blocked by the standard upfront payment step. If this is life-threatening, call 112." }
                             }
                         }
                     }
