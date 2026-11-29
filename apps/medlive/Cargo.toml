@@ -9,6 +9,7 @@ dioxus.workspace = true
 medlive-design-system = { path = "../../crates/medlive-design-system" }
 medlive-supabase = { path = "../../crates/medlive-supabase" }
 medlive-location = { path = "../../crates/medlive-location" }
+medlive-audio = { path = "../../crates/medlive-audio" }
 
 [build-dependencies]
 dotenvy = "=0.15.7"
