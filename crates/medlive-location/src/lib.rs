@@ -149,11 +149,6 @@ extern "Kotlin" {
     pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
-impl GeolocationPlugin {
-    fn new() -> Result<Self> { Ok(Self {}) }
-}
-
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub struct GeolocationPlugin;
 
