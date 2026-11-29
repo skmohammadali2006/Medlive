@@ -138,6 +138,10 @@ async function pollSignals() {
   while (!stopped) {
     try {
       const result = await broker({ action: "poll", after_sequence: pollCursor });
+      if (result.call_expired) {
+        await cleanup("failed", false);
+        return;
+      }
       for (const signal of result.signals || []) {
         if (Number.isSafeInteger(signal.sequence)) pollCursor = Math.max(pollCursor, signal.sequence);
         await handleSignal(signal);
@@ -145,7 +149,7 @@ async function pollSignals() {
     } catch (error) {
       emit("warning", { message: error.message || "Audio signaling temporarily unavailable." });
     }
-    await new Promise(resolve => setTimeout(resolve, 650));
+    await new Promise(resolve => setTimeout(resolve, 1000));
   }
 }
 
