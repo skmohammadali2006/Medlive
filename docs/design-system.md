@@ -20,6 +20,12 @@ This is an adaptation, not a claim that the Astryx package itself runs in Dioxus
 - Responsive layout rules and safe-area insets on mobile.
 - Explicit states: default, pressed, focused, selected, disabled, loading, success, warning and error.
 
+## Motion implementation
+
+The shared CSS layer currently includes page-entry fade/translate animation, section entrance, button press feedback, card hover elevation on pointer devices, active navigation indicator movement, alert entrance and skeleton shimmer. Durations and easing use shared CSS custom properties mirrored by Rust constants. Reduced-motion preferences disable these animations and transitions.
+
+This is CSS motion in the Dioxus WebView, not native Android or iOS animation APIs. Dioxus documents CSS animation support in its mobile WebView target; it does not provide native Android animation/widget parity. Motion should remain restrained around clinical tasks and must not imply that a call or request is active before the backend confirms it.
+
 ## Interaction conventions
 
 - Prefer semantic components over one-off markup.
@@ -61,4 +67,4 @@ This is an adaptation, not a claim that the Astryx package itself runs in Dioxus
 16. ChatMessageBubble and Composer.
 17. PrescriptionSummary and DocumentCard.
 
-These components will be built and verified incrementally in the shared Rust crate. Both applications must use the same token and component APIs.
+The current shared crate contains SectionHeading, StatusPill and MetricCard. The additional components above remain planned. Both applications share the token layer and CSS motion rules.
