@@ -4,7 +4,7 @@ mod validation;
 use medlive_design_system::tokens;
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
-    ConsultationMessage, PatientConsultation, PatientFavoriteDoctor, SupabaseClient, SupabaseError, VerifiedDoctor,
+    ConsultationMessage, PatientConsultation, SupabaseClient, SupabaseError, VerifiedDoctor,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
