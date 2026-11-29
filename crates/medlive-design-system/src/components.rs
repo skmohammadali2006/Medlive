@@ -97,3 +97,216 @@ pub fn DocumentRow(title: String, subtitle: String, state: Option<String>) -> El
         }
     }
 }
+
+
+/// Support request data collected by the shared Contact page.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ContactRequestData {
+    pub category: String,
+    pub subject: String,
+    pub message: String,
+}
+
+/// Shared informational pages for both Medlive applications.
+/// Text is a pre-release draft and must be checked against the operating entity's final legal terms.
+#[component]
+pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
+    let (title, subtitle) = match page.as_str() {
+        "about" => ("About Medlive", "Connected care, with people and clinical decisions at the centre."),
+        "privacy" => ("Privacy policy", "A pre-release summary of how Medlive currently handles account and health information."),
+        _ => ("Terms and conditions", "Pre-release terms for using Medlive and Medlive Care."),
+    };
+
+    rsx! {
+        section { class: "ml-main ml-info-page",
+            button {
+                class: "ml-info-back",
+                onclick: move |_| on_back.call(()),
+                "← Back"
+            }
+            div { class: "ml-page-top",
+                div { class: "ml-eyebrow", "MEDLIVE INFORMATION" }
+                h1 { class: "ml-page-heading", "{title}" }
+                p { class: "ml-page-description", "{subtitle}" }
+            }
+            if page == "about" {
+                div { class: "ml-info-card",
+                    h2 { "What Medlive is" }
+                    p { "Medlive is a patient application and Medlive Care is the companion workspace for doctors. The service is being developed to help patients discover doctors, request consultations, communicate by audio and chat, and keep relevant medical documents together." }
+                    p { "The apps are separate. A patient signs in to Medlive. A doctor signs in to Medlive Care. Consultation records are linked through the service so that only the assigned participants can access the relevant consultation information." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "How consultations work" }
+                    p { "Consultations are designed for audio calls only. The apps do not offer video calling. A separate consultation chat supports text and approved document or image attachments." }
+                    p { "Patients can browse doctors marked as verified by Medlive, save doctors, request care and manage their health documents. Doctors can manage availability, review assigned requests, record clinical notes and prepare prescriptions." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "A note about emergencies" }
+                    p { "Medlive is not an emergency dispatch service. Do not wait for an app response when someone may be seriously ill or injured. In India, call 112 or go to the nearest emergency department." }
+                    a { class: "ml-inline-link", href: "tel:112", "Call India's emergency number, 112" }
+                }
+                div { class: "ml-info-card",
+                    h2 { "Our current release" }
+                    p { "Some integrations are still being completed and tested, including payment processing, push notifications and native secure session storage. Features that are not active are identified in the app and must not be relied on as available services." }
+                }
+            } else if page == "privacy" {
+                div { class: "ml-info-draft", "PRE-RELEASE DRAFT. This policy needs review and completion by the legal entity operating Medlive before public launch." }
+                div { class: "ml-info-card",
+                    h2 { "1. Information we handle" }
+                    p { "Account information may include your name, email address, phone number, date of birth and locality. Doctor accounts may also contain professional profile details, registration information and documents submitted for verification." }
+                    p { "When you use the service, the apps may process consultation requests, symptoms you choose to share, messages, clinical notes, prescription details, uploaded health records, support requests and basic technical information required to operate and secure the service." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "2. Location and device permissions" }
+                    p { "Location is optional. When you choose nearby doctor search or location-based matching, the app requests device location permission. The current matching flow sends the coordinates for that request and does not save the patient's precise coordinates in the consultation record. Your profile locality may be stored separately." }
+                    p { "Microphone access is requested for an audio consultation. The apps do not provide video calls and do not request camera access for calling. Selecting a file uses the platform file picker and only the file you select is uploaded." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "3. How information is used" }
+                    p { "Information is used to authenticate accounts, maintain profiles, show available doctors, route consultation requests, support audio and chat, deliver medical documents to the authorised participants, respond to support requests, protect the service and meet applicable legal obligations." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "4. Storage and service providers" }
+                    p { "Medlive uses Supabase for authentication, database and application APIs. Private medical files, prescription documents, doctor credentials and consultation attachments are designed to be stored in a private Cloudflare R2 bucket. Access is mediated by the service and uses short-lived authorised links." }
+                    p { "Audio media is intended to travel through WebRTC between participants, directly where possible or through a relay where necessary. The current app does not provide call recording. Network and signaling information may be processed to establish and maintain a call." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "5. Who can access information" }
+                    p { "Consultation information is intended for the patient and the doctor assigned to that consultation, plus authorised service personnel where support, safety, verification or legal obligations require access. Information may also be processed by infrastructure providers operating the service on our instructions." }
+                    p { "Do not share another person's medical information unless you have the authority and consent required by law." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "6. Retention, security and your choices" }
+                    p { "The service uses authentication, database access controls and private object storage. No internet service can guarantee absolute security. The final retention schedule, account deletion process, export process and backup deletion periods must be published by the operating entity before launch." }
+                    p { "You can use the in-app Contact us page to ask about your information, request help or report a privacy concern. The app currently supports deletion of patient health-record entries, but this is not the same as complete account erasure." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "7. Changes and contact" }
+                    p { "This is a development draft. The final version must identify the legal entity, registered address, privacy contact, applicable jurisdiction, retention periods and effective date. Material changes should be communicated in the service." }
+                }
+            } else {
+                div { class: "ml-info-draft", "PRE-RELEASE DRAFT. These terms need legal review and confirmation of the operating entity before public launch." }
+                div { class: "ml-info-card",
+                    h2 { "1. Acceptance and eligibility" }
+                    p { "By creating or using a Medlive or Medlive Care account, you agree to the final terms and privacy policy published by the service. You must provide accurate information and use only an account you are authorised to control. Doctor accounts are for registered practitioners who are permitted to practise in their jurisdiction." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "2. Scope of the service" }
+                    p { "Medlive helps patients discover doctors, request consultations, exchange messages and manage health documents. Medlive Care provides doctors with tools for assigned requests, availability, clinical notes and prescriptions. The service is not an ambulance, emergency hotline or substitute for emergency or in-person care." }
+                    p { "The apps support audio consultations only. Video calling is not offered. Audio and chat availability depends on device permissions, network conditions and service availability." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "3. Medical decisions and emergencies" }
+                    p { "A doctor is responsible for professional decisions, diagnosis, treatment and prescriptions made during a consultation. Patients must provide accurate information and seek in-person assessment when advised. Do not delay emergency care to use the app. In India, call 112 for an emergency." }
+                    p { "A prescription generated in the app records a doctor's approval in the service. Unless a legally recognised digital signature process is expressly provided, the PDF must not be represented as a cryptographic e-signature certificate." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "4. Requests, fees and payments" }
+                    p { "The intended standard consultation price is ₹200. The intended gross doctor entitlement is ₹190 and the platform fee is ₹10. The emergency request flow does not require the standard upfront payment. Any payable amount, taxes, payment method and cancellation rules must be shown before a paid request is confirmed." }
+                    p { "Payment checkout, refunds and payout processing are not yet active in this development build. A payment must not be described as collected unless the app confirms it through the authorised payment service." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "5. Your responsibilities" }
+                    p { "Keep your credentials private, provide accurate information, use respectful communication and upload only material you are authorised to share. Do not misuse the service, impersonate a practitioner, interfere with another user's access or attempt to bypass security controls." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "6. Availability and limitations" }
+                    p { "The service may be unavailable due to maintenance, network interruption, device incompatibility or third-party service failures. A displayed doctor or availability state is not a guarantee that a doctor will accept a request or that a consultation can be completed." }
+                }
+                div { class: "ml-info-card",
+                    h2 { "7. Account suspension and disputes" }
+                    p { "The service may restrict access where required for security, safety, suspected fraud, misuse or legal compliance. The final terms must specify the governing law, dispute process, limitation of liability, termination rights and the operating entity's legal details." }
+                }
+            }
+            p { class: "ml-info-footer", "Document version: pre-release draft, November 29, 2026. Use Contact us for questions or corrections." }
+        }
+    }
+}
+
+/// Shared, accessible support form used by both mobile applications.
+#[component]
+pub fn ContactPage(
+    on_back: EventHandler<()>,
+    on_submit: EventHandler<ContactRequestData>,
+    busy: bool,
+    error: Option<String>,
+    notice: Option<String>,
+) -> Element {
+    let mut category = use_signal(|| "account".to_string());
+    let mut subject = use_signal(String::new);
+    let mut message = use_signal(String::new);
+    let can_submit = subject().trim().chars().count() >= 4
+        && subject().trim().chars().count() <= 120
+        && message().trim().chars().count() >= 10
+        && message().trim().chars().count() <= 4000;
+
+    rsx! {
+        section { class: "ml-main ml-info-page",
+            button {
+                class: "ml-info-back",
+                onclick: move |_| on_back.call(()),
+                "← Back"
+            }
+            div { class: "ml-page-top",
+                div { class: "ml-eyebrow", "HELP AND SUPPORT" }
+                h1 { class: "ml-page-heading", "Contact us" }
+                p { class: "ml-page-description", "Send a support request. Do not include passwords, OTPs or information about another patient." }
+            }
+            div { class: "ml-info-card ml-contact-form",
+                label { class: "ml-field-label", "What do you need help with?" }
+                select {
+                    value: "{category}",
+                    oninput: move |e| category.set(e.value()),
+                    option { value: "account", "Account and sign-in" }
+                    option { value: "consultation", "Consultation or audio call" }
+                    option { value: "medical_records", "Medical records or prescription" }
+                    option { value: "doctor_verification", "Doctor profile or verification" }
+                    option { value: "billing", "Billing or payment" }
+                    option { value: "privacy", "Privacy or data request" }
+                    option { value: "other", "Other" }
+                }
+                label { class: "ml-field-label", "Subject" }
+                input {
+                    class: "ml-input",
+                    maxlength: "120",
+                    value: "{subject}",
+                    placeholder: "A short description",
+                    oninput: move |e| subject.set(e.value())
+                }
+                label { class: "ml-field-label", "Message" }
+                textarea {
+                    class: "ml-textarea",
+                    rows: 6,
+                    maxlength: "4000",
+                    value: "{message}",
+                    placeholder: "Describe the issue and include the steps that led to it.",
+                    oninput: move |e| message.set(e.value())
+                }
+                p { class: "ml-field-help", "{message().chars().count()} / 4,000 characters. Never send passwords or one-time codes." }
+                if let Some(error) = error {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{error}" }
+                }
+                if let Some(notice) = notice {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{notice}" }
+                }
+                button {
+                    class: "ml-button ml-button--primary ml-button--block",
+                    disabled: busy || !can_submit,
+                    onclick: move |_| {
+                        on_submit.call(ContactRequestData {
+                            category: category(),
+                            subject: subject().trim().to_string(),
+                            message: message().trim().to_string(),
+                        });
+                    },
+                    if busy { "Sending request…" } else { "Send support request" }
+                }
+            }
+            div { class: "ml-info-card",
+                h2 { "For urgent medical problems" }
+                p { "Contact us is not an emergency service. Call 112 in India or seek immediate local emergency care." }
+                a { class: "ml-inline-link", href: "tel:112", "Call 112" }
+            }
+        }
+    }
+}
