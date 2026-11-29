@@ -141,10 +141,10 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
   public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
     let errorMessage = error.localizedDescription
 
-    // Notify all position callbacks
+    // Notify all position callbacks with valid JSON, even when the
+    // native error message contains quotes or other escaped characters.
     for (_, callback) in self.positionCallbacks {
-      let errorJson = "{\"error\":\"\(errorMessage)\"}"
-      callback(errorJson)
+      callback(self.jsonError(errorMessage))
     }
     self.positionCallbacks.removeAll()
 
