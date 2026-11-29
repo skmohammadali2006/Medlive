@@ -1426,18 +1426,20 @@ fn App() -> Element {
                     }
                 }
                 h2 { class: "ml-section-title", "Withdrawal history" }
-                for item in withdrawals().iter() {
+                {withdrawals().iter().map(|item| {
                     let withdrawal_amount_display = format!("₹{:.2}", item.amount_paise as f64 / 100.0);
                     let withdrawal_status_display = item.status.replace('_', " ").to_uppercase();
                     let withdrawal_method_display = item.method.replace('_', " ");
                     let withdrawal_requested_at = item.requested_at.clone().unwrap_or_default();
+                    rsx! {
                     div { class: "ml-request-card",
                         div { class: "ml-request-head", strong { "{withdrawal_amount_display}" } strong { "{withdrawal_status_display}" } }
                         p { class: "ml-small ml-muted", "{withdrawal_method_display} · {withdrawal_requested_at}" }
                         if let Some(note) = item.admin_note.as_ref() { p { class: "ml-small ml-muted", "Note: {note}" } }
                         if let Some(reference) = item.transfer_reference.as_ref() { p { class: "ml-small ml-muted", "Transfer reference: {reference}" } }
                     }
-                }
+                    }
+                })}
                 if withdrawals().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } } }
                 h2 { class: "ml-section-title", "Ledger" }
                 p { class: "ml-small ml-muted", "Standard consultation split: ₹200 patient price, ₹190 gross doctor entitlement and ₹10 platform fee. Net settlement may differ." }
