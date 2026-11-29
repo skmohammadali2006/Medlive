@@ -138,6 +138,57 @@ struct ConsentInsert<'a> {
 const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,created_at";
 const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
 
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientHealthRecord {
+    pub id: String,
+    pub patient_id: String,
+    pub record_type: String,
+    pub title: String,
+    pub storage_path: String,
+    pub mime_type: Option<String>,
+    pub recorded_on: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PatientHealthRecordUpload {
+    pub title: String,
+    pub record_type: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    pub recorded_on: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SignedStorageUrl {
+    #[serde(rename = "signedURL")]
+    signed_url: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorCredential {
+    pub id: String,
+    pub doctor_id: String,
+    pub credential_type: String,
+    pub title: String,
+    pub storage_path: String,
+    pub review_status: String,
+    pub reviewer_note: Option<String>,
+    pub submitted_at: Option<String>,
+    pub reviewed_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DoctorCredentialUpload {
+    pub credential_type: String,
+    pub title: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorProfile {
     pub id: String,
@@ -349,6 +400,28 @@ struct DoctorProfileInsert<'a> {
     years_experience: i16,
     registration_number: &'a str,
     registration_council: &'a str,
+}
+
+
+fn safe_storage_filename(file_name: &str) -> String {
+    let name = file_name.rsplit(|character| character == '/' || character == '\\').next().unwrap_or("upload");
+    let cleaned: String = name
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
+        .take(80)
+        .collect();
+    if cleaned.is_empty() { "upload".to_string() } else { cleaned }
+}
+
+fn storage_content_type_allowed(mime_type: &str) -> bool {
+    matches!(mime_type, "application/pdf" | "image/jpeg" | "image/png")
+}
+
+fn unique_storage_suffix() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default()
 }
 
 pub enum SignUpOutcome {
@@ -724,6 +797,142 @@ impl SupabaseClient {
     }
 
 
+
+
+    pub async fn list_patient_health_records(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<PatientHealthRecord>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let patient_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("patient_health_records"))
+                .query(&[
+                    ("select", "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at"),
+                    ("patient_id", patient_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "100"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<PatientHealthRecord> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    pub async fn upload_patient_health_record(
+        &self,
+        session: &AuthSession,
+        input: &PatientHealthRecordUpload,
+    ) -> Result<(AuthSession, PatientHealthRecord), SupabaseError> {
+        let title = input.title.trim();
+        if title.is_empty() || title.chars().count() > 160 {
+            return Err(SupabaseError::Api("Record title must contain 1 to 160 characters.".into()));
+        }
+        if !matches!(input.record_type.as_str(), "lab_report" | "prescription" | "imaging" | "discharge_summary" | "other") {
+            return Err(SupabaseError::Api("Choose a valid medical record type.".into()));
+        }
+        if !storage_content_type_allowed(&input.mime_type) {
+            return Err(SupabaseError::Api("Only PDF, JPEG and PNG files are accepted.".into()));
+        }
+        if input.bytes.is_empty() || input.bytes.len() > 20 * 1024 * 1024 {
+            return Err(SupabaseError::Api("Choose a file smaller than 20 MB.".into()));
+        }
+
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let file_name = safe_storage_filename(&input.file_name);
+        let object_path = format!("{}/{:x}-{}", valid_session.user.id, unique_storage_suffix(), file_name);
+        let upload_url = format!("{}/storage/v1/object/patient-health-records/{}", self.base_url, object_path);
+        let upload_response = self.http.post(upload_url)
+            .header("apikey", &self.publishable_key)
+            .bearer_auth(&valid_session.access_token)
+            .header(header::CONTENT_TYPE, &input.mime_type)
+            .header("x-upsert", "false")
+            .body(input.bytes.clone())
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(upload_response).await?;
+
+        let insert_response = self.authenticated_headers(
+            self.http.post(self.rest_url("patient_health_records"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&json!({
+            "patient_id": valid_session.user.id,
+            "record_type": input.record_type,
+            "title": title,
+            "storage_path": object_path,
+            "mime_type": input.mime_type,
+            "recorded_on": input.recorded_on,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+
+        match Self::read_json::<Vec<PatientHealthRecord>>(insert_response).await {
+            Ok(mut rows) => {
+                let record = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+                Ok((valid_session, record))
+            }
+            Err(error) => {
+                let delete_url = format!("{}/storage/v1/object/patient-health-records", self.base_url);
+                let _ = self.http.delete(delete_url)
+                    .header("apikey", &self.publishable_key)
+                    .bearer_auth(&valid_session.access_token)
+                    .json(&json!({"prefixes": [object_path]}))
+                    .send().await;
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn signed_patient_health_record_url(
+        &self,
+        session: &AuthSession,
+        storage_path: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        if !storage_path.starts_with(&format!("{}/", valid_session.user.id)) {
+            return Err(SupabaseError::Api("You can only open your own medical records.".into()));
+        }
+        let url = format!("{}/storage/v1/object/sign/patient-health-records/{}", self.base_url, storage_path);
+        let response = self.http.post(url)
+            .header("apikey", &self.publishable_key)
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({"expiresIn": 300}))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let signed: SignedStorageUrl = Self::read_json(response).await?;
+        let signed_url = if signed.signed_url.starts_with("http") {
+            signed.signed_url
+        } else {
+            format!("{}/storage/v1{}", self.base_url, signed.signed_url)
+        };
+        Ok((valid_session, signed_url))
+    }
+
+    pub async fn delete_patient_health_record(
+        &self,
+        session: &AuthSession,
+        record_id: &str,
+        storage_path: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        if !storage_path.starts_with(&format!("{}/", valid_session.user.id)) {
+            return Err(SupabaseError::Api("You can only delete your own medical records.".into()));
+        }
+        let delete_object_url = format!("{}/storage/v1/object/patient-health-records", self.base_url);
+        let storage_response = self.http.delete(delete_object_url)
+            .header("apikey", &self.publishable_key)
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({"prefixes": [storage_path]}))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(storage_response).await?;
+
+        let id_filter = format!("eq.{record_id}");
+        let patient_filter = format!("eq.{}", valid_session.user.id);
+        let metadata_response = self.authenticated_headers(
+            self.http.delete(self.rest_url("patient_health_records"))
+                .query(&[("id", id_filter.as_str()), ("patient_id", patient_filter.as_str())]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(metadata_response).await?;
+        Ok(valid_session)
+    }
 
     pub async fn list_patient_favorite_doctors(
         &self,
