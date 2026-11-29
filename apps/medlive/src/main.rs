@@ -291,28 +291,28 @@ fn App() -> Element {
                     div { class: "ml-eyebrow", "YOUR HEALTH, MORE CONNECTED" }
                     h1 { class: "ml-auth-title", {crate::i18n::tr(&language(), "Good care starts with a conversation.")} }
                     p { class: "ml-page-description",
-                        "Connect with verified doctors through secure audio consultations. Keep your prescriptions and health information together."
+                        {crate::i18n::tr(&language(), "Connect with verified doctors through secure audio consultations. Keep your prescriptions and health information together.")}
                     }
                 }
                 div { class: "ml-auth-feature-list",
                     div { class: "ml-auth-feature",
                         span { class: "ml-auth-feature-icon", "＋" }
                         div {
-                            strong { "Verified medical professionals" }
+                            strong { {crate::i18n::tr(&language(), "Verified medical professionals")} }
                             p { {crate::i18n::tr(&language(), "Find clinicians available for your locality.")} }
                         }
                     }
                     div { class: "ml-auth-feature",
                         span { class: "ml-auth-feature-icon", "◖" }
                         div {
-                            strong { "Private audio consultations" }
+                            strong { {crate::i18n::tr(&language(), "Private audio consultations")} }
                             p { {crate::i18n::tr(&language(), "Speak with a doctor and share reports in call chat.")} }
                         }
                     }
                     div { class: "ml-auth-feature",
                         span { class: "ml-auth-feature-icon", "▤" }
                         div {
-                            strong { "Your health records" }
+                            strong { {crate::i18n::tr(&language(), "Your health records")} }
                             p { {crate::i18n::tr(&language(), "Keep prescriptions and consultation history organised.")} }
                         }
                     }
@@ -365,9 +365,9 @@ fn App() -> Element {
                             class: "ml-input",
                             r#type: "text",
                             value: full_name(),
-                            placeholder: "Your name",
+                            placeholder: {crate::i18n::tr(&language(), "Your name")},
                             autocomplete: "name",
-                            aria_label: "Full name",
+                            aria_label: {crate::i18n::tr(&language(), "Full name")},
                             oninput: move |event| full_name.set(event.value()),
                         }
                     }
@@ -382,7 +382,7 @@ fn App() -> Element {
                             aria_label: "Mobile number",
                             oninput: move |event| phone.set(event.value()),
                         }
-                        p { class: "ml-field-help", "We use this for account contact. It is not phone-verified in this release." }
+                        p { class: "ml-field-help", {crate::i18n::tr(&language(), "We use this for account contact. It is not phone-verified in this release.")} }
                     }
                     div { class: "ml-form-field",
                         label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
@@ -392,7 +392,7 @@ fn App() -> Element {
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
-                            aria_label: "Email address",
+                            aria_label: {crate::i18n::tr(&language(), "Email address")},
                             oninput: move |event| email.set(event.value()),
                         }
                     }
@@ -402,9 +402,9 @@ fn App() -> Element {
                             class: "ml-input",
                             r#type: "password",
                             value: password(),
-                            placeholder: "At least 8 characters",
+                            placeholder: {crate::i18n::tr(&language(), "At least 8 characters")},
                             autocomplete: "new-password",
-                            aria_label: "Password",
+                            aria_label: {crate::i18n::tr(&language(), "Password")},
                             oninput: move |event| password.set(event.value()),
                         }
                     }
@@ -414,9 +414,9 @@ fn App() -> Element {
                             class: "ml-input",
                             r#type: "password",
                             value: confirm_password(),
-                            placeholder: "Enter your password again",
+                            placeholder: {crate::i18n::tr(&language(), "Enter your password again")},
                             autocomplete: "new-password",
-                            aria_label: "Confirm password",
+                            aria_label: {crate::i18n::tr(&language(), "Confirm password")},
                             oninput: move |event| confirm_password.set(event.value()),
                         }
                     }
@@ -515,26 +515,26 @@ fn App() -> Element {
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Email address" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
                         input {
                             class: "ml-input",
                             r#type: "email",
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
-                            aria_label: "Email address",
+                            aria_label: {crate::i18n::tr(&language(), "Email address")},
                             oninput: move |event| email.set(event.value()),
                         }
                     }
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Password" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Password")} }
                         input {
                             class: "ml-input",
                             r#type: "password",
                             value: password(),
-                            placeholder: "Your password",
+                            placeholder: {crate::i18n::tr(&language(), "Your password")},
                             autocomplete: "current-password",
-                            aria_label: "Password",
+                            aria_label: {crate::i18n::tr(&language(), "Password")},
                             oninput: move |event| password.set(event.value()),
                         }
                     }
@@ -617,8 +617,8 @@ fn App() -> Element {
                     ". Open the message and confirm your address before signing in."
                 }
                 AuthMessages { error: error(), notice: notice() }
-                button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, "I have confirmed my email" }
-                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, "Back to registration" }
+                button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "I have confirmed my email")} }
+                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Back to registration")} }
             }
         },
         Screen::ForgotPassword => rsx! {
@@ -632,14 +632,14 @@ fn App() -> Element {
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Email address" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
                         input {
                             class: "ml-input",
                             r#type: "email",
                             value: email(),
                             placeholder: "you@example.com",
                             autocomplete: "email",
-                            aria_label: "Recovery email address",
+                            aria_label: {crate::i18n::tr(&language(), "Recovery email address")},
                             oninput: move |event| email.set(event.value()),
                         }
                     }
@@ -688,14 +688,14 @@ fn App() -> Element {
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
                     div { class: "ml-form-field",
-                        label { class: "ml-field-label", "Full name" }
+                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Full name")} }
                         input {
                             class: "ml-input",
                             r#type: "text",
                             value: full_name(),
-                            placeholder: "Your name",
+                            placeholder: {crate::i18n::tr(&language(), "Your name")},
                             autocomplete: "name",
-                            aria_label: "Full name",
+                            aria_label: {crate::i18n::tr(&language(), "Full name")},
                             oninput: move |event| full_name.set(event.value()),
                         }
                     }
@@ -710,7 +710,7 @@ fn App() -> Element {
                             aria_label: "Mobile number",
                             oninput: move |event| phone.set(event.value()),
                         }
-                        p { class: "ml-field-help", "Contact number. Phone verification is a separate step and is not claimed as complete here." }
+                        p { class: "ml-field-help", {crate::i18n::tr(&language(), "Contact number. Phone verification is a separate step and is not claimed as complete here.")} }
                     }
                     div { class: "ml-form-field",
                         label { class: "ml-field-label", {crate::i18n::tr(&language(), "Date of birth (optional)")} }
@@ -728,9 +728,9 @@ fn App() -> Element {
                             class: "ml-input",
                             r#type: "text",
                             value: locality(),
-                            placeholder: "Area or locality",
+                            placeholder: {crate::i18n::tr(&language(), "Area or locality")},
                             autocomplete: "address-level3",
-                            aria_label: "Locality",
+                            aria_label: {crate::i18n::tr(&language(), "Locality")},
                             oninput: move |event| locality.set(event.value()),
                         }
                     }
@@ -832,7 +832,7 @@ fn App() -> Element {
                         }
                     }
                 }
-                p { class: "ml-auth-footnote", "Only the details above are required for this profile. You can add more health information when you use the relevant features." }
+                p { class: "ml-auth-footnote", {crate::i18n::tr(&language(), "Only the details above are required for this profile. You can add more health information when you use the relevant features.")} }
             }
         },
         _ => rsx! {},
