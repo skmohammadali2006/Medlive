@@ -27,8 +27,7 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
     // Parse options from JSON
     guard let optionsData = optionsJson.data(using: .utf8),
           let optionsDict = try? JSONSerialization.jsonObject(with: optionsData) as? [String: Any] else {
-      let error = ["error": "Invalid options JSON"]
-      return (try? JSONSerialization.data(withJSONObject: error))?.base64EncodedString() ?? ""
+      return self.jsonError("Invalid options JSON")
     }
 
     let enableHighAccuracy = optionsDict["enableHighAccuracy"] as? Bool ?? false
@@ -103,8 +102,7 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
         status = "prompt"
       }
     } else {
-      let error = ["error": "Location services are not enabled"]
-      return (try? JSONSerialization.data(withJSONObject: error))?.base64EncodedString() ?? ""
+      return self.jsonError("Location services are not enabled")
     }
 
     let result: [String: String] = ["location": status, "coarseLocation": status]
@@ -132,12 +130,7 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
         return self.checkPermissionsJson()
       }
     } else {
-      let error = ["error": "Location services are not enabled"]
-      if let jsonData = try? JSONSerialization.data(withJSONObject: error),
-         let jsonString = String(data: jsonData, encoding: .utf8) {
-        return jsonString
-      }
-      return ""
+      return self.jsonError("Location services are not enabled")
     }
   }
 
@@ -185,6 +178,13 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
   //
   // Internal/Helper methods
   //
+
+  private func jsonError(_ message: String) -> String {
+    let escaped = message
+      .replacingOccurrences(of: "\\\\", with: "\\\\\\\\")
+      .replacingOccurrences(of: "\\"", with: "\\\\u0022")
+    return "{\\"error\\":\\"\\(escaped)\\"}"
+  }
 
   private func convertLocationToJson(_ location: CLLocation) -> String {
     var ret: [String: Any] = [:]
