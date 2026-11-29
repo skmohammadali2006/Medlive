@@ -50,7 +50,7 @@ fn medicine_payload(lines: &str) -> serde_json::Value {
 fn main() { dioxus::launch(App); }
 
 fn App() -> Element {
-    let client = use_hook(|| {
+    let client = use_signal(|| {
         match (
             option_env!("MEDLIVE_DOCTOR_SUPABASE_URL"),
             option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"),
@@ -150,7 +150,7 @@ fn App() -> Element {
             requests().iter().any(|request| &request.id == id && request.status == "in_progress")
         });
         if let (Some(consultation_id), Some(active_session)) = (selected_id, active_session) {
-            let client = client.clone();
+            let client = client.read().as_ref().cloned();
             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
             spawn(async move {
@@ -225,7 +225,7 @@ fn App() -> Element {
 
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
 
-    if client.is_none() {
+    if client.read().is_none() {
         return rsx! {
             style { "{styles}" }
             div { class: "ml-care-app",
@@ -280,7 +280,7 @@ fn App() -> Element {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: loading(),
                         onclick: move |_| {
-                            let c = client.clone();
+                            let c = client.read().as_ref().cloned();
                             let e = email().trim().to_string();
                             let p = password();
                             let n = full_name().trim().to_string();
@@ -412,7 +412,7 @@ fn App() -> Element {
                 header { class: "ml-care-topbar",
                     div { class: "ml-brand", span { class: "ml-brand-mark", "M" } div { "Medlive Care" p { class: "ml-care-subtitle", "Professional onboarding" } } }
                     button { class: "ml-section-link", onclick: move |_| {
-                        let c = client.clone(); let s = session();
+                        let c = client.read().as_ref().cloned(); let s = session();
                         spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
                     }, "Sign out" }
                 }
@@ -460,7 +460,7 @@ fn App() -> Element {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: loading(),
                         onclick: move |_| {
-                            let c = client.clone(); let s = session();
+                            let c = client.read().as_ref().cloned(); let s = session();
                             let input = DoctorProfileInput {
                                 full_name: full_name().trim().to_string(),
                                 phone: if phone().trim().is_empty() { None } else { Some(phone().trim().to_string()) },
@@ -520,10 +520,18 @@ fn App() -> Element {
     }
 
     let current_profile = profile().unwrap();
+    let request_rows = requests();
+    let ledger_rows = ledger();
+    let prescription_rows = prescriptions();
+    let chat_message_rows = chat_messages();
+    let withdrawal_rows = withdrawals();
+    let availability_rows = availability();
+    let credential_rows = credentials();
+    let service_area_rows = service_areas();
     let is_online = current_profile.is_accepting_requests;
-    let pending_count = requests().iter().filter(|r| r.status == "pending" || r.status == "offered").count();
-    let completed_count = requests().iter().filter(|r| r.status == "completed").count();
-    let gross_paise: i64 = ledger().iter().map(|e| if e.entry_type == "payout" { -(e.amount_paise as i64).abs() } else { e.amount_paise as i64 }).sum();
+    let pending_count = request_rows.iter().filter(|r| r.status == "pending" || r.status == "offered").count();
+    let completed_count = request_rows.iter().filter(|r| r.status == "completed").count();
+    let gross_paise: i64 = ledger_rows.iter().map(|e| if e.entry_type == "payout" { -(e.amount_paise as i64).abs() } else { e.amount_paise as i64 }).sum();
     let gross_display = format!("₹{:.2}", gross_paise as f64 / 100.0);
     let wallet_available_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.available_paise).unwrap_or(0) as f64 / 100.0);
     let wallet_pending_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.pending_withdrawal_paise).unwrap_or(0) as f64 / 100.0);
@@ -558,7 +566,7 @@ fn App() -> Element {
                         aria_label: if is_online { "Go offline" } else { "Go online" },
                         disabled: current_profile.verification_status != "verified",
                         onclick: move |_| {
-                            let c = client.clone(); let s = session(); let next = !is_online;
+                            let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
                             loading.set(true); error.set(String::new());
                             spawn(async move {
                                 if let (Some(c), Some(s)) = (c, s) {
@@ -601,7 +609,7 @@ fn App() -> Element {
                     if requests().is_empty() {
                         div { class: "ml-card", p { class: "ml-muted", "No assigned requests yet." } }
                     } else {
-                        {requests().iter().take(3).map(|item| {
+                        {request_rows.iter().take(3).map(|item| {
                             let request_title = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
                             let request_locality = item.patient_locality.clone().unwrap_or_else(|| "Location not provided".to_string());
                             let request_type = item.request_type.clone();
@@ -623,7 +631,7 @@ fn App() -> Element {
             section { class: "ml-care-main",
                 SectionHeading { title: "Consultation requests".to_string(), subtitle: Some("Only requests assigned to your verified doctor account are shown.".to_string()) }
                 button { class: "ml-button ml-button--secondary", onclick: move |_| {
-                    let c = client.clone(); let s = session();
+                    let c = client.read().as_ref().cloned(); let s = session();
                     spawn(async move { if let (Some(c), Some(s)) = (c, s) {
                         match c.list_doctor_requests(&s).await { Ok((s, rows)) => { session.set(Some(s)); requests.set(rows); }, Err(err) => error.set(err.to_string()) }
                     }});
@@ -637,7 +645,7 @@ fn App() -> Element {
                 if requests().is_empty() {
                     div { class: "ml-card", p { class: "ml-muted", "No assigned requests. New requests will appear here after the secure matching service assigns them." } }
                 }
-                {requests().iter().map(|item| {
+                {request_rows.iter().map(|item| {
                     let accept_request_id = item.id.clone();
                     let decline_request_id = item.id.clone();
                     let specialty_label = item.specialty.clone().unwrap_or_else(|| "GENERAL CONSULTATION".to_string()).to_uppercase();
@@ -675,7 +683,7 @@ fn App() -> Element {
                                     class: "ml-button ml-button--primary",
                                     disabled: request_action_busy() || !is_online || current_profile.verification_status != "verified",
                                     onclick: move |_| {
-                                        let c = client.clone();
+                                        let c = client.read().as_ref().cloned();
                                         let active_session = session();
                                         let id = accept_request_id.clone();
                                         request_action_busy.set(true);
@@ -707,7 +715,7 @@ fn App() -> Element {
                                     class: "ml-button ml-button--secondary",
                                     disabled: request_action_busy(),
                                     onclick: move |_| {
-                                        let c = client.clone();
+                                        let c = client.read().as_ref().cloned();
                                         let active_session = session();
                                         let id = decline_request_id.clone();
                                         request_action_busy.set(true);
@@ -755,7 +763,7 @@ fn App() -> Element {
                         p { class: "ml-subtitle", "Open an accepted or in-progress request to record findings and prepare a prescription." }
                     }
                 }
-                {requests().iter().filter(|r| r.status == "accepted" || r.status == "in_progress").map(|item| {
+                {request_rows.iter().filter(|r| r.status == "accepted" || r.status == "in_progress").map(|item| {
                     let request_id = item.id.clone();
                     let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                     let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
@@ -780,7 +788,7 @@ fn App() -> Element {
                                     class: "ml-button ml-button--secondary",
                                     disabled: request_action_busy(),
                                     onclick: move |_| {
-                                        let c = client.clone();
+                                        let c = client.read().as_ref().cloned();
                                         let active_session = session();
                                         let id = start_id.clone();
                                         request_action_busy.set(true);
@@ -821,6 +829,9 @@ fn App() -> Element {
                     let chat_consultation_id = request.id.clone();
                     let chat_id_for_attachment = chat_consultation_id.clone();
                     let chat_id_for_text = chat_consultation_id.clone();
+                    let refresh_call_consultation_id = request.id.clone();
+                    let start_call_consultation_id = request.id.clone();
+                    let start_call_doctor_id = current_profile.id.clone();
                     rsx! {
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
@@ -834,11 +845,11 @@ fn App() -> Element {
                             button {
                                 class: "ml-button ml-button--secondary ml-button--block",
                                 onclick: move |_| {
-                                    let c = client.clone();
+                                    let c = client.read().as_ref().cloned();
                                     let active_session = session();
                                     let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                     let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                    let consultation_id = request.id.clone();
+                                    let consultation_id = refresh_call_consultation_id.clone();
                                     spawn(async move {
                                         if let (Some(c), Some(active_session)) = (c, active_session) {
                                             match c.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
@@ -868,12 +879,12 @@ fn App() -> Element {
                                 class: "ml-button ml-button--primary ml-button--block",
                                 disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "incoming call" | "ended" | "failed" | "call declined"),
                                 onclick: move |_| {
-                                    let c = client.clone();
+                                    let c = client.read().as_ref().cloned();
                                     let active_session = session();
                                     let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                     let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                    let consultation_id = request.id.clone();
-                                    let doctor_id = current_profile.id.clone();
+                                    let consultation_id = start_call_consultation_id.clone();
+                                    let doctor_id = start_call_doctor_id.clone();
                                     audio_call_loading.set(true);
                                     audio_call_error.set(String::new());
                                     spawn(async move {
@@ -959,10 +970,12 @@ fn App() -> Element {
                                 h3 { class: "ml-section-title", "Audio call" }
                                 if call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str()) && matches!(audio_call_status().as_str(), "not connected" | "incoming call") {
                                     p { class: "ml-small", "Incoming call. Accept it with the button above. Microphone access is requested only when you join." }
+                                    let call_for_decline = call.clone();
                                     button {
                                         class: "ml-call-control",
                                         onclick: move |_| {
-                                            let c = client.clone();
+                                            let c = client.read().as_ref().cloned();
+                                            let call_for_action = call_for_decline.clone();
                                             let active_session = session();
                                             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
@@ -971,7 +984,7 @@ fn App() -> Element {
                                             audio_call_loading.set(true);
                                             spawn(async move {
                                                 if let (Some(c), Some(s)) = (c, active_session) {
-                                                    match c.end_audio_call(&s, &doctor_url, &doctor_key, &call, true).await {
+                                                    match c.end_audio_call(&s, &doctor_url, &doctor_key, &call_for_action, true).await {
                                                         Ok((updated_session, ended)) => {
                                                             session.set(Some(updated_session));
                                                             active_audio_call.set(None);
@@ -1029,7 +1042,7 @@ fn App() -> Element {
                             class: "ml-button ml-button--primary ml-button--block",
                             disabled: note_saving(),
                             onclick: move |_| {
-                                let c = client.clone(); let s = session();
+                                let c = client.read().as_ref().cloned(); let s = session();
                                 let input = ClinicalNoteInput {
                                     consultation_id: note_consultation_id.clone(),
                                     subjective: { let v = note_subjective().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
@@ -1070,7 +1083,7 @@ fn App() -> Element {
                             class: "ml-button ml-button--primary ml-button--block",
                             disabled: prescription_saving(),
                             onclick: move |_| {
-                                let c = client.clone(); let s = session();
+                                let c = client.read().as_ref().cloned(); let s = session();
                                 let medicines_text = prescription_medicines();
                                 let input = PrescriptionInput {
                                     consultation_id: prescription_consultation_id.clone(),
@@ -1099,7 +1112,7 @@ fn App() -> Element {
                             },
                             if prescription_saving() { "Saving draft…" } else { "Save prescription draft" }
                         }
-                        {prescriptions().iter().map(|prescription| {
+                        {prescription_rows.iter().map(|prescription| {
                             let prescription_id = prescription.id.clone();
                             let prescription_status = prescription.status.clone();
                             rsx! {
@@ -1113,7 +1126,7 @@ fn App() -> Element {
                                     button {
                                         class: "ml-button ml-button--secondary ml-button--block",
                                         onclick: move |_| {
-                                            let c = client.clone(); let s = session(); let id = prescription_id.clone();
+                                            let c = client.read().as_ref().cloned(); let s = session(); let id = prescription_id.clone();
                                             spawn(async move {
                                                 if let (Some(c), Some(s)) = (c, s) {
                                                     match c.acknowledge_prescription(&s, &id).await {
@@ -1147,7 +1160,7 @@ fn App() -> Element {
                                 button {
                                     class: "ml-section-link",
                                     onclick: move |_| {
-                                        let c = client.clone(); let s = session();
+                                        let c = client.read().as_ref().cloned(); let s = session();
                                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                         let id = chat_id_for_attachment.clone();
@@ -1167,7 +1180,7 @@ fn App() -> Element {
                             if chat_messages().is_empty() {
                                 p { class: "ml-small ml-muted", "No messages yet." }
                             } else {
-                                {chat_messages().iter().map(|message| {
+                                {chat_message_rows.iter().map(|message| {
                                     let message_body = message.body.clone().unwrap_or_default();
                                     let message_type = message.message_type.clone();
                                     let body_display = if message_type == "text" { message_body.clone() } else { format!("Attachment: {message_body}") };
@@ -1184,7 +1197,7 @@ fn App() -> Element {
                                 disabled: chat_attachment_sending(),
                                 onchange: move |event| {
                                     let Some(file) = event.files().into_iter().next() else { return; };
-                                    let c = client.clone(); let s = session();
+                                    let c = client.read().as_ref().cloned(); let s = session();
                                     let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                     let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                     let consultation_id = chat_id_for_attachment.clone();
@@ -1224,7 +1237,7 @@ fn App() -> Element {
                                     class: "ml-button ml-button--primary",
                                     disabled: chat_sending() || chat_input().trim().is_empty(),
                                     onclick: move |_| {
-                                        let c = client.clone(); let s = session();
+                                        let c = client.read().as_ref().cloned(); let s = session();
                                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                         let consultation_id = chat_id_for_text.clone();
@@ -1262,7 +1275,7 @@ fn App() -> Element {
                                 class: "ml-button ml-button--primary ml-button--block",
                                 disabled: request_action_busy() || active_audio_call().is_some(),
                                 onclick: move |_| {
-                                    let c = client.clone();
+                                    let c = client.read().as_ref().cloned();
                                     let active_session = session();
                                     let consultation_id = completion_consultation_id.clone();
                                     request_action_busy.set(true);
@@ -1313,7 +1326,7 @@ fn App() -> Element {
                     class: "ml-button ml-button--secondary",
                     disabled: wallet_refreshing(),
                     onclick: move |_| {
-                        let c = client.clone();
+                        let c = client.read().as_ref().cloned();
                         let active_session = session();
                         wallet_refreshing.set(true);
                         error.set(String::new());
@@ -1375,7 +1388,7 @@ fn App() -> Element {
                     if !withdrawal_notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{withdrawal_notice}" } }
                     button { class: "ml-button ml-button--primary ml-button--block", disabled: withdrawal_busy(),
                         onclick: move |_| {
-                            let c = client.clone();
+                            let c = client.read().as_ref().cloned();
                             let active_session = session();
                             let amount = withdrawal_amount().trim().parse::<f64>().ok()
                                 .filter(|v| v.is_finite() && *v >= 100.0 && *v <= 2_000_000.0)
@@ -1432,7 +1445,7 @@ fn App() -> Element {
                     }
                 }
                 h2 { class: "ml-section-title", "Withdrawal history" }
-                {withdrawals().iter().map(|item| {
+                {withdrawal_rows.iter().map(|item| {
                     let withdrawal_amount_display = format!("₹{:.2}", item.amount_paise as f64 / 100.0);
                     let withdrawal_status_display = item.status.replace('_', " ").to_uppercase();
                     let withdrawal_method_display = item.method.replace('_', " ");
@@ -1449,7 +1462,7 @@ fn App() -> Element {
                 if withdrawals().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } } }
                 h2 { class: "ml-section-title", "Ledger" }
                 p { class: "ml-small ml-muted", "Standard consultation split: ₹200 patient price, ₹190 gross doctor entitlement and ₹10 platform fee. Net settlement may differ." }
-                {ledger().iter().map(|entry| {
+                {ledger_rows.iter().map(|entry| {
                     let entry_label = entry.entry_type.replace('_', " ").to_uppercase();
                     let entry_amount = format!("₹{:.2}", entry.amount_paise as f64 / 100.0);
                     let entry_description = entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string());
@@ -1485,7 +1498,7 @@ fn App() -> Element {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: profile_saving(),
                         onclick: move |_| {
-                            let c = client.clone(); let s = session();
+                            let c = client.read().as_ref().cloned(); let s = session();
                             let input = DoctorProfileInput {
                                 full_name: full_name().trim().to_string(),
                                 phone: { let v = phone().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
@@ -1558,7 +1571,7 @@ fn App() -> Element {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: service_area_saving(),
                         onclick: move |_| {
-                            let c = client.clone(); let s = session();
+                            let c = client.read().as_ref().cloned(); let s = session();
                             let input = DoctorServiceAreaInput {
                                 locality: service_locality_input().trim().to_string(),
                                 city: service_city_input().trim().to_string(),
@@ -1590,7 +1603,7 @@ fn App() -> Element {
                     if service_areas().is_empty() {
                         p { class: "ml-small ml-muted", "No geolocated clinic/service areas saved. You will not appear in GPS radius searches yet." }
                     } else {
-                        for area in service_areas().iter() {
+                        for area in service_area_rows.iter() {
                             div { class: "ml-request-card",
                                 strong { "{area.locality}, {area.city}, {area.state}" }
                                 p { class: "ml-small ml-muted", "Radius: {area.radius_km:.0} km. Coordinates: {area.latitude.unwrap_or_default():.5}, {area.longitude.unwrap_or_default():.5}" }
@@ -1611,7 +1624,7 @@ fn App() -> Element {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: schedule_saving(),
                         onclick: move |_| {
-                            let c = client.clone(); let s = session();
+                            let c = client.read().as_ref().cloned(); let s = session();
                             let input = DoctorAvailabilityInput {
                                 weekday: schedule_weekday().parse::<i16>().unwrap_or(-1),
                                 start_time: schedule_start().clone(),
@@ -1639,7 +1652,7 @@ fn App() -> Element {
                     if availability().is_empty() {
                         p { class: "ml-small ml-muted", "No weekly hours added yet." }
                     } else {
-                        {availability().iter().map(|entry| {
+                        {availability_rows.iter().map(|entry| {
                             let availability_id = entry.id.clone();
                             let day_label = weekday_name(entry.weekday);
                             let hours_label = format!("{} to {}", entry.start_time, entry.end_time);
@@ -1652,7 +1665,7 @@ fn App() -> Element {
                                 button {
                                     class: "ml-button ml-button--secondary",
                                     onclick: move |_| {
-                                        let c = client.clone(); let s = session(); let id = availability_id.clone();
+                                        let c = client.read().as_ref().cloned(); let s = session(); let id = availability_id.clone();
                                         spawn(async move {
                                             if let (Some(c), Some(s)) = (c, s) {
                                                 match c.delete_doctor_availability(&s, &id).await {
@@ -1696,7 +1709,7 @@ fn App() -> Element {
                         onchange: move |event| {
                             let files = event.files();
                             let active_session = session();
-                            let c = client.clone();
+                            let c = client.read().as_ref().cloned();
                             let title = credential_title().trim().to_string();
                             let credential_type = credential_type();
                             credential_error.set(None);
@@ -1760,7 +1773,7 @@ fn App() -> Element {
                     if credentials().is_empty() {
                         p { class: "ml-small ml-muted", "No credential documents submitted yet." }
                     } else {
-                        {credentials().iter().map(|credential| {
+                        {credential_rows.iter().map(|credential| {
                             let credential_id = credential.id.clone();
                             let credential_title_value = credential.title.clone();
                             let credential_status = credential.review_status.clone();
@@ -1775,7 +1788,7 @@ fn App() -> Element {
                                 button {
                                     class: "ml-button ml-button--secondary",
                                     onclick: move |_| {
-                                        let c = client.clone(); let s = session(); let id = credential_id.clone();
+                                        let c = client.read().as_ref().cloned(); let s = session(); let id = credential_id.clone();
                                         spawn(async move {
                                             if let (Some(c), Some(s)) = (c, s) {
                                                 match c.signed_doctor_credential_url(&s, &id).await {
@@ -1811,7 +1824,7 @@ fn App() -> Element {
                     p { class: "ml-field-help", "Legal pages are pre-release drafts and must be completed before public launch." }
                 }
                 button { class: "ml-button ml-button--secondary ml-button--block", disabled: loading(), onclick: move |_| {
-                    let c = client.clone(); let active_session = session();
+                    let c = client.read().as_ref().cloned(); let active_session = session();
                     loading.set(true);
                     error.set(String::new());
                     spawn(async move {
@@ -1875,7 +1888,7 @@ fn App() -> Element {
                         ContactPage {
                             on_back: move |_| { info_page.set(None); },
                             on_submit: move |data: ContactRequestData| {
-                                let c = client.clone();
+                                let c = client.read().as_ref().cloned();
                                 let active_session = session();
                                 support_busy.set(true);
                                 support_error.set(None);
