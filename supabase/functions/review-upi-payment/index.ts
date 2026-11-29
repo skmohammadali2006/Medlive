@@ -69,6 +69,44 @@ Deno.serve(async (req: Request) => {
   if(!base||!serviceKey) return reply(503,{error:"Doctor payment service is not configured."});
   let input:Record<string,unknown>;
   try{input=await req.json();}catch{return reply(400,{error:"Invalid request body."});}
+  const action = typeof input.action === "string" ? input.action : "review";
+  if (action === "list_pending") {
+    const paymentsUrl = new URL(`${base}/rest/v1/consultation_payments`);
+    paymentsUrl.searchParams.set("select", "id,consultation_id,upi_utr,upi_transaction_reference,amount_paise,currency,status,submitted_at,created_at");
+    paymentsUrl.searchParams.set("provider", "eq.upi_manual");
+    paymentsUrl.searchParams.set("status", "eq.pending_verification");
+    paymentsUrl.searchParams.set("order", "submitted_at.asc");
+    paymentsUrl.searchParams.set("limit", "100");
+    const paymentsResponse = await fetch(paymentsUrl, { headers: adminHeaders(serviceKey) });
+    if (!paymentsResponse.ok) {
+      console.error("pending UPI payment queue failed", (await paymentsResponse.text()).slice(0, 300));
+      return reply(502, { error: "Pending UPI payments could not be loaded." });
+    }
+    const payments = await paymentsResponse.json() as Array<Record<string, unknown>>;
+    const consultationIds = [...new Set(payments.map((p) => String(p.consultation_id ?? "")).filter((id) => /^[0-9a-f-]{36}$/i.test(id)))];
+    let consultations: Array<Record<string, unknown>> = [];
+    if (consultationIds.length) {
+      const consultationUrl = new URL(`${base}/rest/v1/consultation_requests`);
+      consultationUrl.searchParams.set("select", "id,patient_display_name,request_type,specialty,status,payment_status,created_at");
+      consultationUrl.searchParams.set("id", `in.(${consultationIds.join(",")})`);
+      const consultationResponse = await fetch(consultationUrl, { headers: adminHeaders(serviceKey) });
+      if (!consultationResponse.ok) {
+        console.error("pending UPI consultation details failed", (await consultationResponse.text()).slice(0, 300));
+        return reply(502, { error: "UPI payment consultation details could not be loaded." });
+      }
+      consultations = await consultationResponse.json();
+    }
+    const details = new Map(consultations.map((c) => [String(c.id), c]));
+    return reply(200, {
+      count: payments.length,
+      payments: payments.map((payment) => ({
+        ...payment,
+        consultation: details.get(String(payment.consultation_id)) ?? null,
+      })),
+    });
+  }
+  if (action !== "review") return reply(400, { error: "Choose list_pending or review." });
+
   const paymentId=typeof input.payment_id==="string"?input.payment_id:"";
   const decision=typeof input.decision==="string"?input.decision:"";
   const note=typeof input.note==="string"?input.note.slice(0,1000):null;
