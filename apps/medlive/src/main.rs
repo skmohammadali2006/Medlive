@@ -1253,7 +1253,7 @@ fn App() -> Element {
                                     }
                                     button {
                                         class: "ml-button ml-button--primary ml-button--block",
-                                        disabled: upi_submission_busy() || upi_payment_utr().trim().len() < 6,
+                                        disabled: upi_submission_busy() || upi_payment_utr().trim().len() < 6 || upi_payment_notice().is_some(),
                                         onclick: move |_| {
                                             let client = api.read().as_ref().ok().cloned();
                                             let active_session = session();
@@ -1270,8 +1270,6 @@ fn App() -> Element {
                                                         Ok((updated_session, result)) => {
                                                             session.set(Some(updated_session.clone()));
                                                             upi_payment_notice.set(Some(result.message));
-                                                            upi_payment_intent.set(None);
-                                                            upi_payment_utr.set(String::new());
                                                             match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
                                                                 Ok((next_session, rows)) => {
                                                                     session.set(Some(next_session));
@@ -1291,6 +1289,11 @@ fn App() -> Element {
                                         if upi_submission_busy() { "Submitting UTR…" } else { "Submit UTR for verification" }
                                     }
                                     p { class: "ml-small ml-muted", "Your doctor is assigned only after Medlive verifies the UPI payment. QR generation alone does not confirm payment." }
+                                }
+                            }
+                            if let Some(message) = upi_payment_notice() {
+                                if upi_payment_intent().as_ref().is_some_and(|intent| intent.consultation_id == item.id) {
+                                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
                                 }
                             }
                             if item.request_type == "emergency" {
