@@ -27,6 +27,7 @@ Apply the Doctor migrations to the **Medlive Doctor** Supabase project, after th
 2. **supabase/sql/021_upi_only_checkout.sql**
 3. **supabase/sql/022_doctor_withdrawal_review.sql**
 4. **supabase/sql/023_doctor_bank_withdrawals.sql**
+5. **supabase/sql/024_atomic_doctor_offer_response.sql**
 
 The two 020 files target different Supabase projects. Do not run the patient profile migration in the Doctor project or the Doctor payout migration in the Patient project.
 
@@ -89,7 +90,16 @@ Never perform this test with a real patient's money. Use a controlled test amoun
 
 ## Operator payment review
 
-Call the Doctor project's review-upi-payment Edge Function from a protected server or operator tool. Supply the admin token in x-medlive-admin-token and the payment record ID and decision in the JSON body. Example:
+The same protected function now supports a pending-payment queue. Call it only from a private operator terminal or trusted server. The response includes payment UTRs and patient/consultation metadata.
+
+~~~bash
+curl -X POST "https://tmnweivuerlpjypoddsd.supabase.co/functions/v1/review-upi-payment" \
+  -H "Content-Type: application/json" \
+  -H "x-medlive-admin-token: $MEDLIVE_PAYMENT_ADMIN_TOKEN" \
+  -d '{"action":"list_pending"}'
+~~~
+
+Verify the actual bank/UPI credit, then approve or reject one payment by ID:
 
 ~~~bash
 curl -X POST "https://tmnweivuerlpjypoddsd.supabase.co/functions/v1/review-upi-payment" \
@@ -98,9 +108,32 @@ curl -X POST "https://tmnweivuerlpjypoddsd.supabase.co/functions/v1/review-upi-p
   -d '{"payment_id":"<payment-uuid>","decision":"approved","note":"Verified against bank statement"}'
 ~~~
 
-Use decision rejected when the received payment cannot be verified. Do not put this command, the token, or a service-role key in the patient app.
+Use decision rejected when the received payment cannot be verified. Never approve from the UTR string alone. Do not put this command, the token, or a service-role key in the patient app.
 
 ## Doctor withdrawals
+
+The payout operator can view outstanding requests through the protected payout-review function. This response includes sensitive UPI/bank beneficiary information, so call it only from a private operator terminal or trusted server.
+
+~~~bash
+curl -X POST "https://tmnweivuerlpjypoddsd.supabase.co/functions/v1/review-doctor-withdrawal" \
+  -H "Content-Type: application/json" \
+  -H "x-medlive-admin-token: $MEDLIVE_PAYOUT_ADMIN_TOKEN" \
+  -d '{"action":"list_pending"}'
+~~~
+
+After verifying the beneficiary details, execute the transfer outside the app. Set processing when work begins, then mark it paid only after the money is sent and a real transfer UTR has been recorded:
+
+~~~bash
+curl -X POST "https://tmnweivuerlpjypoddsd.supabase.co/functions/v1/review-doctor-withdrawal" \
+  -H "Content-Type: application/json" \
+  -H "x-medlive-admin-token: $MEDLIVE_PAYOUT_ADMIN_TOKEN" \
+  -d '{"withdrawal_id":"<withdrawal-uuid>","decision":"processing","admin_note":"Payout reviewed"}'
+
+curl -X POST "https://tmnweivuerlpjypoddsd.supabase.co/functions/v1/review-doctor-withdrawal" \
+  -H "Content-Type: application/json" \
+  -H "x-medlive-admin-token: $MEDLIVE_PAYOUT_ADMIN_TOKEN" \
+  -d '{"withdrawal_id":"<withdrawal-uuid>","decision":"paid","transfer_reference":"<real-transfer-UTR>"}'
+~~~
 
 - Minimum request: ₹100.
 - UPI payout: the doctor supplies a UPI ID.
