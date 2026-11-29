@@ -61,10 +61,9 @@ Deno.serve(async (req: Request) => {
   if(req.method!=="POST") return reply(405,{error:"Method not allowed."});
   const expected=Deno.env.get("MEDLIVE_PAYMENT_ADMIN_TOKEN");
   const supplied=req.headers.get("x-medlive-admin-token")??"";
-  if(!expected || supplied.length!==expected.length || !crypto.subtle.timingSafeEqual) {
-    if(!expected || supplied!==expected) return reply(401,{error:"Admin verification access denied."});
+  if (!expected || supplied !== expected) {
+    return reply(401, { error: "Admin verification access denied." });
   }
-  if(supplied!==expected) return reply(401,{error:"Admin verification access denied."});
   const base=Deno.env.get("SUPABASE_URL");
   const serviceKey=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if(!base||!serviceKey) return reply(503,{error:"Doctor payment service is not configured."});
