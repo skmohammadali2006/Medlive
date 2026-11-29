@@ -1,8 +1,9 @@
 use dioxus::prelude::*;
 use medlive_design_system::{ChatBubble, MetricCard, SectionHeading, StatusPill};
+use medlive_location::{Geolocation, PositionOptions};
 use medlive_supabase::{
     AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
-    DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry,
+    DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
     DoctorProfile, DoctorProfileInput, DoctorRequest, Prescription, PrescriptionInput,
     SignUpOutcome, SupabaseClient,
 };
@@ -59,6 +60,13 @@ fn App() -> Element {
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
     let mut availability = use_signal(Vec::<DoctorAvailability>::new);
+    let mut service_areas = use_signal(Vec::<DoctorServiceArea>::new);
+    let mut geolocation = use_signal(Geolocation::new);
+    let mut service_area_latitude = use_signal(String::new);
+    let mut service_area_longitude = use_signal(String::new);
+    let mut service_area_radius = use_signal(|| "15".to_string());
+    let mut location_status = use_signal(String::new);
+    let mut service_area_saving = use_signal(|| false);
     let mut credentials = use_signal(Vec::<DoctorCredential>::new);
     let mut credential_title = use_signal(String::new);
     let mut credential_type = use_signal(|| "medical_registration".to_string());
@@ -270,8 +278,16 @@ fn App() -> Element {
                                             }
                                             match c.list_doctor_credentials(&current_session).await {
                                                 Ok((updated_session, rows)) => {
-                                                    session.set(Some(updated_session));
+                                                    current_session = updated_session;
+                                                    session.set(Some(current_session.clone()));
                                                     credentials.set(rows);
+                                                }
+                                                Err(err) => error.set(err.to_string()),
+                                            }
+                                            match c.list_my_doctor_service_areas(&current_session).await {
+                                                Ok((updated_session, rows)) => {
+                                                    session.set(Some(updated_session));
+                                                    service_areas.set(rows);
                                                 }
                                                 Err(err) => error.set(err.to_string()),
                                             }
@@ -914,6 +930,92 @@ fn App() -> Element {
                     }
                 }
                 div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Clinic and service area" }
+                    p { class: "ml-small ml-muted", "Set the clinic or service-area centre and the maximum patient distance you cover. This location is used for doctor matching. Do not use your home address unless it is also your registered practice." }
+                    label { "Locality" }
+                    input { value: "{service_locality_input}", placeholder: "Locality / neighbourhood", oninput: move |e| service_locality_input.set(e.value()) }
+                    label { "City" }
+                    input { value: "{service_city_input}", placeholder: "City", oninput: move |e| service_city_input.set(e.value()) }
+                    label { "State" }
+                    input { value: "{service_state_input}", placeholder: "State", oninput: move |e| service_state_input.set(e.value()) }
+                    button {
+                        class: "ml-button ml-button--secondary ml-button--block",
+                        onclick: move |_| {
+                            location_status.set(String::new());
+                            spawn(async move {
+                                let result = {
+                                    let mut geo = geolocation.write();
+                                    let _ = geo.request_permissions();
+                                    geo.get_current_position(PositionOptions {
+                                        enable_high_accuracy: true,
+                                        timeout: 12_000,
+                                        maximum_age: 30_000,
+                                    })
+                                };
+                                match result {
+                                    Ok(position) => {
+                                        service_area_latitude.set(position.coords.latitude.to_string());
+                                        service_area_longitude.set(position.coords.longitude.to_string());
+                                        location_status.set(format!("Clinic coordinates captured. Accuracy about {:.0} metres.", position.coords.accuracy));
+                                    }
+                                    Err(err) => location_status.set(format!("Could not read this device's location: {err}. Enter the clinic coordinates manually.")),
+                                }
+                            });
+                        },
+                        "Use this device's location"
+                    }
+                    label { "Latitude" }
+                    input { r#type: "number", value: "{service_area_latitude}", placeholder: "e.g. 22.5726", oninput: move |e| service_area_latitude.set(e.value()) }
+                    label { "Longitude" }
+                    input { r#type: "number", value: "{service_area_longitude}", placeholder: "e.g. 88.3639", oninput: move |e| service_area_longitude.set(e.value()) }
+                    label { "Service radius in kilometres" }
+                    input { r#type: "number", min: "1", max: "100", value: "{service_area_radius}", oninput: move |e| service_area_radius.set(e.value()) }
+                    if !location_status().is_empty() { p { class: "ml-small ml-muted", "{location_status}" } }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: service_area_saving(),
+                        onclick: move |_| {
+                            let c = client.clone(); let s = session();
+                            let input = DoctorServiceAreaInput {
+                                locality: service_locality_input().trim().to_string(),
+                                city: service_city_input().trim().to_string(),
+                                state: service_state_input().trim().to_string(),
+                                latitude: service_area_latitude().parse::<f64>().unwrap_or(f64::NAN),
+                                longitude: service_area_longitude().parse::<f64>().unwrap_or(f64::NAN),
+                                radius_km: service_area_radius().parse::<f64>().unwrap_or(f64::NAN),
+                            };
+                            service_area_saving.set(true); error.set(String::new());
+                            spawn(async move {
+                                if let (Some(c), Some(s)) = (c, s) {
+                                    match c.upsert_doctor_service_area(&s, &input).await {
+                                        Ok((updated_session, area)) => {
+                                            session.set(Some(updated_session));
+                                            let mut rows = service_areas();
+                                            rows.retain(|item| item.id != area.id);
+                                            rows.insert(0, area);
+                                            service_areas.set(rows);
+                                            notice.set("Clinic service area saved. Nearby matching can now include this location.".to_string());
+                                        }
+                                        Err(err) => error.set(err.to_string()),
+                                    }
+                                }
+                                service_area_saving.set(false);
+                            });
+                        },
+                        if service_area_saving() { "Saving service area…" } else { "Save clinic service area" }
+                    }
+                    if service_areas().is_empty() {
+                        p { class: "ml-small ml-muted", "No geolocated clinic/service areas saved. You will not appear in GPS radius searches yet." }
+                    } else {
+                        for area in service_areas().iter() {
+                            div { class: "ml-request-card",
+                                strong { "{area.locality}, {area.city}, {area.state}" }
+                                p { class: "ml-small ml-muted", "Radius: {area.radius_km:.0} km. Coordinates: {area.latitude.unwrap_or_default():.5}, {area.longitude.unwrap_or_default():.5}" }
+                            }
+                        }
+                    }
+                }
+                div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Weekly availability" }
                     p { class: "ml-small ml-muted", "Set recurring consultation hours. Times use India Standard Time unless you change the timezone in your project settings." }
                     label { "Weekday, 0 Sunday to 6 Saturday" }
@@ -1113,7 +1215,7 @@ fn App() -> Element {
                 div { class: "ml-note", "Credential verification, bank payout setup, push registration and device security still require the later admin and native integrations. Verification status is controlled outside this app." }
                 button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| {
                     let c = client.clone(); let s = session();
-                    spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); availability.set(Vec::new()); credentials.set(Vec::new()); credential_signed_url.set(None); });
+                    spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); availability.set(Vec::new()); credentials.set(Vec::new()); credential_signed_url.set(None); service_areas.set(Vec::new()); service_area_latitude.set(String::new()); service_area_longitude.set(String::new()); });
                 }, "Sign out" }
             }
         },
