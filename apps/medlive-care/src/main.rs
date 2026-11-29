@@ -231,6 +231,10 @@ fn App() -> Element {
     let pending_count = requests().iter().filter(|r| r.status == "pending" || r.status == "offered").count();
     let completed_count = requests().iter().filter(|r| r.status == "completed").count();
     let gross_paise: i64 = ledger().iter().map(|e| if e.entry_type == "payout" { -(e.amount_paise as i64).abs() } else { e.amount_paise as i64 }).sum();
+    let gross_display = format!("₹{:.2}", gross_paise as f64 / 100.0);
+    let doctor_phone = current_profile.phone.clone().unwrap_or_else(|| "Not added".to_string());
+    let doctor_registration = current_profile.registration_number.clone().unwrap_or_else(|| "Pending".to_string());
+    let doctor_council = current_profile.registration_council.clone().unwrap_or_else(|| "Pending".to_string());
 
     let page = match selected() {
         DoctorTab::Overview => rsx! {
@@ -283,7 +287,7 @@ fn App() -> Element {
                     div { class: "ml-stat-grid",
                         MetricCard { label: "Open requests".to_string(), value: pending_count.to_string(), helper: Some("Assigned to you".to_string()) }
                         MetricCard { label: "Completed".to_string(), value: completed_count.to_string(), helper: Some("From your request history".to_string()) }
-                        MetricCard { label: "Ledger balance".to_string(), value: format!("₹{:.2}", gross_paise as f64 / 100.0), helper: Some("Based on ledger entries".to_string()) }
+                        MetricCard { label: "Ledger balance".to_string(), value: gross_display.clone(), helper: Some("Based on ledger entries".to_string()) }
                         MetricCard { label: "Doctor entitlement".to_string(), value: "₹190".to_string(), helper: Some("Per standard completed consultation, gross".to_string()) }
                     }
                 }
@@ -296,12 +300,15 @@ fn App() -> Element {
                         div { class: "ml-card", p { class: "ml-muted", "No assigned requests yet." } }
                     } else {
                         for item in requests().iter().take(3) {
+                            let request_title = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
+                            let request_locality = item.patient_locality.clone().unwrap_or_else(|| "Location not provided".to_string());
+                            let request_type = item.request_type.clone();
                             div { class: "ml-request-card",
                                 div { class: "ml-request-head",
-                                    strong { "{item.specialty.clone().unwrap_or_else(|| "Consultation".to_string())}" }
+                                    strong { "{request_title}" }
                                     StatusPill { label: item.status.to_uppercase(), tone: Some(if item.status == "completed" { "success" } else { "info" }.to_string()) }
                                 }
-                                p { class: "ml-small ml-muted", "{item.request_type} · {item.patient_locality.clone().unwrap_or_else(|| "Location not provided".to_string())}" }
+                                p { class: "ml-small ml-muted", "{request_type} · {request_locality}" }
                             }
                         }
                     }
@@ -322,18 +329,23 @@ fn App() -> Element {
                 }
                 for item in requests().iter() {
                     let request_id = item.id.clone();
+                    let specialty_label = item.specialty.clone().unwrap_or_else(|| "GENERAL CONSULTATION".to_string()).to_uppercase();
+                    let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
+                    let patient_locality = item.patient_locality.clone().unwrap_or_else(|| "Locality not provided".to_string());
+                    let request_type = item.request_type.clone();
+                    let price_label = format!("Patient price ₹{:.2} · Your gross entitlement ₹{:.2}", item.patient_price_paise as f64 / 100.0, item.doctor_entitlement_paise as f64 / 100.0);
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
                             div {
-                                div { class: "ml-eyebrow", "{item.specialty.clone().unwrap_or_else(|| "GENERAL CONSULTATION".to_string()).to_uppercase()}" }
-                                h2 { class: "ml-section-title", "{item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string())}" }
-                                p { class: "ml-small ml-muted", "{item.patient_locality.clone().unwrap_or_else(|| "Locality not provided".to_string())}" }
+                                div { class: "ml-eyebrow", "{specialty_label}" }
+                                h2 { class: "ml-section-title", "{patient_name}" }
+                                p { class: "ml-small ml-muted", "{patient_locality}" }
                             }
                             StatusPill { label: item.status.to_uppercase(), tone: Some(if item.status == "accepted" || item.status == "in_progress" { "success" } else if item.status == "declined" { "danger" } else { "warning" }.to_string()) }
                         }
-                        p { class: "ml-small", "{item.request_type} consultation" }
+                        p { class: "ml-small", "{request_type} consultation" }
                         if let Some(summary) = item.symptoms_summary.clone() { p { class: "ml-small ml-muted", "{summary}" } }
-                        p { class: "ml-small ml-muted", "Patient price ₹{:.2} · Your gross entitlement ₹{:.2}", item.patient_price_paise as f64 / 100.0, item.doctor_entitlement_paise as f64 / 100.0 }
+                        p { class: "ml-small ml-muted", "{price_label}" }
                         if item.status == "pending" || item.status == "offered" {
                             div { class: "ml-request-actions",
                                 button { class: "ml-button ml-button--primary", disabled: !is_online || current_profile.verification_status != "verified", onclick: move |_| {
@@ -380,6 +392,7 @@ fn App() -> Element {
                 }
                 for item in requests().iter().filter(|r| r.status == "accepted" || r.status == "in_progress") {
                     let request_id = item.id.clone();
+                    let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
                             strong { "{item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string())}" }
@@ -405,17 +418,21 @@ fn App() -> Element {
                 SectionHeading { title: "Earnings".to_string(), subtitle: Some("Read-only entries from the doctor ledger.".to_string()) }
                 div { class: "ml-card",
                     div { class: "ml-eyebrow", "LEDGER BALANCE" }
-                    h2 { class: "ml-heading", "₹{:.2}", gross_paise as f64 / 100.0 }
+                    h2 { class: "ml-heading", "{gross_display}" }
                     p { class: "ml-subtitle", "The standard consultation split is ₹200 patient price, ₹190 gross doctor entitlement and ₹10 platform fee. Payouts and taxes may change net settlement." }
                 }
                 for entry in ledger().iter() {
+                    let entry_label = entry.entry_type.replace('_', " ").to_uppercase();
+                    let entry_amount = format!("₹{:.2}", entry.amount_paise as f64 / 100.0);
+                    let entry_description = entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string());
+                    let entry_created_at = entry.created_at.clone().unwrap_or_default();
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
-                            strong { "{entry.entry_type.replace('_', " ").to_uppercase()}" }
-                            strong { "₹{:.2}", entry.amount_paise as f64 / 100.0 }
+                            strong { "{entry_label}" }
+                            strong { "{entry_amount}" }
                         }
-                        p { class: "ml-small ml-muted", "{entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string())}" }
-                        p { class: "ml-small ml-muted", "{entry.created_at.clone().unwrap_or_default()}" }
+                        p { class: "ml-small ml-muted", "{entry_description}" }
+                        p { class: "ml-small ml-muted", "{entry_created_at}" }
                     }
                 }
                 if ledger().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No ledger entries yet." } } }
@@ -426,9 +443,9 @@ fn App() -> Element {
                 SectionHeading { title: "Professional profile".to_string(), subtitle: Some("Your identity and verification status.".to_string()) }
                 div { class: "ml-card ml-list",
                     div { class: "ml-profile-row", strong { "{current_profile.full_name}" } }
-                    div { class: "ml-profile-row", "Phone: {current_profile.phone.clone().unwrap_or_else(|| "Not added".to_string())}" }
-                    div { class: "ml-profile-row", "Registration: {current_profile.registration_number.clone().unwrap_or_else(|| "Pending".to_string())}" }
-                    div { class: "ml-profile-row", "Council: {current_profile.registration_council.clone().unwrap_or_else(|| "Pending".to_string())}" }
+                    div { class: "ml-profile-row", "Phone: {doctor_phone}" }
+                    div { class: "ml-profile-row", "Registration: {doctor_registration}" }
+                    div { class: "ml-profile-row", "Council: {doctor_council}" }
                     div { class: "ml-profile-row", "Experience: {current_profile.years_experience} years" }
                     div { class: "ml-profile-row", "Verification: {current_profile.verification_status}" }
                     div { class: "ml-profile-row", "Maximum concurrent consultations: {current_profile.max_concurrent_consultations}" }
