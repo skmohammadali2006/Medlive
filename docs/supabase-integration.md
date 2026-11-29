@@ -59,7 +59,8 @@ The schema uses explicit grants and RLS. The public directory exposes only verif
 ## Deployed Edge Functions in Medlive Doctor
 
 - request-consultation, validates the Medlive patient access token against the Medlive Auth endpoint, reads the patient's own profile, then calls the server-only request RPC. Emergency requests can be assigned without upfront checkout; the agreed ₹200/₹190/₹10 settlement is deferred until after care. Standard requests are recorded as payment-pending and are not assigned until a payment provider is integrated.
-- my-consultations, validates the Medlive patient access token and returns only rows belonging to that verified patient id.\n- consultation-chat, validates either the Medlive patient Auth token or Medlive Doctor Auth token, checks consultation membership and in-progress status, and permits text-message reads/writes only for the assigned patient and doctor.
+- my-consultations, validates the Medlive patient access token and returns only rows belonging to that verified patient id.
+- consultation-chat, validates either the Medlive patient Auth token or Medlive Doctor Auth token, checks consultation membership and in-progress status, and permits text-message reads/writes only for the assigned patient and doctor.
 
 Both functions have gateway JWT verification disabled because the incoming bearer token belongs to the other Supabase project. Each function validates that token directly against Medlive Auth before doing anything else. They use the doctor project's built-in server-side service-role environment variable. That key is never included in app code.
 
