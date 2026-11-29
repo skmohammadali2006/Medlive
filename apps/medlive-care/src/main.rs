@@ -98,9 +98,9 @@ fn App() -> Element {
             let client = client.clone();
             spawn(async move {
                 if let Some(client) = client {
-                    match client.get_clinical_note(&active_session, &consultation_id).await {
-                        Ok((session, note)) => {
-                            session.set(Some(session));
+                    let refreshed_session = match client.get_clinical_note(&active_session, &consultation_id).await {
+                        Ok((updated_session, note)) => {
+                            session.set(Some(updated_session.clone()));
                             if let Some(note) = note.clone() {
                                 note_subjective.set(note.subjective.clone().unwrap_or_default());
                                 note_objective.set(note.objective.clone().unwrap_or_default());
@@ -113,14 +113,17 @@ fn App() -> Element {
                                 note_plan.set(String::new());
                             }
                             clinical_note.set(note);
+                            Some(updated_session)
                         }
-                        Err(err) => error.set(err.to_string()),
-                    }
-                    let active_session = session();
-                    if let Some(active_session) = active_session {
-                        match client.list_consultation_prescriptions(&active_session, &consultation_id).await {
-                            Ok((session, rows)) => {
-                                session.set(Some(session));
+                        Err(err) => {
+                            error.set(err.to_string());
+                            None
+                        }
+                    };
+                    if let Some(refreshed_session) = refreshed_session {
+                        match client.list_consultation_prescriptions(&refreshed_session, &consultation_id).await {
+                            Ok((updated_session, rows)) => {
+                                session.set(Some(updated_session));
                                 prescriptions.set(rows);
                             }
                             Err(err) => error.set(err.to_string()),
