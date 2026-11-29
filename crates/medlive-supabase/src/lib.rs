@@ -355,6 +355,30 @@ struct ConsultationRequestEnvelope {
 }
 
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsultationMessage {
+    pub id: String,
+    pub consultation_id: String,
+    pub sender_id: String,
+    pub message_type: String,
+    pub body: Option<String>,
+    #[serde(default)]
+    pub storage_path: Option<String>,
+    #[serde(default)]
+    pub attachment_url: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConsultationMessagesEnvelope {
+    messages: Vec<ConsultationMessage>,
+}
+
+#[derive(Deserialize)]
+struct ConsultationMessageEnvelope {
+    message: ConsultationMessage,
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct PatientConsultation {
     pub id: String,
