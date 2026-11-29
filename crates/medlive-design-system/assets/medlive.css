@@ -56,9 +56,14 @@
   --text-2xl: 28px;
   --text-3xl: 34px;
 
+  --duration-instant: 0ms;
   --duration-fast: 140ms;
   --duration-medium: 220ms;
+  --duration-slow: 320ms;
   --ease-standard: cubic-bezier(.2, .8, .2, 1);
+  --ease-enter: cubic-bezier(.16, 1, .3, 1);
+  --ease-exit: cubic-bezier(.7, 0, .84, 0);
+  --motion-page-distance: 10px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -322,3 +327,128 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .ml-profile-label { color:var(--color-text-tertiary); font-size:11px; }
 .ml-profile-detail strong { font-size:13px; font-weight:650; }
 @media (min-width:600px) { .ml-auth-main { padding-top:28px; } }
+
+
+/* Shared motion layer. Intent is expressed through component state/classes;
+   all timings come from theme tokens and respect reduced-motion settings. */
+.ml-main,
+.ml-care-main,
+.ml-auth-main {
+  animation: ml-page-enter var(--duration-slow) var(--ease-enter) both;
+}
+.ml-section {
+  animation: ml-content-enter var(--duration-medium) var(--ease-enter) both;
+}
+.ml-card,
+.ml-request-card,
+.ml-form-card {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-medium) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+@media (hover: hover) and (pointer: fine) {
+  .ml-card:hover,
+  .ml-request-card:hover {
+    border-color: var(--color-border-emphasized);
+    box-shadow: var(--shadow-medium);
+    transform: translateY(-2px);
+  }
+}
+.ml-button,
+.ml-care-nav-item,
+.ml-care-nav button,
+.ml-switch {
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+.ml-button:active,
+.ml-care-nav-item:active {
+  transform: scale(.975);
+}
+.ml-care-nav-item.is-active {
+  position: relative;
+}
+.ml-care-nav-item.is-active::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  left: 28%;
+  right: 28%;
+  height: 3px;
+  border-radius: 0 0 4px 4px;
+  background: var(--color-accent);
+  animation: ml-indicator-enter var(--duration-fast) var(--ease-enter) both;
+}
+.ml-pill {
+  transition: color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard);
+}
+.ml-alert {
+  animation: ml-alert-enter var(--duration-medium) var(--ease-enter) both;
+}
+.ml-skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--color-background-muted);
+  border-radius: var(--radius-element);
+}
+.ml-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--color-text-primary) 7%, transparent), transparent);
+  animation: ml-skeleton-shimmer 1.35s ease-in-out infinite;
+}
+@keyframes ml-page-enter {
+  from { opacity: 0; transform: translateY(var(--motion-page-distance)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ml-content-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ml-alert-enter {
+  from { opacity: 0; transform: translateY(-5px) scale(.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes ml-indicator-enter {
+  from { opacity: 0; transform: scaleX(.35); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+@keyframes ml-skeleton-shimmer {
+  to { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ml-main,
+  .ml-care-main,
+  .ml-auth-main,
+  .ml-section,
+  .ml-alert,
+  .ml-care-nav-item.is-active::before,
+  .ml-skeleton::after {
+    animation: none !important;
+  }
+  .ml-card,
+  .ml-request-card,
+  .ml-form-card,
+  .ml-button,
+  .ml-care-nav-item,
+  .ml-care-nav button,
+  .ml-switch,
+  .ml-pill {
+    transition: none !important;
+  }
+  .ml-card:hover,
+  .ml-request-card:hover,
+  .ml-button:active,
+  .ml-care-nav-item:active {
+    transform: none !important;
+  }
+}
