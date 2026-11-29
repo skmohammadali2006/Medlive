@@ -703,8 +703,9 @@ fn App() -> Element {
                                             spawn(async move {
                                                 if let (Some(c), Some(s)) = (c, s) {
                                                     match c.acknowledge_prescription(&s, &id).await {
-                                                        Ok(updated_session) => {
+                                                        Ok((updated_session, issued_prescription)) => {
                                                             session.set(Some(updated_session.clone()));
+                                                            notice.set("Prescription PDF generated and stored privately in Cloudflare R2.".to_string());
                                                             if let Some(consultation_id) = active_consultation_id() {
                                                                 if let Ok((updated_session, rows)) = c.list_consultation_prescriptions(&updated_session, &consultation_id).await {
                                                                     session.set(Some(updated_session)); prescriptions.set(rows);
@@ -716,7 +717,7 @@ fn App() -> Element {
                                                 }
                                             });
                                         },
-                                        "Approve prescription"
+                                        "Issue prescription and generate PDF"
                                     }
                                 } else {
                                     p { class: "ml-small ml-muted", "Approved in the app at {prescription.signed_at.clone().unwrap_or_default()}" }
@@ -1065,7 +1066,7 @@ fn App() -> Element {
                             });
                         }
                     }
-                    p { class: "ml-small ml-muted", "Private upload. PDF, JPEG and PNG only. Maximum 20 MB per document." }
+                    p { class: "ml-small ml-muted", "Private Cloudflare R2 upload. PDF, JPEG and PNG only. Maximum 20 MB per document." }
                     if credential_uploading() { p { class: "ml-small ml-muted", "Uploading your credential…" } }
                     if let Some(message) = credential_notice() { div { class: "ml-alert ml-alert--success", "{message}" } }
                     if let Some(message) = credential_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
@@ -1073,7 +1074,7 @@ fn App() -> Element {
                         p { class: "ml-small ml-muted", "No credential documents submitted yet." }
                     } else {
                         for credential in credentials().iter() {
-                            let credential_path = credential.storage_path.clone();
+                            let credential_id = credential.id.clone();
                             let credential_title_value = credential.title.clone();
                             let credential_status = credential.review_status.clone();
                             let credential_type_label = credential.credential_type.replace('_', " ");
@@ -1086,10 +1087,10 @@ fn App() -> Element {
                                 button {
                                     class: "ml-button ml-button--secondary",
                                     onclick: move |_| {
-                                        let c = client.clone(); let s = session(); let path = credential_path.clone();
+                                        let c = client.clone(); let s = session(); let id = credential_id.clone();
                                         spawn(async move {
                                             if let (Some(c), Some(s)) = (c, s) {
-                                                match c.signed_doctor_credential_url(&s, &path).await {
+                                                match c.signed_doctor_credential_url(&s, &id).await {
                                                     Ok((updated_session, url)) => {
                                                         session.set(Some(updated_session));
                                                         credential_signed_url.set(Some(url));
