@@ -14,8 +14,6 @@ import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.Timer
 import kotlin.concurrent.schedule
 
@@ -104,22 +102,14 @@ class GeolocationPlugin(private val activity: Activity) {
     return json.toString()
   }
 
-  // Request permissions and return resulting status JSON (waits briefly for result)
+  // Request permissions without blocking the WebView UI thread.
+  // The native dialog completes asynchronously. The Rust UI asks the user to tap
+  // the location action again after the OS permission result has been applied.
   fun requestPermissionsJson(permissionsJson: String?): String {
-    val latch = CountDownLatch(1)
-    var result: String = checkPermissionsJson()
-
-    requestPermissions { status ->
-      val json = JSONObject()
-      json.put("location", status["location"])
-      json.put("coarseLocation", status["coarseLocation"])
-      result = json.toString()
-      latch.countDown()
+    requestPermissions { _ ->
+      // Permission state is read again by checkPermissionsJson on the next user action.
     }
-
-    // Wait up to 5 seconds for the permission result, then return whatever we have
-    latch.await(5, TimeUnit.SECONDS)
-    return result
+    return checkPermissionsJson()
   }
 
   // Convert a Location to the Position JSON expected by Rust side
