@@ -1300,6 +1300,7 @@ fn App() -> Element {
                                 div { class: "ml-card ml-list",
                                     h3 { class: "ml-section-title", {crate::i18n::tr(&language(), "Pay securely using UPI")} }
                                     p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Scan this QR using any UPI app. Pay exactly ₹200.")} }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Use this QR for one ₹200 payment only. Do not scan and pay again while this transaction is awaiting verification.")} }
                                     img { class: "ml-upi-qr", src: "{intent.qr_code_data_url}", alt: "UPI payment QR code", width: "280", height: "280" }
                                     p { class: "ml-small",
                                         span { {crate::i18n::tr(&language(), "Payee:")} }
