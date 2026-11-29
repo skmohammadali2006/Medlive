@@ -180,10 +180,12 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
   //
 
   private func jsonError(_ message: String) -> String {
-    let escaped = message
-      .replacingOccurrences(of: "\\\\", with: "\\\\\\\\")
-      .replacingOccurrences(of: "\\"", with: "\\\\u0022")
-    return "{\\"error\\":\\"\\(escaped)\\"}"
+    let value: [String: String] = ["error": message]
+    guard let data = try? JSONSerialization.data(withJSONObject: value),
+          let json = String(data: data, encoding: .utf8) else {
+      return "{\"error\":\"Location error\"}"
+    }
+    return json
   }
 
   private func convertLocationToJson(_ location: CLLocation) -> String {
