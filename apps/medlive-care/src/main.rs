@@ -2,8 +2,9 @@ use dioxus::prelude::*;
 use medlive_design_system::{MetricCard, SectionHeading, StatusPill};
 use medlive_supabase::{
     AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
-    DoctorAvailabilityInput, DoctorLedgerEntry, DoctorProfile, DoctorProfileInput,
-    DoctorRequest, Prescription, PrescriptionInput, SignUpOutcome, SupabaseClient,
+    DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry,
+    DoctorProfile, DoctorProfileInput, DoctorRequest, Prescription, PrescriptionInput,
+    SignUpOutcome, SupabaseClient,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,13 @@ fn App() -> Element {
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
     let mut availability = use_signal(Vec::<DoctorAvailability>::new);
+    let mut credentials = use_signal(Vec::<DoctorCredential>::new);
+    let mut credential_title = use_signal(String::new);
+    let mut credential_type = use_signal(|| "medical_registration".to_string());
+    let mut credential_uploading = use_signal(|| false);
+    let mut credential_error = use_signal(|| None::<String>);
+    let mut credential_notice = use_signal(|| None::<String>);
+    let mut credential_signed_url = use_signal(|| None::<String>);
     let mut active_consultation_id = use_signal(|| None::<String>);
     let mut clinical_note = use_signal(|| None::<ClinicalNote>);
     let mut prescriptions = use_signal(Vec::<Prescription>::new);
@@ -253,8 +261,16 @@ fn App() -> Element {
                                             }
                                             match c.list_doctor_availability(&current_session).await {
                                                 Ok((updated_session, rows)) => {
-                                                    session.set(Some(updated_session));
+                                                    current_session = updated_session;
+                                                    session.set(Some(current_session.clone()));
                                                     availability.set(rows);
+                                                }
+                                                Err(err) => error.set(err.to_string()),
+                                            }
+                                            match c.list_doctor_credentials(&current_session).await {
+                                                Ok((updated_session, rows)) => {
+                                                    session.set(Some(updated_session));
+                                                    credentials.set(rows);
                                                 }
                                                 Err(err) => error.set(err.to_string()),
                                             }
@@ -904,10 +920,132 @@ fn App() -> Element {
                 }
                 if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
                 if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
-                div { class: "ml-note", "Credential document upload, admin verification, bank payout setup, push registration and device security still require their dedicated integrations. Verification status is controlled outside this app." }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Professional credentials" }
+                    p { class: "ml-small ml-muted", "Upload medical registration proof, degree certificates and identity evidence. Files remain private and are visible only to your doctor account until reviewed by an authorised operator." }
+                    label { "Document title" }
+                    input { value: "{credential_title}", placeholder: "e.g. Medical registration certificate", oninput: move |e| credential_title.set(e.value()) }
+                    label { "Credential type" }
+                    select {
+                        value: "{credential_type}",
+                        oninput: move |e| credential_type.set(e.value()),
+                        option { value: "medical_registration", "Medical registration" }
+                        option { value: "degree", "Medical degree" }
+                        option { value: "identity", "Identity document" }
+                        option { value: "specialty_certificate", "Speciality certificate" }
+                        option { value: "other", "Other" }
+                    }
+                    input {
+                        r#type: "file",
+                        accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
+                        disabled: credential_uploading(),
+                        onchange: move |event| {
+                            let files = event.files();
+                            let active_session = session();
+                            let c = client.clone();
+                            let title = credential_title().trim().to_string();
+                            let credential_type = credential_type();
+                            credential_error.set(None);
+                            credential_notice.set(None);
+                            if title.is_empty() {
+                                credential_error.set(Some("Enter a document title before choosing a file.".to_string()));
+                                return;
+                            }
+                            credential_uploading.set(true);
+                            spawn(async move {
+                                if let (Some(c), Some(active_session)) = (c, active_session) {
+                                    for file in files {
+                                        if file.size() == 0 || file.size() > 20 * 1024 * 1024 {
+                                            credential_error.set(Some("Files must be smaller than 20 MB.".to_string()));
+                                            continue;
+                                        }
+                                        let file_name = file.name();
+                                        let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                            "pdf" => "application/pdf".to_string(),
+                                            "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                            "png" => "image/png".to_string(),
+                                            _ => "application/octet-stream".to_string(),
+                                        });
+                                        let bytes = match file.read_bytes().await {
+                                            Ok(bytes) => bytes,
+                                            Err(_) => {
+                                                credential_error.set(Some("The selected file could not be read.".to_string()));
+                                                continue;
+                                            }
+                                        };
+                                        let input = DoctorCredentialUpload {
+                                            credential_type: credential_type.clone(),
+                                            title: title.clone(),
+                                            file_name,
+                                            mime_type,
+                                            bytes: bytes.to_vec(),
+                                        };
+                                        match c.upload_doctor_credential(&active_session, &input).await {
+                                            Ok((updated_session, credential)) => {
+                                                session.set(Some(updated_session));
+                                                let mut rows = credentials();
+                                                rows.insert(0, credential);
+                                                credentials.set(rows);
+                                                credential_title.set(String::new());
+                                                credential_notice.set(Some("Credential document uploaded and submitted for review.".to_string()));
+                                            }
+                                            Err(err) => credential_error.set(Some(err.to_string())),
+                                        }
+                                    }
+                                } else {
+                                    credential_error.set(Some("Sign in again to upload credentials.".to_string()));
+                                }
+                                credential_uploading.set(false);
+                            });
+                        }
+                    }
+                    p { class: "ml-small ml-muted", "Private upload. PDF, JPEG and PNG only. Maximum 20 MB per document." }
+                    if credential_uploading() { p { class: "ml-small ml-muted", "Uploading your credential…" } }
+                    if let Some(message) = credential_notice() { div { class: "ml-alert ml-alert--success", "{message}" } }
+                    if let Some(message) = credential_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
+                    if credentials().is_empty() {
+                        p { class: "ml-small ml-muted", "No credential documents submitted yet." }
+                    } else {
+                        for credential in credentials().iter() {
+                            let credential_path = credential.storage_path.clone();
+                            let credential_title_value = credential.title.clone();
+                            let credential_status = credential.review_status.clone();
+                            div { class: "ml-profile-row",
+                                div { style: "flex:1",
+                                    strong { "{credential_title_value}" }
+                                    p { class: "ml-small ml-muted", "{credential.credential_type.replace('_', " ")}" }
+                                }
+                                StatusPill { label: credential_status.to_uppercase(), tone: Some(if credential_status == "approved" { "success" } else if credential_status == "rejected" { "danger" } else { "warning" }.to_string()) }
+                                button {
+                                    class: "ml-button ml-button--secondary",
+                                    onclick: move |_| {
+                                        let c = client.clone(); let s = session(); let path = credential_path.clone();
+                                        spawn(async move {
+                                            if let (Some(c), Some(s)) = (c, s) {
+                                                match c.signed_doctor_credential_url(&s, &path).await {
+                                                    Ok((updated_session, url)) => {
+                                                        session.set(Some(updated_session));
+                                                        credential_signed_url.set(Some(url));
+                                                    }
+                                                    Err(err) => credential_error.set(Some(err.to_string())),
+                                                }
+                                            }
+                                        });
+                                    },
+                                    "View"
+                                }
+                            }
+                        }
+                    }
+                    if let Some(url) = credential_signed_url() {
+                        a { class: "ml-button ml-button--secondary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", "Open selected credential" }
+                        p { class: "ml-small ml-muted", "This private link expires after five minutes." }
+                    }
+                }
+                div { class: "ml-note", "Credential verification, bank payout setup, push registration and device security still require the later admin and native integrations. Verification status is controlled outside this app." }
                 button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| {
                     let c = client.clone(); let s = session();
-                    spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); availability.set(Vec::new()); });
+                    spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.set_doctor_online(&s, false).await; let _ = c.sign_out(&s).await; } session.set(None); profile.set(None); requests.set(Vec::new()); ledger.set(Vec::new()); availability.set(Vec::new()); credentials.set(Vec::new()); credential_signed_url.set(None); });
                 }, "Sign out" }
             }
         },
