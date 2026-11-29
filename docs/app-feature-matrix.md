@@ -6,11 +6,11 @@ This document is the product scope and implementation tracker for the two mobile
 
 - Patient and doctor applications are separate Android/iOS apps built with Rust and Dioxus.
 - Consultations use audio only. Video calls and camera-based calling are out of scope.
-- Consultation chat currently supports text messages only. Photo/document attachments and audio-call state are separate integrations and are not yet enabled.
+- Consultation chat supports text and private PDF/JPEG/PNG attachments. Audio-call state and media remain separate integrations.
 - Standard consultation price: ₹200. Doctor gross entitlement: ₹190. Platform gross fee: ₹10.
 - Emergency requests do not require the standard consultation payment.
 - Only verified doctors can go online or receive new assignments.
-- AI-generated clinical text is a draft. A registered doctor must review and approve it. AI never signs a prescription.
+- AI clinical scribe is not implemented. Any future AI-generated clinical text must remain a draft for doctor review. The current prescription approval timestamp is an application acknowledgement, not a legally validated e-signature.
 
 ## Patient app: Medlive
 
@@ -26,11 +26,11 @@ This document is the product scope and implementation tracker for the two mobile
 | Requests | Standard consultation request through cross-project broker | Implemented as a payment-pending record; doctor assignment is blocked until checkout confirms payment |
 | Requests | Emergency doctor request without standard payment | Implemented in broker, assignment can proceed without prepayment; the ₹200/₹190/₹10 settlement is deferred until after care |
 | Requests | Patient consultation history and status | Implemented through patient-authenticated broker |
-| Health locker | Private record metadata | Database foundation applied; record list, file upload and viewing UI pending |
-| Health locker | Prescriptions, lab reports, imaging and discharge summaries | Data model foundation; storage and viewing flow pending |
+| Health locker | Private PDF/JPEG/PNG upload, list, signed view and delete | Implemented, connected to private patient-health-records bucket, 20 MB limit |
+| Health locker | Prescriptions, lab reports, imaging and discharge summaries | Metadata and private upload/view/delete flows connected. Automatic import of prescriptions is pending |
 | Audio | WebRTC audio call, mute, speaker, reconnect and call lifecycle | Not implemented. No live media or microphone flow yet |
-| Chat | Consultation text messages between assigned patient and doctor | Implemented through authenticated cross-project Edge Function. Manual screen refresh, no Realtime subscription yet |
-| Payments | UPI/card checkout, payment verification, refunds and receipts | Not implemented. Standard requests remain payment-pending; no money is collected |
+| Chat | Consultation text messages between assigned patient and doctor | Implemented through authenticated cross-project Edge Function. Manual refresh, no Realtime subscription yet |
+| Chat | PDF/JPEG/PNG attachments during active consultations | Implemented through participant-verified broker and private 15 MB bucket. Signed links expire after five minutes |\n| Payments | UPI/card checkout, payment verification, refunds and receipts | Not implemented. Standard requests remain payment-pending; no money is collected |
 | Notifications | FCM request alerts, call alerts and reminders | Not implemented |
 | Wellness | Health Connect/HealthKit activity, goals and rewards | Not implemented |
 | Safety | Emergency 112 action | Present in app |
@@ -43,18 +43,18 @@ This document is the product scope and implementation tracker for the two mobile
 | Account | Doctor email/password sign-up and sign-in | Implemented, connected to Medlive Doctor Auth |
 | Onboarding | Name, phone, medical registration number/council, speciality and service locality | Implemented, connected |
 | Verification | Pending/under-review/verified/rejected/suspended states | Database enforced; admin review UI pending |
-| Verification | Registration certificate, degree and identity document uploads | Schema foundation; private Storage and upload UI pending |
+| Verification | Registration certificate, degree and identity document uploads | Implemented, private doctor-credentials bucket with upload and signed view. Review decision/admin UI pending |
 | Availability | Online/offline control | Implemented, connected; only verified doctors can go online |
 | Availability | Weekly recurring consultation hours | Implemented, connected to doctor_availability |
-| Availability | Manage service localities and specialty coverage after onboarding | Not implemented yet |
+| Availability | Matching based on assigned speciality, locality, capacity and current local working hours | Emergency matching enforces configured availability. Service locality and speciality editing UI after onboarding pending |
 | Requests | Assigned request queue, accept and decline | Implemented, connected |
 | Requests | Automatic speciality/locality/capacity matching | Database RPC and Edge Function implemented for emergency requests; standard requests require a payment confirmation flow first |
 | Consultations | Audio-only WebRTC session and call controls | Not implemented |
-| Chat | Consultation text messages | Implemented through authenticated cross-project Edge Function for in-progress consultations. Attachments and Realtime remain pending |
+| Chat | Consultation text messages | Implemented through authenticated cross-project Edge Function for in-progress consultations. Manual refresh, no Realtime subscription yet |\n| Chat | Private PDF/JPEG/PNG attachments | Implemented through participant-verified broker and private consultation-attachments bucket. Signed links expire after five minutes |
 | Patient context | Patient history, allergies, uploaded reports and prior prescriptions | Not implemented |
 | Clinical work | Structured notes and assessment/plan | Implemented, saved per assigned consultation with ownership RLS |
-| Clinical work | AI clinical summary draft with doctor approval | Schema foundation; AI service and review UI pending |
-| Prescriptions | Medicine list, dosage, instructions, follow-up and doctor acknowledgement | Draft editor and timestamped acknowledgement implemented. PDF generation and legally validated signing workflow pending |
+| Clinical work | AI clinical summary draft with doctor approval | Not implemented. No AI clinical output is generated by the current apps |
+| Prescriptions | Medicine list, dosage, instructions, follow-up and app approval timestamp | Draft editor and timestamped approval implemented. This is not a legally validated digital signature. PDF generation pending |
 | Earnings | Read-only doctor ledger | Implemented, connected |
 | Earnings | ₹190 gross entitlement for eligible standard consultation | Stored in request model; payout reconciliation pending |
 | Earnings | Bank onboarding, payout, invoice and tax reporting | Not implemented |
@@ -76,4 +76,4 @@ This document is the product scope and implementation tracker for the two mobile
 
 The two projects are separate Supabase databases. Patient authentication remains in Medlive. Doctor authentication and doctor records remain in Medlive Doctor. The patient app calls Edge Functions hosted in Medlive Doctor. Those functions validate the patient access token against Medlive Auth before using server-side privileges to create or read only that patient's consultation records. No service-role key is shipped in either app.
 
-Standard checkout is not connected. Standard requests are recorded as payment-pending and are not assigned to doctors. Emergency requests bypass upfront checkout and defer the ₹200/₹190/₹10 settlement until after care. The current build is an integration foundation, not a production-ready telehealth service. The patient and doctor text-chat path, doctor clinical-note editor, prescription draft/acknowledgement flow, doctor profile editing and weekly availability are now connected. They still need authenticated end-to-end tests with separate patient and doctor accounts. Real audio media, real-time chat subscriptions, image/document chat attachments, medical document storage, credential review UI, standard payment processing, push notifications, secure device storage and clinical validation still require implementation and testing.
+Standard checkout is not connected. Standard requests are recorded as payment-pending and are not assigned to doctors. Emergency requests bypass upfront checkout and defer the ₹200/₹190/₹10 settlement until after care. The current build is an integration foundation, not a production-ready telehealth service. The patient and doctor text-chat path, PDF/JPEG/PNG attachments, patient health locker, doctor credential upload, doctor clinical-note editor, prescription draft/approval timestamp, doctor profile editing and weekly availability are now connected. They still need authenticated end-to-end tests with separate patient and doctor accounts. Real audio media, real-time chat subscriptions, standard payment processing, push notifications, secure device storage, legal e-signature, AI clinical scribe and clinical validation still require implementation and testing.
