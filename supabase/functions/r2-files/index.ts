@@ -346,6 +346,7 @@ Deno.serve(async (req: Request) => {
           Bucket: r2.bucket,
           Key: key,
           ContentType: mime,
+          ContentLength: size,
           CacheControl: "private, no-store",
         }),
         { expiresIn: 300 },
@@ -522,6 +523,9 @@ Deno.serve(async (req: Request) => {
     return response(400, { error: "Unsupported file operation." });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unexpected file service error.";
+    if (message.includes("R2 is not configured") || message.includes("SUPABASE_SERVICE_ROLE_KEY")) {
+      return response(503, { error: "Private document storage is not configured. Contact support." });
+    }
     return response(400, { error: message });
   }
 });
