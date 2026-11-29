@@ -4,7 +4,8 @@ mod validation;
 use medlive_design_system::tokens;
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
-    ConsultationMessage, PatientConsultation, SupabaseClient, SupabaseError, VerifiedDoctor,
+    ConsultationMessage, PatientConsultation, PatientHealthRecord, PatientHealthRecordUpload,
+    SupabaseClient, SupabaseError, VerifiedDoctor,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -62,6 +63,13 @@ fn App() -> Element {
     });
     let mut doctors = use_signal(Vec::<VerifiedDoctor>::new);
     let mut favorite_doctors = use_signal(Vec::<String>::new);
+    let mut health_records = use_signal(Vec::<PatientHealthRecord>::new);
+    let mut health_record_title = use_signal(String::new);
+    let mut health_record_type = use_signal(|| "lab_report".to_string());
+    let mut health_uploading = use_signal(|| false);
+    let mut health_error = use_signal(|| None::<String>);
+    let mut health_notice = use_signal(|| None::<String>);
+    let mut health_document_url = use_signal(|| None::<String>);
     let mut consultations = use_signal(Vec::<PatientConsultation>::new);
     let mut selected_chat_id = use_signal(|| None::<String>);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
@@ -142,6 +150,27 @@ fn App() -> Element {
             }
         } else {
             favorite_doctors.set(Vec::new());
+        }
+    });
+
+    use_effect(move || {
+        if let Some(active_session) = session() {
+            let patient_client = api.read().as_ref().ok().cloned();
+            if let Some(client) = patient_client {
+                spawn(async move {
+                    match client.list_patient_health_records(&active_session).await {
+                        Ok((updated_session, rows)) => {
+                            session.set(Some(updated_session));
+                            health_records.set(rows);
+                            health_error.set(None);
+                        }
+                        Err(err) => health_error.set(Some(err.to_string())),
+                    }
+                });
+            }
+        } else {
+            health_records.set(Vec::new());
+            health_document_url.set(None);
         }
     });
 
@@ -1081,12 +1110,173 @@ fn App() -> Element {
                 div { class: "ml-page-top",
                     div { class: "ml-eyebrow", "PERSONAL HEALTH" }
                     h1 { class: "ml-page-heading", "Your health records." }
-                    p { class: "ml-page-description", "A private place for your care history and medical documents." }
+                    p { class: "ml-page-description", "Private medical documents stored in your own account." }
                 }
-                div { class: "ml-card ml-empty",
-                    div { class: "ml-category-symbol", "＋" }
-                    h2 { class: "ml-section-title", "Your health locker" }
-                    p { class: "ml-subtitle", "Prescriptions, reports, allergies and consultation summaries will appear here after secure records integration." }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Upload a medical document" }
+                    label { "Document title" }
+                    input { value: "{health_record_title}", placeholder: "e.g. Blood test report, March 2026", oninput: move |e| health_record_title.set(e.value()) }
+                    label { "Document type" }
+                    select {
+                        value: "{health_record_type}",
+                        oninput: move |e| health_record_type.set(e.value()),
+                        option { value: "lab_report", "Lab report" }
+                        option { value: "prescription", "Prescription" }
+                        option { value: "imaging", "Imaging" }
+                        option { value: "discharge_summary", "Discharge summary" }
+                        option { value: "other", "Other" }
+                    }
+                    input {
+                        r#type: "file",
+                        accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
+                        disabled: health_uploading(),
+                        onchange: move |event| {
+                            let files = event.files();
+                            let active_session = session();
+                            let client = api.read().as_ref().ok().cloned();
+                            let title = health_record_title().trim().to_string();
+                            let record_type = health_record_type();
+                            health_error.set(None);
+                            health_notice.set(None);
+                            if title.is_empty() {
+                                health_error.set(Some("Enter a document title before choosing a file.".to_string()));
+                                return;
+                            }
+                            health_uploading.set(true);
+                            spawn(async move {
+                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                    for file in files {
+                                        if file.size() == 0 || file.size() > 20 * 1024 * 1024 {
+                                            health_error.set(Some("Files must be smaller than 20 MB.".to_string()));
+                                            continue;
+                                        }
+                                        let file_name = file.name();
+                                        let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                            "pdf" => "application/pdf".to_string(),
+                                            "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                            "png" => "image/png".to_string(),
+                                            _ => "application/octet-stream".to_string(),
+                                        });
+                                        let bytes = match file.read_bytes().await {
+                                            Ok(bytes) => bytes,
+                                            Err(_) => {
+                                                health_error.set(Some("The selected file could not be read.".to_string()));
+                                                continue;
+                                            }
+                                        };
+                                        let input = PatientHealthRecordUpload {
+                                            title: title.clone(),
+                                            record_type: record_type.clone(),
+                                            file_name,
+                                            mime_type,
+                                            bytes: bytes.to_vec(),
+                                            recorded_on: None,
+                                        };
+                                        match client.upload_patient_health_record(&active_session, &input).await {
+                                            Ok((updated_session, saved)) => {
+                                                session.set(Some(updated_session));
+                                                let mut records = health_records();
+                                                records.insert(0, saved);
+                                                health_records.set(records);
+                                                health_record_title.set(String::new());
+                                                health_notice.set(Some("Your medical document was uploaded privately.".to_string()));
+                                            }
+                                            Err(err) => health_error.set(Some(err.to_string())),
+                                        }
+                                    }
+                                } else {
+                                    health_error.set(Some("Sign in again to upload medical documents.".to_string()));
+                                }
+                                health_uploading.set(false);
+                            });
+                        }
+                    }
+                    p { class: "ml-small ml-muted", "Private bucket. PDF, JPEG and PNG only. Maximum 20 MB per file. Do not upload an urgent emergency request or rely on this locker for emergency care." }
+                    if health_uploading() { p { class: "ml-small ml-muted", "Uploading and saving your document…" } }
+                    if let Some(message) = health_notice() { div { class: "ml-alert ml-alert--success", "{message}" } }
+                    if let Some(message) = health_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
+                }
+                section { class: "ml-section",
+                    div { class: "ml-section-head",
+                        h2 { class: "ml-section-title", "Your health locker" }
+                        span { class: "ml-muted ml-small", "{health_records().len()} documents" }
+                    }
+                    if health_records().is_empty() {
+                        div { class: "ml-card ml-empty",
+                            div { class: "ml-category-symbol", "＋" }
+                            h2 { class: "ml-section-title", "No medical documents yet" }
+                            p { class: "ml-subtitle", "Upload a report or prescription. Only your account can read these files." }
+                        }
+                    } else {
+                        for record in health_records().iter() {
+                            let record_id = record.id.clone();
+                            let storage_path = record.storage_path.clone();
+                            let record_title = record.title.clone();
+                            let record_type = record.record_type.replace('_', " ");
+                            let record_date = record.created_at.clone().unwrap_or_default();
+                            div { class: "ml-request-card",
+                                div { class: "ml-request-head",
+                                    div {
+                                        strong { "{record_title}" }
+                                        p { class: "ml-small ml-muted", "{record_type} · {record_date}" }
+                                    }
+                                    span { class: "ml-pill", "PRIVATE" }
+                                }
+                                div { class: "ml-request-actions",
+                                    button {
+                                        class: "ml-button ml-button--primary",
+                                        onclick: move |_| {
+                                            let client = api.read().as_ref().ok().cloned();
+                                            let active_session = session();
+                                            let path = storage_path.clone();
+                                            health_error.set(None);
+                                            spawn(async move {
+                                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                    match client.signed_patient_health_record_url(&active_session, &path).await {
+                                                        Ok((updated_session, url)) => {
+                                                            session.set(Some(updated_session));
+                                                            health_document_url.set(Some(url));
+                                                        }
+                                                        Err(err) => health_error.set(Some(err.to_string())),
+                                                    }
+                                                }
+                                            });
+                                        },
+                                        "Open securely"
+                                    }
+                                    button {
+                                        class: "ml-button ml-button--secondary",
+                                        onclick: move |_| {
+                                            let client = api.read().as_ref().ok().cloned();
+                                            let active_session = session();
+                                            let id = record_id.clone();
+                                            let path = storage_path.clone();
+                                            spawn(async move {
+                                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                    match client.delete_patient_health_record(&active_session, &id, &path).await {
+                                                        Ok(updated_session) => {
+                                                            session.set(Some(updated_session));
+                                                            health_records.set(health_records().into_iter().filter(|item| item.id != id).collect());
+                                                            health_notice.set(Some("Document deleted.".to_string()));
+                                                            health_document_url.set(None);
+                                                        }
+                                                        Err(err) => health_error.set(Some(err.to_string())),
+                                                    }
+                                                }
+                                            });
+                                        },
+                                        "Delete"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(url) = health_document_url() {
+                    div { class: "ml-card ml-list",
+                        p { class: "ml-small ml-muted", "This temporary document link expires after five minutes." }
+                        a { class: "ml-button ml-button--primary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", "Open selected document" }
+                    }
                 }
             }
         },
