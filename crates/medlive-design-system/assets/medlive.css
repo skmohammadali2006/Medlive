@@ -514,3 +514,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   .ml-info-card { animation: none !important; }
   .ml-info-back, .ml-profile-link { transition: none !important; }
 }
+
+
+.ml-language-control { display: flex; align-items: center; gap: 6px; color: var(--ml-muted, #667085); font-size: 12px; }
+.ml-language-control select { max-width: 118px; min-height: 36px; padding: 6px 26px 6px 9px; border: 1px solid var(--ml-border, #d9dee8); border-radius: 10px; background: var(--ml-surface, #fff); color: var(--ml-text, #172033); font: inherit; }
+@media (max-width: 420px) { .ml-language-control { gap: 3px; } .ml-language-control select { max-width: 92px; } }
