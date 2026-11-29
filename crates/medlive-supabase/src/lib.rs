@@ -1702,6 +1702,7 @@ impl SupabaseClient {
         let valid_session = self.refresh_if_expiring(session).await?;
         let response = self.authenticated_headers(
             self.http.post(self.rest_url("rpc/list_my_doctor_service_areas")),
+            &valid_session,
         ).json(&json!({})).send().await.map_err(|_| SupabaseError::Network)?;
         let rows: Vec<DoctorServiceArea> = Self::read_json(response).await?;
         Ok((valid_session, rows))
@@ -1722,6 +1723,7 @@ impl SupabaseClient {
         let valid_session = self.refresh_if_expiring(session).await?;
         let response = self.authenticated_headers(
             self.http.post(self.rest_url("rpc/upsert_doctor_service_area")),
+            &valid_session,
         ).json(&json!({
             "p_locality": input.locality.trim(),
             "p_city": input.city.trim(),
