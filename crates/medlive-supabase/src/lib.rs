@@ -731,6 +731,58 @@ impl SupabaseClient {
     }
 
 
+
+    pub async fn list_consultation_messages(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, Vec<ConsultationMessage>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/consultation-chat", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.get(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .query(&[("consultation_id", consultation_id)])
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: ConsultationMessagesEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.messages))
+    }
+
+    pub async fn send_consultation_message(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+        body: &str,
+    ) -> Result<(AuthSession, ConsultationMessage), SupabaseError> {
+        let body = body.trim();
+        if body.is_empty() || body.chars().count() > 4000 {
+            return Err(SupabaseError::Api("Messages must contain 1 to 4,000 characters.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/consultation-chat", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({"consultation_id": consultation_id, "body": body}))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let envelope: ConsultationMessageEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, envelope.message))
+    }
+
     pub async fn list_patient_consultations(
         &self,
         session: &AuthSession,
