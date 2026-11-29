@@ -148,8 +148,8 @@ The current payout workflow is operator-processed. It does not call a bank payou
 
 - Correct UPI payment and valid UTR, then approve.
 - Wrong UTR, duplicate UTR, incorrect amount and wrong receiving account, then reject.
-- Retry payment after a rejected UTR.
-- Expired QR session.
+- Retry with a new QR only after the earlier payment record is rejected or an operator confirms the earlier transfer did not arrive.
+- Patient closes the app after scanning, returns later, and receives the same pending QR/reference rather than a second payment intent.
 - Patient A cannot create or submit a payment for Patient B's consultation.
 - Patient cannot approve their own payment.
 - Payment approval is idempotent and cannot credit twice.
