@@ -683,7 +683,7 @@ fn App() -> Element {
                 } }
                 div { class: "ml-auth-heading",
                     div { class: "ml-eyebrow", if is_new_profile() { "PROFILE SETUP" } else { "YOUR ACCOUNT" } }
-                    h1 { class: "ml-page-heading", if is_new_profile() { crate::i18n::tr(&language(), "A little about you") } else { crate::i18n::tr(&language(), "Edit your profile") } }
+                    h1 { class: "ml-page-heading", {if is_new_profile() { crate::i18n::tr(&language(), "A little about you") } else { crate::i18n::tr(&language(), "Edit your profile") }} }
                     p { class: "ml-page-description", {crate::i18n::tr(&language(), "Keep your patient details accurate so the care team can identify your account.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
@@ -901,7 +901,7 @@ fn App() -> Element {
                                     consultation_request_busy.set(false);
                                 });
                             },
-                            if consultation_request_busy() { crate::i18n::tr(&language(), "Sending urgent request…") } else { crate::i18n::tr(&language(), "Request urgent doctor") }
+                            {if consultation_request_busy() { crate::i18n::tr(&language(), "Sending urgent request…") } else { crate::i18n::tr(&language(), "Request urgent doctor") }}
                         }
                     }
                 }
@@ -1034,11 +1034,12 @@ fn App() -> Element {
                     } else if visible_doctors.is_empty() {
                         div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "No verified doctors match this search yet. Try another speciality or check again later.")} } }
                     } else {
-                        for doctor in visible_doctors.iter() {
+                        {visible_doctors.iter().map(|doctor| {
                             let requested_specialty = doctor.specialty.clone();
                             let doctor_id_for_save = doctor.id.clone();
                             let is_saved_doctor = favorite_doctors().contains(&doctor.id);
                             let doctor_locality = doctor.locality.clone().unwrap_or_else(|| doctor.city.clone().unwrap_or_else(|| "Service area not listed".to_string()));
+                            rsx! {
                             div { class: "ml-card ml-list",
                                 div { class: "ml-doctor-row",
                                     div { class: "ml-doctor-avatar", "DR" }
@@ -1147,7 +1148,8 @@ fn App() -> Element {
                                     if consultation_request_busy() { {crate::i18n::tr(&language(), "Requesting consultation…")} } else { "Request {requested_specialty} consultation" }
                                 }
                             }
-                        }
+                            }
+                        })}
                     }
                 }
                 if let Some(message) = error() {
@@ -1210,21 +1212,22 @@ fn App() -> Element {
                         button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(UserTab::Doctors), {crate::i18n::tr(&language(), "Find a doctor")} }
                     }
                 } else {
-                    for item in consultations().iter() {
+                    {consultations().iter().map(|item| {
                         let consultation_specialty = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
                         let consultation_date = item.created_at.clone().unwrap_or_default();
                         let consultation_id_for_chat = item.id.clone();
                         let consultation_is_active = item.status == "in_progress";
+                                    let resume_request_id = item.id.clone();
+                        rsx! {
                         div { class: "ml-request-card",
                             div { class: "ml-request-head",
                                 strong { "{consultation_specialty}" }
                                 span { class: "ml-pill", "{item.status.to_uppercase()}" }
                             }
                             p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
-                            p { class: "ml-small", if item.payment_status == "pending" || item.payment_status == "failed" { crate::i18n::tr(&language(), "Payment required: ₹200. No doctor has been assigned until payment confirmation.") } else if item.payment_status == "pending_verification" { crate::i18n::tr(&language(), "UPI reference submitted. Waiting for payment verification. A doctor has not been assigned yet.") } else if item.payment_status == "deferred" { crate::i18n::tr(&language(), "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care.") } else if item.payment_status == "paid" { crate::i18n::tr(&language(), "Payment verified. Doctor matching is in progress.") } else { "Payment status: {item.payment_status}" } }
+                            p { class: "ml-small", {if item.payment_status == "pending" || item.payment_status == "failed" { crate::i18n::tr(&language(), "Payment required: ₹200. No doctor has been assigned until payment confirmation.") } else if item.payment_status == "pending_verification" { crate::i18n::tr(&language(), "UPI reference submitted. Waiting for payment verification. A doctor has not been assigned yet.") } else if item.payment_status == "deferred" { crate::i18n::tr(&language(), "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care.") } else if item.payment_status == "paid" { crate::i18n::tr(&language(), "Payment verified. Doctor matching is in progress.") } else { format!("Payment status: {}", item.payment_status) }} }
                             if item.payment_status == "paid" || item.payment_status == "deferred" {
                                 if item.status == "pending" || item.status == "declined" || item.status == "offered" {
-                                    let resume_request_id = item.id.clone();
                                     button {
                                         class: "ml-button ml-button--secondary ml-button--block",
                                         disabled: matching_resume_busy(),
@@ -1258,7 +1261,7 @@ fn App() -> Element {
                                                 matching_resume_busy.set(false);
                                             });
                                         },
-                                        if matching_resume_busy() { crate::i18n::tr(&language(), "Searching for a doctor…") } else { crate::i18n::tr(&language(), "Search for an available doctor again") }
+                                        {if matching_resume_busy() { crate::i18n::tr(&language(), "Searching for a doctor…") } else { crate::i18n::tr(&language(), "Search for an available doctor again") }}
                                     }
                                 }
                             }
@@ -1362,7 +1365,7 @@ fn App() -> Element {
                                                 upi_submission_busy.set(false);
                                             });
                                         },
-                                        if upi_submission_busy() { crate::i18n::tr(&language(), "Submitting UTR…") } else { crate::i18n::tr(&language(), "Submit UTR for verification") }
+                                        {if upi_submission_busy() { crate::i18n::tr(&language(), "Submitting UTR…") } else { crate::i18n::tr(&language(), "Submit UTR for verification") }}
                                     }
                                     p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your doctor is assigned only after Medlive verifies the UPI payment. QR generation alone does not confirm payment.")} }
                                 }
@@ -1459,7 +1462,8 @@ fn App() -> Element {
                                 }
                             }
                         }
-                    }
+                        }
+                    })}
                 }
                 if let Some(active_chat_id) = selected_chat_id() {
                     let chat_id_for_attachment = active_chat_id.clone();
@@ -1494,14 +1498,16 @@ fn App() -> Element {
                         } else if chat_messages().is_empty() {
                             p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No messages yet. Start the conversation with your doctor.")} }
                         } else {
-                            for message in chat_messages().iter() {
+                            {chat_messages().iter().map(|message| {
                                 let body = message.body.clone().unwrap_or_default();
                                 let attachment_url = message.attachment_url.clone();
                                 let message_type = message.message_type.clone();
+                                rsx! {
                                 let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
                                 ChatBubble { body: body_display, own: own_message, attachment_url }
-                            }
+                                }
+                            })}
                         }
                         input {
                             r#type: "file",
@@ -1718,12 +1724,13 @@ fn App() -> Element {
                             description: crate::i18n::tr(&language(), "Upload a report or prescription. Only your account can read these files.").to_string()
                         }
                     } else {
-                        for record in health_records().iter() {
+                        {health_records().iter().map(|record| {
                             let record_id = record.id.clone();
                             let storage_path = record.storage_path.clone();
                             let record_title = record.title.clone();
                             let record_type = record.record_type.replace('_', " ");
                             let record_date = record.created_at.clone().unwrap_or_default();
+                            rsx! {
                             div { class: "ml-request-card",
                                 div { class: "ml-request-head",
                                     div {
@@ -1780,7 +1787,8 @@ fn App() -> Element {
                                     }
                                 }
                             }
-                        }
+                            }
+                        })}
                     }
                 }
                 section { class: "ml-section",
@@ -1813,10 +1821,11 @@ fn App() -> Element {
                             p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No issued prescriptions are available yet.")} }
                         }
                     } else {
-                        for prescription in patient_prescriptions().iter() {
+                        {patient_prescriptions().iter().map(|prescription| {
                             let prescription_id = prescription.id.clone();
                             let diagnosis = prescription.diagnosis.clone().unwrap_or_else(|| "Consultation prescription".to_string());
                             let issued_date = prescription.signed_at.clone().unwrap_or_default();
+                            rsx! {
                             let medicine_lines = prescription.medicines.as_array().map(|rows| {
                                 rows.iter().map(|medicine| {
                                     let name = medicine.get("name").and_then(serde_json::Value::as_str).unwrap_or("Medicine");
@@ -1866,7 +1875,8 @@ fn App() -> Element {
                                     }, {crate::i18n::tr(&language(), "Open prescription PDF")}
                                 }
                             }
-                        }
+                            }
+                        })}
                     }
                 }
                 if let Some(url) = health_document_url() {

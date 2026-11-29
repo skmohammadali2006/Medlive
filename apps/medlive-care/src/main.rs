@@ -597,10 +597,11 @@ fn App() -> Element {
                     if requests().is_empty() {
                         div { class: "ml-card", p { class: "ml-muted", "No assigned requests yet." } }
                     } else {
-                        for item in requests().iter().take(3) {
+                        {requests().iter().take(3).map(|item| {
                             let request_title = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
                             let request_locality = item.patient_locality.clone().unwrap_or_else(|| "Location not provided".to_string());
                             let request_type = item.request_type.clone();
+                            rsx! {
                             div { class: "ml-request-card",
                                 div { class: "ml-request-head",
                                     strong { "{request_title}" }
@@ -608,7 +609,8 @@ fn App() -> Element {
                                 }
                                 p { class: "ml-small ml-muted", "{request_type} · {request_locality}" }
                             }
-                        }
+                            }
+                        })}
                     }
                 }
             }
@@ -631,13 +633,14 @@ fn App() -> Element {
                 if requests().is_empty() {
                     div { class: "ml-card", p { class: "ml-muted", "No assigned requests. New requests will appear here after the secure matching service assigns them." } }
                 }
-                for item in requests().iter() {
+                {requests().iter().map(|item| {
                     let accept_request_id = item.id.clone();
                     let decline_request_id = item.id.clone();
                     let specialty_label = item.specialty.clone().unwrap_or_else(|| "GENERAL CONSULTATION".to_string()).to_uppercase();
                     let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                     let patient_locality = item.patient_locality.clone().unwrap_or_else(|| "Locality not provided".to_string());
                     let request_type = item.request_type.clone();
+                    rsx! {
                     let price_label = format!("Patient price ₹{:.2} · Your gross entitlement ₹{:.2}", item.patient_price_paise as f64 / 100.0, item.doctor_entitlement_paise as f64 / 100.0);
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
@@ -734,7 +737,8 @@ fn App() -> Element {
                             button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(DoctorTab::Consultations), "Open consultation workspace" }
                         }
                     }
-                }
+                    }
+                })}
                 if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
             }
         },
@@ -747,10 +751,12 @@ fn App() -> Element {
                         p { class: "ml-subtitle", "Open an accepted or in-progress request to record findings and prepare a prescription." }
                     }
                 }
-                for item in requests().iter().filter(|r| r.status == "accepted" || r.status == "in_progress") {
+                {requests().iter().filter(|r| r.status == "accepted" || r.status == "in_progress").map(|item| {
                     let request_id = item.id.clone();
                     let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                     let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
+                                let start_id = item.id.clone();
+                    rsx! {
                     div { class: "ml-request-card",
                         div { class: "ml-request-head",
                             div {
@@ -766,7 +772,6 @@ fn App() -> Element {
                                 "Open clinical record"
                             }
                             if item.status == "accepted" {
-                                let start_id = item.id.clone();
                                 button {
                                     class: "ml-button ml-button--secondary",
                                     disabled: request_action_busy(),
@@ -803,7 +808,8 @@ fn App() -> Element {
                             }
                         }
                     }
-                }
+                    }
+                })}
                 if let Some(request) = active_request {
                     let note_consultation_id = request.id.clone();
                     let completion_consultation_id = request.id.clone();
@@ -1088,9 +1094,10 @@ fn App() -> Element {
                             },
                             if prescription_saving() { "Saving draft…" } else { "Save prescription draft" }
                         }
-                        for prescription in prescriptions().iter() {
+                        {prescriptions().iter().map(|prescription| {
                             let prescription_id = prescription.id.clone();
                             let prescription_status = prescription.status.clone();
+                            rsx! {
                             div { class: "ml-request-card",
                                 div { class: "ml-request-head",
                                     strong { "Prescription" }
@@ -1125,7 +1132,8 @@ fn App() -> Element {
                                     p { class: "ml-small ml-muted", "Approved in the app at {prescription.signed_at.clone().unwrap_or_default()}" }
                                 }
                             }
-                        }
+                            }
+                        })}
                     }
                     if request.status == "in_progress" {
                         div { class: "ml-card ml-list",
@@ -1154,13 +1162,15 @@ fn App() -> Element {
                             if chat_messages().is_empty() {
                                 p { class: "ml-small ml-muted", "No messages yet." }
                             } else {
-                                for message in chat_messages().iter() {
+                                {chat_messages().iter().map(|message| {
                                     let message_body = message.body.clone().unwrap_or_default();
                                     let message_type = message.message_type.clone();
+                                    rsx! {
                                     let body_display = if message_type == "text" { message_body.clone() } else { format!("Attachment: {message_body}") };
                                     let attachment_url = message.attachment_url.clone();
                                     ChatBubble { body: body_display, own: message.sender_id == current_profile.id, attachment_url }
-                                }
+                                    }
+                                })}
                             }
                             input {
                                 r#type: "file",
@@ -1431,8 +1441,9 @@ fn App() -> Element {
                 if withdrawals().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } } }
                 h2 { class: "ml-section-title", "Ledger" }
                 p { class: "ml-small ml-muted", "Standard consultation split: ₹200 patient price, ₹190 gross doctor entitlement and ₹10 platform fee. Net settlement may differ." }
-                for entry in ledger().iter() {
+                {ledger().iter().map(|entry| {
                     let entry_label = entry.entry_type.replace('_', " ").to_uppercase();
+                    rsx! {
                     let entry_amount = format!("₹{:.2}", entry.amount_paise as f64 / 100.0);
                     let entry_description = entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string());
                     let entry_created_at = entry.created_at.clone().unwrap_or_default();
@@ -1441,7 +1452,8 @@ fn App() -> Element {
                         p { class: "ml-small ml-muted", "{entry_description}" }
                         p { class: "ml-small ml-muted", "{entry_created_at}" }
                     }
-                }
+                    }
+                })}
                 if ledger().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No ledger entries yet." } } }
             }
         },
@@ -1619,9 +1631,10 @@ fn App() -> Element {
                     if availability().is_empty() {
                         p { class: "ml-small ml-muted", "No weekly hours added yet." }
                     } else {
-                        for entry in availability().iter() {
+                        {availability().iter().map(|entry| {
                             let availability_id = entry.id.clone();
                             let day_label = weekday_name(entry.weekday);
+                            rsx! {
                             let hours_label = format!("{} to {}", entry.start_time, entry.end_time);
                             div { class: "ml-profile-row",
                                 div { style: "flex:1",
@@ -1647,7 +1660,8 @@ fn App() -> Element {
                                     "Remove"
                                 }
                             }
-                        }
+                            }
+                        })}
                     }
                 }
                 if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
@@ -1738,11 +1752,12 @@ fn App() -> Element {
                     if credentials().is_empty() {
                         p { class: "ml-small ml-muted", "No credential documents submitted yet." }
                     } else {
-                        for credential in credentials().iter() {
+                        {credentials().iter().map(|credential| {
                             let credential_id = credential.id.clone();
                             let credential_title_value = credential.title.clone();
                             let credential_status = credential.review_status.clone();
                             let credential_type_label = credential.credential_type.replace('_', " ");
+                            rsx! {
                             div { class: "ml-profile-row",
                                 div { style: "flex:1",
                                     strong { "{credential_title_value}" }
@@ -1768,7 +1783,8 @@ fn App() -> Element {
                                     "View"
                                 }
                             }
-                        }
+                            }
+                        })}
                     }
                     if let Some(url) = credential_signed_url() {
                         a { class: "ml-button ml-button--secondary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", "Open selected credential" }
