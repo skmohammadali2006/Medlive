@@ -575,6 +575,7 @@ fn App() -> Element {
                 if let Some(request) = active_request {
                     let note_consultation_id = request.id.clone();
                     let prescription_consultation_id = request.id.clone();
+                    let chat_consultation_id = request.id.clone();
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
                             div {
@@ -726,7 +727,7 @@ fn App() -> Element {
                                         let c = client.clone(); let s = session();
                                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                        let consultation_id = request.id.clone();
+                                        let consultation_id = chat_consultation_id.clone();
                                         let body = chat_input().trim().to_string();
                                         chat_sending.set(true); error.set(String::new());
                                         spawn(async move {
