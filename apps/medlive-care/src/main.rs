@@ -616,6 +616,12 @@ fn App() -> Element {
                         match c.list_doctor_requests(&s).await { Ok((s, rows)) => { session.set(Some(s)); requests.set(rows); }, Err(err) => error.set(err.to_string()) }
                     }});
                 }, "Refresh requests" }
+                if !notice().is_empty() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{notice}" }
+                }
+                if !error().is_empty() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{error}" }
+                }
                 if requests().is_empty() {
                     div { class: "ml-card", p { class: "ml-muted", "No assigned requests. New requests will appear here after the secure matching service assigns them." } }
                 }
