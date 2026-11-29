@@ -964,8 +964,7 @@ fn App() -> Element {
                             spawn(async move {
                                 let result = {
                                     let mut geo = geolocation.write();
-                                    let _ = geo.request_permissions();
-                                    geo.get_current_position(PositionOptions {
+                                    geo.get_current_position_with_permission_request(PositionOptions {
                                         enable_high_accuracy: true,
                                         timeout: 12_000,
                                         maximum_age: 30_000,
@@ -982,7 +981,7 @@ fn App() -> Element {
                                         patient_location.set(Some((coords.latitude, coords.longitude, coords.accuracy)));
                                     }
                                     Err(err) => {
-                                        location_notice.set(Some(format!("Location is unavailable: {err}. The app will use your saved locality instead.")));
+                                        location_notice.set(Some(format!("Location is unavailable: {err}. Grant location access in the system prompt, then tap Use my current location again. You can also continue using your saved locality.")));
                                         patient_location.set(None);
                                     }
                                 }
