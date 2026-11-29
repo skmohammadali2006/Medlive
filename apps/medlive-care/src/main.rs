@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use medlive_design_system::{ChatBubble, EmptyState, MetricCard, SectionHeading, StatusPill};
+use medlive_design_system::{ChatBubble, MetricCard, SectionHeading, StatusPill};
 use medlive_supabase::{
     AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
     DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry,
@@ -676,7 +676,7 @@ fn App() -> Element {
                                                 let mut current = prescriptions();
                                                 current.insert(0, prescription);
                                                 prescriptions.set(current);
-                                                notice.set("Prescription draft saved. It has not been acknowledged yet.".to_string());
+                                                notice.set("Prescription draft saved. No legally validated digital signature has been applied.".to_string());
                                             }
                                             Err(err) => error.set(err.to_string()),
                                         }
@@ -716,10 +716,10 @@ fn App() -> Element {
                                                 }
                                             });
                                         },
-                                        "Acknowledge and sign"
+                                        "Approve prescription"
                                     }
                                 } else {
-                                    p { class: "ml-small ml-muted", "Acknowledged at {prescription.signed_at.clone().unwrap_or_default()}" }
+                                    p { class: "ml-small ml-muted", "Approved in the app at {prescription.signed_at.clone().unwrap_or_default()}" }
                                 }
                             }
                         }
