@@ -639,7 +639,13 @@ fn App() -> Element {
                         p { class: "ml-small", "{request_type} consultation" }
                         if let Some(summary) = item.symptoms_summary.clone() { p { class: "ml-small ml-muted", "{summary}" } }
                         p { class: "ml-small ml-muted", "{price_label}" }
-                        if item.status == "pending" || item.status == "offered" {
+                        p { class: "ml-small ml-muted",
+                            if item.payment_status == "paid" { "Patient payment verified." }
+                            else if item.payment_status == "deferred" { "Emergency payment is deferred until after care." }
+                            else if item.payment_status == "pending_verification" { "Patient UPI payment is awaiting manual verification." }
+                            else { "Payment status: {item.payment_status}" }
+                        }
+                        if item.status == "offered" {
                             div { class: "ml-request-actions",
                                 button { class: "ml-button ml-button--primary", disabled: !is_online || current_profile.verification_status != "verified", onclick: move |_| {
                                     let c = client.clone(); let s = session(); let id = accept_request_id.clone();
@@ -1152,6 +1158,52 @@ fn App() -> Element {
                         }
                     } else {
                         div { class: "ml-note", "Start the consultation status to enable its secure text chat. Audio calling is not connected yet." }
+                    }
+                    if request.status == "in_progress" {
+                        div { class: "ml-card ml-list",
+                            p { class: "ml-small ml-muted",
+                                if request.payment_status == "paid" { "Payment verified. Your ₹190 entitlement is credited when this consultation is completed." }
+                                else if request.payment_status == "deferred" { "Emergency payment is deferred. Patient can pay ₹200 by UPI after the consultation." }
+                                else { "Payment status: {request.payment_status}" }
+                            }
+                            button {
+                                class: "ml-button ml-button--primary ml-button--block",
+                                disabled: active_audio_call().is_some(),
+                                onclick: move |_| {
+                                    let c = client.clone();
+                                    let active_session = session();
+                                    let consultation_id = request.id.clone();
+                                    error.set(String::new());
+                                    notice.set(String::new());
+                                    spawn(async move {
+                                        if let (Some(c), Some(active_session)) = (c, active_session) {
+                                            match c.update_doctor_request_status(&active_session, &consultation_id, "completed").await {
+                                                Ok(updated_session) => {
+                                                    session.set(Some(updated_session.clone()));
+                                                    match c.list_doctor_requests(&updated_session).await {
+                                                        Ok((next_session, rows)) => {
+                                                            session.set(Some(next_session));
+                                                            requests.set(rows);
+                                                            active_consultation_id.set(None);
+                                                            notice.set("Consultation completed. The patient can now view issued prescriptions. Paid entitlements are credited by the ledger.".to_string());
+                                                            selected.set(DoctorTab::Requests);
+                                                        }
+                                                        Err(err) => error.set(format!("Consultation completed, but request history could not refresh: {err}")),
+                                                    }
+                                                }
+                                                Err(err) => error.set(err.to_string()),
+                                            }
+                                        } else {
+                                            error.set("Sign in again before completing the consultation.".to_string());
+                                        }
+                                    });
+                                },
+                                "Complete consultation"
+                            }
+                            if active_audio_call().is_some() {
+                                p { class: "ml-small ml-muted", "End the audio call before completing this consultation." }
+                            }
+                        }
                     }
                     if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
                     if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
