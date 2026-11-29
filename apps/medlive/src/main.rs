@@ -2,6 +2,7 @@ use dioxus::prelude::*;
 
 mod validation;
 use medlive_design_system::{tokens, ChatBubble, EmptyState, InlineAlert};
+use medlive_location::{Geolocation, PositionOptions};
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
     ConsultationMessage, PatientConsultation, PatientHealthRecord, PatientHealthRecordUpload,
@@ -62,6 +63,11 @@ fn App() -> Element {
         }
     });
     let mut doctors = use_signal(Vec::<VerifiedDoctor>::new);
+    let mut geolocation = use_signal(Geolocation::new);
+    let mut patient_location = use_signal(|| None::<(f64, f64, f64)>);
+    let mut location_radius_km = use_signal(|| "30".to_string());
+    let mut location_loading = use_signal(|| false);
+    let mut location_notice = use_signal(|| None::<String>);
     let mut favorite_doctors = use_signal(Vec::<String>::new);
     let mut health_records = use_signal(Vec::<PatientHealthRecord>::new);
     let mut patient_prescriptions = use_signal(Vec::<medlive_supabase::PatientPrescription>::new);
@@ -100,10 +106,17 @@ fn App() -> Element {
 
     use_effect(move || {
         let client = doctor_api.read().as_ref().ok().cloned();
+        let current_location = patient_location();
+        let radius = location_radius_km().parse::<f64>().unwrap_or(30.0).clamp(1.0, 100.0);
         if let Some(client) = client {
             doctor_loading.set(true);
             spawn(async move {
-                match client.list_verified_doctors().await {
+                let result = if let Some((latitude, longitude, _accuracy)) = current_location {
+                    client.list_verified_doctors_nearby(latitude, longitude, radius, None).await
+                } else {
+                    client.list_verified_doctors().await
+                };
+                match result {
                     Ok(rows) => { doctors.set(rows); doctor_error.set(None); }
                     Err(err) => doctor_error.set(Some(err.to_string())),
                 }
@@ -919,6 +932,63 @@ fn App() -> Element {
                     h1 { class: "ml-page-heading", "Find the right doctor." }
                     p { class: "ml-page-description", "Browse specialities and request an audio consultation." }
                 }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Find verified doctors near you" }
+                    p { class: "ml-small ml-muted", "Location is requested only when you tap this button. Your exact coordinates are used for this search and emergency matching, not stored in your consultation record." }
+                    label { "Search radius" }
+                    select {
+                        value: "{location_radius_km}",
+                        oninput: move |e| location_radius_km.set(e.value()),
+                        option { value: "5", "5 km" }
+                        option { value: "10", "10 km" }
+                        option { value: "20", "20 km" }
+                        option { value: "30", "30 km" }
+                        option { value: "50", "50 km" }
+                        option { value: "100", "100 km" }
+                    }
+                    button {
+                        class: "ml-button ml-button--primary ml-button--block",
+                        disabled: location_loading(),
+                        onclick: move |_| {
+                            location_loading.set(true);
+                            location_notice.set(None);
+                            spawn(async move {
+                                let result = {
+                                    let mut geo = geolocation.write();
+                                    let _ = geo.request_permissions();
+                                    geo.get_current_position(PositionOptions {
+                                        enable_high_accuracy: true,
+                                        timeout: 12_000,
+                                        maximum_age: 30_000,
+                                    })
+                                };
+                                match result {
+                                    Ok(position) => {
+                                        let coords = position.coords;
+                                        if coords.accuracy > 10_000.0 {
+                                            location_notice.set(Some(format!("Location accuracy is approximately {:.0} metres. You can still search, but a manually selected locality may be more reliable.", coords.accuracy)));
+                                        } else {
+                                            location_notice.set(Some(format!("Nearby doctor search centred on your location, accuracy about {:.0} metres.", coords.accuracy)));
+                                        }
+                                        patient_location.set(Some((coords.latitude, coords.longitude, coords.accuracy)));
+                                    }
+                                    Err(err) => {
+                                        location_notice.set(Some(format!("Location is unavailable: {err}. The app will use your saved locality instead.")));
+                                        patient_location.set(None);
+                                    }
+                                }
+                                location_loading.set(false);
+                            });
+                        },
+                        if location_loading() { "Checking device location…" } else if patient_location().is_some() { "Refresh my location" } else { "Use my current location" }
+                    }
+                    if let Some(message) = location_notice() {
+                        div { class: "ml-alert ml-alert--info", "{message}" }
+                    }
+                    if let Some((_, _, accuracy)) = patient_location() {
+                        p { class: "ml-small ml-muted", "Location active for this search only. Accuracy: {accuracy:.0} m." }
+                    }
+                }
                 div { class: "ml-search",
                     span { class: "ml-muted", "⌕" }
                     input { r#type: "search", value: "{doctor_search}", placeholder: "Search doctors or specialities", aria_label: "Search doctors or specialities", oninput: move |e| doctor_search.set(e.value()) }
@@ -950,6 +1020,9 @@ fn App() -> Element {
                                         strong { "{doctor.full_name}" }
                                         p { class: "ml-small ml-muted", "{doctor.specialty} · {doctor.years_experience} years experience" }
                                         p { class: "ml-small ml-muted", "{doctor_locality}" }
+                                        if let Some(distance) = doctor.distance_km {
+                                            p { class: "ml-small ml-muted", "{distance:.1} km away" }
+                                        }
                                     }
                                 }
                                 if let Some(description) = doctor.bio.clone() { p { class: "ml-small ml-muted", "{description}" } }
@@ -997,6 +1070,8 @@ fn App() -> Element {
                                                     request_type: "standard".to_string(),
                                                     specialty: Some(specialty),
                                                     symptoms_summary: None,
+                                                    patient_latitude: patient_location().map(|fix| fix.0),
+                                                    patient_longitude: patient_location().map(|fix| fix.1),
                                                 };
                                                 match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
                                                     Ok((updated_session, created)) => {
