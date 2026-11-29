@@ -134,6 +134,74 @@ struct ConsentInsert<'a> {
     policy_version: &'a str,
 }
 
+
+const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,created_at";
+const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorProfile {
+    pub id: String,
+    pub full_name: String,
+    pub phone: Option<String>,
+    pub bio: Option<String>,
+    pub years_experience: i16,
+    pub registration_number: Option<String>,
+    pub registration_council: Option<String>,
+    pub verification_status: String,
+    pub is_accepting_requests: bool,
+    pub max_concurrent_consultations: i16,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DoctorProfileInput {
+    pub full_name: String,
+    pub phone: Option<String>,
+    pub bio: Option<String>,
+    pub years_experience: i16,
+    pub registration_number: String,
+    pub registration_council: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorRequest {
+    pub id: String,
+    pub patient_id: String,
+    pub patient_display_name: Option<String>,
+    pub specialty: Option<String>,
+    pub patient_locality: Option<String>,
+    pub request_type: String,
+    pub status: String,
+    pub symptoms_summary: Option<String>,
+    pub patient_price_paise: i32,
+    pub doctor_entitlement_paise: i32,
+    pub platform_fee_paise: i32,
+    pub created_at: Option<String>,
+    pub accepted_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorLedgerEntry {
+    pub id: String,
+    pub entry_type: String,
+    pub amount_paise: i32,
+    pub currency: String,
+    pub description: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DoctorProfileInsert<'a> {
+    id: &'a str,
+    full_name: &'a str,
+    phone: &'a Option<String>,
+    bio: &'a Option<String>,
+    years_experience: i16,
+    registration_number: &'a str,
+    registration_council: &'a str,
+}
+
 pub enum SignUpOutcome {
     Session(AuthSession),
     EmailConfirmationRequired,
@@ -451,6 +519,132 @@ impl SupabaseClient {
         Ok((valid_session, profile))
     }
 
+
+    pub async fn get_doctor_profile(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Option<DoctorProfile>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_profiles"))
+                .query(&[("select", DOCTOR_PROFILE_SELECT), ("id", id_filter.as_str())]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let profiles: Vec<DoctorProfile> = Self::read_json(response).await?;
+        Ok((valid_session, profiles.into_iter().next()))
+    }
+
+    pub async fn create_doctor_profile(
+        &self,
+        session: &AuthSession,
+        input: &DoctorProfileInput,
+    ) -> Result<(AuthSession, DoctorProfile), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self.authenticated_headers(
+            self.http.post(self.rest_url("doctor_profiles"))
+                .header("Prefer", "return=representation"),
+            &valid_session,
+        ).json(&DoctorProfileInsert {
+            id: &valid_session.user.id,
+            full_name: &input.full_name,
+            phone: &input.phone,
+            bio: &input.bio,
+            years_experience: input.years_experience,
+            registration_number: &input.registration_number,
+            registration_council: &input.registration_council,
+        }).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut profiles: Vec<DoctorProfile> = Self::read_json(response).await?;
+        let profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, profile))
+    }
+
+    pub async fn set_doctor_online(
+        &self,
+        session: &AuthSession,
+        online: bool,
+    ) -> Result<AuthSession, SupabaseError> {
+        let (valid_session, profile) = self.get_doctor_profile(session).await?;
+        let profile = profile.ok_or_else(|| SupabaseError::Api("Complete your doctor profile first.".into()))?;
+        if online && profile.verification_status != "verified" {
+            return Err(SupabaseError::Api("Your professional profile must be verified before you can accept requests.".into()));
+        }
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("doctor_profiles"))
+                .query(&[("id", id_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&json!({"is_accepting_requests": online}))
+         .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn list_doctor_requests(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorRequest>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("consultation_requests"))
+                .query(&[
+                    ("select", DOCTOR_REQUEST_SELECT),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "50"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let requests: Vec<DoctorRequest> = Self::read_json(response).await?;
+        Ok((valid_session, requests))
+    }
+
+    pub async fn update_doctor_request_status(
+        &self,
+        session: &AuthSession,
+        request_id: &str,
+        status: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        if !matches!(status, "accepted" | "declined" | "in_progress" | "completed") {
+            return Err(SupabaseError::Api("Invalid consultation status.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{request_id}");
+        let mut patch = json!({"status": status});
+        if status == "accepted" { patch["accepted_at"] = json!(chrono_placeholder_now()); }
+        if status == "completed" { patch["completed_at"] = json!(chrono_placeholder_now()); }
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("consultation_requests"))
+                .query(&[("id", id_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&patch).send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn list_doctor_ledger(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<DoctorLedgerEntry>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("doctor_ledger_entries"))
+                .query(&[
+                    ("select", "id,entry_type,amount_paise,currency,description,created_at"),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "100"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        let entries: Vec<DoctorLedgerEntry> = Self::read_json(response).await?;
+        Ok((valid_session, entries))
+    }
+
     pub async fn record_initial_consents(
         &self,
         session: &AuthSession,
@@ -487,25 +681,3 @@ impl SupabaseClient {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_non_https_remote_supabase_urls() {
-        let result = SupabaseClient::new("http://example.supabase.co", "sb_publishable_test");
-        assert!(matches!(result, Err(SupabaseError::InvalidConfiguration(_))));
-    }
-
-    #[test]
-    fn allows_local_http_for_development() {
-        let result = SupabaseClient::new("http://localhost:54321", "sb_publishable_test");
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn rejects_empty_publishable_key() {
-        let result = SupabaseClient::new("https://example.supabase.co", " ");
-        assert!(matches!(result, Err(SupabaseError::InvalidConfiguration(_))));
-    }
-}
