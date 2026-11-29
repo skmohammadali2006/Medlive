@@ -290,6 +290,24 @@ pub struct Prescription {
     pub status: String,
     pub signed_at: Option<String>,
     pub created_at: Option<String>,
+    #[serde(default)]
+    pub pdf_storage_path: Option<String>,
+    #[serde(default)]
+    pub pdf_sha256: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientPrescription {
+    pub id: String,
+    pub consultation_id: String,
+    pub diagnosis: Option<String>,
+    pub medicines: Value,
+    pub instructions: Option<String>,
+    pub follow_up_on: Option<String>,
+    pub status: String,
+    pub signed_at: Option<String>,
+    pub created_at: Option<String>,
+    pub pdf_storage_path: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -455,6 +473,46 @@ fn unique_storage_suffix() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default()
+}
+
+
+#[derive(Deserialize)]
+struct R2UploadTicket {
+    upload_url: String,
+    object_key: String,
+    content_type: String,
+    expires_in: u32,
+    max_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct R2UrlEnvelope {
+    download_url: String,
+}
+
+#[derive(Deserialize)]
+struct R2PatientRecordEnvelope {
+    record: PatientHealthRecord,
+}
+
+#[derive(Deserialize)]
+struct R2CredentialEnvelope {
+    credential: DoctorCredential,
+}
+
+#[derive(Deserialize)]
+struct R2MessageEnvelope {
+    message: ConsultationMessage,
+}
+
+#[derive(Deserialize)]
+struct R2PrescriptionEnvelope {
+    prescription: Prescription,
+}
+
+#[derive(Deserialize)]
+struct R2PatientPrescriptionsEnvelope {
+    prescriptions: Vec<PatientPrescription>,
 }
 
 pub enum SignUpOutcome {
@@ -832,6 +890,49 @@ impl SupabaseClient {
 
 
 
+
+    async fn call_r2<T: DeserializeOwned>(
+        &self,
+        session: &AuthSession,
+        project_url: &str,
+        publishable_key: &str,
+        payload: Value,
+    ) -> Result<(AuthSession, T), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = reqwest::Url::parse(project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the storage service project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the storage service URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/r2-files", project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&payload)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let parsed: T = Self::read_json(response).await?;
+        Ok((valid_session, parsed))
+    }
+
+    async fn upload_r2_object(
+        &self,
+        upload_url: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), SupabaseError> {
+        let parsed = reqwest::Url::parse(upload_url)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        if parsed.scheme() != "https" || parsed.host_str().is_none() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let response = self.http.put(parsed)
+            .header(header::CONTENT_TYPE, content_type)
+            .header("cache-control", "private, no-store")
+            .body(bytes)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await
+    }
+
     pub async fn list_patient_health_records(
         &self,
         session: &AuthSession,
@@ -855,6 +956,8 @@ impl SupabaseClient {
     pub async fn upload_patient_health_record(
         &self,
         session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
         input: &PatientHealthRecordUpload,
     ) -> Result<(AuthSession, PatientHealthRecord), SupabaseError> {
         let title = input.title.trim();
@@ -864,110 +967,83 @@ impl SupabaseClient {
         if !matches!(input.record_type.as_str(), "lab_report" | "prescription" | "imaging" | "discharge_summary" | "other") {
             return Err(SupabaseError::Api("Choose a valid medical record type.".into()));
         }
-        if !storage_content_type_allowed(&input.mime_type) {
-            return Err(SupabaseError::Api("Only PDF, JPEG and PNG files are accepted.".into()));
-        }
-        if input.bytes.is_empty() || input.bytes.len() > 20 * 1024 * 1024 {
-            return Err(SupabaseError::Api("Choose a file smaller than 20 MB.".into()));
-        }
-        if !file_signature_matches(&input.mime_type, &input.bytes) {
-            return Err(SupabaseError::Api("The file contents do not match the selected PDF, JPEG or PNG type.".into()));
+        if !storage_content_type_allowed(&input.mime_type)
+            || input.bytes.is_empty()
+            || input.bytes.len() > 20 * 1024 * 1024
+            || !file_signature_matches(&input.mime_type, &input.bytes)
+        {
+            return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG file smaller than 20 MB.".into()));
         }
 
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let file_name = safe_storage_filename(&input.file_name);
-        let object_path = format!("{}/{:x}-{}", valid_session.user.id, unique_storage_suffix(), file_name);
-        let upload_url = format!("{}/storage/v1/object/patient-health-records/{}", self.base_url, object_path);
-        let upload_response = self.http.post(upload_url)
-            .header("apikey", &self.publishable_key)
-            .bearer_auth(&valid_session.access_token)
-            .header(header::CONTENT_TYPE, input.mime_type.as_str())
-            .header("cache-control", "max-age=0")
-            .header("x-upsert", "false")
-            .body(input.bytes.clone())
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(upload_response).await?;
+        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "prepare-upload",
+                "kind": "patient_record",
+                "file_name": safe_storage_filename(&input.file_name),
+                "file_size": input.bytes.len(),
+                "mime_type": input.mime_type,
+            }),
+        ).await?;
+        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
+            return Err(SupabaseError::Api("The storage service rejected this file type or size.".into()));
+        }
 
-        let insert_response = self.authenticated_headers(
-            self.http.post(self.rest_url("patient_health_records"))
-                .header("Prefer", "return=representation"),
+        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
+
+        let (updated_session, result): (AuthSession, R2PatientRecordEnvelope) = self.call_r2(
             &valid_session,
-        ).json(&json!({
-            "patient_id": valid_session.user.id,
-            "record_type": input.record_type,
-            "title": title,
-            "storage_path": object_path,
-            "mime_type": input.mime_type,
-            "recorded_on": input.recorded_on,
-        })).send().await.map_err(|_| SupabaseError::Network)?;
-
-        match Self::read_json::<Vec<PatientHealthRecord>>(insert_response).await {
-            Ok(mut rows) => {
-                let record = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
-                Ok((valid_session, record))
-            }
-            Err(error) => {
-                let delete_url = format!("{}/storage/v1/object/patient-health-records", self.base_url);
-                let _ = self.http.delete(delete_url)
-                    .header("apikey", &self.publishable_key)
-                    .bearer_auth(&valid_session.access_token)
-                    .json(&json!({"prefixes": [object_path]}))
-                    .send().await;
-                Err(error)
-            }
-        }
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "complete-upload",
+                "kind": "patient_record",
+                "object_key": ticket.object_key,
+                "mime_type": input.mime_type,
+                "title": title,
+                "record_type": input.record_type,
+                "recorded_on": input.recorded_on,
+            }),
+        ).await?;
+        Ok((updated_session, result.record))
     }
 
     pub async fn signed_patient_health_record_url(
         &self,
         session: &AuthSession,
-        storage_path: &str,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        record_id: &str,
     ) -> Result<(AuthSession, String), SupabaseError> {
-        let valid_session = self.refresh_if_expiring(session).await?;
-        if !storage_path.starts_with(&format!("{}/", valid_session.user.id)) {
-            return Err(SupabaseError::Api("You can only open your own medical records.".into()));
-        }
-        let url = format!("{}/storage/v1/object/sign/patient-health-records/{}", self.base_url, storage_path);
-        let response = self.http.post(url)
-            .header("apikey", &self.publishable_key)
-            .bearer_auth(&valid_session.access_token)
-            .json(&json!({"expiresIn": 300}))
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        let signed: SignedStorageUrl = Self::read_json(response).await?;
-        let signed_url = if signed.signed_url.starts_with("http") {
-            signed.signed_url
-        } else {
-            format!("{}/storage/v1{}", self.base_url, signed.signed_url)
-        };
-        Ok((valid_session, signed_url))
+        let (valid_session, result): (AuthSession, R2UrlEnvelope) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({"action": "download-url", "kind": "patient_record", "id": record_id}),
+        ).await?;
+        Ok((valid_session, result.download_url))
     }
 
     pub async fn delete_patient_health_record(
         &self,
         session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
         record_id: &str,
-        storage_path: &str,
     ) -> Result<AuthSession, SupabaseError> {
-        let valid_session = self.refresh_if_expiring(session).await?;
-        if !storage_path.starts_with(&format!("{}/", valid_session.user.id)) {
-            return Err(SupabaseError::Api("You can only delete your own medical records.".into()));
+        #[derive(Deserialize)]
+        struct DeleteResult { deleted: bool }
+        let (valid_session, result): (AuthSession, DeleteResult) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({"action": "delete-patient-record", "id": record_id}),
+        ).await?;
+        if !result.deleted {
+            return Err(SupabaseError::Api("The medical record could not be deleted.".into()));
         }
-        let delete_object_url = format!("{}/storage/v1/object/patient-health-records", self.base_url);
-        let storage_response = self.http.delete(delete_object_url)
-            .header("apikey", &self.publishable_key)
-            .bearer_auth(&valid_session.access_token)
-            .json(&json!({"prefixes": [storage_path]}))
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(storage_response).await?;
-
-        let id_filter = format!("eq.{record_id}");
-        let patient_filter = format!("eq.{}", valid_session.user.id);
-        let metadata_response = self.authenticated_headers(
-            self.http.delete(self.rest_url("patient_health_records"))
-                .query(&[("id", id_filter.as_str()), ("patient_id", patient_filter.as_str())]),
-            &valid_session,
-        ).send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(metadata_response).await?;
         Ok(valid_session)
     }
 
@@ -1100,33 +1176,46 @@ impl SupabaseClient {
         mime_type: &str,
         bytes: Vec<u8>,
     ) -> Result<(AuthSession, ConsultationMessage), SupabaseError> {
-        if !storage_content_type_allowed(mime_type) {
-            return Err(SupabaseError::Api("Only PDF, JPEG and PNG attachments are accepted.".into()));
+        if !storage_content_type_allowed(mime_type)
+            || bytes.is_empty()
+            || bytes.len() > 15 * 1024 * 1024
+            || !file_signature_matches(mime_type, &bytes)
+        {
+            return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG attachment smaller than 15 MB.".into()));
         }
-        if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
-            return Err(SupabaseError::Api("Attachments must be smaller than 15 MB.".into()));
-        }
-        if !file_signature_matches(mime_type, &bytes) {
-            return Err(SupabaseError::Api("The file contents do not match the selected PDF, JPEG or PNG type.".into()));
-        }
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let base = reqwest::Url::parse(doctor_project_url.trim())
-            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
-        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
-            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
-        }
-        let url = format!("{}/functions/v1/consultation-attachment", doctor_project_url.trim().trim_end_matches('/'));
+
         let safe_name = safe_storage_filename(file_name);
-        let response = self.http.post(url)
-            .header("apikey", doctor_publishable_key.trim())
-            .bearer_auth(&valid_session.access_token)
-            .header("x-consultation-id", consultation_id)
-            .header("x-file-name", safe_name)
-            .header(header::CONTENT_TYPE, mime_type)
-            .body(bytes)
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        let envelope: ConsultationMessageEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.message))
+        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "prepare-upload",
+                "kind": "consultation_attachment",
+                "consultation_id": consultation_id,
+                "file_name": safe_name,
+                "file_size": bytes.len(),
+                "mime_type": mime_type,
+            }),
+        ).await?;
+        if ticket.content_type != mime_type || bytes.len() as u64 > ticket.max_bytes {
+            return Err(SupabaseError::Api("The storage service rejected this attachment type or size.".into()));
+        }
+        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, bytes.clone()).await?;
+
+        let (updated_session, envelope): (AuthSession, R2MessageEnvelope) = self.call_r2(
+            &valid_session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "complete-upload",
+                "kind": "consultation_attachment",
+                "consultation_id": consultation_id,
+                "object_key": ticket.object_key,
+                "mime_type": mime_type,
+            }),
+        ).await?;
+        Ok((updated_session, envelope.message))
     }
 
     pub async fn list_patient_consultations(
@@ -1367,7 +1456,7 @@ impl SupabaseClient {
         let response = self.authenticated_headers(
             self.http.get(self.rest_url("prescriptions"))
                 .query(&[
-                    ("select", "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at"),
+                    ("select", "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_storage_path,pdf_sha256"),
                     ("consultation_id", consultation_filter.as_str()),
                     ("doctor_id", doctor_filter.as_str()),
                     ("order", "created_at.desc"),
@@ -1382,21 +1471,44 @@ impl SupabaseClient {
         &self,
         session: &AuthSession,
         prescription_id: &str,
-    ) -> Result<AuthSession, SupabaseError> {
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let id_filter = format!("eq.{prescription_id}");
-        let doctor_filter = format!("eq.{}", valid_session.user.id);
-        let response = self.authenticated_headers(
-            self.http.patch(self.rest_url("prescriptions"))
-                .query(&[("id", id_filter.as_str()), ("doctor_id", doctor_filter.as_str())])
-                .header("Prefer", "return=minimal"),
-            &valid_session,
-        ).json(&json!({"status": "signed"}))
-         .send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(response).await?;
-        Ok(valid_session)
+    ) -> Result<(AuthSession, Prescription), SupabaseError> {
+        let (valid_session, envelope): (AuthSession, R2PrescriptionEnvelope) = self.call_r2(
+            session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({"action": "issue-prescription", "prescription_id": prescription_id}),
+        ).await?;
+        Ok((valid_session, envelope.prescription))
     }
 
+    pub async fn signed_prescription_url(
+        &self,
+        session: &AuthSession,
+        prescription_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let (valid_session, result): (AuthSession, R2UrlEnvelope) = self.call_r2(
+            session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({"action": "download-url", "kind": "prescription", "id": prescription_id}),
+        ).await?;
+        Ok((valid_session, result.download_url))
+    }
+
+    pub async fn list_patient_prescriptions(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+    ) -> Result<(AuthSession, Vec<PatientPrescription>), SupabaseError> {
+        let (valid_session, envelope): (AuthSession, R2PatientPrescriptionsEnvelope) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({"action": "list-patient-prescriptions"}),
+        ).await?;
+        Ok((valid_session, envelope.prescriptions))
+    }
 
     pub async fn list_doctor_credentials(
         &self,
@@ -1430,76 +1542,59 @@ impl SupabaseClient {
         if !matches!(input.credential_type.as_str(), "medical_registration" | "degree" | "identity" | "specialty_certificate" | "other") {
             return Err(SupabaseError::Api("Choose a valid credential type.".into()));
         }
-        if !storage_content_type_allowed(&input.mime_type) {
-            return Err(SupabaseError::Api("Only PDF, JPEG and PNG files are accepted.".into()));
-        }
-        if input.bytes.is_empty() || input.bytes.len() > 20 * 1024 * 1024 {
-            return Err(SupabaseError::Api("Choose a file smaller than 20 MB.".into()));
+        if !storage_content_type_allowed(&input.mime_type)
+            || input.bytes.is_empty()
+            || input.bytes.len() > 20 * 1024 * 1024
+            || !file_signature_matches(&input.mime_type, &input.bytes)
+        {
+            return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG file smaller than 20 MB.".into()));
         }
 
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let file_name = safe_storage_filename(&input.file_name);
-        let object_path = format!("{}/{:x}-{}", valid_session.user.id, unique_storage_suffix(), file_name);
-        let upload_url = format!("{}/storage/v1/object/doctor-credentials/{}", self.base_url, object_path);
-        let upload_response = self.http.post(upload_url)
-            .header("apikey", &self.publishable_key)
-            .bearer_auth(&valid_session.access_token)
-            .header(header::CONTENT_TYPE, &input.mime_type)
-            .header("x-upsert", "false")
-            .body(input.bytes.clone())
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(upload_response).await?;
+        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({
+                "action": "prepare-upload",
+                "kind": "doctor_credential",
+                "file_name": safe_storage_filename(&input.file_name),
+                "file_size": input.bytes.len(),
+                "mime_type": input.mime_type,
+            }),
+        ).await?;
+        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
+            return Err(SupabaseError::Api("The storage service rejected this credential type or size.".into()));
+        }
+        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
 
-        let insert_response = self.authenticated_headers(
-            self.http.post(self.rest_url("doctor_credentials"))
-                .header("Prefer", "return=representation"),
+        let (updated_session, envelope): (AuthSession, R2CredentialEnvelope) = self.call_r2(
             &valid_session,
-        ).json(&json!({
-            "doctor_id": valid_session.user.id,
-            "credential_type": input.credential_type,
-            "title": title,
-            "storage_path": object_path,
-        })).send().await.map_err(|_| SupabaseError::Network)?;
-
-        match Self::read_json::<Vec<DoctorCredential>>(insert_response).await {
-            Ok(mut rows) => {
-                let credential = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
-                Ok((valid_session, credential))
-            }
-            Err(error) => {
-                let delete_url = format!("{}/storage/v1/object/doctor-credentials", self.base_url);
-                let _ = self.http.delete(delete_url)
-                    .header("apikey", &self.publishable_key)
-                    .bearer_auth(&valid_session.access_token)
-                    .json(&json!({"prefixes": [object_path]}))
-                    .send().await;
-                Err(error)
-            }
-        }
+            &self.base_url,
+            &self.publishable_key,
+            json!({
+                "action": "complete-upload",
+                "kind": "doctor_credential",
+                "object_key": ticket.object_key,
+                "mime_type": input.mime_type,
+                "title": title,
+                "credential_type": input.credential_type,
+            }),
+        ).await?;
+        Ok((updated_session, envelope.credential))
     }
 
     pub async fn signed_doctor_credential_url(
         &self,
         session: &AuthSession,
-        storage_path: &str,
+        credential_id: &str,
     ) -> Result<(AuthSession, String), SupabaseError> {
-        let valid_session = self.refresh_if_expiring(session).await?;
-        if !storage_path.starts_with(&format!("{}/", valid_session.user.id)) {
-            return Err(SupabaseError::Api("You can only open your own credentials.".into()));
-        }
-        let url = format!("{}/storage/v1/object/sign/doctor-credentials/{}", self.base_url, storage_path);
-        let response = self.http.post(url)
-            .header("apikey", &self.publishable_key)
-            .bearer_auth(&valid_session.access_token)
-            .json(&json!({"expiresIn": 300}))
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        let signed: SignedStorageUrl = Self::read_json(response).await?;
-        let signed_url = if signed.signed_url.starts_with("http") {
-            signed.signed_url
-        } else {
-            format!("{}/storage/v1{}", self.base_url, signed.signed_url)
-        };
-        Ok((valid_session, signed_url))
+        let (valid_session, result): (AuthSession, R2UrlEnvelope) = self.call_r2(
+            session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({"action": "download-url", "kind": "doctor_credential", "id": credential_id}),
+        ).await?;
+        Ok((valid_session, result.download_url))
     }
 
     pub async fn get_doctor_profile(
