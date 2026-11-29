@@ -1484,12 +1484,14 @@ impl SupabaseClient {
     pub async fn signed_prescription_url(
         &self,
         session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
         prescription_id: &str,
     ) -> Result<(AuthSession, String), SupabaseError> {
         let (valid_session, result): (AuthSession, R2UrlEnvelope) = self.call_r2(
             session,
-            &self.base_url,
-            &self.publishable_key,
+            doctor_project_url,
+            doctor_publishable_key,
             json!({"action": "download-url", "kind": "prescription", "id": prescription_id}),
         ).await?;
         Ok((valid_session, result.download_url))
