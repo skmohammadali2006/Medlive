@@ -1054,7 +1054,26 @@ fn App() -> Element {
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
                             h2 { class: "ml-section-title", "Consultation chat" }
-                            button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, "Close" }
+                            div { class: "ml-request-actions",
+                                button { class: "ml-section-link", onclick: move |_| {
+                                    let client = api.read().as_ref().ok().cloned();
+                                    let active_session = session();
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let consultation_id = chat_id_for_attachment.clone();
+                                    chat_loading.set(true);
+                                    spawn(async move {
+                                        if let (Some(client), Some(active_session)) = (client, active_session) {
+                                            match client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                                Ok((updated_session, messages)) => { session.set(Some(updated_session)); chat_messages.set(messages); }
+                                                Err(err) => consultation_error.set(Some(err.to_string())),
+                                            }
+                                        }
+                                        chat_loading.set(false);
+                                    });
+                                }, "Refresh" }
+                                button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, "Close" }
+                            }
                         }
                         p { class: "ml-small ml-muted", "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. The audio call media layer is not active in this build." }
                         if chat_loading() {
@@ -1068,7 +1087,6 @@ fn App() -> Element {
                                 let message_type = message.message_type.clone();
                                 let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
-                                let bubble_class = if own_message { "ml-chat-message is-doctor" } else { "ml-chat-message" };
                                 ChatBubble { body: body_display, own: own_message, attachment_url }
                             }
                         }
