@@ -1,12 +1,45 @@
 use dioxus::prelude::*;
 use medlive_design_system::{MetricCard, SectionHeading, StatusPill};
 use medlive_supabase::{
-    AuthSession, DoctorLedgerEntry, DoctorProfile, DoctorProfileInput, DoctorRequest,
-    SignUpOutcome, SupabaseClient,
+    AuthSession, ClinicalNote, ClinicalNoteInput, DoctorAvailability,
+    DoctorAvailabilityInput, DoctorLedgerEntry, DoctorProfile, DoctorProfileInput,
+    DoctorRequest, Prescription, PrescriptionInput, SignUpOutcome, SupabaseClient,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DoctorTab { Overview, Requests, Consultations, Earnings, Profile }
+
+fn weekday_name(day: i16) -> &'static str {
+    match day {
+        0 => "Sunday",
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        6 => "Saturday",
+        _ => "Unknown day",
+    }
+}
+
+fn medicine_payload(lines: &str) -> serde_json::Value {
+    let medicines: Vec<serde_json::Value> = lines
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+            if parts.first().is_none_or(|name| name.is_empty()) {
+                return None;
+            }
+            Some(serde_json::json!({
+                "name": parts.first().unwrap_or(&""),
+                "dose": parts.get(1).copied().unwrap_or(""),
+                "frequency": parts.get(2).copied().unwrap_or(""),
+                "duration": parts.get(3).copied().unwrap_or(""),
+            }))
+        })
+        .collect();
+    serde_json::Value::Array(medicines)
+}
 
 fn main() { dioxus::launch(App); }
 
@@ -24,6 +57,21 @@ fn App() -> Element {
     let mut profile = use_signal(|| None::<DoctorProfile>);
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
+    let mut availability = use_signal(Vec::<DoctorAvailability>::new);
+    let mut active_consultation_id = use_signal(|| None::<String>);
+    let mut clinical_note = use_signal(|| None::<ClinicalNote>);
+    let mut prescriptions = use_signal(Vec::<Prescription>::new);
+    let mut note_subjective = use_signal(String::new);
+    let mut note_objective = use_signal(String::new);
+    let mut note_assessment = use_signal(String::new);
+    let mut note_plan = use_signal(String::new);
+    let mut prescription_diagnosis = use_signal(String::new);
+    let mut prescription_medicines = use_signal(String::new);
+    let mut prescription_instructions = use_signal(String::new);
+    let mut prescription_follow_up = use_signal(String::new);
+    let mut schedule_weekday = use_signal(|| "1".to_string());
+    let mut schedule_start = use_signal(|| "09:00".to_string());
+    let mut schedule_end = use_signal(|| "17:00".to_string());
     let mut selected = use_signal(|| DoctorTab::Overview);
     let mut loading = use_signal(|| false);
     let mut is_signup = use_signal(|| false);
@@ -42,6 +90,49 @@ fn App() -> Element {
     let mut service_state_input = use_signal(String::new);
     let mut years_experience = use_signal(|| "0".to_string());
     let mut bio = use_signal(String::new());
+
+    use_effect(move || {
+        let selected_id = active_consultation_id();
+        let active_session = session();
+        if let (Some(consultation_id), Some(active_session)) = (selected_id, active_session) {
+            let client = client.clone();
+            spawn(async move {
+                if let Some(client) = client {
+                    match client.get_clinical_note(&active_session, &consultation_id).await {
+                        Ok((session, note)) => {
+                            session.set(Some(session));
+                            if let Some(note) = note.clone() {
+                                note_subjective.set(note.subjective.clone().unwrap_or_default());
+                                note_objective.set(note.objective.clone().unwrap_or_default());
+                                note_assessment.set(note.assessment.clone().unwrap_or_default());
+                                note_plan.set(note.plan.clone().unwrap_or_default());
+                            } else {
+                                note_subjective.set(String::new());
+                                note_objective.set(String::new());
+                                note_assessment.set(String::new());
+                                note_plan.set(String::new());
+                            }
+                            clinical_note.set(note);
+                        }
+                        Err(err) => error.set(err.to_string()),
+                    }
+                    let active_session = session();
+                    if let Some(active_session) = active_session {
+                        match client.list_consultation_prescriptions(&active_session, &consultation_id).await {
+                            Ok((session, rows)) => {
+                                session.set(Some(session));
+                                prescriptions.set(rows);
+                            }
+                            Err(err) => error.set(err.to_string()),
+                        }
+                    }
+                }
+            });
+        } else {
+            clinical_note.set(None);
+            prescriptions.set(Vec::new());
+        }
+    });
 
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
 
