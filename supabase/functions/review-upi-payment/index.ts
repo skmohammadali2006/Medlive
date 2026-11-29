@@ -96,7 +96,9 @@ Deno.serve(async (req: Request) => {
       }
       consultations = await consultationResponse.json();
     }
-    const details = new Map(consultations.map((c) => [String(c.id), c]));
+    const details = new Map<string, Record<string, unknown>>(
+      consultations.map((c) => [String(c.id), c] as const),
+    );
     return reply(200, {
       count: payments.length,
       payments: payments.map((payment) => ({
