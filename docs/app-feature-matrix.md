@@ -60,6 +60,7 @@ This tracker separates code implemented in the repository from features that are
 | Availability | Clinic/service-area centre and radius | Doctor can capture or enter clinic coordinates, set a radius and persist service areas to PostGIS |
 | Matching | Verified status, speciality, working hours, capacity and distance | Shared offer RPC enforces verified status, speciality, service area, working hours and capacity. Standard requests enter this flow only after manual UPI verification. Each offer has a 10-second lease; the patient can restart matching if the eligible queue is exhausted |
 | Requests | Assigned request queue, accept and decline | Implemented. Offers expire after 10 seconds and the dispatcher advances to the next eligible doctor after decline or timeout |
+| Requests | Patient payment status | Assigned doctor queue and clinical workspace display paid, deferred or pending-verification status. Patient UTR and bank data are not exposed to doctors |
 | Consultations | Clinical notes and assessment/plan | Implemented and linked to assigned consultation |
 | Consultations | Patient history, allergies, prior records and prior prescriptions | Not implemented. A secure cross-project patient-context API is still required |
 | Audio | Audio-only WebRTC client and call controls | Shared client and authenticated signalling are wired. Live audio still requires TURN secrets and physical-device verification |
@@ -87,6 +88,7 @@ This tracker separates code implemented in the repository from features that are
 - The audio broker expects `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` in the Doctor project's Edge Function secrets.
 - The UPI payment functions expect `MEDLIVE_UPI_VPA`, `MEDLIVE_UPI_PAYEE_NAME` and a separate `MEDLIVE_PAYMENT_ADMIN_TOKEN` in the Doctor project's Edge Function secrets. Doctor payout review expects `MEDLIVE_PAYOUT_ADMIN_TOKEN`.
 - Patient language is stored in the Medlive Patient project; payout and payment records are stored in the Medlive Doctor project.
+- Protected operator Edge Functions expose pending UPI payment and doctor withdrawal queues. Payment approval starts matching only after operator verification; withdrawal settlement requires a real transfer reference. There is no web admin dashboard yet.
 - Malware scanning, retention enforcement, scheduled cleanup, backup deletion policy and a formal audit trail still need production implementation.
 
 ## Later web admin panel
