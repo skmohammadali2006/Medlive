@@ -1,4 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import {
+  GetObjectCommand,
+  S3Client,
+} from "npm:@aws-sdk/client-s3@3.850.0";
+import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.850.0";
 
 const PATIENT_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
 const PATIENT_PUBLISHABLE_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
@@ -9,6 +14,34 @@ const cors = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Content-Type": "application/json",
 };
+
+function getR2() {
+  const accountId = Deno.env.get("R2_ACCOUNT_ID");
+  const accessKeyId = Deno.env.get("R2_ACCESS_KEY_ID");
+  const secretAccessKey = Deno.env.get("R2_SECRET_ACCESS_KEY");
+  const bucket = Deno.env.get("R2_BUCKET_NAME") || "medlive-private-files";
+  if (!accountId || !accessKeyId || !secretAccessKey) return null;
+  const client = new S3Client({
+    region: "auto",
+    endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+    credentials: { accessKeyId, secretAccessKey },
+  });
+  return { client, bucket };
+}
+
+async function signR2Object(key: string) {
+  const r2 = getR2();
+  if (!r2) return null;
+  return await getSignedUrl(
+    r2.client,
+    new GetObjectCommand({
+      Bucket: r2.bucket,
+      Key: key,
+      ResponseCacheControl: "private, no-store",
+    }),
+    { expiresIn: 300 },
+  );
+}
 
 function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: cors });
@@ -94,6 +127,17 @@ Deno.serve(async (req: Request) => {
     const messages = await Promise.all(rows.map(async (message: Record<string, unknown>) => {
       const objectPath = typeof message.storage_path === "string" ? message.storage_path : "";
       if (!objectPath) return { ...message, attachment_url: null };
+      const r2Prefix = `consultations/${consultationId}/attachments/`;
+      if (objectPath.startsWith(r2Prefix)) {
+        try {
+          const signedURL = await signR2Object(objectPath);
+          return { ...message, attachment_url: signedURL };
+        } catch {
+          return { ...message, attachment_url: null };
+        }
+      }
+
+      // Legacy-only fallback for objects uploaded before the R2 migration.
       if (!objectPath.startsWith(`${consultationId}/`)) return { ...message, attachment_url: null };
       const signedResponse = await fetch(
         `${doctorUrl}/storage/v1/object/sign/consultation-attachments/${objectPath}`,
