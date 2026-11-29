@@ -1080,8 +1080,7 @@ fn App() -> Element {
                             spawn(async move {
                                 let result = {
                                     let mut geo = geolocation.write();
-                                    let _ = geo.request_permissions();
-                                    geo.get_current_position(PositionOptions {
+                                    geo.get_current_position_with_permission_request(PositionOptions {
                                         enable_high_accuracy: true,
                                         timeout: 12_000,
                                         maximum_age: 30_000,
@@ -1093,7 +1092,7 @@ fn App() -> Element {
                                         service_area_longitude.set(position.coords.longitude.to_string());
                                         location_status.set(format!("Clinic coordinates captured. Accuracy about {:.0} metres.", position.coords.accuracy));
                                     }
-                                    Err(err) => location_status.set(format!("Could not read this device's location: {err}. Enter the clinic coordinates manually.")),
+                                    Err(err) => location_status.set(format!("Could not read this device's location: {err}. Grant location access in the system prompt, then tap Use this device's location again, or enter the clinic coordinates manually.")),
                                 }
                             });
                         },
