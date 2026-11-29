@@ -2,6 +2,9 @@ use dioxus::prelude::*;
 use medlive_design_system::{ChatBubble, ContactPage, ContactRequestData, InformationPage, MetricCard, SectionHeading, StatusPill};
 use medlive_location::{Geolocation, PositionOptions};
 use medlive_supabase::AudioCallSession;
+
+const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
+const PRIVACY_VERSION: &str = "medlive-doctor-privacy-draft-v1";
 use medlive_supabase::{
     AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
     DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
@@ -105,6 +108,7 @@ fn App() -> Element {
     let mut support_notice = use_signal(|| None::<String>);
     let mut loading = use_signal(|| false);
     let mut is_signup = use_signal(|| false);
+    let mut consent_accepted = use_signal(|| false);
     let mut notice = use_signal(String::new);
     let mut error = use_signal(String::new);
 
@@ -357,6 +361,17 @@ fn App() -> Element {
     }
 
     if profile().is_none() {
+        if let Some(page_name) = info_page() {
+            return rsx! {
+                style { "{styles}" }
+                div { class: "ml-care-app",
+                    InformationPage {
+                        page: page_name,
+                        on_back: move |_| info_page.set(None),
+                    }
+                }
+            };
+        }
         return rsx! {
             style { "{styles}" }
             div { class: "ml-care-app",
@@ -389,6 +404,23 @@ fn App() -> Element {
                     input { r#type: "number", value: "{years_experience}", oninput: move |e| years_experience.set(e.value()) }
                     label { "Professional biography" }
                     textarea { value: "{bio}", placeholder: "Qualifications, clinical experience and practice focus", oninput: move |e| bio.set(e.value()) }
+                    div { class: "ml-info-card",
+                        h2 { "Legal information and consent" }
+                        p { class: "ml-small ml-muted", "Read these documents before submitting your professional profile. The current text is a pre-release draft and must be legally reviewed before public launch." }
+                        div { class: "ml-profile-link-grid",
+                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Read privacy policy" }
+                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Read terms and conditions" }
+                        }
+                        label { class: "ml-consent-row",
+                            input {
+                                r#type: "checkbox",
+                                checked: consent_accepted(),
+                                onchange: move |event| consent_accepted.set(event.checked()),
+                                aria_label: "Accept Medlive Care Terms and Privacy Policy"
+                            }
+                            span { "I have read and accept the Medlive Care Terms and Conditions and Privacy Policy." }
+                        }
+                    }
                     if !error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{error}" } }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
@@ -407,12 +439,24 @@ fn App() -> Element {
                             let chosen_locality = service_locality_input().trim().to_string();
                             let chosen_city = service_city_input().trim().to_string();
                             let chosen_state = service_state_input().trim().to_string();
+                            let accepted_consent = consent_accepted();
                             loading.set(true); error.set(String::new());
                             spawn(async move {
-                                if input.full_name.len() < 2 || input.registration_number.is_empty() || input.registration_council.is_empty() || chosen_specialty.len() < 2 || chosen_locality.len() < 2 || chosen_city.len() < 2 || chosen_state.len() < 2 {
+                                if !accepted_consent {
+                                    error.set("Read and accept the Terms and Privacy Policy before continuing.".to_string());
+                                } else if input.full_name.len() < 2 || input.registration_number.is_empty() || input.registration_council.is_empty() || chosen_specialty.len() < 2 || chosen_locality.len() < 2 || chosen_city.len() < 2 || chosen_state.len() < 2 {
                                     error.set("Enter your name, registration number, registration council, speciality, locality, city and state.".to_string());
                                 } else if let (Some(c), Some(s)) = (c, s) {
-                                    match c.create_doctor_profile(&s, &input).await {
+                                    let consented_session = match c.record_doctor_initial_consents(&s, TERMS_VERSION, PRIVACY_VERSION).await {
+                                        Ok(updated_session) => updated_session,
+                                        Err(err) => {
+                                            error.set(format!("Your consent could not be recorded. No profile was submitted. {err}"));
+                                            loading.set(false);
+                                            return;
+                                        }
+                                    };
+                                    session.set(Some(consented_session.clone()));
+                                    match c.create_doctor_profile(&consented_session, &input).await {
                                         Ok((s, p)) => {
                                             profile.set(Some(p));
                                             let s = match c.add_doctor_specialty(&s, &chosen_specialty).await {
@@ -427,6 +471,8 @@ fn App() -> Element {
                                         }
                                         Err(err) => error.set(err.to_string()),
                                     }
+                                } else {
+                                    error.set("Sign in again to submit your professional profile.".to_string());
                                 }
                                 loading.set(false);
                             });
