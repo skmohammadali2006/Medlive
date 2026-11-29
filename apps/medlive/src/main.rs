@@ -1168,6 +1168,9 @@ fn App() -> Element {
                 if let Some(message) = upi_payment_error() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                 }
+                if let Some(message) = upi_payment_notice() {
+                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
+                }
                 if let Some(message) = consultation_error() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                 }
@@ -1321,9 +1324,6 @@ fn App() -> Element {
                                     if let Some(message) = upi_payment_error() {
                                         div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                                     }
-                                    if let Some(message) = upi_payment_notice() {
-                                        div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
-                                    }
                                     button {
                                         class: "ml-button ml-button--primary ml-button--block",
                                         disabled: upi_submission_busy() || upi_payment_utr().trim().len() < 6 || upi_payment_notice().is_some(),
@@ -1343,6 +1343,8 @@ fn App() -> Element {
                                                         Ok((updated_session, result)) => {
                                                             session.set(Some(updated_session.clone()));
                                                             upi_payment_notice.set(Some(result.message));
+                                                            upi_payment_intent.set(None);
+                                                            upi_payment_utr.set(String::new());
                                                             match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
                                                                 Ok((next_session, rows)) => {
                                                                     session.set(Some(next_session));
@@ -1362,11 +1364,6 @@ fn App() -> Element {
                                         if upi_submission_busy() { crate::i18n::tr(&language(), "Submitting UTR…") } else { crate::i18n::tr(&language(), "Submit UTR for verification") }
                                     }
                                     p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your doctor is assigned only after Medlive verifies the UPI payment. QR generation alone does not confirm payment.")} }
-                                }
-                            }
-                            if let Some(message) = upi_payment_notice() {
-                                if upi_payment_intent().as_ref().is_some_and(|intent| intent.consultation_id == item.id) {
-                                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
                                 }
                             }
                             if item.request_type == "emergency" {
