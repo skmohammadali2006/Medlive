@@ -33,6 +33,34 @@ Deno.serve(async (req: Request) => {
     return reply(400, { error: "Invalid request body." });
   }
 
+  const action = typeof input.action === "string" ? input.action : "review";
+  if (action === "list_pending") {
+    const queueUrl = new URL(base + "/rest/v1/doctor_withdrawal_requests");
+    queueUrl.searchParams.set(
+      "select",
+      "id,doctor_id,amount_paise,method,upi_id,bank_beneficiary_name,bank_name,bank_account_number,bank_ifsc_code,status,requested_at,reviewed_at,admin_note"
+    );
+    queueUrl.searchParams.set("status", "in.(requested,processing)");
+    queueUrl.searchParams.set("order", "requested_at.asc");
+    queueUrl.searchParams.set("limit", "100");
+    const queueResponse = await fetch(queueUrl, {
+      headers: {
+        apikey: serviceKey,
+        Authorization: "Bearer " + serviceKey,
+        "Content-Type": "application/json",
+      },
+    });
+    if (!queueResponse.ok) {
+      console.error("pending doctor withdrawal queue failed", (await queueResponse.text()).slice(0, 300));
+      return reply(502, { error: "Pending withdrawal requests could not be loaded." });
+    }
+    const withdrawals = await queueResponse.json();
+    return reply(200, { count: withdrawals.length, withdrawals });
+  }
+  if (action !== "review") {
+    return reply(400, { error: "Choose list_pending or review." });
+  }
+
   const withdrawalId = typeof input.withdrawal_id === "string" ? input.withdrawal_id : "";
   const decision = typeof input.decision === "string" ? input.decision : "";
   const note = typeof input.admin_note === "string" ? input.admin_note.slice(0, 1000) : null;
