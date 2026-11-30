@@ -998,14 +998,11 @@ fn App() -> Element {
                             location_loading.set(true);
                             location_notice.set(None);
                             spawn(async move {
-                                let result = {
-                                    let mut geo = geolocation.write();
-                                    geo.get_current_position_with_permission_request(PositionOptions {
-                                        enable_high_accuracy: true,
-                                        timeout: 12_000,
-                                        maximum_age: 30_000,
-                                    })
-                                };
+                                let result = Geolocation::get_current_position_with_permission_request_async(PositionOptions {
+                                    enable_high_accuracy: true,
+                                    timeout: 12_000,
+                                    maximum_age: 30_000,
+                                }).await;
                                 match result {
                                     Ok(position) => {
                                         let coords = position.coords;
