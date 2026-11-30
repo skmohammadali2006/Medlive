@@ -303,6 +303,34 @@ fn App() -> Element {
         }
     });
 
+    use_effect(move || {
+        if selected() != DoctorTab::Requests {
+            return;
+        }
+        let request_client = client.read().as_ref().cloned();
+        let current_session = session();
+        if let (Some(request_client), Some(mut active_session)) = (request_client, current_session) {
+            spawn(async move {
+                loop {
+                    futures_timer::Delay::new(std::time::Duration::from_secs(3)).await;
+                    if selected() != DoctorTab::Requests {
+                        break;
+                    }
+                    match request_client.list_doctor_requests(&active_session).await {
+                        Ok((updated_session, rows)) => {
+                            if updated_session.access_token != active_session.access_token {
+                                session.set(Some(updated_session.clone()));
+                            }
+                            active_session = updated_session;
+                            requests.set(rows);
+                        }
+                        Err(err) => error.set(err.to_string()),
+                    }
+                }
+            });
+        }
+    });
+
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
 
     if auth_restoring() {
