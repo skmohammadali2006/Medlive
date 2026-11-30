@@ -1949,12 +1949,27 @@ fn App() -> Element {
                                             match c.update_doctor_request_status(&active_session, &consultation_id, "completed").await {
                                                 Ok(updated_session) => {
                                                     session.set(Some(updated_session.clone()));
-                                                    match c.list_doctor_requests(&updated_session).await {
+                                                    let mut refreshed_session = updated_session;
+                                                    match c.list_doctor_ledger(&refreshed_session).await {
+                                                        Ok((next_session, entries)) => {
+                                                            refreshed_session = next_session;
+                                                            ledger.set(entries);
+                                                        }
+                                                        Err(err) => error.set(format!("Consultation completed, but earnings history could not refresh: {err}")),
+                                                    }
+                                                    match c.get_doctor_wallet_summary(&refreshed_session).await {
+                                                        Ok((next_session, summary)) => {
+                                                            refreshed_session = next_session;
+                                                            wallet.set(Some(summary));
+                                                        }
+                                                        Err(err) => error.set(format!("Consultation completed, but wallet totals could not refresh: {err}")),
+                                                    }
+                                                    match c.list_doctor_requests(&refreshed_session).await {
                                                         Ok((next_session, rows)) => {
                                                             session.set(Some(next_session));
                                                             requests.set(rows);
                                                             active_consultation_id.set(None);
-                                                            notice.set("Consultation completed. The patient can now view issued prescriptions. Paid entitlements are credited by the ledger.".to_string());
+                                                            notice.set("Consultation completed. Any unpaid entitlement is shown as awaiting patient payment.".to_string());
                                                             selected.set(DoctorTab::Requests);
                                                         }
                                                         Err(err) => error.set(format!("Consultation completed, but request history could not refresh: {err}")),
