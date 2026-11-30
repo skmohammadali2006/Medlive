@@ -21,6 +21,125 @@ fn doctor_endpoint_config() -> (String, String) {
     )
 }
 
+fn doctor_ringtone_unlock_js() -> &'static str {
+    r#"
+    (() => {
+      if (window.medliveDoctorRing) return;
+      const sampleRate = 22050;
+      const durationSec = 1.6;
+      const numSamples = Math.floor(sampleRate * durationSec);
+      const buffer = new ArrayBuffer(44 + numSamples * 2);
+      const view = new DataView(buffer);
+      const writeStr = (offset, s) => { for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i)); };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + numSamples * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, numSamples * 2, true);
+      for (let i = 0; i < numSamples; i++) {
+        const t = i / sampleRate;
+        const on = (t < 0.42) || (t >= 0.56 && t < 0.98);
+        const sample = on ? (Math.sin(2 * Math.PI * 660 * t) + Math.sin(2 * Math.PI * 880 * t) + Math.sin(2 * Math.PI * 1320 * t)) * 0.31 : 0;
+        view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample)) * 32767, true);
+      }
+      const wavUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+      let audioEl = null;
+      let ctx = null;
+      let timer = null;
+      let active = false;
+
+      const ensureCtx = () => {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        if (!ctx) ctx = new AudioCtx();
+        if (ctx.state === 'suspended') { ctx.resume().catch(() => {}); }
+        return ctx;
+      };
+
+      const pulseSynth = () => {
+        try {
+          if (navigator.vibrate) navigator.vibrate([500, 150, 500, 150, 400]);
+        } catch (_) {}
+        const ac = ensureCtx();
+        if (!ac) return;
+        const now = ac.currentTime;
+        const playBurst = (startOffset) => {
+          [660, 880, 1320].forEach((freq) => {
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(freq, now + startOffset);
+            gain.gain.setValueAtTime(0.001, now + startOffset);
+            gain.gain.exponentialRampToValueAtTime(0.32, now + startOffset + 0.02);
+            gain.gain.setValueAtTime(0.32, now + startOffset + 0.38);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + 0.42);
+            osc.connect(gain);
+            gain.connect(ac.destination);
+            osc.start(now + startOffset);
+            osc.stop(now + startOffset + 0.43);
+          });
+        };
+        playBurst(0);
+        playBurst(0.55);
+      };
+
+      const unlock = () => {
+        ensureCtx();
+        if (!audioEl) {
+          audioEl = new Audio(wavUrl);
+          audioEl.loop = true;
+          audioEl.volume = 1.0;
+        }
+      };
+      ['pointerdown', 'touchstart', 'click', 'keydown'].forEach((evt) => {
+        window.addEventListener(evt, unlock, { passive: true });
+      });
+
+      window.medliveDoctorRing = {
+        start() {
+          if (active) return;
+          active = true;
+          unlock();
+          try {
+            if (audioEl) {
+              audioEl.currentTime = 0;
+              audioEl.volume = 1.0;
+              audioEl.play().catch(() => {});
+            }
+          } catch (_) {}
+          pulseSynth();
+          timer = setInterval(() => {
+            if (!active) return;
+            pulseSynth();
+          }, 1700);
+        },
+        stop() {
+          active = false;
+          if (timer) { clearInterval(timer); timer = null; }
+          try { if (audioEl) { audioEl.pause(); audioEl.currentTime = 0; } } catch (_) {}
+          try { if (navigator.vibrate) navigator.vibrate(0); } catch (_) {}
+        }
+      };
+    })();
+    "#
+}
+
+fn doctor_ringtone_eval(start: bool) -> String {
+    format!(
+        "{} window.medliveDoctorRing?.{}();",
+        doctor_ringtone_unlock_js(),
+        if start { "start" } else { "stop" }
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn connect_doctor_audio_call(
     c: SupabaseClient,
@@ -122,6 +241,7 @@ async fn accept_and_answer_offer(
 ) {
     request_action_busy.set(true);
     error.set(String::new());
+    document::eval(&doctor_ringtone_eval(false));
     let (doctor_url, doctor_key) = doctor_endpoint_config();
     if let (Some(c), Some(active_session)) = (c, active_session) {
         match c.accept_and_start_doctor_request(&active_session, &id).await {
@@ -233,6 +353,7 @@ fn App() -> Element {
     let mut audio_call_status = use_signal(|| "not connected".to_string());
     let mut audio_call_error = use_signal(String::new);
     let mut audio_call_muted = use_signal(|| false);
+    let mut ringing_offer_id = use_signal(|| None::<String>);
     let mut clinical_note = use_signal(|| None::<ClinicalNote>);
     let mut prescriptions = use_signal(Vec::<Prescription>::new);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
@@ -492,6 +613,25 @@ fn App() -> Element {
         }
     });
 
+    use_effect(move || {
+        document::eval(doctor_ringtone_unlock_js());
+    });
+
+    use_effect(move || {
+        let is_verified = session().is_some()
+            && profile().as_ref().is_some_and(|p| p.verification_status == "verified");
+        let next_offer_id = if is_verified {
+            requests().into_iter().find(|r| r.status == "offered").map(|r| r.id)
+        } else {
+            None
+        };
+        let current_ring = ringing_offer_id.peek().clone();
+        if next_offer_id != current_ring {
+            ringing_offer_id.set(next_offer_id.clone());
+            document::eval(&doctor_ringtone_eval(next_offer_id.is_some()));
+        }
+    });
+
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
 
     if auth_restoring() {
@@ -520,17 +660,6 @@ fn App() -> Element {
     }
 
     if session().is_none() {
-        if let Some(page_name) = info_page() {
-            return rsx! {
-                style { "{styles}" }
-                div { class: "ml-care-app",
-                    InformationPage {
-                        page: page_name,
-                        on_back: move |_| info_page.set(None),
-                    }
-                }
-            };
-        }
         return rsx! {
             style { "{styles}" }
             div { class: "ml-care-app",
@@ -552,7 +681,6 @@ fn App() -> Element {
                             img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
                         }
                         div { class: "ml-auth-heading",
-                            div { class: "ml-eyebrow", "DOCTOR PORTAL" }
                             h1 { class: "ml-auth-title", if is_signup() { "Create your doctor account" } else { "Welcome back, doctor" } }
                             p { class: "ml-page-description", "Secure access for registered medical practitioners." }
                         }
@@ -679,11 +807,6 @@ fn App() -> Element {
                             }
                         }
                         p { class: "ml-auth-footnote", "New accounts remain pending until professional registration and submitted credentials are reviewed by an authorised administrator." }
-                        div { class: "ml-profile-link-grid",
-                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive Care" }
-                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
-                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
-                        }
                     }
                 }
             }
@@ -691,17 +814,6 @@ fn App() -> Element {
     }
 
     if profile().is_none() {
-        if let Some(page_name) = info_page() {
-            return rsx! {
-                style { "{styles}" }
-                div { class: "ml-care-app",
-                    InformationPage {
-                        page: page_name,
-                        on_back: move |_| info_page.set(None),
-                    }
-                }
-            };
-        }
         return rsx! {
             style { "{styles}" }
             div { class: "ml-care-app",
@@ -738,12 +850,6 @@ fn App() -> Element {
                     label { "Professional biography" }
                     textarea { value: "{bio}", placeholder: "Qualifications, clinical experience and practice focus", oninput: move |e| bio.set(e.value()) }
                     div { class: "ml-info-card",
-                        h2 { "Legal information and consent" }
-                        p { class: "ml-small ml-muted", "Read these documents before submitting your professional profile. The current text is a pre-release draft and must be legally reviewed before public launch." }
-                        div { class: "ml-profile-link-grid",
-                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Read privacy policy" }
-                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Read terms and conditions" }
-                        }
                         label { class: "ml-consent-row",
                             input {
                                 r#type: "checkbox",
@@ -897,6 +1003,7 @@ fn App() -> Element {
                             let id = decline_id.clone();
                             request_action_busy.set(true);
                             error.set(String::new());
+                            document::eval(&doctor_ringtone_eval(false));
                             spawn(async move {
                                 if let (Some(c), Some(active_session)) = (c, active_session) {
                                     match c.update_doctor_request_status(&active_session, &id, "declined").await {
@@ -1091,6 +1198,7 @@ fn App() -> Element {
                                         let id = decline_request_id.clone();
                                         request_action_busy.set(true);
                                         error.set(String::new());
+                                        document::eval(&doctor_ringtone_eval(false));
                                         spawn(async move {
                                             if let (Some(c), Some(active_session)) = (c, active_session) {
                                                 match c.update_doctor_request_status(&active_session, &id, "declined").await {
@@ -1875,7 +1983,6 @@ fn App() -> Element {
                         option { value: "hi", "हिन्दी" }
                         option { value: "bn", "বাংলা" }
                     }
-                    p { class: "ml-field-help", "This preference is saved to your doctor profile. The doctor workspace currently displays English labels." }
                 }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Clinic and service area" }
@@ -2043,7 +2150,6 @@ fn App() -> Element {
                             });
                         }
                     }
-                    p { class: "ml-small ml-muted", "Private Cloudflare R2 upload. PDF, JPEG and PNG only. Maximum 20 MB per document." }
                     if credential_uploading() { p { class: "ml-small ml-muted", "Uploading your credential…" } }
                     if let Some(message) = credential_notice() { div { class: "ml-alert ml-alert--success", "{message}" } }
                     if let Some(message) = credential_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
@@ -2089,7 +2195,6 @@ fn App() -> Element {
                         p { class: "ml-small ml-muted", "This private link expires after five minutes." }
                     }
                 }
-                div { class: "ml-note", "Credential verification, bank payout setup, push registration and device security still require the later admin and native integrations. Verification status is controlled outside this app." }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "About and support" }
                     div { class: "ml-profile-link-grid",
@@ -2098,7 +2203,6 @@ fn App() -> Element {
                         button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
                         button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, "Contact us" }
                     }
-                    p { class: "ml-field-help", "Legal pages are pre-release drafts and must be completed before public launch." }
                 }
                 button { class: "ml-button ml-button--secondary ml-button--block", disabled: loading(), onclick: move |_| {
                     let c = client.read().as_ref().cloned(); let active_session = session();
