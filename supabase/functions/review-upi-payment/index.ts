@@ -126,7 +126,8 @@ Deno.serve(async (req: Request) => {
   }
   const raw=await result.json();
   const row=Array.isArray(raw)?raw[0]:raw;
-  if(decision==="approved" && row?.consultation_id) {
+  const shouldDispatch=decision==="approved" && row?.consultation_id && row?.request_status==="pending";
+  if(shouldDispatch) {
     EdgeRuntime.waitUntil(dispatch(base,serviceKey,String(row.consultation_id)));
   }
   return reply(200,{
@@ -134,6 +135,6 @@ Deno.serve(async (req: Request) => {
     consultation_id:row?.consultation_id,
     payment_status:row?.payment_status,
     request_status:row?.request_status,
-    dispatch_started:decision==="approved",
+    dispatch_started:Boolean(shouldDispatch),
   });
 });

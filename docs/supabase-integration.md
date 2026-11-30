@@ -35,12 +35,22 @@ PostGIS is enabled in the `extensions` schema. Matching validates doctor verific
 
 ## Deployed Doctor Edge Functions
 
-- `request-consultation`: validates a Medlive patient access token, reads the patient's own profile and calls the server-only matching RPC. Emergency requests can be assigned without upfront payment. Standard requests remain payment-pending until a payment provider is integrated.
+- `request-consultation`: validates a Medlive patient access token, reads the patient's own profile and calls the server-only matching RPCs (`create_matched_consultation_request` and `offer_next_doctor`). Immediate live-location calls check online verified doctors within range right away, return the nearest matched doctor summary, support `call_status` polling and `cancel`, and defer ₹200 UPI payment until after completion.
 - `my-consultations`: returns only consultations belonging to the validated patient.
 - `consultation-chat`: validates patient/doctor identity and consultation membership for text history and writes. New R2 attachments receive short-lived R2 download links. Old Supabase Storage chat attachments retain a legacy fallback.
 - `consultation-attachment`: legacy attachment endpoint retained for older clients during migration.
 - `r2-files`: validates either patient or doctor identity and consultation membership, then creates presigned R2 upload/download links, persists file metadata, supports legacy storage fallback, and generates issued prescription PDFs in R2.
-- `audio-call`: validates both participants, handles call initiation/accept/end, offers/answers/ICE signalling, TURN credential generation, heartbeat and stale-call expiry.
+- `audio-call`: validates both participants, handles race-safe call initiation/accept/end, offers/answers/ICE signalling, TURN credential generation, heartbeat and stale-call expiry.
+
+## Applying live-location call dispatch updates (Doctor project)
+
+Apply SQL migration `supabase/sql/027_live_location_instant_call_dispatch.sql` to the **Medlive Doctor** Supabase project (`tmnweivuerlpjypoddsd`, after `026_online_status_matching.sql`; no schema changes needed on the Medlive Patient project `psfbuzkgbvusqmiogrmt` beyond migrations `001`–`003` and `020`), then deploy the updated Doctor Edge Functions:
+
+```bash
+supabase link --project-ref tmnweivuerlpjypoddsd
+# Run supabase/sql/027_live_location_instant_call_dispatch.sql in Supabase SQL Editor or psql
+supabase functions deploy request-consultation audio-call my-consultations create-upi-payment review-upi-payment --no-verify-jwt --project-ref tmnweivuerlpjypoddsd
+```
 
 These functions have gateway JWT verification disabled because the bearer token may belong to either Supabase project. Each function validates the token against the correct Auth endpoint before using any server privilege. The Doctor service-role key is read only in the Edge Function runtime.
 

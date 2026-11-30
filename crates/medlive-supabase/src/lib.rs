@@ -462,6 +462,21 @@ pub struct VerifiedDoctor {
     pub distance_km: Option<f64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MatchedDoctorSummary {
+    pub id: String,
+    pub full_name: String,
+    pub specialty: String,
+    #[serde(default)]
+    pub locality: Option<String>,
+    #[serde(default)]
+    pub city: Option<String>,
+    #[serde(default)]
+    pub distance_km: Option<f64>,
+    #[serde(default)]
+    pub years_experience: Option<i16>,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct ConsultationRequestInput {
     pub request_type: String,
@@ -469,19 +484,40 @@ pub struct ConsultationRequestInput {
     pub symptoms_summary: Option<String>,
     pub patient_latitude: Option<f64>,
     pub patient_longitude: Option<f64>,
+    pub immediate_dispatch: bool,
+    pub allow_specialty_fallback: bool,
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct ConsultationRequestCreated {
     pub request_id: String,
     pub assigned_doctor_id: Option<String>,
     pub request_status: String,
     pub payment_status: String,
+    #[serde(default)]
+    pub offer_expires_at: Option<String>,
+    #[serde(default)]
+    pub matched_doctor: Option<MatchedDoctorSummary>,
+    #[serde(default)]
+    pub online_doctor_found: Option<bool>,
+    #[serde(default)]
+    pub reused_active: Option<bool>,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ConsultationRequestEnvelope {
     request: ConsultationRequestCreated,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ConsultationCallStatus {
+    pub request: PatientConsultation,
+    #[serde(default)]
+    pub matched_doctor: Option<MatchedDoctorSummary>,
+    #[serde(default)]
+    pub active_call: Option<AudioCallSession>,
 }
 
 
@@ -509,7 +545,7 @@ struct ConsultationMessageEnvelope {
     message: ConsultationMessage,
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PatientConsultation {
     pub id: String,
     pub specialty: Option<String>,
@@ -520,6 +556,10 @@ pub struct PatientConsultation {
     pub patient_price_paise: i32,
     pub doctor_entitlement_paise: i32,
     pub platform_fee_paise: i32,
+    #[serde(default)]
+    pub offer_attempt_count: Option<i32>,
+    #[serde(default)]
+    pub offer_expires_at: Option<String>,
     pub created_at: Option<String>,
     pub accepted_at: Option<String>,
     pub completed_at: Option<String>,
@@ -1627,6 +1667,23 @@ impl SupabaseClient {
         Ok((valid_session, envelope.consultations))
     }
 
+    fn doctor_function_url(
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        function_name: &str,
+    ) -> Result<String, SupabaseError> {
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        Ok(format!(
+            "{}/functions/v1/{}",
+            doctor_project_url.trim().trim_end_matches('/'),
+            function_name
+        ))
+    }
+
     pub async fn request_consultation(
         &self,
         session: &AuthSession,
@@ -1638,12 +1695,7 @@ impl SupabaseClient {
             return Err(SupabaseError::Api("Invalid consultation type.".into()));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
-        let base = reqwest::Url::parse(doctor_project_url.trim())
-            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
-        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
-            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
-        }
-        let url = format!("{}/functions/v1/request-consultation", doctor_project_url.trim().trim_end_matches('/'));
+        let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "request-consultation")?;
         let response = self.http.post(url)
             .header("apikey", doctor_publishable_key.trim())
             .bearer_auth(&valid_session.access_token)
@@ -1653,10 +1705,48 @@ impl SupabaseClient {
                 "symptoms_summary": input.symptoms_summary,
                 "patient_latitude": input.patient_latitude,
                 "patient_longitude": input.patient_longitude,
+                "immediate_dispatch": input.immediate_dispatch,
+                "allow_specialty_fallback": input.allow_specialty_fallback,
             }))
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: ConsultationRequestEnvelope = Self::read_json(response).await?;
         Ok((valid_session, envelope.request))
+    }
+
+    pub async fn get_consultation_call_status(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, ConsultationCallStatus), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "request-consultation")?;
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "action": "call_status", "request_id": consultation_id }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let status: ConsultationCallStatus = Self::read_json(response).await?;
+        Ok((valid_session, status))
+    }
+
+    pub async fn cancel_consultation_request(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "request-consultation")?;
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "action": "cancel", "request_id": consultation_id }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
     }
 
 
@@ -2144,6 +2234,15 @@ impl SupabaseClient {
         Ok((valid_session, requests))
     }
 
+    pub async fn accept_and_start_doctor_request(
+        &self,
+        session: &AuthSession,
+        request_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let accepted_session = self.update_doctor_request_status(session, request_id, "accepted").await?;
+        self.update_doctor_request_status(&accepted_session, request_id, "in_progress").await
+    }
+
     pub async fn update_doctor_request_status(
         &self,
         session: &AuthSession,
@@ -2485,6 +2584,93 @@ impl SupabaseClient {
 
         Self::expect_success(response).await?;
         Ok(valid_session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consultation_request_envelope_handles_legacy_and_instant_call_payloads() {
+        let legacy = r#"{"request":{"request_id":"req-1","assigned_doctor_id":null,"request_status":"payment_pending","payment_status":"pending"}}"#;
+        let parsed_legacy: ConsultationRequestEnvelope = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed_legacy.request.request_id, "req-1");
+        assert_eq!(parsed_legacy.request.matched_doctor, None);
+        assert_eq!(parsed_legacy.request.online_doctor_found, None);
+
+        let instant = r#"{
+            "request": {
+                "request_id": "req-2",
+                "assigned_doctor_id": "doc-1",
+                "request_status": "offered",
+                "payment_status": "deferred",
+                "offer_expires_at": "2026-11-30T10:00:25Z",
+                "online_doctor_found": true,
+                "reused_active": false,
+                "matched_doctor": {
+                    "id": "doc-1",
+                    "full_name": "Dr. Test",
+                    "specialty": "General Physician",
+                    "locality": "Newtown",
+                    "city": "Kolkata",
+                    "distance_km": 2.77,
+                    "years_experience": 12
+                }
+            }
+        }"#;
+        let parsed_instant: ConsultationRequestEnvelope = serde_json::from_str(instant).unwrap();
+        assert_eq!(parsed_instant.request.assigned_doctor_id.as_deref(), Some("doc-1"));
+        assert_eq!(parsed_instant.request.online_doctor_found, Some(true));
+        let doctor = parsed_instant.request.matched_doctor.unwrap();
+        assert_eq!(doctor.full_name, "Dr. Test");
+        assert_eq!(doctor.distance_km, Some(2.77));
+    }
+
+    #[test]
+    fn consultation_call_status_deserializes_with_optional_audio_session() {
+        let raw = r#"{
+            "request": {
+                "id": "req-3",
+                "specialty": "Cardiology",
+                "request_type": "standard",
+                "status": "in_progress",
+                "payment_status": "deferred",
+                "symptoms_summary": null,
+                "patient_price_paise": 20000,
+                "doctor_entitlement_paise": 19000,
+                "platform_fee_paise": 1000,
+                "offer_attempt_count": 1,
+                "offer_expires_at": null,
+                "created_at": "2026-11-30T10:00:00Z",
+                "accepted_at": "2026-11-30T10:00:05Z",
+                "completed_at": null
+            },
+            "matched_doctor": {
+                "id": "doc-2",
+                "full_name": "Dr. Heart",
+                "specialty": "Cardiology"
+            },
+            "active_call": {
+                "id": "call-1",
+                "consultation_id": "req-3",
+                "doctor_id": "doc-2",
+                "patient_id": "pat-1",
+                "status": "ringing",
+                "room_id": "room-1",
+                "initiated_by": "doc-2",
+                "started_at": null,
+                "ended_at": null,
+                "duration_seconds": null,
+                "patient_joined_at": null,
+                "doctor_joined_at": "2026-11-30T10:00:06Z"
+            }
+        }"#;
+        let status: ConsultationCallStatus = serde_json::from_str(raw).unwrap();
+        assert_eq!(status.request.status, "in_progress");
+        assert_eq!(status.request.offer_attempt_count, Some(1));
+        assert_eq!(status.matched_doctor.unwrap().full_name, "Dr. Heart");
+        assert_eq!(status.active_call.unwrap().room_id.as_deref(), Some("room-1"));
     }
 }
 
