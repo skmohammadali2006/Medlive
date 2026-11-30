@@ -294,16 +294,259 @@ extern "Swift" {
 }
 
 #[cfg(target_os = "android")]
-#[manganis::ffi("src/android")]
-extern "Kotlin" {
-    pub type GeolocationPlugin;
-    pub fn getCurrentPositionJson(this: &GeolocationPlugin, optionsJson: String) -> String;
-    pub fn checkPermissionsJson(this: &GeolocationPlugin) -> String;
-    pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
-    pub fn readStoredSessionJson(this: &GeolocationPlugin) -> String;
-    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> i32;
-    pub fn clearStoredSession(this: &GeolocationPlugin) -> i32;
+#[allow(dead_code, unused_imports)]
+mod android_plugin_manifest {
+    // Keep the Manganis FFI metadata declaration so `dx` bundles
+    // `crates/medlive-location/src/android` into Android APKs. Runtime JNI calls go
+    // through `android_bridge` below so worker threads resolve classes via the Activity's
+    // ClassLoader and always clear pending exceptions before detaching under CheckJNI.
+    #[manganis::ffi("src/android")]
+    extern "Kotlin" {
+        pub type GeolocationPlugin;
+    }
 }
+
+#[cfg(target_os = "android")]
+mod android_bridge {
+    use std::sync::OnceLock;
+
+    use manganis::jni::JNIEnv;
+    use manganis::jni::objects::{GlobalRef, JObject, JString, JValue, JValueOwned};
+
+    const PLUGIN_CLASS_NAME: &str = "com.medlive.location.GeolocationPlugin";
+    static PLUGIN_CLASS: OnceLock<GlobalRef> = OnceLock::new();
+
+    struct PendingExceptionGuard<'a, 'local> {
+        env: &'a mut JNIEnv<'local>,
+    }
+
+    impl Drop for PendingExceptionGuard<'_, '_> {
+        fn drop(&mut self) {
+            if self.env.exception_check().unwrap_or(false) {
+                let _ = self.env.exception_clear();
+            }
+        }
+    }
+
+    /// Handle to a `com.medlive.location.GeolocationPlugin` JVM instance.
+    pub struct GeolocationPlugin(super::android_plugin_manifest::GeolocationPlugin);
+
+    impl GeolocationPlugin {
+        /// Instantiate the Android plugin using the Activity's ClassLoader so native
+        /// worker threads do not fall back to the JVM BootClassLoader.
+        pub fn new() -> std::result::Result<Self, String> {
+            with_cleared_activity(|env, activity| {
+                let class_ref = load_plugin_class(env, activity)?;
+                let instance = env
+                    .new_object(
+                        class_ref,
+                        "(Landroid/app/Activity;)V",
+                        &[JValue::Object(activity)],
+                    )
+                    .map_err(|error| format!("Failed to create {PLUGIN_CLASS_NAME}: {error:?}"))?;
+                if instance.is_null() {
+                    return Err(format!("{PLUGIN_CLASS_NAME} constructor returned null."));
+                }
+                let global = env
+                    .new_global_ref(&instance)
+                    .map_err(|error| format!("Failed to retain plugin instance: {error:?}"))?;
+                Ok(Self(
+                    super::android_plugin_manifest::GeolocationPlugin::from_global_ref(global),
+                ))
+            })
+        }
+    }
+
+    fn with_cleared_activity<T>(
+        operation: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> std::result::Result<T, String>,
+    ) -> std::result::Result<T, String> {
+        let result = manganis::android::with_activity(|env, activity| {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            let mut guard = PendingExceptionGuard { env };
+            if activity.is_null() {
+                return Some(Err("Android activity reference is unavailable.".to_string()));
+            }
+            Some(operation(&mut *guard.env, activity))
+        });
+
+        match result {
+            Some(inner) => inner,
+            None => Err("Failed to acquire Android JNI environment or activity.".to_string()),
+        }
+    }
+
+    fn load_plugin_class(
+        env: &mut JNIEnv<'_>,
+        activity: &JObject<'_>,
+    ) -> std::result::Result<&'static GlobalRef, String> {
+        if let Some(cached) = PLUGIN_CLASS.get() {
+            return Ok(cached);
+        }
+
+        let class_loader = env
+            .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .and_then(|value| value.l())
+            .map_err(|error| format!("Failed to get Activity ClassLoader: {error:?}"))?;
+        if class_loader.is_null() {
+            return Err("Activity ClassLoader was null.".to_string());
+        }
+
+        let class_name = env
+            .new_string(PLUGIN_CLASS_NAME)
+            .map_err(|error| format!("Failed to allocate plugin class name: {error:?}"))?;
+        let class_obj = env
+            .call_method(
+                &class_loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&class_name)],
+            )
+            .and_then(|value| value.l())
+            .map_err(|error| format!("Failed to load {PLUGIN_CLASS_NAME}: {error:?}"))?;
+        if class_obj.is_null() {
+            return Err(format!("ClassLoader returned null for {PLUGIN_CLASS_NAME}."));
+        }
+
+        let global = env
+            .new_global_ref(&class_obj)
+            .map_err(|error| format!("Failed to retain plugin class: {error:?}"))?;
+        match PLUGIN_CLASS.set(global) {
+            Ok(()) => PLUGIN_CLASS
+                .get()
+                .ok_or_else(|| "Failed to store cached plugin class.".to_string()),
+            Err(duplicate) => {
+                drop(duplicate);
+                PLUGIN_CLASS
+                    .get()
+                    .ok_or_else(|| "Failed to read cached plugin class.".to_string())
+            }
+        }
+    }
+
+    fn call_plugin_raw<'local>(
+        env: &mut JNIEnv<'local>,
+        plugin: &GeolocationPlugin,
+        method_name: &str,
+        sig: &str,
+        arg: Option<&str>,
+    ) -> std::result::Result<JValueOwned<'local>, String> {
+        match arg {
+            Some(input) => {
+                let jarg = env
+                    .new_string(input)
+                    .map_err(|error| format!("Failed to create JNI argument: {error:?}"))?;
+                env.call_method(
+                    plugin.0.as_obj(),
+                    method_name,
+                    sig,
+                    &[JValue::Object(&jarg)],
+                )
+            }
+            None => env.call_method(plugin.0.as_obj(), method_name, sig, &[]),
+        }
+        .map_err(|error| format!("JNI call to {method_name} failed: {error:?}"))
+    }
+
+    fn call_string_method(
+        plugin: &GeolocationPlugin,
+        method_name: &str,
+        arg: Option<&str>,
+    ) -> std::result::Result<String, String> {
+        let sig = if arg.is_some() {
+            "(Ljava/lang/String;)Ljava/lang/String;"
+        } else {
+            "()Ljava/lang/String;"
+        };
+        with_cleared_activity(|env, _| {
+            let value = call_plugin_raw(env, plugin, method_name, sig, arg)?;
+            let obj = value
+                .l()
+                .map_err(|error| format!("Invalid object return from {method_name}: {error:?}"))?;
+            if obj.is_null() {
+                return Ok(String::new());
+            }
+            let jstr = JString::from(obj);
+            let text: String = env
+                .get_string(&jstr)
+                .map_err(|error| format!("Failed to read string from {method_name}: {error:?}"))?
+                .into();
+            Ok(text)
+        })
+    }
+
+    fn call_i32_method(
+        plugin: &GeolocationPlugin,
+        method_name: &str,
+        arg: Option<&str>,
+    ) -> std::result::Result<i32, String> {
+        let sig = if arg.is_some() {
+            "(Ljava/lang/String;)I"
+        } else {
+            "()I"
+        };
+        with_cleared_activity(|env, _| {
+            call_plugin_raw(env, plugin, method_name, sig, arg)?
+                .i()
+                .map_err(|error| format!("Invalid integer return from {method_name}: {error:?}"))
+        })
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn getCurrentPositionJson(
+        plugin: &GeolocationPlugin,
+        options_json: String,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "getCurrentPositionJson", Some(&options_json))
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn checkPermissionsJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "checkPermissionsJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn requestPermissionsJson(
+        plugin: &GeolocationPlugin,
+        permissions_json: String,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "requestPermissionsJson", Some(&permissions_json))
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn readStoredSessionJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "readStoredSessionJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn saveStoredSessionJson(
+        plugin: &GeolocationPlugin,
+        session_json: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "saveStoredSessionJson", Some(&session_json))
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn clearStoredSession(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "clearStoredSession", None)
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use android_bridge::GeolocationPlugin;
+
+#[cfg(target_os = "android")]
+use android_bridge::{
+    checkPermissionsJson, clearStoredSession, getCurrentPositionJson, readStoredSessionJson,
+    requestPermissionsJson, saveStoredSessionJson,
+};
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub struct GeolocationPlugin;
