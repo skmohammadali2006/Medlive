@@ -836,6 +836,17 @@ impl SupabaseClient {
             "Your session could not be verified. Sign in again."
         } else if status == StatusCode::SERVICE_UNAVAILABLE && lower.contains("upi receiving id") {
             "UPI checkout is not configured. The Medlive receiving UPI ID must be added to the Doctor project's Edge Function secrets."
+        } else if status == StatusCode::SERVICE_UNAVAILABLE && (
+            lower.contains("r2_not_configured")
+                || lower.contains("private document storage is not configured")
+                || lower.contains("r2 is not configured")
+        ) {
+            "Private document storage is not configured. Add R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME to the Doctor project's Edge Function secrets."
+        } else if status == StatusCode::SERVICE_UNAVAILABLE && (
+            lower.contains("supabase_admin_key_missing")
+                || lower.contains("supabase_service_role_key")
+        ) {
+            "Doctor project server credentials are not configured. Check the Doctor project's Edge Function environment."
         } else if status == StatusCode::SERVICE_UNAVAILABLE && lower.contains("audio relay") {
             "Audio calling is not configured. Add TURN_KEY_ID and TURN_KEY_API_TOKEN to the Doctor project's Edge Function secrets."
         } else if status == StatusCode::NOT_FOUND && (
