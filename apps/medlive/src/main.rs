@@ -91,9 +91,6 @@ fn App() -> Element {
     let mut chat_attachment_sending = use_signal(|| false);
     let mut consultation_loading = use_signal(|| false);
     let mut consultation_error = use_signal(|| None::<String>);
-    let mut doctor_loading = use_signal(|| false);
-    let mut doctor_error = use_signal(|| None::<String>);
-    let mut doctor_search = use_signal(String::new);
     let mut request_notice = use_signal(|| None::<String>);
     let mut is_new_profile = use_signal(|| true);
     let mut is_loading = use_signal(|| false);
@@ -1769,7 +1766,6 @@ fn App() -> Element {
                                     password.set(String::new());
                                     confirm_password.set(String::new());
                                     consultations.set(Vec::new());
-                                    favorite_doctors.set(Vec::new());
                                     health_records.set(Vec::new());
                                     patient_prescriptions.set(Vec::new());
                                     upi_payment_intent.set(None);
