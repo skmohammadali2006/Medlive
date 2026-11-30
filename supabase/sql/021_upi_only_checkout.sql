@@ -50,9 +50,9 @@ declare
   v_standard boolean;
   v_emergency boolean;
 begin
-  if coalesce(current_setting('request.jwt.claim.role', true), '') <> 'service_role' then
-    raise exception 'Service role required to submit UPI payment proof';
-  end if;
+  -- EXECUTE is revoked from PUBLIC, anon and authenticated, and granted
+  -- only to service_role. Do not rely on legacy request.jwt.claim.role,
+  -- which is not populated for the current Supabase secret API key format.
   if v_utr !~ '^[A-Z0-9]{6,35}$' then
     raise exception 'Enter a valid UPI transaction reference or UTR';
   end if;
