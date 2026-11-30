@@ -14,19 +14,6 @@ use medlive_supabase::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DoctorTab { Overview, Requests, Consultations, Earnings, Profile }
 
-fn weekday_name(day: i16) -> &'static str {
-    match day {
-        0 => "Sunday",
-        1 => "Monday",
-        2 => "Tuesday",
-        3 => "Wednesday",
-        4 => "Thursday",
-        5 => "Friday",
-        6 => "Saturday",
-        _ => "Unknown day",
-    }
-}
-
 fn medicine_payload(lines: &str) -> serde_json::Value {
     let medicines: Vec<serde_json::Value> = lines
         .lines()
@@ -115,10 +102,6 @@ fn App() -> Element {
     let mut prescription_medicines = use_signal(String::new);
     let mut prescription_instructions = use_signal(String::new);
     let mut prescription_follow_up = use_signal(String::new);
-    let mut schedule_weekday = use_signal(|| "1".to_string());
-    let mut schedule_start = use_signal(|| "09:00".to_string());
-    let mut schedule_end = use_signal(|| "17:00".to_string());
-    let mut schedule_saving = use_signal(|| false);
     let mut selected = use_signal(|| DoctorTab::Overview);
     let mut info_page = use_signal(|| None::<String>);
     let mut support_busy = use_signal(|| false);
