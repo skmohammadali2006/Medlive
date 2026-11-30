@@ -83,6 +83,7 @@ fn App() -> Element {
     let mut service_area_longitude = use_signal(String::new);
     let mut service_area_radius = use_signal(|| "15".to_string());
     let mut location_status = use_signal(String::new);
+    let mut location_loading = use_signal(|| false);
     let mut service_area_saving = use_signal(|| false);
     let mut profile_saving = use_signal(|| false);
     let mut credentials = use_signal(Vec::<DoctorCredential>::new);
@@ -155,8 +156,10 @@ fn App() -> Element {
             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
             spawn(async move {
                 if let Some(client) = client {
-                    match client.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                    let mut latest_session = active_session.clone();
+                    match client.get_active_audio_call(&latest_session, &doctor_url, &doctor_key, &consultation_id).await {
                         Ok((updated_session, call)) => {
+                            latest_session = updated_session;
                             let state = call.as_ref().map(|call| {
                                 if call.status == "ringing" && call.initiated_by.as_deref() != Some(active_session.user.id.as_str()) {
                                     "incoming call"
@@ -166,15 +169,14 @@ fn App() -> Element {
                                     "not connected"
                                 }
                             }).unwrap_or("not connected");
-                            session.set(Some(updated_session));
                             active_audio_call.set(call);
                             audio_call_status.set(state.to_string());
                         }
                         Err(err) => error.set(err.to_string()),
                     }
-                    let refreshed_session = match client.get_clinical_note(&active_session, &consultation_id).await {
+                    match client.get_clinical_note(&latest_session, &consultation_id).await {
                         Ok((updated_session, note)) => {
-                            session.set(Some(updated_session.clone()));
+                            latest_session = updated_session;
                             if let Some(note) = note.clone() {
                                 note_subjective.set(note.subjective.clone().unwrap_or_default());
                                 note_objective.set(note.objective.clone().unwrap_or_default());
@@ -187,32 +189,31 @@ fn App() -> Element {
                                 note_plan.set(String::new());
                             }
                             clinical_note.set(note);
-                            Some(updated_session)
                         }
-                        Err(err) => {
-                            error.set(err.to_string());
-                            None
-                        }
-                    };
-                    if let Some(refreshed_session) = refreshed_session {
-                        match client.list_consultation_prescriptions(&refreshed_session, &consultation_id).await {
-                            Ok((updated_session, rows)) => {
-                                session.set(Some(updated_session.clone()));
-                                prescriptions.set(rows);
-                                if active_request_in_progress {
-                                    match client.list_consultation_messages(&updated_session, &doctor_url, &doctor_key, &consultation_id).await {
-                                        Ok((updated_session, rows)) => {
-                                            session.set(Some(updated_session));
-                                            chat_messages.set(rows);
-                                        }
-                                        Err(err) => error.set(err.to_string()),
+                        Err(err) => error.set(err.to_string()),
+                    }
+                    match client.list_consultation_prescriptions(&latest_session, &consultation_id).await {
+                        Ok((updated_session, rows)) => {
+                            latest_session = updated_session;
+                            prescriptions.set(rows);
+                            if active_request_in_progress {
+                                match client.list_consultation_messages(&latest_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                    Ok((updated_session, rows)) => {
+                                        latest_session = updated_session;
+                                        chat_messages.set(rows);
                                     }
-                                } else {
-                                    chat_messages.set(Vec::new());
+                                    Err(err) => error.set(err.to_string()),
                                 }
+                            } else {
+                                chat_messages.set(Vec::new());
                             }
-                            Err(err) => error.set(err.to_string()),
                         }
+                        Err(err) => error.set(err.to_string()),
+                    }
+                    // Persist a rotated token once at the end. An unchanged token
+                    // must not retrigger this session-dependent loader indefinitely.
+                    if latest_session.access_token != active_session.access_token {
+                        session.set(Some(latest_session));
                     }
                 }
             });
@@ -1535,17 +1536,16 @@ fn App() -> Element {
                     input { value: "{service_state_input}", placeholder: "State", oninput: move |e| service_state_input.set(e.value()) }
                     button {
                         class: "ml-button ml-button--secondary ml-button--block",
+                        disabled: location_loading(),
                         onclick: move |_| {
                             location_status.set(String::new());
+                            location_loading.set(true);
                             spawn(async move {
-                                let result = {
-                                    let mut geo = geolocation.write();
-                                    geo.get_current_position_with_permission_request(PositionOptions {
-                                        enable_high_accuracy: true,
-                                        timeout: 12_000,
-                                        maximum_age: 30_000,
-                                    })
-                                };
+                                let result = Geolocation::get_current_position_with_permission_request_async(PositionOptions {
+                                    enable_high_accuracy: true,
+                                    timeout: 12_000,
+                                    maximum_age: 30_000,
+                                }).await;
                                 match result {
                                     Ok(position) => {
                                         service_area_latitude.set(position.coords.latitude.to_string());
@@ -1554,9 +1554,10 @@ fn App() -> Element {
                                     }
                                     Err(err) => location_status.set(format!("Could not read this device's location: {err}. Grant location access in the system prompt, then tap Use this device's location again, or enter the clinic coordinates manually.")),
                                 }
+                                location_loading.set(false);
                             });
                         },
-                        "Use this device's location"
+                        if location_loading() { "Getting location…" } else { "Use this device's location" }
                     }
                     label { "Latitude" }
                     input { r#type: "number", value: "{service_area_latitude}", placeholder: "e.g. 22.5726", oninput: move |e| service_area_latitude.set(e.value()) }

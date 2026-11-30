@@ -181,3 +181,10 @@ revoke all on function public.admin_review_upi_payment(uuid,text,text,text) from
 grant execute on function public.admin_review_upi_payment(uuid,text,text,text) to service_role;
 
 notify pgrst, 'reload schema';
+
+-- Edge Functions use the server-only service_role for cross-project brokering.
+-- Keep this key out of both mobile apps. Client roles remain governed by RLS.
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL PRIVILEGES ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL PRIVILEGES ON SEQUENCES TO service_role;

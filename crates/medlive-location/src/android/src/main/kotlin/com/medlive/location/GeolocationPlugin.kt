@@ -8,7 +8,6 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.location.Location
-import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
@@ -16,6 +15,7 @@ import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.Timer
 import kotlin.concurrent.schedule
 
@@ -36,19 +36,36 @@ class GeolocationPlugin(private val activity: Activity) {
   fun requestPermissions(callback: (Map<String, String>) -> Unit) {
     val permissionsToRequest = mutableListOf<String>()
 
-    if (ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-      permissionsToRequest.add(Manifest.permission.ACCESS_FINE_LOCATION)
-    }
+    try {
+      if (ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        permissionsToRequest.add(Manifest.permission.ACCESS_FINE_LOCATION)
+      }
 
-    if (ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-      permissionsToRequest.add(Manifest.permission.ACCESS_COARSE_LOCATION)
-    }
+      if (ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        permissionsToRequest.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+      }
 
-    if (permissionsToRequest.isEmpty()) {
-      callback(checkPermissions())
-    } else {
-      ActivityCompat.requestPermissions(activity, permissionsToRequest.toTypedArray(), 1001)
-      Handler(Looper.getMainLooper()).postDelayed({ callback(checkPermissions()) }, 1000)
+      if (permissionsToRequest.isEmpty()) {
+        callback(checkPermissions())
+        return
+      }
+
+      // Android permission dialogs must be launched on the main thread. Do not
+      // block the caller while the user is deciding; the next location tap reads
+      // the actual permission state again.
+      activity.runOnUiThread {
+        try {
+          ActivityCompat.requestPermissions(activity, permissionsToRequest.toTypedArray(), 1001)
+        } catch (_: SecurityException) {
+          callback(checkPermissions())
+        } catch (_: RuntimeException) {
+          callback(checkPermissions())
+        }
+      }
+    } catch (_: SecurityException) {
+      callback(mapOf("location" to "denied", "coarseLocation" to "denied"))
+    } catch (_: RuntimeException) {
+      callback(mapOf("location" to "denied", "coarseLocation" to "denied"))
     }
   }
 
@@ -139,32 +156,51 @@ class GeolocationPlugin(private val activity: Activity) {
   fun getCurrentPositionJson(optionsJson: String?): String {
     val options = try {
       if (optionsJson.isNullOrEmpty()) JSONObject() else JSONObject(optionsJson)
-    } catch (e: Exception) {
+    } catch (_: Exception) {
       JSONObject()
     }
     val enableHighAccuracy = options.optBoolean("enableHighAccuracy", false)
-    val timeout = options.optLong("timeout", 10000L)
-    val maximumAge = options.optLong("maximumAge", 0L)
+    val timeout = options.optLong("timeout", 10000L).coerceIn(1000L, 60000L)
+    val maximumAge = options.optLong("maximumAge", 0L).coerceAtLeast(0L)
+
+    // This native bridge is synchronous. Waiting on Android's UI thread would
+    // prevent fused-location callbacks from running and could freeze the app.
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      return JSONObject(mapOf("error" to "Location request must run off the main thread.")).toString()
+    }
 
     var output: String? = null
+    val completed = AtomicBoolean(false)
     val latch = CountDownLatch(1)
-
-    getCurrentPosition(
-      enableHighAccuracy,
-      timeout,
-      maximumAge,
-      { location ->
-        output = locationToPositionJson(location)
+    val finish: (String) -> Unit = { value ->
+      if (completed.compareAndSet(false, true)) {
+        output = value
         latch.countDown()
-      },
-      { error ->
-        output = JSONObject(mapOf("error" to error)).toString()
-        latch.countDown()
-      },
-    )
+      }
+    }
 
-    // Wait up to the timeout + 2s buffer
-    latch.await(timeout + 2000, TimeUnit.MILLISECONDS)
+    try {
+      getCurrentPosition(
+        enableHighAccuracy,
+        timeout,
+        maximumAge,
+        { location -> finish(locationToPositionJson(location)) },
+        { error -> finish(JSONObject(mapOf("error" to error)).toString()) },
+      )
+    } catch (_: SecurityException) {
+      finish(JSONObject(mapOf("error" to "Location permission was revoked.")).toString())
+    } catch (error: RuntimeException) {
+      finish(JSONObject(mapOf("error" to (error.message ?: "Location is unavailable."))).toString())
+    }
+
+    try {
+      // The timeout + buffer is bounded above, so this bridge cannot wait forever.
+      latch.await(timeout + 2500L, TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      finish(JSONObject(mapOf("error" to "Location request was interrupted.")).toString())
+    }
+
     return output ?: JSONObject(mapOf("error" to "Timeout waiting for location.")).toString()
   }
 

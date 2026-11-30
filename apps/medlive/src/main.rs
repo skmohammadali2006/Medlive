@@ -154,7 +154,12 @@ fn App() -> Element {
                 spawn(async move {
                     match client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
                         Ok((updated_session, rows)) => {
-                            session.set(Some(updated_session));
+                            // Persist refreshed credentials only. Writing an identical
+                            // session here would retrigger this effect and all other
+                            // session-backed loaders in a continuous request loop.
+                            if updated_session.access_token != active_session.access_token {
+                                session.set(Some(updated_session));
+                            }
                             consultations.set(rows);
                             consultation_error.set(None);
                         }
@@ -162,9 +167,14 @@ fn App() -> Element {
                     }
                     consultation_loading.set(false);
                 });
+            } else {
+                consultation_loading.set(false);
+                consultation_error.set(Some("Consultation client is not configured.".to_string()));
             }
         } else {
             consultations.set(Vec::new());
+            consultation_loading.set(false);
+            consultation_error.set(None);
         }
     });
 
@@ -175,7 +185,9 @@ fn App() -> Element {
                 spawn(async move {
                     match client.list_patient_favorite_doctors(&active_session).await {
                         Ok((updated_session, rows)) => {
-                            session.set(Some(updated_session));
+                            if updated_session.access_token != active_session.access_token {
+                                session.set(Some(updated_session));
+                            }
                             favorite_doctors.set(rows.into_iter().map(|row| row.doctor_id).collect());
                         }
                         Err(err) => doctor_error.set(Some(err.to_string())),
@@ -194,7 +206,9 @@ fn App() -> Element {
                 spawn(async move {
                     match client.list_patient_health_records(&active_session).await {
                         Ok((updated_session, rows)) => {
-                            session.set(Some(updated_session));
+                            if updated_session.access_token != active_session.access_token {
+                                session.set(Some(updated_session));
+                            }
                             health_records.set(rows);
                             health_error.set(None);
                         }
@@ -224,7 +238,9 @@ fn App() -> Element {
                     spawn(async move {
                         match client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
                             Ok((updated_session, rows)) => {
-                                session.set(Some(updated_session));
+                                if updated_session.access_token != active_session.access_token {
+                                    session.set(Some(updated_session));
+                                }
                                 chat_messages.set(rows);
                                 consultation_error.set(None);
                             }
@@ -250,7 +266,9 @@ fn App() -> Element {
                 spawn(async move {
                     match client.list_patient_prescriptions(&active_session, &doctor_url, &doctor_key).await {
                         Ok((updated_session, rows)) => {
-                            session.set(Some(updated_session));
+                            if updated_session.access_token != active_session.access_token {
+                                session.set(Some(updated_session));
+                            }
                             patient_prescriptions.set(rows);
                         }
                         Err(err) => consultation_error.set(Some(err.to_string())),
@@ -980,14 +998,11 @@ fn App() -> Element {
                             location_loading.set(true);
                             location_notice.set(None);
                             spawn(async move {
-                                let result = {
-                                    let mut geo = geolocation.write();
-                                    geo.get_current_position_with_permission_request(PositionOptions {
-                                        enable_high_accuracy: true,
-                                        timeout: 12_000,
-                                        maximum_age: 30_000,
-                                    })
-                                };
+                                let result = Geolocation::get_current_position_with_permission_request_async(PositionOptions {
+                                    enable_high_accuracy: true,
+                                    timeout: 12_000,
+                                    maximum_age: 30_000,
+                                }).await;
                                 match result {
                                     Ok(position) => {
                                         let coords = position.coords;
@@ -1023,6 +1038,7 @@ fn App() -> Element {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
                 }
                 section { class: "ml-section",
+                    p { class: "ml-small ml-muted", "Choosing a doctor card selects the speciality only. Medlive automatically offers your request to the nearest verified doctor who is available in that speciality. You do not directly book the doctor shown on the card." }
                     div { class: "ml-section-head",
                         h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Verified doctors")} }
                         span { class: "ml-muted ml-small", "{doctors().len()} available" }
@@ -1190,7 +1206,9 @@ fn App() -> Element {
                             if let (Some(client), Some(active_session)) = (client, active_session) {
                                 match client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
                                     Ok((updated_session, rows)) => {
-                                        session.set(Some(updated_session));
+                                        if updated_session.access_token != active_session.access_token {
+                                            session.set(Some(updated_session));
+                                        }
                                         consultations.set(rows);
                                     }
                                     Err(err) => consultation_error.set(Some(err.to_string())),
