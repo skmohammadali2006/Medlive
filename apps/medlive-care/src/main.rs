@@ -139,6 +139,14 @@ fn App() -> Element {
     let mut phone = use_signal(String::new);
     let mut registration_number = use_signal(String::new);
 
+    let mut registration_council = use_signal(String::new);
+    let mut specialty = use_signal(String::new);
+    let mut service_locality_input = use_signal(String::new);
+    let mut service_city_input = use_signal(String::new);
+    let mut service_state_input = use_signal(String::new);
+    let mut years_experience = use_signal(|| "0".to_string());
+    let mut bio = use_signal(String::new);
+
     use_effect(move || {
         let auth_client = client.read().as_ref().cloned();
         let stored = {
@@ -199,14 +207,6 @@ fn App() -> Element {
             auth_restoring.set(false);
         });
     });
-
-    let mut registration_council = use_signal(String::new);
-    let mut specialty = use_signal(String::new);
-    let mut service_locality_input = use_signal(String::new);
-    let mut service_city_input = use_signal(String::new);
-    let mut service_state_input = use_signal(String::new);
-    let mut years_experience = use_signal(|| "0".to_string());
-    let mut bio = use_signal(String::new);
 
     use_effect(move || {
         if !session_restore_complete() { return; }
