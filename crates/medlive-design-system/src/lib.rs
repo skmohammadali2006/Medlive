@@ -1,8 +1,20 @@
-//! Shared design foundations and reusable components for Medlive.
+//! Pure-Rust shared clinical design foundations, SVG icons, and reusable components for Medlive.
 pub mod components;
+pub mod icons;
 pub mod tokens;
+
 pub const BRAND_NAME: &str = "Medlive";
-pub use components::{ChatBubble, ContactPage, ContactRequestData, DocumentRow, EmptyState, InformationPage, InlineAlert, MetricCard, SectionHeading, StatusPill};
+
+pub use components::{
+    BottomTabButton, CareShortcutTile, ChatBubble, ContactPage, ContactRequestData, DocumentRow,
+    Emergency112Banner, EmptyState, InformationPage, InlineAlert, MetricCard, SectionHeading,
+    StatusPill, SymptomTriageChip, TrustStrip,
+};
+pub use icons::{ClinicalIcon, SvgIcon};
+pub use tokens::{
+    clinical_stylesheet, filter_concerns, infer_specialty_for_query, ClinicalConcern,
+    CLINICAL_CONCERNS,
+};
 
 /// Shared WebView bridge for Android hardware/gesture back navigation (`"back"`)
 /// and top-of-page pull-to-refresh gestures (`"refresh"`).
@@ -113,3 +125,29 @@ pub const MOBILE_NAVIGATION_AND_PTR_JS: &str = r#"
   })();
 })();
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stylesheet_includes_practo_inspired_clinical_tokens_and_ptr() {
+        let css = clinical_stylesheet();
+        assert!(css.contains("#28328C"));
+        assert!(css.contains("#1976D2"));
+        assert!(css.contains(".ml-hero-practo"));
+        assert!(css.contains(".ml-triage-grid"));
+        assert!(css.contains(".ml-ptr-indicator"));
+        assert!(css.contains("prefers-color-scheme: dark"));
+    }
+
+    #[test]
+    fn symptom_triage_catalog_matches_keywords_and_specialties() {
+        assert_eq!(CLINICAL_CONCERNS.len(), 8);
+        assert_eq!(infer_specialty_for_query("high fever and chills"), Some("General Medicine"));
+        assert_eq!(infer_specialty_for_query("itchy skin rash"), Some("Dermatology"));
+        assert_eq!(infer_specialty_for_query("child vaccination"), Some("Pediatrics"));
+        assert_eq!(filter_concerns("").len(), 8);
+        assert!(!filter_concerns("cough").is_empty());
+    }
+}
