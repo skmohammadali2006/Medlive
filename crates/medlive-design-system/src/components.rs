@@ -1,4 +1,6 @@
 use dioxus::prelude::*;
+use crate::icons::{ClinicalIcon, SvgIcon};
+use crate::tokens::ClinicalConcern;
 
 /// Shared page heading used by Medlive and Medlive Care.
 #[component]
@@ -61,9 +63,131 @@ pub fn InlineAlert(message: String, tone: Option<String>) -> Element {
 pub fn EmptyState(title: String, description: String) -> Element {
     rsx! {
         div { class: "ml-card ml-empty",
-            div { class: "ml-category-symbol", "＋" }
+            div { class: "ml-category-symbol", SvgIcon { icon: ClinicalIcon::Records, size: 22 } }
             h2 { class: "ml-section-title", "{title}" }
             p { class: "ml-subtitle", "{description}" }
+        }
+    }
+}
+
+/// Three compact trust indicators anchored under the primary consultation hero.
+#[component]
+pub fn TrustStrip(verified_label: String, location_label: String, locker_label: String) -> Element {
+    rsx! {
+        div { class: "ml-trust-row",
+            div { class: "ml-trust-chip",
+                SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 15 }
+                span { "{verified_label}" }
+            }
+            div { class: "ml-trust-chip",
+                SvgIcon { icon: ClinicalIcon::Location, size: 15 }
+                span { "{location_label}" }
+            }
+            div { class: "ml-trust-chip",
+                SvgIcon { icon: ClinicalIcon::Prescription, size: 15 }
+                span { "{locker_label}" }
+            }
+        }
+    }
+}
+
+/// Practo-inspired rounded symptom/specialty triage tile.
+#[component]
+pub fn SymptomTriageChip(
+    concern: ClinicalConcern,
+    label: String,
+    selected: bool,
+    on_select: EventHandler<()>,
+) -> Element {
+    let class_name = if selected { "ml-triage-chip is-selected" } else { "ml-triage-chip" };
+    let icon_style = format!("background:{}; color:{};", concern.tint_bg, concern.tint_fg);
+    rsx! {
+        button {
+            class: class_name,
+            onclick: move |_| on_select.call(()),
+            div { class: "ml-triage-icon", style: "{icon_style}",
+                SvgIcon { icon: concern.icon, size: 22 }
+            }
+            span { class: "ml-triage-label", "{label}" }
+        }
+    }
+}
+
+/// Two-column quick service shortcut card used on home workspaces.
+#[component]
+pub fn CareShortcutTile(
+    icon: ClinicalIcon,
+    title: String,
+    subtitle: String,
+    on_click: EventHandler<()>,
+) -> Element {
+    rsx! {
+        button {
+            class: "ml-service-tile",
+            onclick: move |_| on_click.call(()),
+            div { class: "ml-service-badge", SvgIcon { icon, size: 20 } }
+            div {
+                span { class: "ml-service-title", "{title}" }
+                span { class: "ml-service-sub", "{subtitle}" }
+            }
+        }
+    }
+}
+
+/// Shared urgent emergency escalation banner wired to native Android 112 dialer.
+#[component]
+pub fn Emergency112Banner(title: String, copy: String, cta_label: String) -> Element {
+    rsx! {
+        div { class: "ml-emergency",
+            div {
+                h3 { class: "ml-emergency-title", "{title}" }
+                p { class: "ml-emergency-copy", "{copy}" }
+            }
+            a {
+                class: "ml-button ml-button--danger",
+                href: "tel:112",
+                onclick: move |evt| {
+                    if medlive_location::open_dialer("112") {
+                        evt.prevent_default();
+                    }
+                },
+                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 16 }
+                span { "{cta_label}" }
+            }
+        }
+    }
+}
+
+/// Reusable fixed bottom-bar navigation tab button with pure-Rust SVG icon and optional badge.
+#[component]
+pub fn BottomTabButton(
+    icon: ClinicalIcon,
+    label: String,
+    active: bool,
+    #[props(default = String::from("ml-nav-item"))] base_class: String,
+    #[props(default = String::from("ml-nav-icon"))] icon_wrap_class: String,
+    #[props(default = None)] badge_count: Option<usize>,
+    #[props(default = None)] aria_label: Option<String>,
+    on_click: EventHandler<()>,
+) -> Element {
+    let class_name = if active {
+        format!("{base_class} is-active")
+    } else {
+        base_class
+    };
+    let aria = aria_label.unwrap_or_else(|| label.clone());
+    rsx! {
+        button {
+            class: "{class_name}",
+            aria_label: "{aria}",
+            onclick: move |_| on_click.call(()),
+            span { class: "{icon_wrap_class}",
+                SvgIcon { icon, size: 19 }
+            }
+            span { "{label}" }
+            if let Some(count) = badge_count.filter(|c| *c > 0) {
+                span { class: "ml-nav-badge", "{count}" }
+            }
         }
     }
 }
@@ -122,7 +246,8 @@ pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
             button {
                 class: "ml-info-back",
                 onclick: move |_| on_back.call(()),
-                "← Back"
+                SvgIcon { icon: ClinicalIcon::Back, size: 16 }
+                span { "Back" }
             }
             div { class: "ml-page-top",
                 h1 { class: "ml-page-heading", "{title}" }
@@ -252,7 +377,8 @@ pub fn ContactPage(
             button {
                 class: "ml-info-back",
                 onclick: move |_| on_back.call(()),
-                "← Back"
+                SvgIcon { icon: ClinicalIcon::Back, size: 16 }
+                span { "Back" }
             }
             div { class: "ml-page-top",
                 h1 { class: "ml-page-heading", "Contact us" }

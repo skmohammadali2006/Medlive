@@ -1,5 +1,9 @@
 use dioxus::prelude::*;
-use medlive_design_system::{ChatBubble, ContactPage, ContactRequestData, InformationPage, MetricCard, SectionHeading, StatusPill};
+use medlive_design_system::{
+    clinical_stylesheet, BottomTabButton, CareShortcutTile, ChatBubble, ClinicalIcon, ContactPage,
+    ContactRequestData, InformationPage, MetricCard, SectionHeading, StatusPill, SvgIcon,
+    TrustStrip,
+};
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::AudioCallSession;
 
@@ -702,11 +706,11 @@ fn App() -> Element {
         });
     });
 
-    let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
+    let styles = use_memo(clinical_stylesheet);
 
     if auth_restoring() {
         return rsx! {
-            style { "{styles}" }
+            style { "{styles()}" }
             div { class: "ml-care-app",
                 section { class: "ml-session-restore",
                     img { class: "ml-session-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
@@ -719,7 +723,7 @@ fn App() -> Element {
 
     if client.read().is_none() {
         return rsx! {
-            style { "{styles}" }
+            style { "{styles()}" }
             div { class: "ml-care-app",
                 div { class: "ml-care-main",
                     h1 { "Medlive Care setup required" }
@@ -731,11 +735,14 @@ fn App() -> Element {
 
     if session().is_none() {
         return rsx! {
-            style { "{styles}" }
+            style { "{styles()}" }
             div { class: "ml-care-app",
                 header { class: "ml-care-topbar",
                     div { class: "ml-brand",
                         img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
+                        div { class: "ml-brand-stack",
+                            span { class: "ml-brand-name", "Medlive Care" }
+                        }
                     }
                 }
                 main { class: "ml-care-main",
@@ -744,11 +751,13 @@ fn App() -> Element {
                             button {
                                 class: "ml-auth-back",
                                 onclick: move |_| { is_signup.set(false); error.set(String::new()); notice.set(String::new()); },
-                                "←  Back to sign in"
+                                SvgIcon { icon: ClinicalIcon::Back, size: 15 }
+                                span { "Back to sign in" }
                             }
                         }
                         div { class: "ml-auth-brand",
                             img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
+                            span { "Medlive Care" }
                         }
                         div { class: "ml-auth-heading",
                             h1 { class: "ml-auth-title", if is_signup() { "Create your doctor account" } else { "Welcome back, doctor" } }
@@ -884,12 +893,15 @@ fn App() -> Element {
 
     if profile().is_none() {
         return rsx! {
-            style { "{styles}" }
+            style { "{styles()}" }
             div { class: "ml-care-app",
                 header { class: "ml-care-topbar",
                     div { class: "ml-brand",
                         img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
-                        div { "Medlive Care" p { class: "ml-care-subtitle", "Professional onboarding" } }
+                        div { class: "ml-brand-stack",
+                            span { class: "ml-brand-name", "Medlive Care" }
+                            span { class: "ml-brand-sub", "Professional onboarding" }
+                        }
                     }
                     button { class: "ml-section-link", onclick: move |_| {
                         let c = client.read().as_ref().cloned(); let s = session();
@@ -1026,15 +1038,22 @@ fn App() -> Element {
         let decline_id = offer.id.clone();
         let patient_label = offer.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
         let specialty_label = offer.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+        let symptoms_label = offer.symptoms_summary.clone();
         let doctor_id_copy = doctor_id_for_offer_action.clone();
         rsx! {
-            div { class: "ml-call-panel", role: "alert",
-                div { class: "ml-eyebrow", "INCOMING CALL OFFER" }
+            div { class: "ml-call-panel ml-call-panel--ringing", role: "alert",
+                div { class: "ml-request-head",
+                    div { class: "ml-eyebrow", "INCOMING CALL OFFER" }
+                    SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
+                }
                 h2 { class: "ml-section-title", "{patient_label} · {specialty_label}" }
+                if let Some(symptoms) = symptoms_label {
+                    p { class: "ml-small", "Concern: {symptoms}" }
+                }
                 p { class: "ml-small ml-muted", "{offer.request_type} consultation · Attempt {offer.offer_attempt_count}" }
                 div { class: "ml-request-actions",
                     button {
-                        class: "ml-button ml-button--primary",
+                        class: "ml-button ml-button--emerald",
                         disabled: request_action_busy() || !is_online || current_profile.verification_status != "verified",
                         onclick: move |_| {
                             let c = client.read().as_ref().cloned();
@@ -1095,41 +1114,64 @@ fn App() -> Element {
         }
     });
 
+    let active_cases_count = request_rows.iter().filter(|r| matches!(r.status.as_str(), "accepted" | "in_progress")).count();
+
     let page = match selected() {
         DoctorTab::Overview => rsx! {
             section { class: "ml-care-main",
-                div { class: "ml-care-greeting",
-                    h1 { "Welcome, {current_profile.full_name}" }
-                    p { "Your clinical workspace and consultation activity." }
-                }
-                div { class: if is_online { "ml-availability is-online" } else { "ml-availability" },
-                    div {
-                        div { class: "ml-availability-title", if is_online { "Accepting requests" } else { "Not accepting requests" } }
-                        p { class: "ml-availability-description",
-                            if current_profile.verification_status == "verified" { "Control your live request availability." } else { "Verification is required before you can go online." }
+                section { class: "ml-hero-practo",
+                    div { class: "ml-hero-badge",
+                        SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 14 }
+                        span {
+                            if current_profile.verification_status == "verified" {
+                                "Verified Medical Practitioner"
+                            } else {
+                                "Verification: {current_profile.verification_status}"
+                            }
                         }
                     }
-                    button {
-                        class: if is_online { "ml-switch is-on" } else { "ml-switch" },
-                        aria_label: if is_online { "Go offline" } else { "Go online" },
-                        disabled: current_profile.verification_status != "verified",
-                        onclick: move |_| {
-                            let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
-                            loading.set(true); error.set(String::new());
-                            spawn(async move {
-                                if let (Some(c), Some(s)) = (c, s) {
-                                    match c.set_doctor_online(&s, next).await {
-                                        Ok(s) => {
-                                            session.set(Some(s));
-                                            if let Some(mut p) = profile() { p.is_accepting_requests = next; profile.set(Some(p)); }
+                    h1 { class: "ml-hero-title", "Welcome, {current_profile.full_name}" }
+                    p { class: "ml-hero-copy", "Your clinical workspace and live patient consultation desk." }
+                    div { class: if is_online { "ml-availability is-online" } else { "ml-availability" },
+                        div {
+                            div { class: "ml-availability-title", if is_online { "Accepting requests" } else { "Not accepting requests" } }
+                            p { class: "ml-availability-description",
+                                if current_profile.verification_status == "verified" { "Control your live request availability." } else { "Verification is required before you can go online." }
+                            }
+                        }
+                        button {
+                            class: if is_online { "ml-switch is-on" } else { "ml-switch" },
+                            aria_label: if is_online { "Go offline" } else { "Go online" },
+                            disabled: current_profile.verification_status != "verified",
+                            onclick: move |_| {
+                                let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
+                                loading.set(true); error.set(String::new());
+                                spawn(async move {
+                                    if let (Some(c), Some(s)) = (c, s) {
+                                        match c.set_doctor_online(&s, next).await {
+                                            Ok(s) => {
+                                                session.set(Some(s));
+                                                if let Some(mut p) = profile() { p.is_accepting_requests = next; profile.set(Some(p)); }
+                                            }
+                                            Err(err) => error.set(err.to_string()),
                                         }
-                                        Err(err) => error.set(err.to_string()),
                                     }
-                                }
-                                loading.set(false);
-                            });
-                        },
-                        span {}
+                                    loading.set(false);
+                                });
+                            },
+                            span {}
+                        }
+                    }
+                }
+                TrustStrip {
+                    verified_label: format!("Reg: {doctor_registration}"),
+                    location_label: if service_areas().is_empty() { "Set Clinic GPS".to_string() } else { format!("{} area(s)", service_areas().len()) },
+                    locker_label: "₹190 / consult".to_string(),
+                }
+                if service_areas().is_empty() {
+                    div { class: "ml-alert ml-alert--warning",
+                        p { class: "ml-small", strong { "Clinic GPS location missing: " } "Save your clinic coordinates and radius in Profile to receive nearby patient calls." }
+                        button { class: "ml-section-link", onclick: move |_| selected.set(DoctorTab::Profile), "Set clinic location →" }
                     }
                 }
                 if current_profile.verification_status != "verified" {
@@ -1139,14 +1181,43 @@ fn App() -> Element {
                 if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Your activity" }
+                        h2 { class: "ml-section-title", "Practice summary" }
                         StatusPill { label: current_profile.verification_status.to_uppercase(), tone: Some(if current_profile.verification_status == "verified" { "success" } else { "warning" }.to_string()) }
                     }
                     div { class: "ml-stat-grid",
                         MetricCard { label: "Open requests".to_string(), value: pending_count.to_string(), helper: Some("Assigned to you".to_string()) }
                         MetricCard { label: "Completed".to_string(), value: completed_count.to_string(), helper: Some("From your request history".to_string()) }
-                        MetricCard { label: "Ledger balance".to_string(), value: gross_display.clone(), helper: Some("Based on ledger entries".to_string()) }
-                        MetricCard { label: "Doctor entitlement".to_string(), value: "₹190".to_string(), helper: Some("Per standard completed consultation, gross".to_string()) }
+                        MetricCard { label: "Available wallet".to_string(), value: wallet_available_display.clone(), helper: Some("Ready for withdrawal".to_string()) }
+                        MetricCard { label: "Doctor entitlement".to_string(), value: "₹190".to_string(), helper: Some("Per standard consultation".to_string()) }
+                    }
+                }
+                section { class: "ml-section",
+                    h2 { class: "ml-section-title", "Clinical tools" }
+                    div { class: "ml-service-grid",
+                        CareShortcutTile {
+                            icon: ClinicalIcon::Queue,
+                            title: "Live Queue".to_string(),
+                            subtitle: format!("{} waiting offers", pending_count),
+                            on_click: move |_| selected.set(DoctorTab::Requests),
+                        }
+                        CareShortcutTile {
+                            icon: ClinicalIcon::Stethoscope,
+                            title: "Clinical Desk".to_string(),
+                            subtitle: format!("{} active cases", active_cases_count),
+                            on_click: move |_| selected.set(DoctorTab::Consultations),
+                        }
+                        CareShortcutTile {
+                            icon: ClinicalIcon::Wallet,
+                            title: "Earnings".to_string(),
+                            subtitle: format!("Ledger {gross_display}"),
+                            on_click: move |_| selected.set(DoctorTab::Earnings),
+                        }
+                        CareShortcutTile {
+                            icon: ClinicalIcon::Location,
+                            title: "Clinic GPS".to_string(),
+                            subtitle: if service_areas().is_empty() { "Not configured".to_string() } else { "Service area active".to_string() },
+                            on_click: move |_| selected.set(DoctorTab::Profile),
+                        }
                     }
                 }
                 section { class: "ml-section",
@@ -1425,13 +1496,13 @@ fn App() -> Element {
                             }
                         }
                         if let Some(call) = active_audio_call() {
-                            div { class: "ml-call-panel",
+                            div { class: "ml-audio-dock",
                                 div { class: "ml-eyebrow", "SECURE AUDIO CONSULTATION" }
                                 h3 { class: "ml-section-title", "Audio call" }
                                 if call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str()) && matches!(audio_call_status().as_str(), "not connected" | "incoming call") {
-                                    p { class: "ml-small", "Incoming call. Accept it with the button above. Microphone access is requested only when you join." }
+                                    p { class: "ml-small ml-muted", "Incoming call. Accept it with the button above. Microphone access is requested only when you join." }
                                     button {
-                                        class: "ml-call-control",
+                                        class: "ml-call-control ml-call-control--danger",
                                         onclick: move |_| {
                                             let c = client.read().as_ref().cloned();
                                             let call_for_action = call.clone();
@@ -1453,10 +1524,11 @@ fn App() -> Element {
                                                 audio_call_loading.set(false);
                                             });
                                         },
-                                        "Decline call"
+                                        SvgIcon { icon: ClinicalIcon::PhoneOff, size: 16 }
+                                        span { "Decline call" }
                                     }
                                 } else {
-                                    p { class: "ml-small", "Status: {audio_call_status()}" }
+                                    p { class: "ml-small ml-muted", "Status: {audio_call_status()}" }
                                     if !matches!(audio_call_status().as_str(), "not connected" | "incoming call" | "ended" | "failed" | "call declined") {
                                         div { class: "ml-call-controls",
                                             button {
@@ -1466,17 +1538,19 @@ fn App() -> Element {
                                                     document::eval(&format!("window.medliveAudio?.mute({});", if next { "true" } else { "false" }));
                                                     audio_call_muted.set(next);
                                                 },
-                                                if audio_call_muted() { "Unmute" } else { "Mute" }
+                                                SvgIcon { icon: if audio_call_muted() { ClinicalIcon::MicOff } else { ClinicalIcon::Mic }, size: 16 }
+                                                span { if audio_call_muted() { "Unmute" } else { "Mute" } }
                                             }
                                             button {
-                                                class: "ml-call-control",
+                                                class: "ml-call-control ml-call-control--danger",
                                                 onclick: move |_| {
                                                     document::eval("window.medliveAudio?.hangup();");
                                                     active_audio_call.set(None);
                                                     audio_call_status.set("ended".to_string());
                                                     audio_call_muted.set(false);
                                                 },
-                                                "End call"
+                                                SvgIcon { icon: ClinicalIcon::PhoneOff, size: 16 }
+                                                span { "End call" }
                                             }
                                         }
                                     }
@@ -1696,7 +1770,8 @@ fn App() -> Element {
                                             chat_sending.set(false);
                                         });
                                     },
-                                    if chat_sending() { "Sending…" } else { "Send" }
+                                    SvgIcon { icon: ClinicalIcon::Send, size: 15 }
+                                    span { if chat_sending() { "Sending…" } else { "Send" } }
                                 }
                             }
                         }
@@ -2232,11 +2307,18 @@ fn App() -> Element {
     };
 
     rsx! {
-        style { "{styles}" }
+        style { "{styles()}" }
         div { class: "ml-care-app",
             header { class: "ml-care-topbar",
                 div { class: "ml-brand",
                     img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
+                    div { class: "ml-brand-stack",
+                        span { class: "ml-brand-name", "Medlive Care" }
+                        span { class: "ml-brand-sub",
+                            SvgIcon { icon: ClinicalIcon::Stethoscope, size: 12 }
+                            span { "{current_profile.full_name}" }
+                        }
+                    }
                 }
                 StatusPill { label: if is_online { "ONLINE".to_string() } else { "OFFLINE".to_string() }, tone: if is_online { Some("success".to_string()) } else { Some("neutral".to_string()) } }
             }
@@ -2284,11 +2366,48 @@ fn App() -> Element {
                 }
             }
             nav { class: "ml-care-nav", aria_label: "Doctor navigation",
-                button { class: if selected() == DoctorTab::Overview { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Overview), span { class: "ml-care-nav-icon", "⌂" } span { "Home" } }
-                button { class: if selected() == DoctorTab::Requests { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Requests), span { class: "ml-care-nav-icon", "↗" } span { "Requests" } }
-                button { class: if selected() == DoctorTab::Consultations { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Consultations), span { class: "ml-care-nav-icon", "◉" } span { "Calls" } }
-                button { class: if selected() == DoctorTab::Earnings { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Earnings), span { class: "ml-care-nav-icon", "₹" } span { "Earnings" } }
-                button { class: if selected() == DoctorTab::Profile { "ml-care-nav-item is-active" } else { "ml-care-nav-item" }, onclick: move |_| selected.set(DoctorTab::Profile), span { class: "ml-care-nav-icon", "◉" } span { "Profile" } }
+                BottomTabButton {
+                    icon: ClinicalIcon::Home,
+                    label: "Home".to_string(),
+                    active: selected() == DoctorTab::Overview,
+                    base_class: "ml-care-nav-item".to_string(),
+                    icon_wrap_class: "ml-care-nav-icon".to_string(),
+                    on_click: move |_| selected.set(DoctorTab::Overview),
+                }
+                BottomTabButton {
+                    icon: ClinicalIcon::Queue,
+                    label: "Requests".to_string(),
+                    active: selected() == DoctorTab::Requests,
+                    base_class: "ml-care-nav-item".to_string(),
+                    icon_wrap_class: "ml-care-nav-icon".to_string(),
+                    badge_count: if pending_count > 0 { Some(pending_count) } else { None },
+                    on_click: move |_| selected.set(DoctorTab::Requests),
+                }
+                BottomTabButton {
+                    icon: ClinicalIcon::PhoneCall,
+                    label: "Calls".to_string(),
+                    active: selected() == DoctorTab::Consultations,
+                    base_class: "ml-care-nav-item".to_string(),
+                    icon_wrap_class: "ml-care-nav-icon".to_string(),
+                    badge_count: if active_cases_count > 0 { Some(active_cases_count) } else { None },
+                    on_click: move |_| selected.set(DoctorTab::Consultations),
+                }
+                BottomTabButton {
+                    icon: ClinicalIcon::Wallet,
+                    label: "Earnings".to_string(),
+                    active: selected() == DoctorTab::Earnings,
+                    base_class: "ml-care-nav-item".to_string(),
+                    icon_wrap_class: "ml-care-nav-icon".to_string(),
+                    on_click: move |_| selected.set(DoctorTab::Earnings),
+                }
+                BottomTabButton {
+                    icon: ClinicalIcon::User,
+                    label: "Profile".to_string(),
+                    active: selected() == DoctorTab::Profile,
+                    base_class: "ml-care-nav-item".to_string(),
+                    icon_wrap_class: "ml-care-nav-icon".to_string(),
+                    on_click: move |_| selected.set(DoctorTab::Profile),
+                }
             }
         }
     }
