@@ -1971,7 +1971,9 @@ fn request_direct_doctor_call(
                 let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("");
                 match client.request_consultation(&active_session, doctor_url, doctor_key, &input).await {
                     Ok((updated_session, created)) => {
-                        session_signal.set(Some(updated_session.clone()));
+                        if updated_session.access_token != active_session.access_token {
+                            session_signal.set(Some(updated_session.clone()));
+                        }
                         selected_tab.set(UserTab::Activity);
                         let status_message = if created.request_status == "offered" {
                             "Your request reached an available verified doctor. The doctor must accept before the call starts."
@@ -1981,7 +1983,9 @@ fn request_direct_doctor_call(
                         notice_signal.set(Some(crate::i18n::tr(&language_code,status_message).to_string()));
                         match client.list_patient_consultations(&updated_session,doctor_url,doctor_key).await {
                             Ok((next_session,rows)) => {
-                                session_signal.set(Some(next_session));
+                                if next_session.access_token != updated_session.access_token {
+                                    session_signal.set(Some(next_session));
+                                }
                                 consultations_signal.set(rows);
                                 consultation_error_signal.set(None);
                             }
