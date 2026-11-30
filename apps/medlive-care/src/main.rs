@@ -319,7 +319,6 @@ fn App() -> Element {
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
     let mut wallet = use_signal(|| None::<DoctorWalletSummary>);
-    let mut wallet_refreshing = use_signal(|| false);
     let mut withdrawals = use_signal(Vec::<DoctorWithdrawalRequest>::new);
     let mut withdrawal_amount = use_signal(String::new);
     let mut withdrawal_method = use_signal(|| "online_upi".to_string());
@@ -632,6 +631,77 @@ fn App() -> Element {
         }
     });
 
+    use_effect(move || {
+        medlive_location::install_back_handler();
+        spawn(async move {
+            let mut eval = document::eval(medlive_design_system::MOBILE_NAVIGATION_AND_PTR_JS);
+            while let Ok(event) = eval.recv::<String>().await {
+                match event.as_str() {
+                    "back" => {
+                        if info_page.peek().is_some() {
+                            info_page.set(None);
+                        } else if active_consultation_id.peek().is_some() {
+                            active_consultation_id.set(None);
+                            chat_input.set(String::new());
+                        } else if session.peek().is_none() && *is_signup.peek() {
+                            is_signup.set(false);
+                            error.set(String::new());
+                            notice.set(String::new());
+                        } else if session.peek().is_some() && profile.peek().is_some() && *selected.peek() != DoctorTab::Overview {
+                            selected.set(DoctorTab::Overview);
+                        } else {
+                            medlive_location::move_task_to_back();
+                        }
+                    }
+                    "refresh" => {
+                        let Some(c) = client.read().as_ref().cloned() else {
+                            continue;
+                        };
+                        let Some(mut active_session) = (*session.peek()).clone() else {
+                            continue;
+                        };
+                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                        let active_chat_id = (*active_consultation_id.peek()).clone();
+                        let active_tab = *selected.peek();
+                        spawn(async move {
+                            if let Ok((updated_session, doc_profile)) = c.get_doctor_profile(&active_session).await {
+                                active_session = updated_session;
+                                profile.set(doc_profile);
+                            }
+                            if let Ok((updated_session, rows)) = c.list_doctor_requests(&active_session).await {
+                                active_session = updated_session;
+                                requests.set(rows);
+                            }
+                            if let Some(consultation_id) = active_chat_id {
+                                if let Ok((updated_session, rows)) = c.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                    active_session = updated_session;
+                                    chat_messages.set(rows);
+                                }
+                            }
+                            if active_tab == DoctorTab::Earnings {
+                                if let Ok((updated_session, summary)) = c.get_doctor_wallet_summary(&active_session).await {
+                                    active_session = updated_session;
+                                    wallet.set(Some(summary));
+                                }
+                                if let Ok((updated_session, entries)) = c.list_doctor_ledger(&active_session).await {
+                                    active_session = updated_session;
+                                    ledger.set(entries);
+                                }
+                                if let Ok((updated_session, rows)) = c.list_doctor_withdrawals(&active_session).await {
+                                    active_session = updated_session;
+                                    withdrawals.set(rows);
+                                }
+                            }
+                            session.set(Some(active_session));
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+    });
+
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
 
     if auth_restoring() {
@@ -682,7 +752,6 @@ fn App() -> Element {
                         }
                         div { class: "ml-auth-heading",
                             h1 { class: "ml-auth-title", if is_signup() { "Create your doctor account" } else { "Welcome back, doctor" } }
-                            p { class: "ml-page-description", "Secure access for registered medical practitioners." }
                         }
                         div { class: "ml-form-card",
                             if is_signup() {
@@ -1109,12 +1178,6 @@ fn App() -> Element {
         DoctorTab::Requests => rsx! {
             section { class: "ml-care-main",
                 SectionHeading { title: "Consultation requests".to_string(), subtitle: Some("Only requests assigned to your verified doctor account are shown.".to_string()) }
-                button { class: "ml-button ml-button--secondary", onclick: move |_| {
-                    let c = client.read().as_ref().cloned(); let s = session();
-                    spawn(async move { if let (Some(c), Some(s)) = (c, s) {
-                        match c.list_doctor_requests(&s).await { Ok((s, rows)) => { session.set(Some(s)); requests.set(rows); }, Err(err) => error.set(err.to_string()) }
-                    }});
-                }, "Refresh requests" }
                 if !notice().is_empty() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{notice}" }
                 }
@@ -1307,9 +1370,7 @@ fn App() -> Element {
                     let prescription_consultation_id = request.id.clone();
                     let chat_consultation_id = request.id.clone();
                     let chat_id_for_attachment = chat_consultation_id.clone();
-                    let chat_id_for_refresh = chat_consultation_id.clone();
                     let chat_id_for_text = chat_consultation_id.clone();
-                    let refresh_call_consultation_id = request.id.clone();
                     let start_call_consultation_id = request.id.clone();
                     let start_call_doctor_id = current_profile.id.clone();
                     rsx! {
@@ -1322,39 +1383,6 @@ fn App() -> Element {
                             StatusPill { label: request.status.to_uppercase(), tone: Some("success".to_string()) }
                         }
                         if request.status == "in_progress" {
-                            button {
-                                class: "ml-button ml-button--secondary ml-button--block",
-                                onclick: move |_| {
-                                    let c = client.read().as_ref().cloned();
-                                    let active_session = session();
-                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                    let consultation_id = refresh_call_consultation_id.clone();
-                                    spawn(async move {
-                                        if let (Some(c), Some(active_session)) = (c, active_session) {
-                                            match c.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
-                                                Ok((updated_session, call)) => {
-                                                    let state = call.as_ref().map(|call| {
-                                                        if call.status == "ringing" && call.initiated_by.as_deref() != Some(updated_session.user.id.as_str()) {
-                                                            "incoming call"
-                                                        } else if call.status == "connected" {
-                                                            "call active"
-                                                        } else {
-                                                            "not connected"
-                                                        }
-                                                    }).unwrap_or("not connected");
-                                                    session.set(Some(updated_session));
-                                                    active_audio_call.set(call);
-                                                    audio_call_status.set(state.to_string());
-                                                    audio_call_error.set(String::new());
-                                                }
-                                                Err(err) => audio_call_error.set(err.to_string()),
-                                            }
-                                        }
-                                    });
-                                },
-                                "Refresh call status"
-                            }
                             button {
                                 class: "ml-button ml-button--primary ml-button--block",
                                 disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "incoming call" | "ended" | "failed" | "call declined"),
@@ -1586,24 +1614,6 @@ fn App() -> Element {
                         div { class: "ml-card ml-list",
                             div { class: "ml-request-head",
                                 h3 { class: "ml-section-title", "Consultation chat" }
-                                button {
-                                    class: "ml-section-link",
-                                    onclick: move |_| {
-                                        let c = client.read().as_ref().cloned(); let s = session();
-                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                        let id = chat_id_for_refresh.clone();
-                                        spawn(async move {
-                                            if let (Some(c), Some(s)) = (c, s) {
-                                                match c.list_consultation_messages(&s, &doctor_url, &doctor_key, &id).await {
-                                                    Ok((updated_session, rows)) => { session.set(Some(updated_session)); chat_messages.set(rows); }
-                                                    Err(err) => error.set(err.to_string()),
-                                                }
-                                            }
-                                        });
-                                    },
-                                    "Refresh"
-                                }
                             }
                             p { class: "ml-small ml-muted", "Private text messages and PDF/JPEG/PNG attachments are shared only with the assigned patient. Audio calling remains a separate integration." }
                             if chat_messages().is_empty() {
@@ -1751,37 +1761,6 @@ fn App() -> Element {
         DoctorTab::Earnings => rsx! {
             section { class: "ml-care-main",
                 SectionHeading { title: "Earnings".to_string(), subtitle: Some("Wallet balance, withdrawal requests and your ledger.".to_string()) }
-                button {
-                    class: "ml-button ml-button--secondary",
-                    disabled: wallet_refreshing(),
-                    onclick: move |_| {
-                        let c = client.read().as_ref().cloned();
-                        let active_session = session();
-                        wallet_refreshing.set(true);
-                        error.set(String::new());
-                        spawn(async move {
-                            if let (Some(c), Some(active_session)) = (c, active_session) {
-                                let refreshed = async {
-                                    let (session_after_wallet, summary) = c.get_doctor_wallet_summary(&active_session).await?;
-                                    wallet.set(Some(summary));
-                                    let (session_after_ledger, entries) = c.list_doctor_ledger(&session_after_wallet).await?;
-                                    ledger.set(entries);
-                                    let (session_after_withdrawals, rows) = c.list_doctor_withdrawals(&session_after_ledger).await?;
-                                    withdrawals.set(rows);
-                                    Ok::<AuthSession, medlive_supabase::SupabaseError>(session_after_withdrawals)
-                                }.await;
-                                match refreshed {
-                                    Ok(updated_session) => session.set(Some(updated_session)),
-                                    Err(err) => error.set(format!("Earnings refresh failed: {err}")),
-                                }
-                            } else {
-                                error.set("Sign in again to refresh earnings.".to_string());
-                            }
-                            wallet_refreshing.set(false);
-                        });
-                    },
-                    if wallet_refreshing() { "Refreshing…" } else { "Refresh earnings and withdrawals" }
-                }
                 div { class: "ml-grid ml-grid--2",
                     div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "{wallet_available_display}" } }
                     div { class: "ml-card", div { class: "ml-eyebrow", "PENDING WITHDRAWAL" } h2 { class: "ml-heading", "{wallet_pending_display}" } }
