@@ -4,6 +4,7 @@
 
 import CoreLocation
 import Foundation
+import Security
 import Dispatch
 
 /**
@@ -18,6 +19,50 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
   override init() {
     super.init()
     locationManager.delegate = self
+  }
+
+
+  // Supabase refresh credentials are stored in the iOS Keychain and scoped to
+  // this device. They are not written to UserDefaults or an app document file.
+  @objc public func readStoredSessionJson() -> String {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "com.medlive.auth.session.v1",
+      kSecAttrAccount as String: "session",
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne
+    ]
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    guard status == errSecSuccess, let data = result as? Data,
+          let value = String(data: data, encoding: .utf8) else {
+      return ""
+    }
+    return value
+  }
+
+  @objc public func saveStoredSessionJson(_ sessionJson: String) -> Bool {
+    guard !sessionJson.isEmpty, sessionJson.utf8.count <= 65536 else { return false }
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "com.medlive.auth.session.v1",
+      kSecAttrAccount as String: "session"
+    ]
+    SecItemDelete(query as CFDictionary)
+    var attributes = query
+    attributes[kSecValueData as String] = Data(sessionJson.utf8)
+    attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+  }
+
+  @objc public func clearStoredSession() -> Bool {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "com.medlive.auth.session.v1",
+      kSecAttrAccount as String: "session"
+    ]
+    let status = SecItemDelete(query as CFDictionary)
+    return status == errSecSuccess || status == errSecItemNotFound
   }
 
   /**
