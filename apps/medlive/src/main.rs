@@ -145,7 +145,7 @@ fn App() -> Element {
                         }
                         Ok((updated_session, None)) => {
                             full_name.set(updated_session.user.user_metadata.get("full_name").and_then(serde_json::Value::as_str).unwrap_or("").to_string());
-                            phone.set(updated_session.user.phone.unwrap_or_default());
+                            phone.set(updated_session.user.phone.clone().unwrap_or_default());
                             session.set(Some(updated_session));
                             is_new_profile.set(true);
                             screen.set(Screen::CompleteProfile);
