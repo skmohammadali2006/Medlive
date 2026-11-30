@@ -160,7 +160,7 @@ struct DoctorConsentInsert<'a> {
 }
 
 
-const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,preferred_language,created_at";
+const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,preferred_language,signature_storage_path,created_at";
 const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,payment_status,offer_attempt_count,offer_expires_at,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
 
 
@@ -214,6 +214,13 @@ pub struct DoctorCredentialUpload {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct DoctorSignatureUpload {
+    pub file_name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorProfile {
     pub id: String,
@@ -228,6 +235,8 @@ pub struct DoctorProfile {
     pub max_concurrent_consultations: i16,
     #[serde(default)]
     pub preferred_language: Option<String>,
+    #[serde(default)]
+    pub signature_storage_path: Option<String>,
     pub created_at: Option<String>,
 }
 
@@ -394,6 +403,8 @@ pub struct DoctorWalletSummary {
     pub paid_out_paise: i64,
     pub pending_withdrawal_paise: i64,
     pub available_paise: i64,
+    #[serde(default)]
+    pub pending_payment_paise: i64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -2143,6 +2154,57 @@ impl SupabaseClient {
         Ok((updated_session, envelope.credential))
     }
 
+    pub async fn upload_doctor_signature(
+        &self,
+        session: &AuthSession,
+        input: &DoctorSignatureUpload,
+    ) -> Result<(AuthSession, DoctorProfile), SupabaseError> {
+        if !matches!(input.mime_type.as_str(), "image/jpeg" | "image/png")
+            || input.bytes.is_empty()
+            || input.bytes.len() > 2 * 1024 * 1024
+            || !file_signature_matches(&input.mime_type, &input.bytes)
+        {
+            return Err(SupabaseError::Api("Choose a valid PNG or JPG signature image smaller than 2 MB.".into()));
+        }
+
+        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({
+                "action": "prepare-upload",
+                "kind": "doctor_signature",
+                "file_name": safe_storage_filename(&input.file_name),
+                "file_size": input.bytes.len(),
+                "mime_type": input.mime_type,
+            }),
+        ).await?;
+
+        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
+            return Err(SupabaseError::Api("The signature storage service rejected this image type or size.".into()));
+        }
+        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
+
+        let (completed_session, _): (AuthSession, Value) = self.call_r2(
+            &valid_session,
+            &self.base_url,
+            &self.publishable_key,
+            json!({
+                "action": "complete-upload",
+                "kind": "doctor_signature",
+                "object_key": ticket.object_key,
+                "mime_type": input.mime_type,
+            }),
+        ).await?;
+
+        let (updated_session, profile) = self.get_doctor_profile(&completed_session).await?;
+        let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
+        if profile.signature_storage_path.is_none() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        Ok((updated_session, profile))
+    }
+
     pub async fn signed_doctor_credential_url(
         &self,
         session: &AuthSession,
@@ -2519,7 +2581,7 @@ impl SupabaseClient {
     ) -> Result<(AuthSession, DoctorWalletSummary), SupabaseError> {
         let valid_session = self.refresh_if_expiring(session).await?;
         let response = self.authenticated_headers(
-            self.http.post(self.rest_url("rpc/get_doctor_wallet_summary")),
+            self.http.post(self.rest_url("rpc/get_doctor_wallet_summary_v2")),
             &valid_session,
         ).json(&json!({})).send().await.map_err(|_| SupabaseError::Network)?;
         let mut rows: Vec<DoctorWalletSummary> = Self::read_json(response).await?;
