@@ -1200,6 +1200,7 @@ fn App() -> Element {
         },
     ];
 
+    let is_verified = current_profile.verification_status == "verified";
     let page = match selected() {
         DoctorTab::Overview => rsx! {
             section { class: "ml-care-main",
@@ -1207,11 +1208,11 @@ fn App() -> Element {
                     div { class: "ml-bento-hero-grid",
                         BentoHeroTile {
                             title: if is_online { "Accepting\nLive Calls".to_string() } else { "Offline\nTap to Go Live".to_string() },
-                            subtitle: Some(if is_online { "ONLINE · GPS Active".to_string() } else if current_profile.verification_status == "verified" { "Tap to go online".to_string() } else { "Pending verification".to_string() }),
+                            subtitle: Some(if is_online { "ONLINE · GPS Active".to_string() } else if is_verified { "Tap to go online".to_string() } else { "Pending verification".to_string() }),
                             image: asset!("/assets/doctor-live-desk.jpg"),
                             is_online: is_online,
                             on_click: move |_| {
-                                if current_profile.verification_status != "verified" || loading() {
+                                if !is_verified || loading() {
                                     return;
                                 }
                                 let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
