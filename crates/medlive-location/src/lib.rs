@@ -200,7 +200,7 @@ impl SecureSessionStore {
     }
 
     pub fn load(&mut self) -> Result<Option<String>> {
-        let raw = readStoredSessionJson(self.get_plugin()?);
+        let raw = readStoredSessionJson(self.get_plugin()?)?;
         if raw.trim().is_empty() { Ok(None) } else { Ok(Some(raw)) }
     }
 
@@ -208,14 +208,14 @@ impl SecureSessionStore {
         if session_json.is_empty() || session_json.len() > 64 * 1024 {
             return Err(LocationError::Bridge("The session payload is invalid.".into()));
         }
-        if !saveStoredSessionJson(self.get_plugin()?, session_json.to_string()) {
+        if saveStoredSessionJson(self.get_plugin()?, session_json.to_string())? != 1 {
             return Err(LocationError::Bridge("The secure session could not be saved.".into()));
         }
         Ok(())
     }
 
     pub fn clear(&mut self) -> Result<()> {
-        if !clearStoredSession(self.get_plugin()?) {
+        if clearStoredSession(self.get_plugin()?)? != 1 {
             return Err(LocationError::Bridge("The secure session could not be cleared.".into()));
         }
         Ok(())
@@ -238,8 +238,8 @@ extern "Swift" {
     pub fn checkPermissionsJson(this: &GeolocationPlugin) -> String;
     pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
     pub fn readStoredSessionJson(this: &GeolocationPlugin) -> String;
-    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> bool;
-    pub fn clearStoredSession(this: &GeolocationPlugin) -> bool;
+    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> i32;
+    pub fn clearStoredSession(this: &GeolocationPlugin) -> i32;
 }
 
 #[cfg(target_os = "android")]
@@ -289,14 +289,14 @@ fn readStoredSessionJson(_: &GeolocationPlugin) -> String {
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[allow(non_snake_case)]
-fn saveStoredSessionJson(_: &GeolocationPlugin, _: String) -> bool {
-    false
+fn saveStoredSessionJson(_: &GeolocationPlugin, _: String) -> i32 {
+    0
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[allow(non_snake_case)]
-fn clearStoredSession(_: &GeolocationPlugin) -> bool {
-    false
+fn clearStoredSession(_: &GeolocationPlugin) -> i32 {
+    0
 }
 
 #[cfg(test)]
