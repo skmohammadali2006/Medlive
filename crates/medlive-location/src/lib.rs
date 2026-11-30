@@ -230,6 +230,9 @@ impl Default for Geolocation {
     fn default() -> Self { Self::new() }
 }
 
+// Manganis turns native bridge failures into Rust Results, so each call site
+// must propagate errors with ?. Integer status codes avoid JNI Boolean ABI issues
+// and keep the Kotlin, Swift and Rust declarations identical.
 #[cfg(target_os = "ios")]
 #[manganis::ffi("src/ios/plugin")]
 extern "Swift" {
