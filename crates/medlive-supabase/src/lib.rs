@@ -36,7 +36,7 @@ pub struct SupabaseClient {
     publishable_key: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthUser {
     pub id: String,
     pub email: Option<String>,
@@ -46,7 +46,7 @@ pub struct AuthUser {
     pub user_metadata: Value,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthSession {
     pub access_token: String,
     pub refresh_token: String,
@@ -909,7 +909,9 @@ impl SupabaseClient {
             .map(|duration| duration.as_secs() as i64)
             .unwrap_or(0);
 
-        if session.expires_at.is_some_and(|expiry| expiry <= now + 90) {
+        // Refresh when expiry is missing or close. A persisted session should
+        // never be treated as valid forever just because its expiry was omitted.
+        if session.expires_at.is_none_or(|expiry| expiry <= now + 90) {
             self.refresh_session(session).await
         } else {
             Ok(session.clone())
