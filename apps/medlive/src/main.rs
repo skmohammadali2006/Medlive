@@ -127,9 +127,11 @@ fn App() -> Element {
 
     use_effect(move || {
         let client = api.read().as_ref().ok().cloned();
-        spawn(async move {
+        let stored = {
             let mut store = SecureSessionStore::new();
-            let stored = store.load().ok().flatten();
+            store.load().ok().flatten()
+        };
+        spawn(async move {
             if let (Some(client), Some(serialized)) = (client, stored) {
                 if let Ok(saved_session) = serde_json::from_str::<AuthSession>(&serialized) {
                     match client.get_patient_profile(&saved_session).await {
@@ -149,11 +151,13 @@ fn App() -> Element {
                             screen.set(Screen::CompleteProfile);
                         }
                         Err(_) => {
-                            let _ = store.clear();
+                            let mut invalid_store = SecureSessionStore::new();
+                            let _ = invalid_store.clear();
                         }
                     }
                 } else {
-                    let _ = store.clear();
+                    let mut invalid_store = SecureSessionStore::new();
+                    let _ = invalid_store.clear();
                 }
             }
             session_restore_complete.set(true);
