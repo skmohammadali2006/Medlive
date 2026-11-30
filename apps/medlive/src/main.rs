@@ -2375,7 +2375,7 @@ fn App() -> Element {
             let total_consultations = consultations().len();
             let total_records = health_records().len() + patient_prescriptions().len();
             let current_lang = language();
-            let open_profile_editor = move |_| {
+            let open_profile_editor = move || {
                 if let Some(saved) = profile() {
                     full_name.set(saved.full_name);
                     phone.set(saved.phone.unwrap_or_default());
@@ -2401,7 +2401,7 @@ fn App() -> Element {
                                 }
                                 button {
                                     class: "ml-acct-edit-btn",
-                                    onclick: open_profile_editor,
+                                    onclick: move |_| open_profile_editor(),
                                     {crate::i18n::tr(&language(), "Edit")}
                                 }
                             }
@@ -2453,7 +2453,7 @@ fn App() -> Element {
                             icon_tone: "is-blue".to_string(),
                             title: crate::i18n::tr(&language(), "Personal details").to_string(),
                             subtitle: Some("Name, mobile number & date of birth".to_string()),
-                            on_click: open_profile_editor,
+                            on_click: move |_| open_profile_editor(),
                         }
                         PractoAccountMenuRow {
                             icon: ClinicalIcon::Location,
@@ -2461,7 +2461,7 @@ fn App() -> Element {
                             title: "Saved location".to_string(),
                             subtitle: Some(profile_locality.clone()),
                             trailing_badge: Some("GPS".to_string()),
-                            on_click: open_profile_editor,
+                            on_click: move |_| open_profile_editor(),
                         }
                         div { class: "ml-acct-lang-row",
                             div { style: "display:flex;align-items:center;gap:12px;",
