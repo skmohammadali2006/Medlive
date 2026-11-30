@@ -13,12 +13,23 @@ import Dispatch
  */
 @objc(GeolocationPlugin)
 public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
-  private let locationManager = CLLocationManager()
+  // CLLocationManager must be created and used on the main thread. The Rust
+  // bridge waits on a worker thread, while this object receives native callbacks
+  // on the main queue.
+  private var locationManager: CLLocationManager?
   private var positionCallbacks: [String: (String) -> Void] = [:]
 
   override init() {
     super.init()
-    locationManager.delegate = self
+  }
+
+  private func locationManagerOnMainThread() -> CLLocationManager {
+    precondition(Thread.isMainThread, "CLLocationManager must be accessed on the main thread")
+    if let existing = locationManager { return existing }
+    let manager = CLLocationManager()
+    manager.delegate = self
+    locationManager = manager
+    return manager
   }
 
 
@@ -69,114 +80,109 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
    * Get current position as JSON string (called from ObjC/Rust)
    */
   @objc public func getCurrentPositionJson(_ optionsJson: String) -> String {
-    // Parse options from JSON
+    guard !Thread.isMainThread else {
+      return self.jsonError("Location request must run off the main thread.")
+    }
     guard let optionsData = optionsJson.data(using: .utf8),
           let optionsDict = try? JSONSerialization.jsonObject(with: optionsData) as? [String: Any] else {
-      return self.jsonError("Invalid options JSON")
+      return self.jsonError("Invalid location options.")
     }
 
     let enableHighAccuracy = optionsDict["enableHighAccuracy"] as? Bool ?? false
     let timeoutMs = optionsDict["timeout"] as? Double ?? 10000
     let maximumAgeMs = optionsDict["maximumAge"] as? Double ?? 0
-
-    // If we have a recent cached location, return it immediately
-    if let lastLocation = self.locationManager.location {
-      let ageMs = Date().timeIntervalSince(lastLocation.timestamp) * 1000
-      if maximumAgeMs > 0 && ageMs <= maximumAgeMs {
-        return self.convertLocationToJson(lastLocation)
-      }
-    }
+    let timeoutSeconds = min(max(timeoutMs / 1000.0, 1.0), 60.0)
 
     let callbackId = UUID().uuidString
     let semaphore = DispatchSemaphore(value: 0)
     var responseJson: String?
 
-    self.positionCallbacks[callbackId] = { result in
-      responseJson = result
-      semaphore.signal()
-    }
+    DispatchQueue.main.async {
+      guard CLLocationManager.locationServicesEnabled() else {
+        responseJson = self.jsonError("Location services are disabled.")
+        semaphore.signal()
+        return
+      }
 
-    if enableHighAccuracy {
-      self.locationManager.desiredAccuracy = kCLLocationAccuracyBest
-    } else {
-      self.locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
-    }
+      let manager = self.locationManagerOnMainThread()
+      let authorization = CLLocationManager.authorizationStatus()
+      guard authorization == .authorizedAlways || authorization == .authorizedWhenInUse else {
+        responseJson = self.jsonError("Location permission is not granted. Allow location access in Settings and try again.")
+        semaphore.signal()
+        return
+      }
 
-    if CLLocationManager.authorizationStatus() == .notDetermined {
-      self.locationManager.requestWhenInUseAuthorization()
-    } else {
-      self.locationManager.requestLocation()
-    }
+      if let lastLocation = manager.location {
+        let ageMs = Date().timeIntervalSince(lastLocation.timestamp) * 1000
+        if maximumAgeMs > 0 && ageMs <= maximumAgeMs {
+          responseJson = self.convertLocationToJson(lastLocation)
+          semaphore.signal()
+          return
+        }
+      }
 
-    let timeoutSeconds = max(timeoutMs / 1000.0, 0.1)
-    let deadline = Date().addingTimeInterval(timeoutSeconds)
-    while responseJson == nil && Date() < deadline {
-      let _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-      if semaphore.wait(timeout: .now()) == .success {
-        break
+      self.positionCallbacks[callbackId] = { result in
+        responseJson = result
+        semaphore.signal()
+      }
+
+      manager.desiredAccuracy = enableHighAccuracy ? kCLLocationAccuracyBest : kCLLocationAccuracyKilometer
+      manager.requestLocation()
+
+      DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds + 0.25) {
+        if let callback = self.positionCallbacks.removeValue(forKey: callbackId) {
+          callback(self.jsonError("Location timed out. Check GPS and try again."))
+        }
       }
     }
 
-    if let json = responseJson {
-      return json
-    } else {
-      // Timed out waiting for location
-      self.positionCallbacks.removeValue(forKey: callbackId)
-      let error = ["error": "Timeout waiting for location"]
-      return (try? JSONSerialization.data(withJSONObject: error)).flatMap {
-        String(data: $0, encoding: .utf8)
-      } ?? "{\"error\":\"Timeout waiting for location\"}"
+    let waitResult = semaphore.wait(timeout: .now() + timeoutSeconds + 2.0)
+    if waitResult == .timedOut {
+      DispatchQueue.main.sync {
+        if let callback = self.positionCallbacks.removeValue(forKey: callbackId) {
+          callback(self.jsonError("Location timed out. Check GPS and try again."))
+        }
+      }
     }
+    return responseJson ?? self.jsonError("The location request did not return a result.")
   }
-
   /**
    * Check permissions and return JSON string (called from ObjC/Rust)
    */
   @objc public func checkPermissionsJson() -> String {
-    var status: String = ""
-
-    if CLLocationManager.locationServicesEnabled() {
-      switch CLLocationManager.authorizationStatus() {
-      case .notDetermined:
-        status = "prompt"
-      case .restricted, .denied:
-        status = "denied"
-      case .authorizedAlways, .authorizedWhenInUse:
-        status = "granted"
-      @unknown default:
-        status = "prompt"
-      }
+    let status: String
+    if !CLLocationManager.locationServicesEnabled() {
+      status = "denied"
     } else {
-      return self.jsonError("Location services are not enabled")
+      switch CLLocationManager.authorizationStatus() {
+      case .notDetermined: status = "prompt"
+      case .restricted, .denied: status = "denied"
+      case .authorizedAlways, .authorizedWhenInUse: status = "granted"
+      @unknown default: status = "prompt"
+      }
     }
-
     let result: [String: String] = ["location": status, "coarseLocation": status]
-
-    if let jsonData = try? JSONSerialization.data(withJSONObject: result),
-       let jsonString = String(data: jsonData, encoding: .utf8) {
-      return jsonString
+    guard let data = try? JSONSerialization.data(withJSONObject: result),
+          let json = String(data: data, encoding: .utf8) else {
+      return "{\"location\":\"denied\",\"coarseLocation\":\"denied\"}"
     }
-
-    return ""
+    return json
   }
 
   /**
    * Request permissions and return JSON string (called from ObjC/Rust)
    */
   @objc public func requestPermissionsJson(_ permissionsJson: String) -> String {
-    if CLLocationManager.locationServicesEnabled() {
-      if CLLocationManager.authorizationStatus() == .notDetermined {
-        DispatchQueue.main.async {
-          self.locationManager.requestWhenInUseAuthorization()
-        }
-        // Return current status - actual result comes via delegate
-        return self.checkPermissionsJson()
-      } else {
-        return self.checkPermissionsJson()
-      }
-    } else {
-      return self.jsonError("Location services are not enabled")
+    guard CLLocationManager.locationServicesEnabled() else {
+      return self.checkPermissionsJson()
     }
+    if CLLocationManager.authorizationStatus() == .notDetermined {
+      DispatchQueue.main.async {
+        self.locationManagerOnMainThread().requestWhenInUseAuthorization()
+      }
+    }
+    // The OS prompt is asynchronous. The app rechecks status on the next tap.
+    return self.checkPermissionsJson()
   }
 
   //
@@ -215,8 +221,9 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
   public func locationManager(
     _ manager: CLLocationManager, didChangeAuthorization status: CLAuthorizationStatus
   ) {
-    if !self.positionCallbacks.isEmpty {
-      self.locationManager.requestLocation()
+    if !self.positionCallbacks.isEmpty,
+       status == .authorizedAlways || status == .authorizedWhenInUse {
+      self.locationManagerOnMainThread().requestLocation()
     }
   }
 
