@@ -197,7 +197,7 @@ class GeolocationPlugin(private val activity: Activity) {
 
   // Session credentials never touch plaintext preferences or files. AES-GCM
   // encrypts them with a non-exportable key held by Android Keystore.
-  private fun sessionEncryptionKey(): java.security.SecretKey {
+  private fun sessionEncryptionKey(): javax.crypto.SecretKey {
     val alias = "com.medlive.auth.session.v1"
     val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore")
     keyStore.load(null)
