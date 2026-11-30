@@ -601,9 +601,30 @@ Deno.serve(async (req: Request) => {
     return response(400, { error: "Unsupported file operation." });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unexpected file service error.";
-    if (message.includes("R2 is not configured") || message.includes("SUPABASE_SERVICE_ROLE_KEY")) {
-      return response(503, { error: "Private document storage is not configured. Contact support." });
+    if (message.includes("R2 is not configured")) {
+      const missing = ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]
+        .filter((name) => !Deno.env.get(name));
+      console.error("r2-files configuration error", {
+        code: "R2_NOT_CONFIGURED",
+        missing,
+      });
+      return response(503, {
+        code: "R2_NOT_CONFIGURED",
+        error: "Private document storage is not configured. Add R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME to the Doctor project's Edge Function secrets.",
+      });
     }
+    if (message.includes("SUPABASE_SERVICE_ROLE_KEY")) {
+      console.error("r2-files configuration error", {
+        code: "SUPABASE_ADMIN_KEY_MISSING",
+      });
+      return response(503, {
+        code: "SUPABASE_ADMIN_KEY_MISSING",
+        error: "Doctor project server credentials are not available.",
+      });
+    }
+    console.error("r2-files request failed", {
+      message,
+    });
     return response(400, { error: message });
   }
 });
