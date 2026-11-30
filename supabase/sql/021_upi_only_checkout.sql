@@ -123,9 +123,8 @@ declare
   v_standard boolean;
   v_emergency boolean;
 begin
-  if coalesce(current_setting('request.jwt.claim.role', true), '') <> 'service_role' then
-    raise exception 'Service role required for payment verification';
-  end if;
+  -- Function EXECUTE is revoked from PUBLIC, anon and authenticated,
+  -- and granted only to service_role. Do not rely on legacy JWT role settings.
   if p_decision not in ('approved','rejected') then
     raise exception 'Choose approved or rejected';
   end if;
