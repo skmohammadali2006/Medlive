@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 use medlive_design_system::{ChatBubble, ContactPage, ContactRequestData, InformationPage, MetricCard, SectionHeading, StatusPill};
-use medlive_location::{Geolocation, PositionOptions};
+use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::AudioCallSession;
 
 const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
@@ -60,6 +60,8 @@ fn App() -> Element {
         }
     });
     let mut session = use_signal(|| None::<AuthSession>);
+    let mut auth_restoring = use_signal(|| true);
+    let mut session_restore_complete = use_signal(|| false);
     let mut profile = use_signal(|| None::<DoctorProfile>);
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
@@ -136,6 +138,8 @@ fn App() -> Element {
     let mut full_name = use_signal(String::new);
     let mut phone = use_signal(String::new);
     let mut registration_number = use_signal(String::new);
+    let mut preferred_language = use_signal(|| "en".to_string());
+
     let mut registration_council = use_signal(String::new);
     let mut specialty = use_signal(String::new);
     let mut service_locality_input = use_signal(String::new);
@@ -143,6 +147,82 @@ fn App() -> Element {
     let mut service_state_input = use_signal(String::new);
     let mut years_experience = use_signal(|| "0".to_string());
     let mut bio = use_signal(String::new);
+
+    use_effect(move || {
+        let auth_client = client.read().as_ref().cloned();
+        let stored = {
+            let mut store = SecureSessionStore::new();
+            store.load().ok().flatten()
+        };
+        spawn(async move {
+            if let (Some(auth_client), Some(serialized)) = (auth_client, stored) {
+                if let Ok(saved_session) = serde_json::from_str::<AuthSession>(&serialized) {
+                    match auth_client.get_doctor_profile(&saved_session).await {
+                        Ok((mut current_session, Some(saved_profile))) => {
+                            full_name.set(saved_profile.full_name.clone());
+                            phone.set(saved_profile.phone.clone().unwrap_or_default());
+                            bio.set(saved_profile.bio.clone().unwrap_or_default());
+                            years_experience.set(saved_profile.years_experience.to_string());
+                            registration_number.set(saved_profile.registration_number.clone().unwrap_or_default());
+                            registration_council.set(saved_profile.registration_council.clone().unwrap_or_default());
+                            preferred_language.set(saved_profile.preferred_language.clone().unwrap_or_else(|| "en".to_string()));
+                            profile.set(Some(saved_profile));
+                            match auth_client.list_doctor_requests(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; requests.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            match auth_client.list_doctor_ledger(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; ledger.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            match auth_client.get_doctor_wallet_summary(&current_session).await {
+                                Ok((updated, summary)) => { current_session = updated; wallet.set(Some(summary)); }
+                                Err(err) => error.set(format!("Wallet summary unavailable: {err}")),
+                            }
+                            match auth_client.list_doctor_withdrawals(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; withdrawals.set(rows); }
+                                Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
+                            }
+                            match auth_client.list_doctor_availability(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; availability.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            match auth_client.list_doctor_credentials(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; credentials.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            match auth_client.list_my_doctor_service_areas(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; service_areas.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            session.set(Some(current_session));
+                        }
+                        Ok((updated_session, None)) => session.set(Some(updated_session)),
+                        Err(_) => { let mut invalid_store = SecureSessionStore::new(); let _ = invalid_store.clear(); }
+                    }
+                } else {
+                    let mut invalid_store = SecureSessionStore::new();
+                    let _ = invalid_store.clear();
+                }
+            }
+            session_restore_complete.set(true);
+            auth_restoring.set(false);
+        });
+    });
+
+    use_effect(move || {
+        if !session_restore_complete() { return; }
+        let current = session();
+        let mut store = SecureSessionStore::new();
+        match current {
+            Some(active) => {
+                if let Ok(serialized) = serde_json::to_string(&active) {
+                    let _ = store.save(&serialized);
+                }
+            }
+            None => { let _ = store.clear(); }
+        }
+    });
 
     use_effect(move || {
         let selected_id = active_consultation_id();
@@ -226,6 +306,19 @@ fn App() -> Element {
 
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
 
+    if auth_restoring() {
+        return rsx! {
+            style { "{styles}" }
+            div { class: "ml-care-app",
+                section { class: "ml-session-restore",
+                    img { class: "ml-session-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
+                    strong { "Medlive Care" }
+                    p { class: "ml-small ml-muted", "Restoring your secure session…" }
+                }
+            }
+        };
+    }
+
     if client.read().is_none() {
         return rsx! {
             style { "{styles}" }
@@ -255,140 +348,164 @@ fn App() -> Element {
             div { class: "ml-care-app",
                 header { class: "ml-care-topbar",
                     div { class: "ml-brand",
-                        span { class: "ml-brand-mark", "M" }
+                        img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
                         div { "Medlive Care" p { class: "ml-care-subtitle", "Doctor workspace" } }
                     }
                 }
                 main { class: "ml-care-main",
-                    div { class: "ml-care-greeting",
-                        div { class: "ml-eyebrow", "DOCTOR PORTAL" }
-                        h1 { if is_signup() { "Create your doctor account" } else { "Welcome back" } }
-                        p { "Secure access for registered medical practitioners." }
-                    }
-                    if is_signup() {
-                        label { "Full name" }
-                        input { value: "{full_name}", placeholder: "Dr. Full name", oninput: move |e| full_name.set(e.value()) }
-                        label { "Phone number" }
-                        input { value: "{phone}", placeholder: "+91...", oninput: move |e| phone.set(e.value()) }
-                    }
-                    label { "Email address" }
-                    input { r#type: "email", value: "{email}", placeholder: "name@example.com", oninput: move |e| email.set(e.value()) }
-                    label { "Password" }
-                    input { r#type: "password", value: "{password}", placeholder: "Your password", oninput: move |e| password.set(e.value()) }
-                    if !error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{error}" } }
-                    if !notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{notice}" } }
-                    button {
-                        class: "ml-button ml-button--primary ml-button--block",
-                        disabled: loading(),
-                        onclick: move |_| {
-                            let c = client.read().as_ref().cloned();
-                            let e = email().trim().to_string();
-                            let p = password();
-                            let n = full_name().trim().to_string();
-                            let ph = phone().trim().to_string();
-                            loading.set(true); error.set(String::new()); notice.set(String::new());
-                            spawn(async move {
-                                if let Some(c) = c {
-                                    let result = if is_signup() {
-                                        c.sign_up(&e, &p, &n).await.map(|outcome| match outcome {
-                                            SignUpOutcome::Session(s) => Some(s),
-                                            SignUpOutcome::EmailConfirmationRequired => None,
-                                        })
-                                    } else {
-                                        c.sign_in(&e, &p).await.map(Some)
-                                    };
-                                    match result {
-                                        Ok(Some(s)) => {
-                                            let (mut current_session, current_profile) = match c.get_doctor_profile(&s).await {
-                                                Ok(v) => v,
-                                                Err(err) => { error.set(err.to_string()); loading.set(false); return; }
+                    div { class: "ml-auth-main ml-care-auth-main",
+                        if is_signup() {
+                            button {
+                                class: "ml-auth-back",
+                                onclick: move |_| { is_signup.set(false); error.set(String::new()); notice.set(String::new()); },
+                                "←  Back to sign in"
+                            }
+                        }
+                        div { class: "ml-auth-brand",
+                            img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
+                            div { "Medlive Care" p { class: "ml-care-subtitle", "Doctor workspace" } }
+                        }
+                        div { class: "ml-auth-heading",
+                            div { class: "ml-eyebrow", "DOCTOR PORTAL" }
+                            h1 { class: "ml-auth-title", if is_signup() { "Create your doctor account" } else { "Welcome back, doctor" } }
+                            p { class: "ml-page-description", "Secure access for registered medical practitioners." }
+                        }
+                        div { class: "ml-form-card",
+                            if is_signup() {
+                                div { class: "ml-form-field",
+                                    label { "Full name" }
+                                    input { class: "ml-input", value: "{full_name}", placeholder: "Dr. Full name", autocomplete: "name", oninput: move |e| full_name.set(e.value()) }
+                                }
+                                div { class: "ml-form-field",
+                                    label { "Phone number" }
+                                    input { class: "ml-input", r#type: "tel", value: "{phone}", placeholder: "+91...", autocomplete: "tel", oninput: move |e| phone.set(e.value()) }
+                                }
+                            }
+                            div { class: "ml-form-field",
+                                label { "Email address" }
+                                input { class: "ml-input", r#type: "email", value: "{email}", placeholder: "name@example.com", autocomplete: "email", oninput: move |e| email.set(e.value()) }
+                            }
+                            div { class: "ml-form-field",
+                                label { "Password" }
+                                input { class: "ml-input", r#type: "password", value: "{password}", placeholder: "Your password", autocomplete: if is_signup() { "new-password" } else { "current-password" }, oninput: move |e| password.set(e.value()) }
+                            }
+                            if !error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{error}" } }
+                            if !notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{notice}" } }
+                            button {
+                                class: "ml-button ml-button--primary ml-button--block",
+                                disabled: loading(),
+                                onclick: move |_| {
+                                    let c = client.read().as_ref().cloned();
+                                    let e = email().trim().to_string();
+                                    let p = password();
+                                    let n = full_name().trim().to_string();
+                                    let ph = phone().trim().to_string();
+                                    loading.set(true); error.set(String::new()); notice.set(String::new());
+                                    spawn(async move {
+                                        if let Some(c) = c {
+                                            let result = if is_signup() {
+                                                c.sign_up(&e, &p, &n).await.map(|outcome| match outcome {
+                                                    SignUpOutcome::Session(s) => Some(s),
+                                                    SignUpOutcome::EmailConfirmationRequired => None,
+                                                })
+                                            } else {
+                                                c.sign_in(&e, &p).await.map(Some)
                                             };
-                                            if let Some(ref saved) = current_profile {
-                                                full_name.set(saved.full_name.clone());
-                                                phone.set(saved.phone.clone().unwrap_or_default());
-                                                bio.set(saved.bio.clone().unwrap_or_default());
-                                                years_experience.set(saved.years_experience.to_string());
-                                                registration_number.set(saved.registration_number.clone().unwrap_or_default());
-                                                registration_council.set(saved.registration_council.clone().unwrap_or_default());
-                                            }
-                                            session.set(Some(current_session.clone()));
-                                            profile.set(current_profile);
-                                            match c.list_doctor_requests(&current_session).await {
-                                                Ok((updated_session, rows)) => {
-                                                    current_session = updated_session;
+                                            match result {
+                                                Ok(Some(s)) => {
+                                                    let (mut current_session, current_profile) = match c.get_doctor_profile(&s).await {
+                                                        Ok(v) => v,
+                                                        Err(err) => { error.set(err.to_string()); loading.set(false); return; }
+                                                    };
+                                                    if let Some(ref saved) = current_profile {
+                                                        full_name.set(saved.full_name.clone());
+                                                        phone.set(saved.phone.clone().unwrap_or_default());
+                                                        bio.set(saved.bio.clone().unwrap_or_default());
+                                                        years_experience.set(saved.years_experience.to_string());
+                                                        registration_number.set(saved.registration_number.clone().unwrap_or_default());
+                                                        registration_council.set(saved.registration_council.clone().unwrap_or_default());
+                                                        preferred_language.set(saved.preferred_language.clone().unwrap_or_else(|| "en".to_string()));
+                                                    }
                                                     session.set(Some(current_session.clone()));
-                                                    requests.set(rows);
+                                                    profile.set(current_profile);
+                                                    match c.list_doctor_requests(&current_session).await {
+                                                        Ok((updated_session, rows)) => {
+                                                            current_session = updated_session;
+                                                            session.set(Some(current_session.clone()));
+                                                            requests.set(rows);
+                                                        }
+                                                        Err(err) => error.set(err.to_string()),
+                                                    }
+                                                    match c.list_doctor_ledger(&current_session).await {
+                                                        Ok((updated_session, rows)) => {
+                                                            current_session = updated_session;
+                                                            session.set(Some(current_session.clone()));
+                                                            ledger.set(rows);
+                                                        }
+                                                        Err(err) => error.set(err.to_string()),
+                                                    }
+                                                    match c.get_doctor_wallet_summary(&current_session).await {
+                                                        Ok((updated_session, summary)) => {
+                                                            current_session = updated_session;
+                                                            session.set(Some(current_session.clone()));
+                                                            wallet.set(Some(summary));
+                                                        }
+                                                        Err(err) => error.set(format!("Wallet summary unavailable: {err}")),
+                                                    }
+                                                    match c.list_doctor_withdrawals(&current_session).await {
+                                                        Ok((updated_session, rows)) => {
+                                                            current_session = updated_session;
+                                                            session.set(Some(current_session.clone()));
+                                                            withdrawals.set(rows);
+                                                        }
+                                                        Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
+                                                    }
+                                                    match c.list_doctor_availability(&current_session).await {
+                                                        Ok((updated_session, rows)) => {
+                                                            current_session = updated_session;
+                                                            session.set(Some(current_session.clone()));
+                                                            availability.set(rows);
+                                                        }
+                                                        Err(err) => error.set(err.to_string()),
+                                                    }
+                                                    match c.list_doctor_credentials(&current_session).await {
+                                                        Ok((updated_session, rows)) => {
+                                                            current_session = updated_session;
+                                                            session.set(Some(current_session.clone()));
+                                                            credentials.set(rows);
+                                                        }
+                                                        Err(err) => error.set(err.to_string()),
+                                                    }
+                                                    match c.list_my_doctor_service_areas(&current_session).await {
+                                                        Ok((updated_session, rows)) => {
+                                                            session.set(Some(updated_session));
+                                                            service_areas.set(rows);
+                                                        }
+                                                        Err(err) => error.set(err.to_string()),
+                                                    }
                                                 }
-                                                Err(err) => error.set(err.to_string()),
-                                            }
-                                            match c.list_doctor_ledger(&current_session).await {
-                                                Ok((updated_session, rows)) => {
-                                                    current_session = updated_session;
-                                                    session.set(Some(current_session.clone()));
-                                                    ledger.set(rows);
-                                                }
-                                                Err(err) => error.set(err.to_string()),
-                                            }
-                                            match c.get_doctor_wallet_summary(&current_session).await {
-                                                Ok((updated_session, summary)) => {
-                                                    current_session = updated_session;
-                                                    session.set(Some(current_session.clone()));
-                                                    wallet.set(Some(summary));
-                                                }
-                                                Err(err) => error.set(format!("Wallet summary unavailable: {err}")),
-                                            }
-                                            match c.list_doctor_withdrawals(&current_session).await {
-                                                Ok((updated_session, rows)) => {
-                                                    current_session = updated_session;
-                                                    session.set(Some(current_session.clone()));
-                                                    withdrawals.set(rows);
-                                                }
-                                                Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
-                                            }
-                                            match c.list_doctor_availability(&current_session).await {
-                                                Ok((updated_session, rows)) => {
-                                                    current_session = updated_session;
-                                                    session.set(Some(current_session.clone()));
-                                                    availability.set(rows);
-                                                }
-                                                Err(err) => error.set(err.to_string()),
-                                            }
-                                            match c.list_doctor_credentials(&current_session).await {
-                                                Ok((updated_session, rows)) => {
-                                                    current_session = updated_session;
-                                                    session.set(Some(current_session.clone()));
-                                                    credentials.set(rows);
-                                                }
-                                                Err(err) => error.set(err.to_string()),
-                                            }
-                                            match c.list_my_doctor_service_areas(&current_session).await {
-                                                Ok((updated_session, rows)) => {
-                                                    session.set(Some(updated_session));
-                                                    service_areas.set(rows);
-                                                }
+                                                Ok(None) => notice.set("Account created. Confirm your email, then sign in to complete professional verification.".to_string()),
                                                 Err(err) => error.set(err.to_string()),
                                             }
                                         }
-                                        Ok(None) => notice.set("Account created. Confirm your email, then sign in to complete professional verification.".to_string()),
-                                        Err(err) => error.set(err.to_string()),
-                                    }
-                                }
-                                password.set(String::new());
-                                loading.set(false);
-                            });
-                        },
-                        if loading() { "Please wait…" } else if is_signup() { "Create account" } else { "Sign in" }
-                    }
-                    button {
-                        class: "ml-button ml-button--secondary ml-button--block",
-                        onclick: move |_| { is_signup.set(!is_signup()); error.set(String::new()); notice.set(String::new()); },
-                        if is_signup() { "Already registered? Sign in" } else { "New doctor? Create account" }
-                    }
-                    p { class: "ml-small ml-muted", "New accounts remain pending until the professional registration and submitted documents are reviewed by an authorised administrator." }
-                    div { class: "ml-profile-link-grid",
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive Care" }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
+                                        password.set(String::new());
+                                        loading.set(false);
+                                    });
+                                },
+                                if loading() { "Please wait…" } else if is_signup() { "Create doctor account" } else { "Sign in" }
+                            }
+                            button {
+                                class: "ml-button ml-button--secondary ml-button--block",
+                                onclick: move |_| { is_signup.set(!is_signup()); error.set(String::new()); notice.set(String::new()); },
+                                if is_signup() { "Already registered? Sign in" } else { "Create a doctor account" }
+                            }
+                        }
+                        p { class: "ml-auth-footnote", "New accounts remain pending until professional registration and submitted credentials are reviewed by an authorised administrator." }
+                        div { class: "ml-profile-link-grid",
+                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive Care" }
+                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
+                            button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
+                        }
                     }
                 }
             }
@@ -411,7 +528,10 @@ fn App() -> Element {
             style { "{styles}" }
             div { class: "ml-care-app",
                 header { class: "ml-care-topbar",
-                    div { class: "ml-brand", span { class: "ml-brand-mark", "M" } div { "Medlive Care" p { class: "ml-care-subtitle", "Professional onboarding" } } }
+                    div { class: "ml-brand",
+                        img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
+                        div { "Medlive Care" p { class: "ml-care-subtitle", "Professional onboarding" } }
+                    }
                     button { class: "ml-section-link", onclick: move |_| {
                         let c = client.read().as_ref().cloned(); let s = session();
                         spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
@@ -1526,6 +1646,36 @@ fn App() -> Element {
                     }
                 }
                 div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Settings" }
+                    label { "Language" }
+                    select {
+                        class: "ml-settings-select",
+                        value: "{preferred_language}",
+                        aria_label: "Choose doctor app language",
+                        onchange: move |event| {
+                            let next_language = event.value();
+                            preferred_language.set(next_language.clone());
+                            let c = client.read().as_ref().cloned();
+                            let active_session = session();
+                            spawn(async move {
+                                if let (Some(c), Some(active_session)) = (c, active_session) {
+                                    match c.set_doctor_language(&active_session, &next_language).await {
+                                        Ok(updated_session) => {
+                                            session.set(Some(updated_session));
+                                            notice.set("Language preference saved.".to_string());
+                                        }
+                                        Err(err) => error.set(format!("Language preference could not be saved: {err}")),
+                                    }
+                                }
+                            });
+                        },
+                        option { value: "en", "English" }
+                        option { value: "hi", "हिन्दी" }
+                        option { value: "bn", "বাংলা" }
+                    }
+                    p { class: "ml-field-help", "This preference is saved to your doctor profile. The doctor workspace currently displays English labels." }
+                }
+                div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Clinic and service area" }
                     p { class: "ml-small ml-muted", "Set the clinic or service-area centre and the maximum patient distance you cover. This location is used for doctor matching. Do not use your home address unless it is also your registered practice." }
                     label { "Locality" }
@@ -1876,7 +2026,7 @@ fn App() -> Element {
         div { class: "ml-care-app",
             header { class: "ml-care-topbar",
                 div { class: "ml-brand",
-                    span { class: "ml-brand-mark", "M" }
+                    img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
                     div { "Medlive Care" p { class: "ml-care-subtitle", "Doctor workspace" } }
                 }
                 StatusPill { label: if is_online { "ONLINE".to_string() } else { "OFFLINE".to_string() }, tone: if is_online { Some("success".to_string()) } else { Some("neutral".to_string()) } }

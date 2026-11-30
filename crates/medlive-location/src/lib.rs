@@ -181,6 +181,51 @@ impl Geolocation {
     }
 }
 
+
+/// Secure per-device storage for Supabase refresh sessions.
+/// Android encrypts the payload with an Android Keystore AES-GCM key.
+/// iOS stores the payload in Keychain with device-only accessibility.
+pub struct SecureSessionStore {
+    plugin: Option<GeolocationPlugin>,
+}
+
+impl SecureSessionStore {
+    pub fn new() -> Self { Self { plugin: None } }
+
+    fn get_plugin(&mut self) -> Result<&GeolocationPlugin> {
+        if self.plugin.is_none() {
+            self.plugin = Some(GeolocationPlugin::new()?);
+        }
+        self.plugin.as_ref().ok_or(LocationError::UnsupportedPlatform)
+    }
+
+    pub fn load(&mut self) -> Result<Option<String>> {
+        let raw = readStoredSessionJson(self.get_plugin()?);
+        if raw.trim().is_empty() { Ok(None) } else { Ok(Some(raw)) }
+    }
+
+    pub fn save(&mut self, session_json: &str) -> Result<()> {
+        if session_json.is_empty() || session_json.len() > 64 * 1024 {
+            return Err(LocationError::Bridge("The session payload is invalid.".into()));
+        }
+        if !saveStoredSessionJson(self.get_plugin()?, session_json.to_string()) {
+            return Err(LocationError::Bridge("The secure session could not be saved.".into()));
+        }
+        Ok(())
+    }
+
+    pub fn clear(&mut self) -> Result<()> {
+        if !clearStoredSession(self.get_plugin()?) {
+            return Err(LocationError::Bridge("The secure session could not be cleared.".into()));
+        }
+        Ok(())
+    }
+}
+
+impl Default for SecureSessionStore {
+    fn default() -> Self { Self::new() }
+}
+
 impl Default for Geolocation {
     fn default() -> Self { Self::new() }
 }
@@ -192,6 +237,9 @@ extern "Swift" {
     pub fn getCurrentPositionJson(this: &GeolocationPlugin, optionsJson: String) -> String;
     pub fn checkPermissionsJson(this: &GeolocationPlugin) -> String;
     pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
+    pub fn readStoredSessionJson(this: &GeolocationPlugin) -> String;
+    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> bool;
+    pub fn clearStoredSession(this: &GeolocationPlugin) -> bool;
 }
 
 #[cfg(target_os = "android")]
@@ -201,6 +249,9 @@ extern "Kotlin" {
     pub fn getCurrentPositionJson(this: &GeolocationPlugin, optionsJson: String) -> String;
     pub fn checkPermissionsJson(this: &GeolocationPlugin) -> String;
     pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
+    pub fn readStoredSessionJson(this: &GeolocationPlugin) -> String;
+    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> bool;
+    pub fn clearStoredSession(this: &GeolocationPlugin) -> bool;
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -228,6 +279,24 @@ fn requestPermissionsJson(_: &GeolocationPlugin, _: String) -> Result<String> {
 #[allow(non_snake_case)]
 fn getCurrentPositionJson(_: &GeolocationPlugin, _: String) -> Result<String> {
     Err(LocationError::UnsupportedPlatform)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[allow(non_snake_case)]
+fn readStoredSessionJson(_: &GeolocationPlugin) -> String {
+    String::new()
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[allow(non_snake_case)]
+fn saveStoredSessionJson(_: &GeolocationPlugin, _: String) -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[allow(non_snake_case)]
+fn clearStoredSession(_: &GeolocationPlugin) -> bool {
+    false
 }
 
 #[cfg(test)]

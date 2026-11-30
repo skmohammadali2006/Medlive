@@ -28,6 +28,7 @@ Apply the Doctor migrations to the **Medlive Doctor** Supabase project, after th
 3. **supabase/sql/022_doctor_withdrawal_review.sql**
 4. **supabase/sql/023_doctor_bank_withdrawals.sql**
 5. **supabase/sql/024_atomic_doctor_offer_response.sql**
+6. **supabase/sql/025_doctor_language.sql**
 
 The two 020 files target different Supabase projects. Do not run the patient profile migration in the Doctor project or the Doctor payout migration in the Patient project.
 

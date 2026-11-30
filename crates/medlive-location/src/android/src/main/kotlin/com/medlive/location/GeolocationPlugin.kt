@@ -76,28 +76,69 @@ class GeolocationPlugin(private val activity: Activity) {
     successCallback: (Location) -> Unit,
     errorCallback: (String) -> Unit,
   ) {
-    val lastLocation = geolocation.getLastLocation(maximumAge)
-    if (lastLocation != null) {
-      successCallback(lastLocation)
+    // Never run this blocking bridge on Android's UI thread. The Rust caller
+    // executes it on a dedicated worker and waits on a bounded latch.
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      errorCallback("Location request must run off the main thread.")
       return
     }
 
-    val timer = Timer()
-    timer.schedule(timeout) {
-      activity.runOnUiThread { errorCallback("Timeout waiting for location.") }
+    val finished = AtomicBoolean(false)
+    fun finishWithError(message: String) {
+      if (finished.compareAndSet(false, true)) {
+        activity.runOnUiThread { errorCallback(message) }
+      }
+    }
+    fun finishWithLocation(location: Location) {
+      if (finished.compareAndSet(false, true)) {
+        activity.runOnUiThread { successCallback(location) }
+      }
     }
 
-    geolocation.sendLocation(
-      enableHighAccuracy,
-      { location ->
+    try {
+      if (activity.isFinishing || (android.os.Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) {
+        finishWithError("The app screen is no longer available. Reopen Medlive and try again.")
+        return
+      }
+
+      val lastLocation = geolocation.getLastLocation(maximumAge)
+      if (lastLocation != null) {
+        finishWithLocation(lastLocation)
+        return
+      }
+
+      val boundedTimeout = timeout.coerceIn(1_000L, 60_000L)
+      val timer = Timer("MedliveLocationTimeout", true)
+      timer.schedule(boundedTimeout) {
+        finishWithError("Location timed out. Check GPS and try again.")
+      }
+
+      try {
+        geolocation.sendLocation(
+          enableHighAccuracy,
+          { location ->
+            timer.cancel()
+            finishWithLocation(location)
+          },
+          { error ->
+            timer.cancel()
+            finishWithError(error)
+          },
+        )
+      } catch (error: SecurityException) {
         timer.cancel()
-        successCallback(location)
-      },
-      { error ->
+        finishWithError("Location permission was revoked. Grant access and try again.")
+      } catch (error: RuntimeException) {
         timer.cancel()
-        errorCallback(error)
-      },
-    )
+        finishWithError(error.localizedMessage ?: "Location is temporarily unavailable.")
+      }
+    } catch (error: SecurityException) {
+      finishWithError("Location permission was revoked. Grant access and try again.")
+    } catch (error: RuntimeException) {
+      finishWithError(error.localizedMessage ?: "Location is temporarily unavailable.")
+    } catch (error: Exception) {
+      finishWithError("The device could not read your location. Try again.")
+    }
   }
 
   private fun permissionToStatus(value: Int): String =
@@ -153,6 +194,79 @@ class GeolocationPlugin(private val activity: Activity) {
 
   // Synchronous wrapper returning JSON for getCurrentPosition
   // Accepts a JSON string with options: {"enableHighAccuracy": bool, "timeout": number, "maximumAge": number}
+
+  // Session credentials never touch plaintext preferences or files. AES-GCM
+  // encrypts them with a non-exportable key held by Android Keystore.
+  private fun sessionEncryptionKey(): java.security.SecretKey {
+    val alias = "com.medlive.auth.session.v1"
+    val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore")
+    keyStore.load(null)
+    val existing = keyStore.getEntry(alias, null) as? java.security.KeyStore.SecretKeyEntry
+    if (existing != null) return existing.secretKey
+
+    val generator = javax.crypto.KeyGenerator.getInstance(
+      android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+      "AndroidKeyStore"
+    )
+    val specification = android.security.keystore.KeyGenParameterSpec.Builder(
+      alias,
+      android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+        android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+    )
+      .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+      .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+      .setRandomizedEncryptionRequired(true)
+      .build()
+    generator.init(specification)
+    return generator.generateKey()
+  }
+
+  private fun sessionPreferences() =
+    activity.getSharedPreferences("medlive_secure_session_v1", Activity.MODE_PRIVATE)
+
+  fun readStoredSessionJson(): String {
+    return try {
+      val preferences = sessionPreferences()
+      val ivText = preferences.getString("iv", null) ?: return ""
+      val cipherText = preferences.getString("ciphertext", null) ?: return ""
+      val iv = android.util.Base64.decode(ivText, android.util.Base64.NO_WRAP)
+      val encrypted = android.util.Base64.decode(cipherText, android.util.Base64.NO_WRAP)
+      val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(
+        javax.crypto.Cipher.DECRYPT_MODE,
+        sessionEncryptionKey(),
+        javax.crypto.spec.GCMParameterSpec(128, iv)
+      )
+      String(cipher.doFinal(encrypted), Charsets.UTF_8)
+    } catch (_: Exception) {
+      sessionPreferences().edit().clear().commit()
+      ""
+    }
+  }
+
+  fun saveStoredSessionJson(sessionJson: String?): Boolean {
+    if (sessionJson.isNullOrBlank() || sessionJson.length > 65536) return false
+    return try {
+      val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, sessionEncryptionKey())
+      val encrypted = cipher.doFinal(sessionJson.toByteArray(Charsets.UTF_8))
+      sessionPreferences().edit()
+        .putString("iv", android.util.Base64.encodeToString(cipher.iv, android.util.Base64.NO_WRAP))
+        .putString("ciphertext", android.util.Base64.encodeToString(encrypted, android.util.Base64.NO_WRAP))
+        .commit()
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  fun clearStoredSession(): Boolean {
+    return try {
+      sessionPreferences().edit().clear().commit()
+    } catch (_: Exception) {
+      false
+    }
+  }
+
   fun getCurrentPositionJson(optionsJson: String?): String {
     val options = try {
       if (optionsJson.isNullOrEmpty()) JSONObject() else JSONObject(optionsJson)

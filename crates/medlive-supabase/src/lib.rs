@@ -36,7 +36,7 @@ pub struct SupabaseClient {
     publishable_key: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthUser {
     pub id: String,
     pub email: Option<String>,
@@ -46,7 +46,7 @@ pub struct AuthUser {
     pub user_metadata: Value,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthSession {
     pub access_token: String,
     pub refresh_token: String,
@@ -160,7 +160,7 @@ struct DoctorConsentInsert<'a> {
 }
 
 
-const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,created_at";
+const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,preferred_language,created_at";
 const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,payment_status,offer_attempt_count,offer_expires_at,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
 
 
@@ -226,6 +226,8 @@ pub struct DoctorProfile {
     pub verification_status: String,
     pub is_accepting_requests: bool,
     pub max_concurrent_consultations: i16,
+    #[serde(default)]
+    pub preferred_language: Option<String>,
     pub created_at: Option<String>,
 }
 
@@ -792,6 +794,16 @@ impl SupabaseClient {
             "Choose a stronger password."
         } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             "Your session could not be verified. Sign in again."
+        } else if status == StatusCode::SERVICE_UNAVAILABLE && lower.contains("upi receiving id") {
+            "UPI checkout is not configured. The Medlive receiving UPI ID must be added to the Doctor project's Edge Function secrets."
+        } else if status == StatusCode::SERVICE_UNAVAILABLE && lower.contains("audio relay") {
+            "Audio calling is not configured. Add TURN_KEY_ID and TURN_KEY_API_TOKEN to the Doctor project's Edge Function secrets."
+        } else if status == StatusCode::NOT_FOUND && (
+            lower.contains("requested function was not found")
+                || lower.contains("could not find the function")
+                || lower.contains("function not found")
+        ) {
+            "A required Medlive backend function is missing. Deploy the current Edge Functions to the Doctor Supabase project."
         } else if status == StatusCode::SERVICE_UNAVAILABLE || status.is_server_error() {
             "The Medlive service is temporarily unavailable. Try again shortly."
         } else if !raw.is_empty() {
@@ -909,7 +921,9 @@ impl SupabaseClient {
             .map(|duration| duration.as_secs() as i64)
             .unwrap_or(0);
 
-        if session.expires_at.is_some_and(|expiry| expiry <= now + 90) {
+        // Refresh when expiry is missing or close. A persisted session should
+        // never be treated as valid forever just because its expiry was omitted.
+        if session.expires_at.is_none_or(|expiry| expiry <= now + 90) {
             self.refresh_session(session).await
         } else {
             Ok(session.clone())
@@ -2339,6 +2353,27 @@ impl SupabaseClient {
         let id_filter = format!("eq.{}", valid_session.user.id);
         let response = self.authenticated_headers(
             self.http.patch(self.rest_url("patient_profiles"))
+                .query(&[("id", id_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &valid_session,
+        ).json(&json!({ "preferred_language": language }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    pub async fn set_doctor_language(
+        &self,
+        session: &AuthSession,
+        language: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        if !matches!(language, "en" | "hi" | "bn") {
+            return Err(SupabaseError::Api("Choose English, Hindi or Bengali.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("doctor_profiles"))
                 .query(&[("id", id_filter.as_str())])
                 .header("Prefer", "return=minimal"),
             &valid_session,
