@@ -200,22 +200,6 @@ fn App() -> Element {
         });
     });
 
-    use_effect(move || {
-        if !session_restore_complete() { return; }
-        let current = session();
-        spawn(async move {
-            let mut store = SecureSessionStore::new();
-            match current {
-                Some(active) => {
-                    if let Ok(serialized) = serde_json::to_string(&active) {
-                        let _ = store.save(&serialized);
-                    }
-                }
-                None => { let _ = store.clear(); }
-            }
-        });
-    });
-
     let mut registration_council = use_signal(String::new);
     let mut specialty = use_signal(String::new);
     let mut service_locality_input = use_signal(String::new);
@@ -223,6 +207,20 @@ fn App() -> Element {
     let mut service_state_input = use_signal(String::new);
     let mut years_experience = use_signal(|| "0".to_string());
     let mut bio = use_signal(String::new);
+
+    use_effect(move || {
+        if !session_restore_complete() { return; }
+        let current = session();
+        let mut store = SecureSessionStore::new();
+        match current {
+            Some(active) => {
+                if let Ok(serialized) = serde_json::to_string(&active) {
+                    let _ = store.save(&serialized);
+                }
+            }
+            None => { let _ = store.clear(); }
+        }
+    });
 
     use_effect(move || {
         let selected_id = active_consultation_id();
