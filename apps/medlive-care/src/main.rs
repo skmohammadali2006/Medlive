@@ -138,6 +138,7 @@ fn App() -> Element {
     let mut full_name = use_signal(String::new);
     let mut phone = use_signal(String::new);
     let mut registration_number = use_signal(String::new);
+    let mut preferred_language = use_signal(|| "en".to_string());
 
     let mut registration_council = use_signal(String::new);
     let mut specialty = use_signal(String::new);
@@ -164,6 +165,7 @@ fn App() -> Element {
                             years_experience.set(saved_profile.years_experience.to_string());
                             registration_number.set(saved_profile.registration_number.clone().unwrap_or_default());
                             registration_council.set(saved_profile.registration_council.clone().unwrap_or_default());
+                            preferred_language.set(saved_profile.preferred_language.clone().unwrap_or_else(|| "en".to_string()));
                             profile.set(Some(saved_profile));
                             match auth_client.list_doctor_requests(&current_session).await {
                                 Ok((updated, rows)) => { current_session = updated; requests.set(rows); }
@@ -401,6 +403,7 @@ fn App() -> Element {
                                                 years_experience.set(saved.years_experience.to_string());
                                                 registration_number.set(saved.registration_number.clone().unwrap_or_default());
                                                 registration_council.set(saved.registration_council.clone().unwrap_or_default());
+                                                preferred_language.set(saved.preferred_language.clone().unwrap_or_else(|| "en".to_string()));
                                             }
                                             session.set(Some(current_session.clone()));
                                             profile.set(current_profile);
@@ -1615,6 +1618,36 @@ fn App() -> Element {
                         },
                         if profile_saving() { "Saving profile…" } else { "Save profile" }
                     }
+                }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Settings" }
+                    label { "Language" }
+                    select {
+                        class: "ml-settings-select",
+                        value: "{preferred_language}",
+                        aria_label: "Choose doctor app language",
+                        onchange: move |event| {
+                            let next_language = event.value();
+                            preferred_language.set(next_language.clone());
+                            let c = client.read().as_ref().cloned();
+                            let active_session = session();
+                            spawn(async move {
+                                if let (Some(c), Some(active_session)) = (c, active_session) {
+                                    match c.set_doctor_language(&active_session, &next_language).await {
+                                        Ok(updated_session) => {
+                                            session.set(Some(updated_session));
+                                            notice.set("Language preference saved.".to_string());
+                                        }
+                                        Err(err) => error.set(format!("Language preference could not be saved: {err}")),
+                                    }
+                                }
+                            });
+                        },
+                        option { value: "en", "English" }
+                        option { value: "hi", "हिन्दी" }
+                        option { value: "bn", "বাংলা" }
+                    }
+                    p { class: "ml-field-help", "This preference is saved to your doctor profile. The doctor workspace currently displays English labels." }
                 }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Clinic and service area" }
