@@ -462,14 +462,6 @@ fn App() -> Element {
                                                         }
                                                         Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
                                                     }
-                                                    match c.list_doctor_availability(&current_session).await {
-                                                        Ok((updated_session, rows)) => {
-                                                            current_session = updated_session;
-                                                            session.set(Some(current_session.clone()));
-                                                            availability.set(rows);
-                                                        }
-                                                        Err(err) => error.set(err.to_string()),
-                                                    }
                                                     match c.list_doctor_credentials(&current_session).await {
                                                         Ok((updated_session, rows)) => {
                                                             current_session = updated_session;
@@ -1917,7 +1909,6 @@ fn App() -> Element {
                         ledger.set(Vec::new());
                         wallet.set(None);
                         withdrawals.set(Vec::new());
-                        availability.set(Vec::new());
                         credentials.set(Vec::new());
                         credential_signed_url.set(None);
                         service_areas.set(Vec::new());
