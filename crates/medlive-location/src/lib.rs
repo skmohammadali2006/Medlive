@@ -283,20 +283,20 @@ fn getCurrentPositionJson(_: &GeolocationPlugin, _: String) -> Result<String> {
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[allow(non_snake_case)]
-fn readStoredSessionJson(_: &GeolocationPlugin) -> Result<String> {
-    Err(LocationError::UnsupportedPlatform)
+fn readStoredSessionJson(_: &GeolocationPlugin) -> String {
+    String::new()
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[allow(non_snake_case)]
-fn saveStoredSessionJson(_: &GeolocationPlugin, _: String) -> Result<bool> {
-    Err(LocationError::UnsupportedPlatform)
+fn saveStoredSessionJson(_: &GeolocationPlugin, _: String) -> bool {
+    false
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[allow(non_snake_case)]
-fn clearStoredSession(_: &GeolocationPlugin) -> Result<bool> {
-    Err(LocationError::UnsupportedPlatform)
+fn clearStoredSession(_: &GeolocationPlugin) -> bool {
+    false
 }
 
 #[cfg(test)]
