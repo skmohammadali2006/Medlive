@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 mod validation;
 mod i18n;
 use medlive_design_system::{tokens, ChatBubble, ContactPage, ContactRequestData, EmptyState, InformationPage, InlineAlert, BRAND_NAME};
-use medlive_location::{Geolocation, PositionOptions};
+use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
     AudioCallSession, ConsultationMessage, PatientConsultation, PatientHealthRecord,
@@ -58,6 +58,8 @@ fn App() -> Element {
     let mut support_error = use_signal(|| None::<String>);
     let mut support_notice = use_signal(|| None::<String>);
     let mut session = use_signal(|| None::<AuthSession>);
+    let mut auth_restoring = use_signal(|| true);
+    let mut session_restore_complete = use_signal(|| false);
     let mut profile = use_signal(|| None::<PatientProfile>);
     let doctor_api = use_signal(|| {
         match (
@@ -122,6 +124,58 @@ fn App() -> Element {
     let mut date_of_birth = use_signal(String::new);
     let mut locality = use_signal(String::new);
     let mut terms_accepted = use_signal(|| false);
+
+    use_effect(move || {
+        let client = api.read().as_ref().ok().cloned();
+        spawn(async move {
+            let mut store = SecureSessionStore::new();
+            let stored = store.load().ok().flatten();
+            if let (Some(client), Some(serialized)) = (client, stored) {
+                if let Ok(saved_session) = serde_json::from_str::<AuthSession>(&serialized) {
+                    match client.get_patient_profile(&saved_session).await {
+                        Ok((updated_session, Some(saved_profile))) => {
+                            language.set(crate::i18n::Language::from_code(&saved_profile.preferred_language).code().to_string());
+                            profile.set(Some(saved_profile));
+                            is_new_profile.set(false);
+                            session.set(Some(updated_session));
+                            selected.set(UserTab::Home);
+                            screen.set(Screen::Main);
+                        }
+                        Ok((updated_session, None)) => {
+                            full_name.set(updated_session.user.user_metadata.get("full_name").and_then(serde_json::Value::as_str).unwrap_or("").to_string());
+                            phone.set(updated_session.user.phone.unwrap_or_default());
+                            session.set(Some(updated_session));
+                            is_new_profile.set(true);
+                            screen.set(Screen::CompleteProfile);
+                        }
+                        Err(_) => {
+                            let _ = store.clear();
+                        }
+                    }
+                } else {
+                    let _ = store.clear();
+                }
+            }
+            session_restore_complete.set(true);
+            auth_restoring.set(false);
+        });
+    });
+
+    use_effect(move || {
+        if !session_restore_complete() { return; }
+        let current = session();
+        spawn(async move {
+            let mut store = SecureSessionStore::new();
+            match current {
+                Some(active) => {
+                    if let Ok(serialized) = serde_json::to_string(&active) {
+                        let _ = store.save(&serialized);
+                    }
+                }
+                None => { let _ = store.clear(); }
+            }
+        });
+    });
 
     use_effect(move || {
         let client = doctor_api.read().as_ref().ok().cloned();
@@ -2018,7 +2072,13 @@ fn App() -> Element {
     rsx! {
         style { "{styles}" }
         div { class: "ml-app",
-            if screen() == Screen::Main {
+            if auth_restoring() {
+                section { class: "ml-session-restore",
+                    img { class: "ml-session-logo", src: asset!("/assets/medlive-patient-logo.png"), alt: "Medlive" }
+                    strong { "Medlive" }
+                    p { class: "ml-small ml-muted", "Restoring your secure session…" }
+                }
+            } else if screen() == Screen::Main {
                 header { class: "ml-topbar",
                     div { class: "ml-brand",
                         span { class: "ml-brand-mark", "M" }
