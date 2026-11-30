@@ -39,7 +39,8 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
-            libxdo-dev
+            libxdo-dev \
+            python3-pil
 
       - name: Install Java
         uses: actions/setup-java@v4
@@ -96,12 +97,32 @@ jobs:
         working-directory: apps/medlive
         run: dx bundle --android --release --package-types apk --target aarch64-linux-android
 
-      - name: Collect patient APK
+      - name: Patch patient launcher icon and rebuild APK
+        run: |
+          android_dir="$(find target/dx/medlive -type d -path '*/release/android/app' | head -n 1)"
+          test -n "$android_dir"
+          python3 .github/scripts/patch_android_launcher_icons.py apps/medlive/assets/medlive-patient-icon.png "$android_dir/app/src/main/res"
+          (cd "$android_dir" && ./gradlew assembleRelease)
+
+      - name: Collect and verify patient APK
         run: |
           mkdir -p artifacts
-          apk="$(find target/dx -type f -name '*.apk' | head -n 1)"
+          apk="$(find target/dx/medlive -path '*/build/outputs/apk/release/*.apk' | head -n 1)"
           test -n "$apk"
-          cp "$apk" artifacts/Medlive-patient.apk
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
+          if "$apksigner" verify "$apk" >/dev/null 2>&1; then
+            cp "$apk" artifacts/Medlive-patient.apk
+          else
+            mkdir -p "$HOME/.android"
+            if [ ! -f "$HOME/.android/debug.keystore" ]; then
+              keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            "$zipalign" -p -f 4 "$apk" artifacts/Medlive-patient-aligned.apk
+            "$apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out artifacts/Medlive-patient.apk artifacts/Medlive-patient-aligned.apk
+            rm -f artifacts/Medlive-patient-aligned.apk
+          fi
+          "$apksigner" verify artifacts/Medlive-patient.apk
 
       - name: Clear patient bundle output before doctor build
         run: find target/dx -type f -name '*.apk' -delete
@@ -110,11 +131,31 @@ jobs:
         working-directory: apps/medlive-care
         run: dx bundle --android --release --package-types apk --target aarch64-linux-android
 
-      - name: Collect doctor APK
+      - name: Patch doctor launcher icon and rebuild APK
         run: |
-          apk="$(find target/dx -type f -name '*.apk' | head -n 1)"
+          android_dir="$(find target/dx/medlive-care -type d -path '*/release/android/app' | head -n 1)"
+          test -n "$android_dir"
+          python3 .github/scripts/patch_android_launcher_icons.py apps/medlive-care/assets/medlive-doctor-icon.png "$android_dir/app/src/main/res"
+          (cd "$android_dir" && ./gradlew assembleRelease)
+
+      - name: Collect and verify doctor APK
+        run: |
+          apk="$(find target/dx/medlive-care -path '*/build/outputs/apk/release/*.apk' | head -n 1)"
           test -n "$apk"
-          cp "$apk" artifacts/Medlive-care.apk
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
+          if "$apksigner" verify "$apk" >/dev/null 2>&1; then
+            cp "$apk" artifacts/Medlive-care.apk
+          else
+            mkdir -p "$HOME/.android"
+            if [ ! -f "$HOME/.android/debug.keystore" ]; then
+              keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            "$zipalign" -p -f 4 "$apk" artifacts/Medlive-care-aligned.apk
+            "$apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out artifacts/Medlive-care.apk artifacts/Medlive-care-aligned.apk
+            rm -f artifacts/Medlive-care-aligned.apk
+          fi
+          "$apksigner" verify artifacts/Medlive-care.apk
 
       - name: Verify APK outputs
         run: |

@@ -158,6 +158,90 @@ pub fn Emergency112Banner(title: String, copy: String, cta_label: String) -> Ele
     }
 }
 
+/// Visual color variant for Practo-style editorial live banner slides.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LiveBannerTone {
+    Navy,
+    Teal,
+    Crimson,
+    Slate,
+}
+
+/// Data model for a single live homepage banner slide.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LiveBannerItem {
+    pub tag: String,
+    pub is_live: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub cta_label: String,
+    pub tone: LiveBannerTone,
+    pub icon: ClinicalIcon,
+}
+
+/// Practo-inspired horizontal live editorial banner strip with indicator dots and CTA trigger.
+#[component]
+pub fn LiveBannerCarousel(
+    slides: Vec<LiveBannerItem>,
+    active_index: usize,
+    on_select: EventHandler<usize>,
+    on_cta: EventHandler<usize>,
+) -> Element {
+    if slides.is_empty() {
+        return rsx! {};
+    }
+    let idx = active_index % slides.len();
+    let slide = &slides[idx];
+    let tone_class = match slide.tone {
+        LiveBannerTone::Navy => "ml-live-slide is-navy",
+        LiveBannerTone::Teal => "ml-live-slide is-teal",
+        LiveBannerTone::Crimson => "ml-live-slide is-crimson",
+        LiveBannerTone::Slate => "ml-live-slide is-slate",
+    };
+
+    rsx! {
+        div { class: "ml-live-carousel",
+            div { class: "{tone_class}",
+                div { class: "ml-live-copy",
+                    span { class: "ml-live-tag",
+                        if slide.is_live {
+                            span { class: "ml-live-dot" }
+                        }
+                        span { "{slide.tag}" }
+                    }
+                    h2 { class: "ml-live-title", "{slide.title}" }
+                    p { class: "ml-live-sub", "{slide.subtitle}" }
+                    button {
+                        class: "ml-live-cta",
+                        onclick: move |_| on_cta.call(idx),
+                        span { "{slide.cta_label}" }
+                        SvgIcon { icon: ClinicalIcon::ChevronRight, size: 14 }
+                    }
+                }
+                div { class: "ml-live-emblem",
+                    SvgIcon { icon: slide.icon, size: 30 }
+                }
+            }
+            if slides.len() > 1 {
+                div { class: "ml-live-dots",
+                    {(0..slides.len()).map(|dot_idx| {
+                        let cls = if dot_idx == idx { "ml-live-dot-btn is-active" } else { "ml-live-dot-btn" };
+                        let label = format!("Banner {}", dot_idx + 1);
+                        rsx! {
+                            button {
+                                key: "{dot_idx}",
+                                class: "{cls}",
+                                aria_label: "{label}",
+                                onclick: move |_| on_select.call(dot_idx),
+                            }
+                        }
+                    })}
+                }
+            }
+        }
+    }
+}
+
 /// Reusable fixed bottom-bar navigation tab button with pure-Rust SVG icon and optional badge.
 #[component]
 pub fn BottomTabButton(

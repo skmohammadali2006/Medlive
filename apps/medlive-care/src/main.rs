@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
 use medlive_design_system::{
     clinical_stylesheet, BottomTabButton, CareShortcutTile, ChatBubble, ClinicalIcon, ContactPage,
-    ContactRequestData, InformationPage, MetricCard, SectionHeading, StatusPill, SvgIcon,
-    TrustStrip,
+    ContactRequestData, InformationPage, LiveBannerCarousel, LiveBannerItem, LiveBannerTone,
+    MetricCard, SectionHeading, StatusPill, SvgIcon, TrustStrip,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::AudioCallSession;
@@ -365,6 +365,8 @@ fn App() -> Element {
     let mut chat_attachment_sending = use_signal(|| false);
     let mut note_saving = use_signal(|| false);
     let mut prescription_saving = use_signal(|| false);
+    let mut prescription_issuing = use_signal(|| false);
+    let mut doctor_banner_idx = use_signal(|| 0usize);
     let mut note_subjective = use_signal(String::new);
     let mut note_objective = use_signal(String::new);
     let mut note_assessment = use_signal(String::new);
@@ -702,6 +704,22 @@ fn App() -> Element {
                     }
                     _ => {}
                 }
+            }
+        });
+    });
+
+    use_effect(move || {
+        if session().is_none() || profile().is_none() || selected() != DoctorTab::Overview {
+            return;
+        }
+        spawn(async move {
+            loop {
+                futures_timer::Delay::new(std::time::Duration::from_secs(5)).await;
+                if session.peek().is_none() || profile.peek().is_none() || *selected.peek() != DoctorTab::Overview {
+                    break;
+                }
+                let next = (*doctor_banner_idx.peek() + 1) % 3;
+                doctor_banner_idx.set(next);
             }
         });
     });
@@ -1115,28 +1133,62 @@ fn App() -> Element {
     });
 
     let active_cases_count = request_rows.iter().filter(|r| matches!(r.status.as_str(), "accepted" | "in_progress")).count();
+    let doctor_live_slides = vec![
+        LiveBannerItem {
+            tag: if is_online { "LIVE · ACCEPTING".to_string() } else { "OFFLINE".to_string() },
+            is_live: is_online,
+            title: if pending_count > 0 {
+                format!("{pending_count} Incoming Request(s)")
+            } else if is_online {
+                "Listening Nearby via GPS".to_string()
+            } else {
+                "Switch Online to Receive Calls".to_string()
+            },
+            subtitle: if service_areas().is_empty() {
+                "Add your clinic GPS area in Profile to enter matching".to_string()
+            } else {
+                "Matched patient offers trigger your incoming call ring".to_string()
+            },
+            cta_label: if service_areas().is_empty() { "Set GPS".to_string() } else { "Open Queue".to_string() },
+            tone: if is_online { LiveBannerTone::Teal } else { LiveBannerTone::Navy },
+            icon: ClinicalIcon::Queue,
+        },
+        LiveBannerItem {
+            tag: "CLINICAL DESK".to_string(),
+            is_live: active_cases_count > 0,
+            title: format!("{active_cases_count} Active Consultation(s)"),
+            subtitle: "Audio call room, SOAP notes and digital R2 prescriptions".to_string(),
+            cta_label: "Open Calls".to_string(),
+            tone: LiveBannerTone::Navy,
+            icon: ClinicalIcon::Stethoscope,
+        },
+        LiveBannerItem {
+            tag: "WALLET & PAYOUTS".to_string(),
+            is_live: false,
+            title: format!("{wallet_available_display} Available"),
+            subtitle: format!("{completed_count} completed · ₹190 gross per consult"),
+            cta_label: "Earnings".to_string(),
+            tone: LiveBannerTone::Slate,
+            icon: ClinicalIcon::Wallet,
+        },
+    ];
 
     let page = match selected() {
         DoctorTab::Overview => rsx! {
             section { class: "ml-care-main",
-                section { class: "ml-hero-practo",
-                    div { class: "ml-hero-badge",
-                        SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 14 }
-                        span {
-                            if current_profile.verification_status == "verified" {
-                                "Verified Medical Practitioner"
-                            } else {
-                                "Verification: {current_profile.verification_status}"
-                            }
+                section { class: "ml-practo-search-card",
+                    div { class: "ml-practo-card-head",
+                        h1 { class: "ml-practo-card-title", "Dr. {current_profile.full_name}" }
+                        StatusPill {
+                            label: current_profile.verification_status.to_uppercase(),
+                            tone: Some(if current_profile.verification_status == "verified" { "success" } else { "warning" }.to_string()),
                         }
                     }
-                    h1 { class: "ml-hero-title", "Welcome, {current_profile.full_name}" }
-                    p { class: "ml-hero-copy", "Your clinical workspace and live patient consultation desk." }
                     div { class: if is_online { "ml-availability is-online" } else { "ml-availability" },
                         div {
-                            div { class: "ml-availability-title", if is_online { "Accepting requests" } else { "Not accepting requests" } }
+                            div { class: "ml-availability-title", if is_online { "Accepting patient calls" } else { "Not accepting requests" } }
                             p { class: "ml-availability-description",
-                                if current_profile.verification_status == "verified" { "Control your live request availability." } else { "Verification is required before you can go online." }
+                                if current_profile.verification_status == "verified" { "Toggle your live consultation availability." } else { "Verification is required before going online." }
                             }
                         }
                         button {
@@ -1162,6 +1214,24 @@ fn App() -> Element {
                             span {}
                         }
                     }
+                }
+                LiveBannerCarousel {
+                    slides: doctor_live_slides,
+                    active_index: doctor_banner_idx(),
+                    on_select: move |idx| doctor_banner_idx.set(idx),
+                    on_cta: move |idx| {
+                        match idx {
+                            0 => {
+                                if service_areas().is_empty() {
+                                    selected.set(DoctorTab::Profile);
+                                } else {
+                                    selected.set(DoctorTab::Requests);
+                                }
+                            }
+                            1 => selected.set(DoctorTab::Consultations),
+                            _ => selected.set(DoctorTab::Earnings),
+                        }
+                    },
                 }
                 TrustStrip {
                     verified_label: format!("Reg: {doctor_registration}"),
@@ -1656,13 +1726,22 @@ fn App() -> Element {
                                 if prescription.status == "draft" {
                                     button {
                                         class: "ml-button ml-button--secondary ml-button--block",
+                                        disabled: prescription_issuing(),
                                         onclick: move |_| {
                                             let c = client.read().as_ref().cloned(); let s = session(); let id = prescription_id.clone();
+                                            prescription_issuing.set(true);
+                                            error.set(String::new());
+                                            notice.set(String::new());
                                             spawn(async move {
                                                 if let (Some(c), Some(s)) = (c, s) {
                                                     match c.acknowledge_prescription(&s, &id).await {
                                                         Ok((updated_session, issued_prescription)) => {
                                                             session.set(Some(updated_session.clone()));
+                                                            let mut next_rows = prescriptions();
+                                                            if let Some(slot) = next_rows.iter_mut().find(|item| item.id == issued_prescription.id) {
+                                                                *slot = issued_prescription.clone();
+                                                            }
+                                                            prescriptions.set(next_rows);
                                                             notice.set("Prescription PDF generated and stored privately in Cloudflare R2.".to_string());
                                                             if let Some(consultation_id) = active_consultation_id() {
                                                                 if let Ok((updated_session, rows)) = c.list_consultation_prescriptions(&updated_session, &consultation_id).await {
@@ -1672,10 +1751,13 @@ fn App() -> Element {
                                                         }
                                                         Err(err) => error.set(err.to_string()),
                                                     }
+                                                } else {
+                                                    error.set("Sign in again before issuing a prescription.".to_string());
                                                 }
+                                                prescription_issuing.set(false);
                                             });
                                         },
-                                        "Issue prescription and generate PDF"
+                                        if prescription_issuing() { "Generating PDF…" } else { "Issue prescription and generate PDF" }
                                     }
                                 } else {
                                     p { class: "ml-small ml-muted", "Approved in the app at {prescription.signed_at.clone().unwrap_or_default()}" }
@@ -1830,7 +1912,6 @@ fn App() -> Element {
                     if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
                     }
                 })}
-                if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
             }
         },
         DoctorTab::Earnings => rsx! {
