@@ -10,7 +10,7 @@ use medlive_supabase::AudioCallSession;
 const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
 const PRIVACY_VERSION: &str = "medlive-doctor-privacy-draft-v1";
 use medlive_supabase::{
-    AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
+    AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorCredential, DoctorCredentialUpload, DoctorSignatureUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
     DoctorProfile, DoctorProfileInput, DoctorRequest, Prescription, PrescriptionInput,
     DoctorWalletSummary, DoctorWithdrawalRequest, DoctorBankPayoutDetails, SignUpOutcome, SupabaseClient,
 };
@@ -350,6 +350,10 @@ fn App() -> Element {
     let mut credential_error = use_signal(|| None::<String>);
     let mut credential_notice = use_signal(|| None::<String>);
     let mut credential_signed_url = use_signal(|| None::<String>);
+    let mut prescription_signature_file = use_signal(|| None::<DoctorSignatureUpload>);
+    let mut signature_upload_busy = use_signal(|| false);
+    let mut signature_upload_error = use_signal(String::new);
+    let mut signature_upload_notice = use_signal(String::new);
     let mut active_consultation_id = use_signal(|| None::<String>);
     let mut active_audio_call = use_signal(|| None::<AudioCallSession>);
     let mut audio_call_loading = use_signal(|| false);
@@ -948,6 +952,52 @@ fn App() -> Element {
                     input { r#type: "number", value: "{years_experience}", oninput: move |e| years_experience.set(e.value()) }
                     label { "Professional biography" }
                     textarea { value: "{bio}", placeholder: "Qualifications, clinical experience and practice focus", oninput: move |e| bio.set(e.value()) }
+                    label { "Prescription signature (PNG or JPG, max 2 MB)" }
+                    input {
+                        r#type: "file",
+                        accept: ".png,.jpg,.jpeg,image/png,image/jpeg",
+                        onchange: move |event| {
+                            let files = event.files();
+                            signature_upload_error.set(String::new());
+                            signature_upload_notice.set(String::new());
+                            prescription_signature_file.set(None);
+                            for file in files {
+                                if file.size() == 0 || file.size() > 2 * 1024 * 1024 {
+                                    signature_upload_error.set("Choose a PNG or JPG signature image smaller than 2 MB.".to_string());
+                                    break;
+                                }
+                                let file_name = file.name();
+                                let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                    "png" => "image/png".to_string(),
+                                    "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                    _ => "application/octet-stream".to_string(),
+                                });
+                                if !matches!(mime_type.as_str(), "image/png" | "image/jpeg") {
+                                    signature_upload_error.set("Only PNG and JPG signature images are accepted.".to_string());
+                                    break;
+                                }
+                                spawn(async move {
+                                    match file.read_bytes().await {
+                                        Ok(bytes) => {
+                                            prescription_signature_file.set(Some(DoctorSignatureUpload {
+                                                file_name,
+                                                mime_type,
+                                                bytes: bytes.to_vec(),
+                                            }));
+                                            signature_upload_notice.set("Signature image selected.".to_string());
+                                        }
+                                        Err(_) => signature_upload_error.set("The selected signature image could not be read.".to_string()),
+                                    }
+                                });
+                                break;
+                            }
+                        }
+                    }
+                    if prescription_signature_file().is_some() {
+                        p { class: "ml-small ml-muted", "Your signature image is ready to save with your professional profile." }
+                    }
+                    if !signature_upload_error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{signature_upload_error}" } }
+                    if !signature_upload_notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{signature_upload_notice}" } }
                     div { class: "ml-info-card",
                         label { class: "ml-consent-row",
                             input {
@@ -978,12 +1028,15 @@ fn App() -> Element {
                             let chosen_city = service_city_input().trim().to_string();
                             let chosen_state = service_state_input().trim().to_string();
                             let accepted_consent = consent_accepted();
+                            let selected_signature = prescription_signature_file();
                             loading.set(true); error.set(String::new());
                             spawn(async move {
                                 if !accepted_consent {
                                     error.set("Read and accept the Terms and Privacy Policy before continuing.".to_string());
                                 } else if input.full_name.len() < 2 || input.registration_number.is_empty() || input.registration_council.is_empty() || chosen_specialty.len() < 2 || chosen_locality.len() < 2 || chosen_city.len() < 2 || chosen_state.len() < 2 {
                                     error.set("Enter your name, registration number, registration council, speciality, locality, city and state.".to_string());
+                                } else if selected_signature.is_none() {
+                                    error.set("Upload your prescription signature before submitting your doctor profile.".to_string());
                                 } else if let (Some(c), Some(s)) = (c, s) {
                                     let consented_session = match c.record_doctor_initial_consents(&s, TERMS_VERSION, PRIVACY_VERSION).await {
                                         Ok(updated_session) => updated_session,
@@ -995,17 +1048,30 @@ fn App() -> Element {
                                     };
                                     session.set(Some(consented_session.clone()));
                                     match c.create_doctor_profile(&consented_session, &input).await {
-                                        Ok((s, p)) => {
-                                            profile.set(Some(p));
-                                            let s = match c.add_doctor_specialty(&s, &chosen_specialty).await {
-                                                Ok(s) => s,
-                                                Err(err) => { session.set(Some(s)); error.set(format!("Profile saved, but speciality submission failed: {err}")); loading.set(false); return; }
-                                            };
-                                            match c.add_doctor_service_area(&s, &chosen_locality, &chosen_city, &chosen_state).await {
-                                                Ok(s) => session.set(Some(s)),
-                                                Err(err) => { session.set(Some(s)); error.set(format!("Profile and speciality saved, but service area submission failed: {err}")); loading.set(false); return; }
+                                        Ok((created_session, created_profile)) => {
+                                            let signature_input = selected_signature.as_ref().expect("signature was validated before profile submission").clone();
+                                            match c.upload_doctor_signature(&created_session, &signature_input).await {
+                                                Ok((signature_session, signed_profile)) => {
+                                                    profile.set(Some(signed_profile));
+                                                    session.set(Some(signature_session.clone()));
+                                                    let s = match c.add_doctor_specialty(&signature_session, &chosen_specialty).await {
+                                                        Ok(s) => s,
+                                                        Err(err) => { session.set(Some(signature_session)); error.set(format!("Profile and signature saved, but speciality submission failed: {err}")); loading.set(false); return; }
+                                                    };
+                                                    match c.add_doctor_service_area(&s, &chosen_locality, &chosen_city, &chosen_state).await {
+                                                        Ok(s) => session.set(Some(s)),
+                                                        Err(err) => { session.set(Some(s)); error.set(format!("Profile, signature and speciality saved, but service area submission failed: {err}")); loading.set(false); return; }
+                                                    }
+                                                    notice.set("Profile submitted with your prescription signature. Verification is pending.".to_string());
+                                                }
+                                                Err(err) => {
+                                                    session.set(Some(created_session));
+                                                    profile.set(Some(created_profile));
+                                                    error.set(format!("Your profile was saved, but the prescription signature could not be stored. Upload it again from your profile. {err}"));
+                                                    loading.set(false);
+                                                    return;
+                                                }
                                             }
-                                            notice.set("Profile submitted. Verification is pending. You cannot accept patient requests yet.".to_string());
                                         }
                                         Err(err) => error.set(err.to_string()),
                                     }
@@ -1040,6 +1106,7 @@ fn App() -> Element {
     let wallet_pending_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.pending_withdrawal_paise).unwrap_or(0) as f64 / 100.0);
     let wallet_earned_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.earned_paise).unwrap_or(0) as f64 / 100.0);
     let wallet_paid_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.paid_out_paise).unwrap_or(0) as f64 / 100.0);
+    let wallet_pending_payment_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.pending_payment_paise).unwrap_or(0) as f64 / 100.0);
     let doctor_phone = current_profile.phone.clone().unwrap_or_else(|| "Not added".to_string());
     let doctor_registration = current_profile.registration_number.clone().unwrap_or_else(|| "Pending".to_string());
     let doctor_council = current_profile.registration_council.clone().unwrap_or_else(|| "Pending".to_string());
@@ -1916,16 +1983,16 @@ fn App() -> Element {
         },
         DoctorTab::Earnings => rsx! {
             section { class: "ml-care-main",
-                SectionHeading { title: "Earnings".to_string(), subtitle: Some("Wallet balance, withdrawal requests and your ledger.".to_string()) }
+                SectionHeading { title: "Earnings".to_string() }
                 div { class: "ml-grid ml-grid--2",
                     div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "{wallet_available_display}" } }
                     div { class: "ml-card", div { class: "ml-eyebrow", "PENDING WITHDRAWAL" } h2 { class: "ml-heading", "{wallet_pending_display}" } }
                     div { class: "ml-card", div { class: "ml-eyebrow", "TOTAL EARNED" } h2 { class: "ml-heading", "{wallet_earned_display}" } }
                     div { class: "ml-card", div { class: "ml-eyebrow", "PAID OUT" } h2 { class: "ml-heading", "{wallet_paid_display}" } }
+                    div { class: "ml-card", div { class: "ml-eyebrow", "AWAITING PATIENT PAYMENT" } h2 { class: "ml-heading", "{wallet_pending_payment_display}" } }
                 }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Request a withdrawal" }
-                    p { class: "ml-small ml-muted", "Minimum withdrawal ₹100. UPI payouts are sent to the UPI ID you provide. Offline payouts use your bank beneficiary details. Medlive reviews each request and records the transfer reference before marking it paid. Transfers are not initiated automatically from this app." }
                     label { "Amount in rupees" }
                     input { r#type: "number", min: "100", step: "0.01", value: "{withdrawal_amount}", placeholder: "100.00", oninput: move |e| withdrawal_amount.set(e.value()) }
                     label { "Withdrawal method" }
@@ -1936,7 +2003,6 @@ fn App() -> Element {
                     if withdrawal_method() == "online_upi" {
                         label { "UPI ID" }
                         input { value: "{withdrawal_upi}", placeholder: "name@bank", oninput: move |e| withdrawal_upi.set(e.value()) }
-                        p { class: "ml-small ml-muted", "The payout team sends the transfer to this UPI ID and records the transfer UTR. This request does not initiate an automatic bank transfer." }
                     } else {
                         label { "Account holder name" }
                         input { value: "{withdrawal_bank_beneficiary}", placeholder: "Name as registered with bank", oninput: move |e| withdrawal_bank_beneficiary.set(e.value()) }
@@ -2025,9 +2091,12 @@ fn App() -> Element {
                 })}
                 if withdrawals().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } } }
                 h2 { class: "ml-section-title", "Ledger" }
-                p { class: "ml-small ml-muted", "Standard consultation split: ₹200 patient price, ₹190 gross doctor entitlement and ₹10 platform fee. Net settlement may differ." }
                 {ledger_rows.iter().map(|entry| {
-                    let entry_label = entry.entry_type.replace('_', " ").to_uppercase();
+                    let entry_label = if entry.entry_type == "consultation_pending_payment" {
+                        "AWAITING PATIENT PAYMENT".to_string()
+                    } else {
+                        entry.entry_type.replace('_', " ").to_uppercase()
+                    };
                     let entry_amount = format!("₹{:.2}", entry.amount_paise as f64 / 100.0);
                     let entry_description = entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string());
                     let entry_created_at = entry.created_at.clone().unwrap_or_default();
@@ -2206,6 +2275,68 @@ fn App() -> Element {
                 }
                 if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
                 if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", "Prescription signature" }
+                    if current_profile.signature_storage_path.is_some() {
+                        p { class: "ml-small ml-muted", "A signature image is saved and will appear on newly issued prescriptions." }
+                    } else {
+                        p { class: "ml-small ml-muted", "No prescription signature has been uploaded yet." }
+                    }
+                    input {
+                        r#type: "file",
+                        accept: ".png,.jpg,.jpeg,image/png,image/jpeg",
+                        disabled: signature_upload_busy(),
+                        onchange: move |event| {
+                            let files = event.files();
+                            let c = client.read().as_ref().cloned();
+                            let active_session = session();
+                            signature_upload_error.set(String::new());
+                            signature_upload_notice.set(String::new());
+                            for file in files {
+                                if file.size() == 0 || file.size() > 2 * 1024 * 1024 {
+                                    signature_upload_error.set("Choose a PNG or JPG signature image smaller than 2 MB.".to_string());
+                                    break;
+                                }
+                                let file_name = file.name();
+                                let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                    "png" => "image/png".to_string(),
+                                    "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                    _ => "application/octet-stream".to_string(),
+                                });
+                                if !matches!(mime_type.as_str(), "image/png" | "image/jpeg") {
+                                    signature_upload_error.set("Only PNG and JPG signature images are accepted.".to_string());
+                                    break;
+                                }
+                                signature_upload_busy.set(true);
+                                spawn(async move {
+                                    match file.read_bytes().await {
+                                        Ok(bytes) => {
+                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                let upload = DoctorSignatureUpload { file_name, mime_type, bytes: bytes.to_vec() };
+                                                match c.upload_doctor_signature(&active_session, &upload).await {
+                                                    Ok((updated_session, updated_profile)) => {
+                                                        session.set(Some(updated_session));
+                                                        profile.set(Some(updated_profile));
+                                                        signature_upload_notice.set("Prescription signature saved.".to_string());
+                                                    }
+                                                    Err(err) => signature_upload_error.set(err.to_string()),
+                                                }
+                                            } else {
+                                                signature_upload_error.set("Sign in again before uploading your signature.".to_string());
+                                            }
+                                        }
+                                        Err(_) => signature_upload_error.set("The selected signature image could not be read.".to_string()),
+                                    }
+                                    signature_upload_busy.set(false);
+                                });
+                                break;
+                            }
+                        }
+                    }
+                    if signature_upload_busy() { p { class: "ml-small ml-muted", "Saving signature..." } }
+                    if !signature_upload_error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{signature_upload_error}" } }
+                    if !signature_upload_notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{signature_upload_notice}" } }
+                }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Professional credentials" }
                     p { class: "ml-small ml-muted", "Upload medical registration proof, degree certificates and identity evidence. Files remain private and are visible only to your doctor account until reviewed by an authorised operator." }
