@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 use medlive_design_system::{ChatBubble, ContactPage, ContactRequestData, InformationPage, MetricCard, SectionHeading, StatusPill};
-use medlive_location::{Geolocation, PositionOptions};
+use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::AudioCallSession;
 
 const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
@@ -60,6 +60,8 @@ fn App() -> Element {
         }
     });
     let mut session = use_signal(|| None::<AuthSession>);
+    let mut auth_restoring = use_signal(|| true);
+    let mut session_restore_complete = use_signal(|| false);
     let mut profile = use_signal(|| None::<DoctorProfile>);
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
@@ -136,6 +138,81 @@ fn App() -> Element {
     let mut full_name = use_signal(String::new);
     let mut phone = use_signal(String::new);
     let mut registration_number = use_signal(String::new);
+
+    use_effect(move || {
+        let auth_client = client.read().as_ref().cloned();
+        spawn(async move {
+            let mut store = SecureSessionStore::new();
+            let stored = store.load().ok().flatten();
+            if let (Some(auth_client), Some(serialized)) = (auth_client, stored) {
+                if let Ok(saved_session) = serde_json::from_str::<AuthSession>(&serialized) {
+                    match auth_client.get_doctor_profile(&saved_session).await {
+                        Ok((mut current_session, Some(saved_profile))) => {
+                            full_name.set(saved_profile.full_name.clone());
+                            phone.set(saved_profile.phone.clone().unwrap_or_default());
+                            bio.set(saved_profile.bio.clone().unwrap_or_default());
+                            years_experience.set(saved_profile.years_experience.to_string());
+                            registration_number.set(saved_profile.registration_number.clone().unwrap_or_default());
+                            registration_council.set(saved_profile.registration_council.clone().unwrap_or_default());
+                            profile.set(Some(saved_profile));
+                            match auth_client.list_doctor_requests(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; requests.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            match auth_client.list_doctor_ledger(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; ledger.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            match auth_client.get_doctor_wallet_summary(&current_session).await {
+                                Ok((updated, summary)) => { current_session = updated; wallet.set(Some(summary)); }
+                                Err(err) => error.set(format!("Wallet summary unavailable: {err}")),
+                            }
+                            match auth_client.list_doctor_withdrawals(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; withdrawals.set(rows); }
+                                Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
+                            }
+                            match auth_client.list_doctor_availability(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; availability.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            match auth_client.list_doctor_credentials(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; credentials.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            match auth_client.list_my_doctor_service_areas(&current_session).await {
+                                Ok((updated, rows)) => { current_session = updated; service_areas.set(rows); }
+                                Err(err) => error.set(err.to_string()),
+                            }
+                            session.set(Some(current_session));
+                        }
+                        Ok((updated_session, None)) => session.set(Some(updated_session)),
+                        Err(_) => { let _ = store.clear(); }
+                    }
+                } else {
+                    let _ = store.clear();
+                }
+            }
+            session_restore_complete.set(true);
+            auth_restoring.set(false);
+        });
+    });
+
+    use_effect(move || {
+        if !session_restore_complete() { return; }
+        let current = session();
+        spawn(async move {
+            let mut store = SecureSessionStore::new();
+            match current {
+                Some(active) => {
+                    if let Ok(serialized) = serde_json::to_string(&active) {
+                        let _ = store.save(&serialized);
+                    }
+                }
+                None => { let _ = store.clear(); }
+            }
+        });
+    });
+
     let mut registration_council = use_signal(String::new);
     let mut specialty = use_signal(String::new);
     let mut service_locality_input = use_signal(String::new);
@@ -225,6 +302,19 @@ fn App() -> Element {
     });
 
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
+
+    if auth_restoring() {
+        return rsx! {
+            style { "{styles}" }
+            div { class: "ml-care-app",
+                section { class: "ml-session-restore",
+                    img { class: "ml-session-logo", src: asset!("/assets/medlive-doctor-logo.png"), alt: "Medlive Doctor" }
+                    strong { "Medlive Care" }
+                    p { class: "ml-small ml-muted", "Restoring your secure session…" }
+                }
+            }
+        };
+    }
 
     if client.read().is_none() {
         return rsx! {
