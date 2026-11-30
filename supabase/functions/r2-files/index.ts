@@ -7,7 +7,7 @@ import {
   S3Client,
 } from "npm:@aws-sdk/client-s3@3.850.0";
 import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.850.0";
-import { PDFDocument, StandardFonts } from "npm:pdf-lib@1.17.1";
+import { PDFDocument, StandardFonts, rgb } from "npm:pdf-lib@1.17.1";
 
 const PATIENT_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
 const PATIENT_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
@@ -241,7 +241,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   }
 
   const doctorRowsData = await doctorRows("doctor_profiles", {
-    select: "id,full_name,registration_number,registration_council,verification_status",
+    select: "id,full_name,registration_number,registration_council,verification_status,signature_storage_path",
     id: `eq.${participant.id}`,
     limit: "1",
   });
@@ -249,61 +249,209 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   if (!doctor || doctor.verification_status !== "verified") {
     throw new Error("A verified doctor profile is required to issue a prescription.");
   }
-
-  const pdf = await PDFDocument.create();
-  pdf.setTitle("Medlive prescription");
-  pdf.setAuthor("Medlive Care");
-  pdf.setSubject("Doctor-approved consultation prescription");
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  let page = pdf.addPage([595.28, 841.89]);
-  let y = 790;
-  const margin = 48;
-  const lineHeight = 18;
-  const write = (text: string, strong = false, size = 11) => {
-    if (y < 58) {
-      page = pdf.addPage([595.28, 841.89]);
-      y = 790;
-    }
-    page.drawText(text.slice(0, 115), {
-      x: margin, y, size, font: strong ? bold : font,
-    });
-    y -= lineHeight;
-  };
-
-  write("MEDLIVE", true, 21);
-  write("Doctor-approved prescription", true, 15);
-  write(`Issued: ${new Date().toISOString()}`);
-  y -= 10;
-  write(`Patient: ${consultation.patient_display_name || "Patient"}`, true);
-  write(`Doctor: ${doctor.full_name}`);
-  write(`Registration: ${doctor.registration_number || "Not recorded"}`);
-  write(`Council: ${doctor.registration_council || "Not recorded"}`);
-  write(`Consultation ID: ${prescription.consultation_id}`, false, 9);
-  y -= 10;
-  write(`Diagnosis: ${prescription.diagnosis || "Not specified"}`, true);
-  write("Medicines", true, 13);
+  const signatureKey = typeof doctor.signature_storage_path === "string" ? doctor.signature_storage_path : "";
 
   const medicines = Array.isArray(prescription.medicines) ? prescription.medicines : [];
   if (medicines.length === 0) throw new Error("A prescription must contain at least one medicine.");
+
+  const pdf = await PDFDocument.create();
+  let signatureImage: Awaited<ReturnType<typeof pdf.embedPng>> | null = null;
+  if (signatureKey.startsWith(`doctors/${participant.id}/signatures/`)) {
+    const signatureObject = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: signatureKey }));
+    const signatureBytes = await signatureObject.Body?.transformToByteArray();
+    if (!signatureBytes || signatureBytes.length === 0 || signatureBytes.length > 2 * 1024 * 1024) {
+      throw new Error("The saved doctor signature image is missing or invalid. Upload it again in your profile.");
+    }
+    const signatureMime = signatureObject.ContentType ?? "";
+    if (!["image/png", "image/jpeg"].includes(signatureMime)) {
+      throw new Error("The saved doctor signature must be a PNG or JPG image.");
+    }
+    signatureImage = signatureMime === "image/png"
+      ? await pdf.embedPng(signatureBytes)
+      : await pdf.embedJpg(signatureBytes);
+  }
+  pdf.setTitle("Medlive prescription");
+  pdf.setAuthor("Medlive");
+  pdf.setSubject("Doctor-approved consultation prescription");
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const margin = 42;
+  const contentWidth = pageWidth - margin * 2;
+  const ink = rgb(0.13, 0.16, 0.20);
+  const muted = rgb(0.39, 0.43, 0.48);
+  const brand = rgb(0.74, 0.12, 0.17);
+  const pale = rgb(0.99, 0.94, 0.94);
+  const border = rgb(0.89, 0.90, 0.92);
+  let page = pdf.addPage([pageWidth, pageHeight]);
+  let y = 748;
+
+  const drawHeader = (target: typeof page) => {
+    target.drawRectangle({ x: 0, y: pageHeight - 84, width: pageWidth, height: 84, color: brand });
+    target.drawCircle({ x: 65, y: pageHeight - 42, size: 23, color: rgb(1, 1, 1) });
+    target.drawRectangle({ x: 61, y: pageHeight - 54, width: 8, height: 24, color: brand });
+    target.drawRectangle({ x: 53, y: pageHeight - 46, width: 24, height: 8, color: brand });
+    target.drawText("MEDLIVE", { x: 101, y: pageHeight - 43, size: 22, font: bold, color: rgb(1, 1, 1) });
+    target.drawText("DOCTOR-APPROVED PRESCRIPTION", {
+      x: 102, y: pageHeight - 62, size: 8, font, color: rgb(1, 1, 1),
+    });
+    target.drawText("PRESCRIPTION", {
+      x: 440, y: pageHeight - 48, size: 9, font: bold, color: rgb(1, 1, 1),
+    });
+  };
+  drawHeader(page);
+
+  const addPage = () => {
+    page = pdf.addPage([pageWidth, pageHeight]);
+    y = 748;
+    drawHeader(page);
+  };
+  const clean = (value: unknown) => String(value ?? "")
+    .replace(/[’‘]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[–—]/g, "-")
+    .replace(/[^\x20-\xFF]/g, "?");
+  const wrapLines = (value: unknown, size: number, maxWidth: number, strong = false) => {
+    const selectedFont = strong ? bold : font;
+    const words = clean(value).split(/\s+/).filter(Boolean);
+    const lines: string[] = [];
+    let line = "";
+    for (const word of words) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (line && selectedFont.widthOfTextAtSize(candidate, size) > maxWidth) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = candidate;
+      }
+    }
+    if (line) lines.push(line);
+    return lines.length ? lines : [""];
+  };
+  const drawWrapped = (value: unknown, x: number, maxWidth: number, size = 10, strong = false, lineHeight = 14) => {
+    for (const line of wrapLines(value, size, maxWidth, strong)) {
+      if (y < 70) addPage();
+      page.drawText(line, { x, y, size, font: strong ? bold : font, color: ink });
+      y -= lineHeight;
+    }
+  };
+  const section = (title: string) => {
+    if (y < 112) addPage();
+    page.drawRectangle({ x: margin, y: y - 7, width: contentWidth, height: 22, color: pale });
+    page.drawText(title.toUpperCase(), { x: margin + 10, y: y, size: 9, font: bold, color: brand });
+    y -= 31;
+  };
+  const infoCard = (x: number, top: number, width: number, label: string, value: string) => {
+    page.drawRectangle({
+      x, y: top - 60, width, height: 60,
+      color: rgb(0.985, 0.987, 0.99), borderColor: border, borderWidth: 0.7,
+    });
+    page.drawText(label.toUpperCase(), { x: x + 11, y: top - 18, size: 7, font: bold, color: muted });
+    page.drawText(clean(value).slice(0, 60), { x: x + 11, y: top - 39, size: 10, font: bold, color: ink });
+  };
+
+  page.drawText(`Issued: ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`, {
+    x: margin, y, size: 8, font, color: muted,
+  });
+  y -= 27;
+  const cardGap = 12;
+  const cardWidth = (contentWidth - cardGap) / 2;
+  const cardTop = y;
+  infoCard(margin, cardTop, cardWidth, "Patient", consultation.patient_display_name || "Patient");
+  infoCard(margin + cardWidth + cardGap, cardTop, cardWidth, "Doctor", doctor.full_name);
+  y = cardTop - 77;
+  drawWrapped(`Registration: ${doctor.registration_number || "Not recorded"}`, margin, cardWidth, 8, false, 11);
+  drawWrapped(`Council: ${doctor.registration_council || "Not recorded"}`, margin + cardWidth + cardGap, cardWidth, 8, false, 11);
+  y -= 8;
+
+  section("Diagnosis");
+  drawWrapped(prescription.diagnosis || "Not specified", margin + 2, contentWidth - 4, 11, true, 16);
+  y -= 8;
+
+  section("Medicines");
   for (let i = 0; i < medicines.length; i++) {
     const item = medicines[i] ?? {};
-    write(`${i + 1}. ${item.name || "Medicine"} | ${item.dose || "Dose not specified"}`, true);
-    write(`   ${item.frequency || "Frequency not specified"} | ${item.duration || "Duration not specified"}`);
+    const name = clean(item.name || "Medicine");
+    const dose = clean(item.dose || "Dose not specified");
+    const frequency = clean(item.frequency || "Frequency not specified");
+    const duration = clean(item.duration || "Duration not specified");
+    const rowLines = Math.max(
+      wrapLines(name, 10, contentWidth - 38, true).length,
+      wrapLines(`${dose}  |  ${frequency}  |  ${duration}`, 8, contentWidth - 38).length,
+    );
+    const rowHeight = Math.max(48, 28 + rowLines * 12);
+    if (y - rowHeight < 70) addPage();
+    page.drawRectangle({
+      x: margin, y: y - rowHeight + 3, width: contentWidth, height: rowHeight,
+      color: i % 2 === 0 ? rgb(0.985, 0.987, 0.99) : rgb(1, 1, 1),
+      borderColor: border, borderWidth: 0.6,
+    });
+    page.drawCircle({ x: margin + 17, y: y - 17, size: 9, color: brand });
+    page.drawText(String(i + 1), { x: margin + 14.5, y: y - 20, size: 7, font: bold, color: rgb(1, 1, 1) });
+    let rowY = y - 14;
+    for (const line of wrapLines(name, 10, contentWidth - 38, true)) {
+      page.drawText(line, { x: margin + 34, y: rowY, size: 10, font: bold, color: ink });
+      rowY -= 12;
+    }
+    for (const line of wrapLines(`${dose}  |  ${frequency}  |  ${duration}`, 8, contentWidth - 38)) {
+      page.drawText(line, { x: margin + 34, y: rowY - 1, size: 8, font, color: muted });
+      rowY -= 11;
+    }
+    y -= rowHeight + 8;
   }
+
   if (prescription.instructions) {
-    y -= 8;
-    write("Instructions", true, 13);
-    for (const paragraph of String(prescription.instructions).split(/\r?\n/)) write(paragraph);
+    y -= 4;
+    section("Instructions");
+    drawWrapped(prescription.instructions, margin + 2, contentWidth - 4, 9, false, 13);
   }
   if (prescription.follow_up_on) {
-    y -= 8;
-    write(`Follow-up date: ${prescription.follow_up_on}`, true);
+    y -= 7;
+    section("Follow-up");
+    drawWrapped(prescription.follow_up_on, margin + 2, contentWidth - 4, 10, true, 14);
   }
-  y -= 22;
-  write("This document records the authenticated doctor's approval in Medlive.", false, 9);
-  write("It is not a cryptographic e-signature certificate.", false, 9);
-  write("For urgent or life-threatening symptoms, seek emergency medical care.", false, 9);
+
+  if (y < 155) addPage();
+  y -= 4;
+  section("Doctor's signature");
+  if (signatureImage) {
+    const sigScale = Math.min(1, 158 / signatureImage.width, 42 / signatureImage.height);
+    const sigWidth = signatureImage.width * sigScale;
+    const sigHeight = signatureImage.height * sigScale;
+    page.drawImage(signatureImage, { x: margin + 2, y: y - sigHeight + 5, width: sigWidth, height: sigHeight });
+    page.drawText(clean(doctor.full_name), { x: margin + 2, y: y - sigHeight - 10, size: 9, font: bold, color: ink });
+    page.drawText("Registered medical practitioner", {
+      x: margin + 2, y: y - sigHeight - 23, size: 8, font, color: muted,
+    });
+    page.drawText("Doctor-uploaded signature image", {
+      x: margin + 2, y: y - sigHeight - 36, size: 7, font, color: muted,
+    });
+  } else {
+    page.drawText(clean(doctor.full_name), { x: margin + 2, y: y - 18, size: 9, font: bold, color: ink });
+    page.drawText("No signature image is saved to this profile yet.", {
+      x: margin + 2, y: y - 33, size: 8, font, color: muted,
+    });
+    page.drawText("Upload a signature in the doctor profile to include it on future prescriptions.", {
+      x: margin + 2, y: y - 47, size: 7, font, color: muted,
+    });
+  }
+
+  const pages = pdf.getPages();
+  pages.forEach((target, index) => {
+    target.drawLine({
+      start: { x: margin, y: 39 },
+      end: { x: pageWidth - margin, y: 39 },
+      thickness: 0.6,
+      color: border,
+    });
+    target.drawText(`Consultation: ${clean(prescription.consultation_id)}`, {
+      x: margin, y: 25, size: 7, font, color: muted,
+    });
+    target.drawText(`Page ${index + 1} of ${pages.length}`, {
+      x: pageWidth - margin - 54, y: 25, size: 7, font, color: muted,
+    });
+  });
 
   const pdfBytes = await pdf.save();
   const digest = await crypto.subtle.digest("SHA-256", pdfBytes);
@@ -335,9 +483,6 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   if (!update.ok) {
     const details = await update.text().catch(() => "");
     await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
-    if (details.includes("pdf_storage_path") || details.includes("pdf_sha256") || details.includes("PGRST204")) {
-      throw new Error("The PDF was uploaded, but the prescriptions table is missing R2 metadata columns. Run supabase/sql/014_prescription_r2_metadata.sql in the Doctor Supabase project.");
-    }
     throw new Error(
       details
         ? `The PDF was created but the prescription record could not be finalized: ${details.slice(0, 260)}`
@@ -391,7 +536,12 @@ Deno.serve(async (req: Request) => {
       if (!(mime in MIME_LIMITS)) return response(400, { error: "Only PDF, JPEG and PNG files are accepted." });
       const size = Number(input.file_size ?? 0);
       const consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
-      const maxBytes = kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
+      const isDoctorSignature = kind === "doctor_signature";
+      if (isDoctorSignature && (participant.role !== "doctor" || !["image/jpeg", "image/png"].includes(mime))) {
+        return response(403, { error: "Only doctors can upload a PNG or JPG prescription signature." });
+      }
+      const maxBytes = isDoctorSignature ? 2 * 1024 * 1024
+        : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
       if (!Number.isInteger(size) || size <= 0 || size > maxBytes) return response(413, { error: "The selected file exceeds the allowed size." });
 
       let key = "";
@@ -401,6 +551,10 @@ Deno.serve(async (req: Request) => {
       } else if (kind === "doctor_credential") {
         if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
         key = `doctors/${participant.id}/credentials/${crypto.randomUUID()}/${fileName}`;
+      } else if (kind === "doctor_signature") {
+        if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
+        const extension = mime === "image/png" ? "png" : "jpg";
+        key = `doctors/${participant.id}/signatures/${crypto.randomUUID()}/signature.${extension}`;
       } else if (kind === "consultation_attachment") {
         await requireConsultation(consultationId, participant, ["in_progress"]);
         key = `consultations/${consultationId}/attachments/${crypto.randomUUID()}/${fileName}`;
@@ -439,6 +593,9 @@ Deno.serve(async (req: Request) => {
         expectedPrefix = `patients/${participant.id}/records/`;
       } else if (kind === "doctor_credential" && participant.role === "doctor") {
         expectedPrefix = `doctors/${participant.id}/credentials/`;
+      } else if (kind === "doctor_signature" && participant.role === "doctor" &&
+          ["image/jpeg", "image/png"].includes(mime)) {
+        expectedPrefix = `doctors/${participant.id}/signatures/`;
       } else if (kind === "consultation_attachment") {
         const consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
         await requireConsultation(consultationId, participant, ["in_progress"]);
@@ -447,8 +604,45 @@ Deno.serve(async (req: Request) => {
         return response(403, { error: "You are not allowed to complete this upload." });
       }
       if (!key.startsWith(expectedPrefix)) return response(403, { error: "Object key does not belong to this account or consultation." });
-      const maxBytes = kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
+      const maxBytes = kind === "doctor_signature" ? 2 * 1024 * 1024
+        : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
       const verified = await verifyUploadedObject(r2, key, mime, maxBytes);
+
+      if (kind === "doctor_signature") {
+        const currentRows = await doctorRows("doctor_profiles", {
+          select: "id,signature_storage_path",
+          id: `eq.${participant.id}`,
+          limit: "1",
+        });
+        if (!currentRows?.[0]) {
+          await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+          throw new Error("Complete your professional profile before uploading a prescription signature.");
+        }
+        const previousKey = currentRows[0].signature_storage_path as string | null;
+        const result = await fetch(
+          `${Deno.env.get("SUPABASE_URL")}/rest/v1/doctor_profiles?id=eq.${participant.id}`,
+          {
+            method: "PATCH",
+            headers: {
+              ...doctorAdminHeaders(),
+              "Content-Type": "application/json",
+              Prefer: "return=representation",
+            },
+            body: JSON.stringify({ signature_storage_path: key }),
+          },
+        );
+        if (!result.ok) {
+          await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+          const details = await result.text().catch(() => "");
+          throw new Error(details.includes("signature_storage_path")
+            ? "The Doctor database is missing the prescription signature column. Apply the Medlive doctor signature migration."
+            : "The prescription signature could not be saved to the doctor profile.");
+        }
+        if (previousKey && previousKey.startsWith(`doctors/${participant.id}/signatures/`) && previousKey !== key) {
+          await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: previousKey })).catch(() => {});
+        }
+        return response(201, { signature_storage_path: key, file_size_bytes: verified.size });
+      }
 
       if (kind === "patient_record") {
         const title = typeof input.title === "string" ? input.title.trim() : "";
