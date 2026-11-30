@@ -504,78 +504,184 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   cursor: pointer;
 }}
 
-/* Practo-Inspired Deep Clinical Indigo Hero & Integrated Search */
-.ml-hero-practo {{
-  position: relative;
-  border-radius: 22px;
-  padding: 20px 18px;
-  background: linear-gradient(135deg, var(--color-clinical-indigo) 0%, var(--color-clinical-indigo-deep) 58%, #15437D 100%);
-  color: #FFFFFF;
-  box-shadow: var(--shadow-medium);
+/* Practo-Inspired Clean Search + Live Editorial Banner Carousel */
+.ml-practo-search-card {{
+  border-radius: 20px;
+  padding: 16px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-low);
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  overflow: hidden;
+  gap: 12px;
 }}
-.ml-hero-badge {{
-  display: inline-flex;
+.ml-practo-card-head {{
+  display: flex;
   align-items: center;
-  gap: 6px;
-  width: fit-content;
-  padding: 5px 11px;
-  border-radius: var(--radius-full);
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  font-size: 12px;
-  font-weight: 700;
-  color: #E6F7FF;
+  justify-content: space-between;
+  gap: 10px;
 }}
-.ml-hero-title {{
+.ml-practo-card-title {{
   margin: 0;
-  font-size: 24px;
+  font-size: 19px;
   font-weight: 800;
-  line-height: 1.18;
-  letter-spacing: -0.025em;
-  color: #FFFFFF;
-}}
-.ml-hero-copy {{
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.48;
-  color: rgba(255, 255, 255, 0.86);
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
 }}
 .ml-search-pill {{
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 48px;
+  min-height: 46px;
   padding: 4px 12px 4px 14px;
-  border-radius: 14px;
-  background: #FFFFFF;
-  color: #0F172A;
-  box-shadow: 0 6px 18px rgba(10, 18, 45, 0.18);
+  border-radius: 13px;
+  background: var(--color-background-muted);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-primary);
 }}
-.ml-search-pill svg {{ color: #64748B; }}
+.ml-search-pill svg {{ color: var(--color-text-tertiary); }}
 .ml-search-input {{
   flex: 1;
   min-width: 0;
   border: 0 !important;
   outline: none !important;
   background: transparent !important;
-  padding: 8px 0 !important;
-  min-height: 38px !important;
+  padding: 6px 0 !important;
+  min-height: 36px !important;
   font-size: 14px;
-  color: #0F172A !important;
+  color: var(--color-text-primary) !important;
 }}
 .ml-search-clear {{
   border: 0;
-  background: #EFF4FA;
-  color: #475569;
+  background: var(--color-background-surface);
+  color: var(--color-text-secondary);
   font-size: 12px;
   font-weight: 700;
   padding: 4px 9px;
   border-radius: var(--radius-full);
   cursor: pointer;
+}}
+.ml-live-carousel {{
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}}
+.ml-live-slide {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 124px;
+  padding: 16px 18px;
+  border-radius: 18px;
+  color: #FFFFFF;
+  box-shadow: var(--shadow-medium);
+  transition: background 220ms var(--ease-standard);
+}}
+.ml-live-slide.is-navy {{ background: #232C7D; }}
+.ml-live-slide.is-teal {{ background: #0E5E5C; }}
+.ml-live-slide.is-crimson {{ background: #961F28; }}
+.ml-live-slide.is-slate {{ background: #1B2A47; }}
+.ml-live-copy {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}}
+.ml-live-tag {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #FFFFFF;
+}}
+.ml-live-dot {{
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4ADE80;
+  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.28);
+  animation: mlLiveDot 1.6s ease-in-out infinite;
+}}
+@keyframes mlLiveDot {{
+  0%, 100% {{ opacity: 1; transform: scale(1); }}
+  50% {{ opacity: 0.55; transform: scale(0.85); }}
+}}
+.ml-live-title {{
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
+  color: #FFFFFF;
+}}
+.ml-live-sub {{
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.38;
+  color: rgba(255, 255, 255, 0.86);
+}}
+.ml-live-cta {{
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: #FFFFFF;
+  color: #151E4D;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  text-decoration: none;
+}}
+.ml-live-emblem {{
+  width: 68px;
+  height: 68px;
+  flex: 0 0 68px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  display: grid;
+  place-items: center;
+  color: #FFFFFF;
+}}
+.ml-live-dots {{
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}}
+.ml-live-dot-btn {{
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-border-emphasized);
+  cursor: pointer;
+  transition: width 180ms ease, background 180ms ease;
+}}
+.ml-live-dot-btn.is-active {{
+  width: 20px;
+  background: var(--color-clinical-indigo);
+}}
+.ml-button--indigo {{
+  background: var(--color-clinical-indigo);
+  color: #FFFFFF;
+}}
+.ml-button--indigo:hover {{
+  background: var(--color-clinical-indigo-deep);
 }}
 .ml-trust-row {{
   display: grid;

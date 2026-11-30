@@ -5,8 +5,9 @@ mod i18n;
 use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BottomTabButton,
     CareShortcutTile, ChatBubble, ClinicalIcon, ContactPage, ContactRequestData,
-    Emergency112Banner, EmptyState, InformationPage, InlineAlert, StatusPill, SvgIcon,
-    SymptomTriageChip, TrustStrip, BRAND_NAME, CLINICAL_CONCERNS,
+    Emergency112Banner, EmptyState, InformationPage, InlineAlert, LiveBannerCarousel,
+    LiveBannerItem, LiveBannerTone, StatusPill, SvgIcon, SymptomTriageChip, TrustStrip,
+    BRAND_NAME, CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
@@ -189,6 +190,7 @@ fn App() -> Element {
     let mut selected_concern = use_signal(|| None::<String>);
     let mut selected_specialty = use_signal(|| None::<String>);
     let mut health_section = use_signal(|| "records".to_string());
+    let mut home_banner_idx = use_signal(|| 0usize);
     let mut live_call_request_id = use_signal(|| None::<String>);
     let mut live_call_stage = use_signal(|| None::<String>);
     let mut matched_doctor_preview = use_signal(|| None::<MatchedDoctorSummary>);
@@ -1225,11 +1227,91 @@ fn App() -> Element {
         }
     };
 
+    use_effect(move || {
+        if screen() != Screen::Main || selected() != UserTab::Home {
+            return;
+        }
+        spawn(async move {
+            loop {
+                futures_timer::Delay::new(std::time::Duration::from_secs(5)).await;
+                if *screen.peek() != Screen::Main || *selected.peek() != UserTab::Home {
+                    break;
+                }
+                let next = (*home_banner_idx.peek() + 1) % 3;
+                home_banner_idx.set(next);
+            }
+        });
+    });
+
     let matched_concerns = filter_concerns(&symptom_query());
     let active_consultation_badge = consultations()
         .iter()
         .filter(|c| matches!(c.status.as_str(), "pending" | "offered" | "accepted" | "in_progress"))
         .count();
+
+    let patient_live_slides = {
+        let active_call = active_audio_call();
+        let active_req = live_call_request_id();
+        let live_stage = live_call_stage();
+        let first_slide = if active_call.is_some() {
+            LiveBannerItem {
+                tag: "LIVE CALL".to_string(),
+                is_live: true,
+                title: format!("Audio call: {}", audio_call_status()),
+                subtitle: "Tap to return to your active consultation room".to_string(),
+                cta_label: "Open call".to_string(),
+                tone: LiveBannerTone::Teal,
+                icon: ClinicalIcon::PhoneCall,
+            }
+        } else if active_req.is_some() {
+            LiveBannerItem {
+                tag: "LIVE MATCHING".to_string(),
+                is_live: true,
+                title: matched_doctor_preview()
+                    .map(|d| format!("Ringing {}", d.full_name))
+                    .unwrap_or_else(|| "Contacting nearest doctor".to_string()),
+                subtitle: live_stage.unwrap_or_else(|| "Checking nearest verified doctor via GPS".to_string()),
+                cta_label: "Track live".to_string(),
+                tone: LiveBannerTone::Navy,
+                icon: ClinicalIcon::PhoneCall,
+            }
+        } else {
+            LiveBannerItem {
+                tag: "LIVE · GPS".to_string(),
+                is_live: true,
+                title: "Instant Verified Doctor Consult".to_string(),
+                subtitle: "Auto-connects to the nearest online doctor with audio & chat".to_string(),
+                cta_label: "Call now".to_string(),
+                tone: LiveBannerTone::Navy,
+                icon: ClinicalIcon::Stethoscope,
+            }
+        };
+        vec![
+            first_slide,
+            LiveBannerItem {
+                tag: "HEALTH VAULT".to_string(),
+                is_live: false,
+                title: format!(
+                    "{} Prescriptions · {} Files",
+                    patient_prescriptions().len(),
+                    health_records().len()
+                ),
+                subtitle: "View signed prescriptions and private medical documents".to_string(),
+                cta_label: "Open Vault".to_string(),
+                tone: LiveBannerTone::Teal,
+                icon: ClinicalIcon::Prescription,
+            },
+            LiveBannerItem {
+                tag: "24X7 HELPLINE".to_string(),
+                is_live: false,
+                title: "Urgent Medical Emergency?".to_string(),
+                subtitle: "Dial India's national 112 service directly without waiting".to_string(),
+                cta_label: "Call 112".to_string(),
+                tone: LiveBannerTone::Crimson,
+                icon: ClinicalIcon::Emergency,
+            },
+        ]
+    };
 
     let main_page = match selected() {
         UserTab::Home => rsx! {
@@ -1251,13 +1333,11 @@ fn App() -> Element {
                         }
                     }
                 }
-                section { class: "ml-hero-practo",
-                    div { class: "ml-hero-badge",
-                        SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 14 }
-                        span { "24x7 Verified Doctors · ₹200 / consult" }
+                section { class: "ml-practo-search-card",
+                    div { class: "ml-practo-card-head",
+                        h1 { class: "ml-practo-card-title", {crate::i18n::tr(&language(), "A doctor, one call away.")} }
+                        StatusPill { label: "₹200 · AUDIO".to_string(), tone: Some("info".to_string()) }
                     }
-                    h1 { class: "ml-hero-title", {crate::i18n::tr(&language(), "A doctor, one call away.")} }
-                    p { class: "ml-hero-copy", {crate::i18n::tr(&language(), "Medlive sends your request to verified doctors who are online and available. The first doctor who accepts your request becomes your doctor.")} }
                     div { class: "ml-search-pill",
                         SvgIcon { icon: ClinicalIcon::Search, size: 18 }
                         input {
@@ -1277,21 +1357,20 @@ fn App() -> Element {
                         }
                     }
                     if let Some(specialty_label) = selected_specialty() {
-                        div { class: "ml-hero-badge",
-                            span { "Matched concern: {specialty_label}" }
+                        div { class: "ml-request-head",
+                            StatusPill { label: format!("Selected: {specialty_label}"), tone: Some("success".to_string()) }
                             button {
-                                class: "ml-inline-button",
-                                style: "color:#FFFFFF; margin-left:6px;",
+                                class: "ml-section-link",
                                 onclick: move |_| {
                                     selected_concern.set(None);
                                     selected_specialty.set(None);
                                 },
-                                "×"
+                                "Clear selection"
                             }
                         }
                     }
                     button {
-                        class: "ml-button ml-button--on-blue",
+                        class: "ml-button ml-button--indigo ml-button--block",
                         disabled: consultation_request_busy() || audio_call_loading() || active_audio_call().is_some(),
                         onclick: move |_| {
                             let inferred = selected_specialty()
@@ -1313,6 +1392,43 @@ fn App() -> Element {
                         SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
                         span { {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }} }
                     }
+                }
+                LiveBannerCarousel {
+                    slides: patient_live_slides,
+                    active_index: home_banner_idx(),
+                    on_select: move |idx| home_banner_idx.set(idx),
+                    on_cta: move |idx| {
+                        match idx {
+                            0 => {
+                                if active_audio_call().is_some() || live_call_request_id().is_some() {
+                                    selected.set(UserTab::Activity);
+                                } else {
+                                    let inferred = selected_specialty()
+                                        .or_else(|| infer_specialty_for_query(&symptom_query()).map(ToString::to_string));
+                                    let note = {
+                                        let trimmed = symptom_query().trim().to_string();
+                                        if trimmed.is_empty() { None } else { Some(trimmed) }
+                                    };
+                                    request_direct_doctor_call(
+                                        api.read().as_ref().ok().cloned(), session(), language(),
+                                        inferred, note,
+                                        session, selected, consultations, consultation_request_busy,
+                                        live_call_request_id, live_call_stage, matched_doctor_preview,
+                                        request_notice, error, consultation_error,
+                                        active_audio_call, audio_call_loading, audio_call_status,
+                                        audio_call_error, audio_call_muted,
+                                    );
+                                }
+                            }
+                            1 => {
+                                health_section.set("prescriptions".to_string());
+                                selected.set(UserTab::Health);
+                            }
+                            _ => {
+                                medlive_location::open_dialer("112");
+                            }
+                        }
+                    },
                 }
                 TrustStrip {
                     verified_label: "Verified doctors".to_string(),

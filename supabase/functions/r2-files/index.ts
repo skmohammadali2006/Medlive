@@ -225,6 +225,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   });
   const prescription = rows?.[0];
   if (!prescription) throw new Error("Prescription not found for this doctor.");
+  if (prescription.status === "signed") return prescription;
   if (prescription.status !== "draft") throw new Error("Only a draft prescription can be issued.");
 
   const consultationRows = await doctorRows("consultation_requests", {
@@ -320,7 +321,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
 
   const base = Deno.env.get("SUPABASE_URL")!;
   const update = await fetch(
-    `${base}/rest/v1/prescriptions?id=eq.${prescription.id}&doctor_id=eq.${participant.id}`,
+    `${base}/rest/v1/prescriptions?id=eq.${prescription.id}&doctor_id=eq.${participant.id}&status=eq.draft`,
     {
       method: "PATCH",
       headers: {
@@ -332,11 +333,32 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     },
   );
   if (!update.ok) {
+    const details = await update.text().catch(() => "");
     await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
-    throw new Error("The PDF was created but the prescription record could not be finalized.");
+    if (details.includes("pdf_storage_path") || details.includes("pdf_sha256") || details.includes("PGRST204")) {
+      throw new Error("The PDF was uploaded, but the prescriptions table is missing R2 metadata columns. Run supabase/sql/014_prescription_r2_metadata.sql in the Doctor Supabase project.");
+    }
+    throw new Error(
+      details
+        ? `The PDF was created but the prescription record could not be finalized: ${details.slice(0, 260)}`
+        : "The PDF was created but the prescription record could not be finalized.",
+    );
   }
   const updatedRows = await update.json();
-  return updatedRows?.[0];
+  if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+    return updatedRows[0];
+  }
+  await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+  const existingRows = await doctorRows("prescriptions", {
+    select: "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at",
+    id: `eq.${prescription.id}`,
+    doctor_id: `eq.${participant.id}`,
+    limit: "1",
+  });
+  if (existingRows?.[0]?.status === "signed") {
+    return existingRows[0];
+  }
+  throw new Error("The PDF was created but the prescription record could not be finalized.");
 }
 
 Deno.serve(async (req: Request) => {
