@@ -359,7 +359,7 @@ fn App() -> Element {
         Screen::Welcome => rsx! {
             section { class: "ml-auth-main",
                 div { class: "ml-auth-brand",
-                    span { class: "ml-brand-mark ml-auth-brand-mark", "M" }
+                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
                     span { "Medlive" }
                 }
                 div { class: "ml-auth-intro",
