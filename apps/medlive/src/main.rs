@@ -1739,10 +1739,6 @@ fn App() -> Element {
                             span { class: "ml-profile-label", {crate::i18n::tr(&language(), "Locality")} }
                             strong { "{profile_locality}" }
                         }
-                        div { class: "ml-profile-detail",
-                            span { class: "ml-profile-label", {crate::i18n::tr(&language(), "Saved doctors")} }
-                            strong { "{favorite_doctors().len()}" }
-                        }
                         button {
                             class: "ml-button ml-button--secondary ml-button--block",
                             onclick: move |_| {
