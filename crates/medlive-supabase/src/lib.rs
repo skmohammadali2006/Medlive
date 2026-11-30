@@ -792,6 +792,16 @@ impl SupabaseClient {
             "Choose a stronger password."
         } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             "Your session could not be verified. Sign in again."
+        } else if status == StatusCode::SERVICE_UNAVAILABLE && lower.contains("upi receiving id") {
+            "UPI checkout is not configured. The Medlive receiving UPI ID must be added to the Doctor project's Edge Function secrets."
+        } else if status == StatusCode::SERVICE_UNAVAILABLE && lower.contains("audio relay") {
+            "Audio calling is not configured. Add TURN_KEY_ID and TURN_KEY_API_TOKEN to the Doctor project's Edge Function secrets."
+        } else if status == StatusCode::NOT_FOUND && (
+            lower.contains("requested function was not found")
+                || lower.contains("could not find the function")
+                || lower.contains("function not found")
+        ) {
+            "A required Medlive backend function is missing. Deploy the current Edge Functions to the Doctor Supabase project."
         } else if status == StatusCode::SERVICE_UNAVAILABLE || status.is_server_error() {
             "The Medlive service is temporarily unavailable. Try again shortly."
         } else if !raw.is_empty() {
