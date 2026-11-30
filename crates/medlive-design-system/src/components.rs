@@ -331,21 +331,75 @@ pub fn PeekLiveBannerRail(
     }
 }
 
-/// Signature centered clinical wordmark footer with verified platform pillars.
+/// Signature frosted trust-pillar card & clinical wordmark footer.
 #[component]
-pub fn ClinicalWordmarkFooter(wordmark: String, pillars: Vec<(String, String)>) -> Element {
+pub fn ClinicalWordmarkFooter(
+    wordmark: String,
+    pillars: Vec<(ClinicalIcon, String, String)>,
+    #[props(default = None)] tagline: Option<String>,
+) -> Element {
     rsx! {
         footer { class: "ml-brand-footer",
-            for (headline, caption) in pillars {
-                div {
-                    div { class: "ml-footer-stat-value", "{headline}" }
-                    div { class: "ml-footer-stat-label", "{caption}" }
+            div { class: "ml-brand-proof-card",
+                for (pillar_icon, headline, caption) in pillars {
+                    div { class: "ml-proof-col",
+                        div { class: "ml-proof-icon",
+                            SvgIcon { icon: pillar_icon, size: 17 }
+                        }
+                        div { class: "ml-proof-value", "{headline}" }
+                        div { class: "ml-proof-label", "{caption}" }
+                    }
                 }
             }
-            div { class: "ml-wordmark",
-                span { class: "ml-wordmark-dot", "•" }
-                span { "{wordmark}" }
-                span { class: "ml-wordmark-dot", "•" }
+            div { class: "ml-wordmark-wrap",
+                div { class: "ml-wordmark",
+                    span { class: "ml-wordmark-dot", "•" }
+                    span { "{wordmark}" }
+                    span { class: "ml-wordmark-dot", "•" }
+                }
+                if let Some(sub) = tagline {
+                    p { class: "ml-brand-tagline", "{sub}" }
+                }
+            }
+        }
+    }
+}
+
+/// Practo-style grouped account/profile list row with tinted icon bubble and chevron.
+#[component]
+pub fn PractoAccountMenuRow(
+    icon: ClinicalIcon,
+    #[props(default = String::from("is-blue"))] icon_tone: String,
+    title: String,
+    #[props(default = None)] subtitle: Option<String>,
+    #[props(default = None)] trailing_badge: Option<String>,
+    #[props(default = false)] expanded: bool,
+    on_click: EventHandler<()>,
+) -> Element {
+    let icon_cls = format!("ml-acct-row-icon {icon_tone}");
+    let chev_cls = if expanded {
+        "ml-acct-chev is-open"
+    } else {
+        "ml-acct-chev"
+    };
+    rsx! {
+        button {
+            class: "ml-acct-row",
+            onclick: move |_| on_click.call(()),
+            div { class: "{icon_cls}",
+                SvgIcon { icon, size: 18 }
+            }
+            div { class: "ml-acct-row-copy",
+                span { class: "ml-acct-row-title", "{title}" }
+                if let Some(sub) = subtitle {
+                    span { class: "ml-acct-row-sub", "{sub}" }
+                }
+            }
+            if let Some(badge) = trailing_badge {
+                span { class: "ml-acct-row-badge", "{badge}" }
+            }
+            span { class: "{chev_cls}",
+                SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
             }
         }
     }

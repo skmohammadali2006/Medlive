@@ -4,9 +4,9 @@ mod validation;
 mod i18n;
 use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
-    BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ContactPage,
+    BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, StatusPill, SvgIcon, SymptomTriageChip,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, PractoAccountMenuRow, StatusPill, SvgIcon,
     CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
@@ -1561,7 +1561,7 @@ fn App() -> Element {
                                             if let Some(src) = thumb {
                                                 img { class: "ml-concern-img", src: src, alt: "{concern_label}" }
                                             } else {
-                                                SvgIcon { icon: concern.icon, size: 32 }
+                                                ConcernArtwork { icon: concern.icon }
                                             }
                                         }
                                         span { class: "ml-concern-label", "{concern_label}" }
@@ -1628,41 +1628,34 @@ fn App() -> Element {
                 ClinicalWordmarkFooter {
                     wordmark: "medlive".to_string(),
                     pillars: vec![
-                        ("24 / 7".to_string(), "VERIFIED AUDIO CARE".to_string()),
-                        ("LIVE GPS".to_string(), "NEAREST DOCTOR MATCH".to_string()),
-                        ("PRIVATE".to_string(), "ENCRYPTED HEALTH VAULT".to_string()),
+                        (ClinicalIcon::ShieldCheck, "Verified".to_string(), "Licensed doctors".to_string()),
+                        (ClinicalIcon::Location, "Live GPS".to_string(), "Instant match".to_string()),
+                        (ClinicalIcon::Records, "Private".to_string(), "Health vault".to_string()),
                     ],
+                    tagline: Some("24×7 audio consultations & encrypted records".to_string()),
                 }
             }
         },
         UserTab::Call => rsx! {
-            section { class: "ml-main",
+            section { class: "ml-main is-subtab",
                 div { class: "ml-page-top",
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Call a doctor")} }
                 }
                 {render_live_call_banner()}
                 div { class: "ml-card ml-list",
-                    div { class: "ml-request-head",
-                        div {
-                            strong { {crate::i18n::tr(&language(), "Automatic doctor matching")} }
-                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Only verified doctors who are online and within their service area can receive your request.")} }
-                        }
-                        StatusPill { label: "LIVE GPS".to_string(), tone: Some("info".to_string()) }
-                    }
-                    label { class: "ml-field-label", "Concern area (optional)" }
-                    div { class: "ml-triage-grid",
+                    div { class: "ml-call-concern-grid",
                         {CLINICAL_CONCERNS.iter().map(|concern| {
                             let concern_id = concern.id.to_string();
                             let concern_specialty = concern.specialty.to_string();
                             let concern_label = concern.label.to_string();
                             let is_selected = selected_concern().as_deref() == Some(concern.id);
+                            let thumb = concern_thumbnail(concern.id);
+                            let fallback_style = format!("background:{}; color:{};", concern.tint_bg, concern.tint_fg);
                             rsx! {
-                                SymptomTriageChip {
+                                button {
                                     key: "{concern.id}",
-                                    concern: *concern,
-                                    label: concern_label,
-                                    selected: is_selected,
-                                    on_select: move |_| {
+                                    class: if is_selected { "ml-concern-tile is-selected" } else { "ml-concern-tile" },
+                                    onclick: move |_| {
                                         if selected_concern().as_deref() == Some(concern_id.as_str()) {
                                             selected_concern.set(None);
                                             selected_specialty.set(None);
@@ -1671,6 +1664,14 @@ fn App() -> Element {
                                             selected_specialty.set(Some(concern_specialty.clone()));
                                         }
                                     },
+                                    div { class: "ml-concern-img-wrap", style: "{fallback_style}",
+                                        if let Some(src) = thumb {
+                                            img { class: "ml-concern-img", src: src, alt: "{concern_label}" }
+                                        } else {
+                                            ConcernArtwork { icon: concern.icon }
+                                        }
+                                    }
+                                    span { class: "ml-concern-label", "{concern_label}" }
                                 }
                             }
                         })}
@@ -1706,10 +1707,6 @@ fn App() -> Element {
                         SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
                         span { {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }} }
                     }
-                    div { class: "ml-divider" }
-                    div { class: "ml-small", strong { "1. " } {crate::i18n::tr(&language(), "Tap Call a doctor and allow location access for this request.")} }
-                    div { class: "ml-small", strong { "2. " } {crate::i18n::tr(&language(), "Medlive contacts verified doctors who are online and available.")} }
-                    div { class: "ml-small", strong { "3. " } {crate::i18n::tr(&language(), "When a doctor accepts, join the audio consultation from Activity.")} }
                 }
                 if let Some(message) = request_notice() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
@@ -1727,7 +1724,7 @@ fn App() -> Element {
             }
         },
         UserTab::Activity => rsx! {
-            section { class: "ml-main",
+            section { class: "ml-main is-subtab",
                 div { class: "ml-page-top",
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Consultation activity.")} }
                 }
@@ -2117,7 +2114,7 @@ fn App() -> Element {
             }
         },
         UserTab::Health => rsx! {
-            section { class: "ml-main",
+            section { class: "ml-main is-subtab",
                 div { class: "ml-page-top",
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Your health records.")} }
                 }
@@ -2374,130 +2371,212 @@ fn App() -> Element {
                 }
             }
         },
-        UserTab::Profile => rsx! {
-            section { class: "ml-main",
-                div { class: "ml-page-top",
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Your profile.")} }
+        UserTab::Profile => {
+            let total_consultations = consultations().len();
+            let total_records = health_records().len() + patient_prescriptions().len();
+            let current_lang = language();
+            let open_profile_editor = move |_| {
+                if let Some(saved) = profile() {
+                    full_name.set(saved.full_name);
+                    phone.set(saved.phone.unwrap_or_default());
+                    date_of_birth.set(saved.date_of_birth.unwrap_or_default());
+                    locality.set(saved.locality.unwrap_or_default());
+                    is_new_profile.set(false);
+                    error.set(None);
+                    screen.set(Screen::CompleteProfile);
                 }
-                if profile().is_some() {
-                    div { class: "ml-card ml-list",
-                        div { class: "ml-doctor-row",
-                            div { class: "ml-avatar", "{profile_initial}" }
-                            div {
-                                strong { "{profile_name}" }
-                                p { class: "ml-small ml-muted", "{signed_in_email}" }
+            };
+            rsx! {
+                section { class: "ml-main is-subtab",
+                    div { class: "ml-page-top",
+                        h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Account")} }
+                    }
+                    if profile().is_some() {
+                        div { class: "ml-acct-hero",
+                            div { class: "ml-acct-hero-top",
+                                div { class: "ml-acct-avatar", "{profile_initial}" }
+                                div { class: "ml-acct-identity",
+                                    h2 { class: "ml-acct-name", "{profile_name}" }
+                                    p { class: "ml-acct-sub", "{signed_in_email}" }
+                                }
+                                button {
+                                    class: "ml-acct-edit-btn",
+                                    onclick: open_profile_editor,
+                                    {crate::i18n::tr(&language(), "Edit")}
+                                }
+                            }
+                            div { class: "ml-acct-meta-strip",
+                                div { class: "ml-acct-meta-cell",
+                                    span { class: "ml-acct-meta-label", {crate::i18n::tr(&language(), "Mobile")} }
+                                    span { class: "ml-acct-meta-val", "{profile_phone}" }
+                                }
+                                div { class: "ml-acct-meta-cell",
+                                    span { class: "ml-acct-meta-label", {crate::i18n::tr(&language(), "DOB")} }
+                                    span { class: "ml-acct-meta-val", "{profile_dob}" }
+                                }
+                                div { class: "ml-acct-meta-cell",
+                                    span { class: "ml-acct-meta-label", {crate::i18n::tr(&language(), "Locality")} }
+                                    span { class: "ml-acct-meta-val", "{profile_locality}" }
+                                }
                             }
                         }
-                        div { class: "ml-divider" }
-                        div { class: "ml-profile-detail",
-                            span { class: "ml-profile-label", {crate::i18n::tr(&language(), "Mobile number")} }
-                            strong { "{profile_phone}" }
-                        }
-                        div { class: "ml-profile-detail",
-                            span { class: "ml-profile-label", {crate::i18n::tr(&language(), "Date of birth")} }
-                            strong { "{profile_dob}" }
-                        }
-                        div { class: "ml-profile-detail",
-                            span { class: "ml-profile-label", {crate::i18n::tr(&language(), "Locality")} }
-                            strong { "{profile_locality}" }
+                    } else {
+                        div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
+                    }
+                    div { class: "ml-acct-bento-3",
+                        button {
+                            class: "ml-acct-bento-tile",
+                            onclick: move |_| selected.set(UserTab::Activity),
+                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::Activity, size: 18 } }
+                            span { class: "ml-acct-bento-label", "My Visits" }
+                            span { class: "ml-acct-bento-sub", "{total_consultations} visits" }
                         }
                         button {
-                            class: "ml-button ml-button--secondary ml-button--block",
-                            onclick: move |_| {
-                                if let Some(saved) = profile() {
-                                    full_name.set(saved.full_name);
-                                    phone.set(saved.phone.unwrap_or_default());
-                                    date_of_birth.set(saved.date_of_birth.unwrap_or_default());
-                                    locality.set(saved.locality.unwrap_or_default());
-                                    is_new_profile.set(false);
-                                    error.set(None);
-                                    screen.set(Screen::CompleteProfile);
-                                }
-                            }, {crate::i18n::tr(&language(), "Edit profile")}
+                            class: "ml-acct-bento-tile",
+                            onclick: move |_| selected.set(UserTab::Health),
+                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::Records, size: 18 } }
+                            span { class: "ml-acct-bento-label", "Medical Vault" }
+                            span { class: "ml-acct-bento-sub", "{total_records} records" }
                         }
-
-                    }
-                } else {
-                    div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
-                }
-                div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Settings")} }
-                    label { class: "ml-settings-field",
-                        span { {crate::i18n::tr(&language(), "Language")} }
-                        select {
-                            class: "ml-settings-select",
-                            value: "{language}",
-                            aria_label: {crate::i18n::tr(&language(), "Choose app language")},
-                            onchange: move |event| {
-                                let next_language = crate::i18n::Language::from_code(&event.value()).code().to_string();
-                                language.set(next_language.clone());
-                                let client = api.read().as_ref().ok().cloned();
-                                let active_session = session();
-                                if let (Some(client), Some(active_session)) = (client, active_session) {
-                                    spawn(async move {
-                                        match client.set_patient_language(&active_session, &next_language).await {
-                                            Ok(updated_session) => session.set(Some(updated_session)),
-                                            Err(err) => error.set(Some(format!("Language changed on this screen but could not be saved to your account: {err}"))),
-                                        }
-                                    });
-                                }
-                            },
-                            option { value: "en", "English" }
-                            option { value: "hi", "हिन्दी" }
-                            option { value: "bn", "বাংলা" }
+                        button {
+                            class: "ml-acct-bento-tile",
+                            onclick: move |_| selected.set(UserTab::Call),
+                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 } }
+                            span { class: "ml-acct-bento-label", "Call Doctor" }
+                            span { class: "ml-acct-bento-sub", "Instant care" }
                         }
                     }
-                }
-                div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "About and support")} }
-                    div { class: "ml-profile-link-grid",
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), {crate::i18n::tr(&language(), "About Medlive")} }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), {crate::i18n::tr(&language(), "Privacy policy")} }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), {crate::i18n::tr(&language(), "Terms and conditions")} }
-                        button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, {crate::i18n::tr(&language(), "Contact us")} }
-                    }
-                }
-                button {
-                                            class: "ml-button ml-button--danger ml-button--block",
-                                            disabled: is_loading(),
-                                            onclick: move |_| {
-                                                let active_session = session();
-                                                let api_client = api.read().clone();
-                                                is_loading.set(true);
-                                                spawn(async move {
-                                                    if let (Some(active_session), Ok(client)) = (active_session, api_client) {
-                                                        let _ = client.sign_out(&active_session).await;
+                    p { class: "ml-acct-group-title", "Account & Preferences" }
+                    div { class: "ml-acct-menu",
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::User,
+                            icon_tone: "is-blue".to_string(),
+                            title: crate::i18n::tr(&language(), "Personal details").to_string(),
+                            subtitle: Some("Name, mobile number & date of birth".to_string()),
+                            on_click: open_profile_editor,
+                        }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Location,
+                            icon_tone: "is-indigo".to_string(),
+                            title: "Saved location".to_string(),
+                            subtitle: Some(profile_locality.clone()),
+                            trailing_badge: Some("GPS".to_string()),
+                            on_click: open_profile_editor,
+                        }
+                        div { class: "ml-acct-lang-row",
+                            div { style: "display:flex;align-items:center;gap:12px;",
+                                div { class: "ml-acct-row-icon is-teal", SvgIcon { icon: ClinicalIcon::Chat, size: 18 } }
+                                div { class: "ml-acct-row-copy",
+                                    span { class: "ml-acct-row-title", {crate::i18n::tr(&language(), "Language")} }
+                                    span { class: "ml-acct-row-sub", "Interface & audio preferences" }
+                                }
+                            }
+                            div { class: "ml-acct-lang-pills",
+                                for (code, label) in [("en", "EN"), ("hi", "हिन्दी"), ("bn", "বাংলা")] {
+                                    {
+                                        let active = current_lang == code;
+                                        let code_str = code.to_string();
+                                        rsx! {
+                                            button {
+                                                key: "{code}",
+                                                class: if active { "ml-acct-lang-chip is-active" } else { "ml-acct-lang-chip" },
+                                                onclick: move |_| {
+                                                    let next_language = crate::i18n::Language::from_code(&code_str).code().to_string();
+                                                    language.set(next_language.clone());
+                                                    let client = api.read().as_ref().ok().cloned();
+                                                    let active_session = session();
+                                                    if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                        spawn(async move {
+                                                            match client.set_patient_language(&active_session, &next_language).await {
+                                                                Ok(updated_session) => session.set(Some(updated_session)),
+                                                                Err(err) => error.set(Some(format!("Language changed on this screen but could not be saved to your account: {err}"))),
+                                                            }
+                                                        });
                                                     }
-                                                    session.set(None);
-                                                    profile.set(None);
-                                                    password.set(String::new());
-                                                    confirm_password.set(String::new());
-                                                    consultations.set(Vec::new());
-                                                    health_records.set(Vec::new());
-                                                    patient_prescriptions.set(Vec::new());
-                                                    upi_payment_intent.set(None);
-                                                    upi_payment_utr.set(String::new());
-                                                    upi_payment_error.set(None);
-                                                    upi_payment_notice.set(None);
-                                                    active_audio_call.set(None);
-                                                    audio_call_status.set("not connected".to_string());
-                                                    audio_call_error.set(String::new());
-                                                    audio_call_muted.set(false);
-                                                    selected_chat_id.set(None);
-                                                    chat_messages.set(Vec::new());
-                                                    chat_input.set(String::new());
-                                                    health_document_url.set(None);
-                                                    selected.set(UserTab::Home);
-                                                    error.set(None);
-                                                    consultation_error.set(None);
-                                                    health_error.set(None);
-                                                    notice.set(Some("You have been signed out on this device.".into()));
-                                                    screen.set(Screen::Welcome);
-                                                    is_loading.set(false);
-                                                });
-                                            }, {crate::i18n::tr(&language(), "Sign out")}
+                                                },
+                                                "{label}"
+                                            }
                                         }
-
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    p { class: "ml-acct-group-title", "Help & Legal" }
+                    div { class: "ml-acct-menu",
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Chat,
+                            icon_tone: "is-blue".to_string(),
+                            title: crate::i18n::tr(&language(), "Help & Support").to_string(),
+                            subtitle: Some("Raise a support ticket".to_string()),
+                            on_click: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); },
+                        }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::ShieldCheck,
+                            icon_tone: "is-indigo".to_string(),
+                            title: crate::i18n::tr(&language(), "About Medlive").to_string(),
+                            subtitle: Some("Platform overview & care model".to_string()),
+                            on_click: move |_| info_page.set(Some("about".to_string())),
+                        }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Records,
+                            icon_tone: "is-teal".to_string(),
+                            title: crate::i18n::tr(&language(), "Privacy policy").to_string(),
+                            subtitle: Some("How your health records stay private".to_string()),
+                            on_click: move |_| info_page.set(Some("privacy".to_string())),
+                        }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Records,
+                            icon_tone: "is-amber".to_string(),
+                            title: crate::i18n::tr(&language(), "Terms and conditions").to_string(),
+                            subtitle: Some("Patient & consultation terms".to_string()),
+                            on_click: move |_| info_page.set(Some("terms".to_string())),
+                        }
+                    }
+                    button {
+                        class: "ml-acct-logout",
+                        disabled: is_loading(),
+                        onclick: move |_| {
+                            let active_session = session();
+                            let api_client = api.read().clone();
+                            is_loading.set(true);
+                            spawn(async move {
+                                if let (Some(active_session), Ok(client)) = (active_session, api_client) {
+                                    let _ = client.sign_out(&active_session).await;
+                                }
+                                session.set(None);
+                                profile.set(None);
+                                password.set(String::new());
+                                confirm_password.set(String::new());
+                                consultations.set(Vec::new());
+                                health_records.set(Vec::new());
+                                patient_prescriptions.set(Vec::new());
+                                upi_payment_intent.set(None);
+                                upi_payment_utr.set(String::new());
+                                upi_payment_error.set(None);
+                                upi_payment_notice.set(None);
+                                active_audio_call.set(None);
+                                audio_call_status.set("not connected".to_string());
+                                audio_call_error.set(String::new());
+                                audio_call_muted.set(false);
+                                selected_chat_id.set(None);
+                                chat_messages.set(Vec::new());
+                                chat_input.set(String::new());
+                                health_document_url.set(None);
+                                selected.set(UserTab::Home);
+                                error.set(None);
+                                consultation_error.set(None);
+                                health_error.set(None);
+                                notice.set(Some("You have been signed out on this device.".into()));
+                                screen.set(Screen::Welcome);
+                                is_loading.set(false);
+                            });
+                        },
+                        SvgIcon { icon: ClinicalIcon::Back, size: 16 }
+                        span { {crate::i18n::tr(&language(), "Sign out")} }
+                    }
+                    p { class: "ml-acct-version", "•medlive• · Version 0.1.0" }
+                }
             }
         },
     };
@@ -2518,56 +2597,55 @@ fn App() -> Element {
                     p { class: "ml-small ml-muted", "Restoring your secure session…" }
                 }
             } else if screen() == Screen::Main {
-                header { class: "ml-topbar",
-                    div { class: "ml-loc-row",
-                        button {
-                            class: "ml-loc-pill",
-                            onclick: move |_| selected.set(UserTab::Profile),
-                            SvgIcon { icon: ClinicalIcon::Location, size: 17 }
-                            span { "{location_caption}" }
-                            span { style: "font-size:12px; color:var(--color-text-tertiary);", "▾" }
+                if selected() == UserTab::Home && info_page().is_none() {
+                    header { class: "ml-topbar",
+                        div { class: "ml-loc-row",
+                            button {
+                                class: "ml-loc-pill",
+                                onclick: move |_| selected.set(UserTab::Profile),
+                                SvgIcon { icon: ClinicalIcon::Location, size: 17 }
+                                span { "{location_caption}" }
+                                span { style: "font-size:12px; color:var(--color-text-tertiary);", "▾" }
+                            }
+                            button {
+                                class: "ml-avatar",
+                                aria_label: {crate::i18n::tr(&language(), "Open profile")},
+                                onclick: move |_| selected.set(UserTab::Profile),
+                                "{profile_avatar}"
+                            }
                         }
-                        button {
-                            class: "ml-avatar",
-                            aria_label: {crate::i18n::tr(&language(), "Open profile")},
-                            onclick: move |_| selected.set(UserTab::Profile),
-                            "{profile_avatar}"
-                        }
-                    }
-                    div { class: "ml-search-action-row",
-                        div { class: "ml-practo-search",
-                            SvgIcon { icon: ClinicalIcon::Search, size: 17 }
-                            input {
-                                class: "ml-search-input",
-                                r#type: "text",
-                                value: "{symptom_query}",
-                                placeholder: "Search symptoms & health concerns",
-                                aria_label: "Search symptoms or health concern",
-                                oninput: move |event| {
-                                    symptom_query.set(event.value());
-                                    if selected() != UserTab::Home && selected() != UserTab::Call {
-                                        selected.set(UserTab::Home);
+                        div { class: "ml-search-action-row",
+                            div { class: "ml-practo-search",
+                                SvgIcon { icon: ClinicalIcon::Search, size: 17 }
+                                input {
+                                    class: "ml-search-input",
+                                    r#type: "text",
+                                    value: "{symptom_query}",
+                                    placeholder: "Search symptoms & health concerns",
+                                    aria_label: "Search symptoms or health concern",
+                                    oninput: move |event| {
+                                        symptom_query.set(event.value());
+                                    },
+                                }
+                                if !symptom_query().trim().is_empty() {
+                                    button {
+                                        class: "ml-search-clear",
+                                        onclick: move |_| symptom_query.set(String::new()),
+                                        "×"
+                                    }
+                                }
+                            }
+                            a {
+                                class: "ml-right-pill ml-right-pill--danger",
+                                href: "tel:112",
+                                onclick: move |evt| {
+                                    if medlive_location::open_dialer("112") {
+                                        evt.prevent_default();
                                     }
                                 },
+                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 14 }
+                                span { "SOS 112" }
                             }
-                            if !symptom_query().trim().is_empty() {
-                                button {
-                                    class: "ml-search-clear",
-                                    onclick: move |_| symptom_query.set(String::new()),
-                                    "×"
-                                }
-                            }
-                        }
-                        a {
-                            class: "ml-right-pill ml-right-pill--danger",
-                            href: "tel:112",
-                            onclick: move |evt| {
-                                if medlive_location::open_dialer("112") {
-                                    evt.prevent_default();
-                                }
-                            },
-                            SvgIcon { icon: ClinicalIcon::PhoneCall, size: 14 }
-                            span { "SOS 112" }
                         }
                     }
                 }

@@ -2,7 +2,8 @@ use dioxus::prelude::*;
 use medlive_design_system::{
     clinical_stylesheet, BentoHeroTile, BentoSubTile, BottomTabButton, ChatBubble, ClinicalIcon,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, InformationPage, MetricCard,
-    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, SectionHeading, StatusPill, SvgIcon,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, PractoAccountMenuRow, SectionHeading,
+    StatusPill, SvgIcon,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::AudioCallSession;
@@ -377,6 +378,7 @@ fn App() -> Element {
     let mut prescription_instructions = use_signal(String::new);
     let mut prescription_follow_up = use_signal(String::new);
     let mut selected = use_signal(|| DoctorTab::Overview);
+    let mut profile_section = use_signal(|| None::<String>);
     let mut info_page = use_signal(|| None::<String>);
     let mut support_busy = use_signal(|| false);
     let mut support_error = use_signal(|| None::<String>);
@@ -1296,7 +1298,6 @@ fn App() -> Element {
                 section { class: "ml-section",
                     div { class: "ml-section-head",
                         h2 { class: "ml-section-title", "Practice summary" }
-                        StatusPill { label: current_profile.verification_status.to_uppercase(), tone: Some(if current_profile.verification_status == "verified" { "success" } else { "warning" }.to_string()) }
                     }
                     div { class: "ml-stat-grid",
                         MetricCard { label: "Open requests".to_string(), value: pending_count.to_string(), helper: Some("Assigned to you".to_string()) }
@@ -1356,15 +1357,16 @@ fn App() -> Element {
                 ClinicalWordmarkFooter {
                     wordmark: "medlive care".to_string(),
                     pillars: vec![
-                        ("₹190".to_string(), "GROSS DOCTOR ENTITLEMENT".to_string()),
-                        ("LIVE AUDIO".to_string(), "SOAP EMR & R2 RX PDF".to_string()),
-                        ("PRIVATE".to_string(), "VERIFIED CREDENTIAL VAULT".to_string()),
+                        (ClinicalIcon::Wallet, "₹190".to_string(), "Per consult".to_string()),
+                        (ClinicalIcon::Mic, "Live Audio".to_string(), "SOAP & R2 Rx".to_string()),
+                        (ClinicalIcon::ShieldCheck, "Private".to_string(), "Credentials".to_string()),
                     ],
+                    tagline: Some("Practitioner workspace & encrypted prescriptions".to_string()),
                 }
             }
         },
         DoctorTab::Requests => rsx! {
-            section { class: "ml-care-main",
+            section { class: "ml-care-main is-subtab",
                 SectionHeading { title: "Consultation requests".to_string(), subtitle: Some("Only requests assigned to your verified doctor account are shown.".to_string()) }
                 if !notice().is_empty() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{notice}" }
@@ -1485,7 +1487,7 @@ fn App() -> Element {
             }
         },
         DoctorTab::Consultations => rsx! {
-            section { class: "ml-care-main",
+            section { class: "ml-care-main is-subtab",
                 SectionHeading { title: "Clinical workspace".to_string(), subtitle: Some("Consultation records, prescriptions, audio-only calling and a separate in-call chat.".to_string()) }
                 if active_request.is_none() {
                     div { class: "ml-card",
@@ -1962,7 +1964,7 @@ fn App() -> Element {
             }
         },
         DoctorTab::Earnings => rsx! {
-            section { class: "ml-care-main",
+            section { class: "ml-care-main is-subtab",
                 SectionHeading { title: "Earnings".to_string(), subtitle: Some("Wallet balance, withdrawal requests and your ledger.".to_string()) }
                 div { class: "ml-grid ml-grid--2",
                     div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "{wallet_available_display}" } }
@@ -2089,347 +2091,515 @@ fn App() -> Element {
                 if ledger().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No ledger entries yet." } } }
             }
         },
-        DoctorTab::Profile => rsx! {
-            section { class: "ml-care-main",
-                SectionHeading { title: "Professional profile".to_string(), subtitle: Some("Maintain your profile and weekly consulting hours.".to_string()) }
-                div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "Profile details" }
-                    label { "Full name" }
-                    input { value: "{full_name}", oninput: move |e| full_name.set(e.value()) }
-                    label { "Phone number" }
-                    input { value: "{phone}", oninput: move |e| phone.set(e.value()) }
-                    label { "Professional biography" }
-                    textarea { rows: 3, value: "{bio}", oninput: move |e| bio.set(e.value()) }
-                    label { "Years of experience" }
-                    input { r#type: "number", value: "{years_experience}", oninput: move |e| years_experience.set(e.value()) }
-                    div { class: "ml-profile-row", "Registration: {doctor_registration}" }
-                    div { class: "ml-profile-row", "Council: {doctor_council}" }
-                    div { class: "ml-profile-row", "Verification: {current_profile.verification_status}" }
-                    button {
-                        class: "ml-button ml-button--primary ml-button--block",
-                        disabled: profile_saving(),
-                        onclick: move |_| {
-                            let c = client.read().as_ref().cloned(); let s = session();
-                            let input = DoctorProfileInput {
-                                full_name: full_name().trim().to_string(),
-                                phone: { let v = phone().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
-                                bio: { let v = bio().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
-                                years_experience: years_experience().parse::<i16>().unwrap_or(0).clamp(0, 70),
-                                registration_number: profile_registration_for_update.clone(),
-                                registration_council: profile_council_for_update.clone(),
-                            };
-                            profile_saving.set(true); error.set(String::new());
-                            spawn(async move {
-                                if input.full_name.trim().len() < 2 {
-                                    error.set("Enter a valid full name.".to_string());
-                                } else if let (Some(c), Some(s)) = (c, s) {
-                                    match c.update_doctor_profile(&s, &input).await {
-                                        Ok((updated_session, updated_profile)) => {
-                                            session.set(Some(updated_session)); profile.set(Some(updated_profile));
-                                            notice.set("Profile details saved.".to_string());
-                                        }
-                                        Err(err) => error.set(err.to_string()),
-                                    }
-                                }
-                                profile_saving.set(false);
-                            });
-                        },
-                        if profile_saving() { "Saving profile…" } else { "Save profile" }
+        DoctorTab::Profile => {
+            let doctor_name = current_profile.full_name.clone();
+            let doctor_initial = doctor_name
+                .chars()
+                .next()
+                .map(|ch| ch.to_ascii_uppercase().to_string())
+                .unwrap_or_else(|| "D".to_string());
+            let doctor_exp_label = format!("{} yrs", current_profile.years_experience);
+            let doctor_lang = preferred_language();
+            let active_section = profile_section();
+            let edit_open = active_section.as_deref() == Some("edit");
+            let gps_open = active_section.as_deref() == Some("gps");
+            let creds_open = active_section.as_deref() == Some("credentials");
+            let gps_subtitle = if service_areas().is_empty() {
+                "Tap to set clinic coordinates for nearby patient matching".to_string()
+            } else {
+                clinic_locality.clone()
+            };
+            rsx! {
+                section { class: "ml-care-main is-subtab",
+                    div { class: "ml-page-top",
+                        h1 { class: "ml-page-heading", "Account" }
                     }
-                }
-                div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "Settings" }
-                    label { "Language" }
-                    select {
-                        class: "ml-settings-select",
-                        value: "{preferred_language}",
-                        aria_label: "Choose doctor app language",
-                        onchange: move |event| {
-                            let next_language = event.value();
-                            preferred_language.set(next_language.clone());
-                            let c = client.read().as_ref().cloned();
-                            let active_session = session();
-                            spawn(async move {
-                                if let (Some(c), Some(active_session)) = (c, active_session) {
-                                    match c.set_doctor_language(&active_session, &next_language).await {
-                                        Ok(updated_session) => {
-                                            session.set(Some(updated_session));
-                                            notice.set("Language preference saved.".to_string());
-                                        }
-                                        Err(err) => error.set(format!("Language preference could not be saved: {err}")),
+                    div { class: "ml-acct-hero",
+                        div { class: "ml-acct-hero-top",
+                            div { class: "ml-acct-avatar", "{doctor_initial}" }
+                            div { class: "ml-acct-identity",
+                                h2 { class: "ml-acct-name", "Dr. {doctor_name}" }
+                                p { class: "ml-acct-sub", "{doctor_registration} · {doctor_council}" }
+                            }
+                            button {
+                                class: "ml-acct-edit-btn",
+                                onclick: move |_| {
+                                    if profile_section().as_deref() == Some("edit") {
+                                        profile_section.set(None);
+                                    } else {
+                                        profile_section.set(Some("edit".to_string()));
                                     }
-                                }
-                            });
-                        },
-                        option { value: "en", "English" }
-                        option { value: "hi", "हिन्दी" }
-                        option { value: "bn", "বাংলা" }
-                    }
-                }
-                div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "Clinic and service area" }
-                    p { class: "ml-small ml-muted", "Set the clinic or service-area centre and the maximum patient distance you cover. This location is used for doctor matching. Do not use your home address unless it is also your registered practice." }
-                    label { "Locality" }
-                    input { value: "{service_locality_input}", placeholder: "Locality / neighbourhood", oninput: move |e| service_locality_input.set(e.value()) }
-                    label { "City" }
-                    input { value: "{service_city_input}", placeholder: "City", oninput: move |e| service_city_input.set(e.value()) }
-                    label { "State" }
-                    input { value: "{service_state_input}", placeholder: "State", oninput: move |e| service_state_input.set(e.value()) }
-                    button {
-                        class: "ml-button ml-button--secondary ml-button--block",
-                        disabled: location_loading(),
-                        onclick: move |_| {
-                            location_status.set(String::new());
-                            location_loading.set(true);
-                            spawn(async move {
-                                let result = Geolocation::get_current_position_with_permission_request_async(PositionOptions {
-                                    enable_high_accuracy: true,
-                                    timeout: 12_000,
-                                    maximum_age: 30_000,
-                                }).await;
-                                match result {
-                                    Ok(position) => {
-                                        service_area_latitude.set(position.coords.latitude.to_string());
-                                        service_area_longitude.set(position.coords.longitude.to_string());
-                                        location_status.set(format!("Clinic coordinates captured. Accuracy about {:.0} metres.", position.coords.accuracy));
-                                    }
-                                    Err(err) => location_status.set(format!("Could not read this device's location: {err}. Grant location access in the system prompt, then tap Use this device's location again, or enter the clinic coordinates manually.")),
-                                }
-                                location_loading.set(false);
-                            });
-                        },
-                        if location_loading() { "Getting location…" } else { "Use this device's location" }
-                    }
-                    label { "Latitude" }
-                    input { r#type: "number", value: "{service_area_latitude}", placeholder: "e.g. 22.5726", oninput: move |e| service_area_latitude.set(e.value()) }
-                    label { "Longitude" }
-                    input { r#type: "number", value: "{service_area_longitude}", placeholder: "e.g. 88.3639", oninput: move |e| service_area_longitude.set(e.value()) }
-                    label { "Service radius in kilometres" }
-                    input { r#type: "number", min: "1", max: "100", value: "{service_area_radius}", oninput: move |e| service_area_radius.set(e.value()) }
-                    if !location_status().is_empty() { p { class: "ml-small ml-muted", "{location_status}" } }
-                    button {
-                        class: "ml-button ml-button--primary ml-button--block",
-                        disabled: service_area_saving(),
-                        onclick: move |_| {
-                            let c = client.read().as_ref().cloned(); let s = session();
-                            let input = DoctorServiceAreaInput {
-                                locality: service_locality_input().trim().to_string(),
-                                city: service_city_input().trim().to_string(),
-                                state: service_state_input().trim().to_string(),
-                                latitude: service_area_latitude().parse::<f64>().unwrap_or(f64::NAN),
-                                longitude: service_area_longitude().parse::<f64>().unwrap_or(f64::NAN),
-                                radius_km: service_area_radius().parse::<f64>().unwrap_or(f64::NAN),
-                            };
-                            service_area_saving.set(true); error.set(String::new());
-                            spawn(async move {
-                                if let (Some(c), Some(s)) = (c, s) {
-                                    match c.upsert_doctor_service_area(&s, &input).await {
-                                        Ok((updated_session, area)) => {
-                                            session.set(Some(updated_session));
-                                            let mut rows = service_areas();
-                                            rows.retain(|item| item.id != area.id);
-                                            rows.insert(0, area);
-                                            service_areas.set(rows);
-                                            notice.set("Clinic service area saved. Nearby matching can now include this location.".to_string());
-                                        }
-                                        Err(err) => error.set(err.to_string()),
-                                    }
-                                }
-                                service_area_saving.set(false);
-                            });
-                        },
-                        if service_area_saving() { "Saving service area…" } else { "Save clinic service area" }
-                    }
-                    if service_areas().is_empty() {
-                        p { class: "ml-small ml-muted", "No geolocated clinic/service areas saved. You will not appear in GPS radius searches yet." }
-                    } else {
-                        for area in service_area_rows.iter() {
-                            div { class: "ml-request-card",
-                                strong { "{area.locality}, {area.city}, {area.state}" }
-                                p { class: "ml-small ml-muted", "Radius: {area.radius_km:.0} km. Coordinates: {area.latitude.unwrap_or_default():.5}, {area.longitude.unwrap_or_default():.5}" }
+                                },
+                                if edit_open { "Close" } else { "Edit" }
+                            }
+                        }
+                        div { class: "ml-acct-meta-strip",
+                            div { class: "ml-acct-meta-cell",
+                                span { class: "ml-acct-meta-label", "Mobile" }
+                                span { class: "ml-acct-meta-val", "{doctor_phone}" }
+                            }
+                            div { class: "ml-acct-meta-cell",
+                                span { class: "ml-acct-meta-label", "Experience" }
+                                span { class: "ml-acct-meta-val", "{doctor_exp_label}" }
+                            }
+                            div { class: "ml-acct-meta-cell",
+                                span { class: "ml-acct-meta-label", "Clinic" }
+                                span { class: "ml-acct-meta-val", "{clinic_locality}" }
                             }
                         }
                     }
-                }
-                if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
-                if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
-                div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "Professional credentials" }
-                    p { class: "ml-small ml-muted", "Upload medical registration proof, degree certificates and identity evidence. Files remain private and are visible only to your doctor account until reviewed by an authorised operator." }
-                    label { "Document title" }
-                    input { value: "{credential_title}", placeholder: "e.g. Medical registration certificate", oninput: move |e| credential_title.set(e.value()) }
-                    label { "Credential type" }
-                    select {
-                        value: "{credential_type}",
-                        oninput: move |e| credential_type.set(e.value()),
-                        option { value: "medical_registration", "Medical registration" }
-                        option { value: "degree", "Medical degree" }
-                        option { value: "identity", "Identity document" }
-                        option { value: "specialty_certificate", "Speciality certificate" }
-                        option { value: "other", "Other" }
+                    div { class: "ml-acct-bento-3",
+                        button {
+                            class: "ml-acct-bento-tile",
+                            onclick: move |_| selected.set(DoctorTab::Consultations),
+                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 } }
+                            span { class: "ml-acct-bento-label", "Calls" }
+                            span { class: "ml-acct-bento-sub", "{active_cases_count} active" }
+                        }
+                        button {
+                            class: "ml-acct-bento-tile",
+                            onclick: move |_| profile_section.set(Some("gps".to_string())),
+                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::Location, size: 18 } }
+                            span { class: "ml-acct-bento-label", "Clinic GPS" }
+                            span { class: "ml-acct-bento-sub", "{service_areas().len()} zone(s)" }
+                        }
+                        button {
+                            class: "ml-acct-bento-tile",
+                            onclick: move |_| selected.set(DoctorTab::Earnings),
+                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::Wallet, size: 18 } }
+                            span { class: "ml-acct-bento-label", "Wallet" }
+                            span { class: "ml-acct-bento-sub", "{wallet_available_display}" }
+                        }
                     }
-                    input {
-                        r#type: "file",
-                        accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
-                        disabled: credential_uploading(),
-                        onchange: move |event| {
-                            let files = event.files();
-                            let active_session = session();
-                            let c = client.read().as_ref().cloned();
-                            let title = credential_title().trim().to_string();
-                            let credential_type = credential_type();
-                            credential_error.set(None);
-                            credential_notice.set(None);
-                            if title.is_empty() {
-                                credential_error.set(Some("Enter a document title before choosing a file.".to_string()));
-                                return;
-                            }
-                            credential_uploading.set(true);
-                            spawn(async move {
-                                if let (Some(c), Some(active_session)) = (c, active_session) {
-                                    for file in files {
-                                        if file.size() == 0 || file.size() > 20 * 1024 * 1024 {
-                                            credential_error.set(Some("Files must be smaller than 20 MB.".to_string()));
-                                            continue;
-                                        }
-                                        let file_name = file.name();
-                                        let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-                                            "pdf" => "application/pdf".to_string(),
-                                            "jpg" | "jpeg" => "image/jpeg".to_string(),
-                                            "png" => "image/png".to_string(),
-                                            _ => "application/octet-stream".to_string(),
-                                        });
-                                        let bytes = match file.read_bytes().await {
-                                            Ok(bytes) => bytes,
-                                            Err(_) => {
-                                                credential_error.set(Some("The selected file could not be read.".to_string()));
-                                                continue;
-                                            }
-                                        };
-                                        let input = DoctorCredentialUpload {
-                                            credential_type: credential_type.clone(),
-                                            title: title.clone(),
-                                            file_name,
-                                            mime_type,
-                                            bytes: bytes.to_vec(),
-                                        };
-                                        match c.upload_doctor_credential(&active_session, &input).await {
-                                            Ok((updated_session, credential)) => {
-                                                session.set(Some(updated_session));
-                                                let mut rows = credentials();
-                                                rows.insert(0, credential);
-                                                credentials.set(rows);
-                                                credential_title.set(String::new());
-                                                credential_notice.set(Some("Credential document uploaded and submitted for review.".to_string()));
-                                            }
-                                            Err(err) => credential_error.set(Some(err.to_string())),
-                                        }
-                                    }
+                    if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
+                    if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
+                    p { class: "ml-acct-group-title", "Practice & Verification" }
+                    div { class: "ml-acct-menu",
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::User,
+                            icon_tone: "is-blue".to_string(),
+                            title: "Personal & Bio Details".to_string(),
+                            subtitle: Some(format!("{doctor_registration} · {doctor_council}")),
+                            expanded: edit_open,
+                            on_click: move |_| {
+                                if profile_section().as_deref() == Some("edit") {
+                                    profile_section.set(None);
                                 } else {
-                                    credential_error.set(Some("Sign in again to upload credentials.".to_string()));
+                                    profile_section.set(Some("edit".to_string()));
                                 }
-                                credential_uploading.set(false);
-                            });
+                            },
                         }
-                    }
-                    if credential_uploading() { p { class: "ml-small ml-muted", "Uploading your credential…" } }
-                    if let Some(message) = credential_notice() { div { class: "ml-alert ml-alert--success", "{message}" } }
-                    if let Some(message) = credential_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
-                    if credentials().is_empty() {
-                        p { class: "ml-small ml-muted", "No credential documents submitted yet." }
-                    } else {
-                        {credential_rows.iter().map(|credential| {
-                            let credential_id = credential.id.clone();
-                            let credential_title_value = credential.title.clone();
-                            let credential_status = credential.review_status.clone();
-                            let credential_type_label = credential.credential_type.replace('_', " ");
-                            rsx! {
-                            div { class: "ml-profile-row",
-                                div { style: "flex:1",
-                                    strong { "{credential_title_value}" }
-                                    p { class: "ml-small ml-muted", "{credential_type_label}" }
-                                }
-                                StatusPill { label: credential_status.to_uppercase(), tone: Some(if credential_status == "approved" { "success" } else if credential_status == "rejected" { "danger" } else { "warning" }.to_string()) }
+                        if edit_open {
+                            div { class: "ml-acct-drawer",
+                                label { "Full name" }
+                                input { value: "{full_name}", oninput: move |e| full_name.set(e.value()) }
+                                label { "Phone number" }
+                                input { value: "{phone}", oninput: move |e| phone.set(e.value()) }
+                                label { "Professional biography" }
+                                textarea { rows: 3, value: "{bio}", oninput: move |e| bio.set(e.value()) }
+                                label { "Years of experience" }
+                                input { r#type: "number", value: "{years_experience}", oninput: move |e| years_experience.set(e.value()) }
                                 button {
-                                    class: "ml-button ml-button--secondary",
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: profile_saving(),
                                     onclick: move |_| {
-                                        let c = client.read().as_ref().cloned(); let s = session(); let id = credential_id.clone();
+                                        let c = client.read().as_ref().cloned(); let s = session();
+                                        let input = DoctorProfileInput {
+                                            full_name: full_name().trim().to_string(),
+                                            phone: { let v = phone().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                            bio: { let v = bio().trim().to_string(); if v.is_empty() { None } else { Some(v) } },
+                                            years_experience: years_experience().parse::<i16>().unwrap_or(0).clamp(0, 70),
+                                            registration_number: profile_registration_for_update.clone(),
+                                            registration_council: profile_council_for_update.clone(),
+                                        };
+                                        profile_saving.set(true); error.set(String::new());
                                         spawn(async move {
-                                            if let (Some(c), Some(s)) = (c, s) {
-                                                match c.signed_doctor_credential_url(&s, &id).await {
-                                                    Ok((updated_session, url)) => {
-                                                        session.set(Some(updated_session));
-                                                        credential_signed_url.set(Some(url));
+                                            if input.full_name.trim().len() < 2 {
+                                                error.set("Enter a valid full name.".to_string());
+                                            } else if let (Some(c), Some(s)) = (c, s) {
+                                                match c.update_doctor_profile(&s, &input).await {
+                                                    Ok((updated_session, updated_profile)) => {
+                                                        session.set(Some(updated_session)); profile.set(Some(updated_profile));
+                                                        notice.set("Profile details saved.".to_string());
                                                     }
-                                                    Err(err) => credential_error.set(Some(err.to_string())),
+                                                    Err(err) => error.set(err.to_string()),
                                                 }
                                             }
+                                            profile_saving.set(false);
                                         });
                                     },
-                                    "View"
+                                    if profile_saving() { "Saving profile…" } else { "Save profile" }
                                 }
                             }
-                            }
-                        })}
-                    }
-                    if let Some(url) = credential_signed_url() {
-                        a { class: "ml-button ml-button--secondary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", "Open selected credential" }
-                        p { class: "ml-small ml-muted", "This private link expires after five minutes." }
-                    }
-                }
-                div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "About and support" }
-                    div { class: "ml-profile-link-grid",
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), "About Medlive Care" }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), "Privacy policy" }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), "Terms and conditions" }
-                        button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, "Contact us" }
-                    }
-                }
-                button { class: "ml-button ml-button--secondary ml-button--block", disabled: loading(), onclick: move |_| {
-                    let c = client.read().as_ref().cloned(); let active_session = session();
-                    loading.set(true);
-                    error.set(String::new());
-                    spawn(async move {
-                        if let (Some(c), Some(active_session)) = (c, active_session) {
-                            if let Err(err) = c.set_doctor_online(&active_session, false).await {
-                                error.set(format!("Could not confirm offline status before sign-out: {err}"));
-                            }
-                            if let Err(err) = c.sign_out(&active_session).await {
-                                error.set(format!("Sign-out request failed: {err}"));
+                        }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Location,
+                            icon_tone: "is-indigo".to_string(),
+                            title: "Clinic & GPS Service Area".to_string(),
+                            subtitle: Some(gps_subtitle),
+                            trailing_badge: if service_areas().is_empty() { Some("Setup".to_string()) } else { Some(format!("{} km", service_areas().first().map(|a| a.radius_km.round() as i32).unwrap_or(15))) },
+                            expanded: gps_open,
+                            on_click: move |_| {
+                                if profile_section().as_deref() == Some("gps") {
+                                    profile_section.set(None);
+                                } else {
+                                    profile_section.set(Some("gps".to_string()));
+                                }
+                            },
+                        }
+                        if gps_open {
+                            div { class: "ml-acct-drawer",
+                                p { class: "ml-small ml-muted", "Set the clinic centre and maximum patient radius used for live GPS matching." }
+                                label { "Locality" }
+                                input { value: "{service_locality_input}", placeholder: "Locality / neighbourhood", oninput: move |e| service_locality_input.set(e.value()) }
+                                label { "City" }
+                                input { value: "{service_city_input}", placeholder: "City", oninput: move |e| service_city_input.set(e.value()) }
+                                label { "State" }
+                                input { value: "{service_state_input}", placeholder: "State", oninput: move |e| service_state_input.set(e.value()) }
+                                button {
+                                    class: "ml-button ml-button--secondary ml-button--block",
+                                    disabled: location_loading(),
+                                    onclick: move |_| {
+                                        location_status.set(String::new());
+                                        location_loading.set(true);
+                                        spawn(async move {
+                                            let result = Geolocation::get_current_position_with_permission_request_async(PositionOptions {
+                                                enable_high_accuracy: true,
+                                                timeout: 12_000,
+                                                maximum_age: 30_000,
+                                            }).await;
+                                            match result {
+                                                Ok(position) => {
+                                                    service_area_latitude.set(position.coords.latitude.to_string());
+                                                    service_area_longitude.set(position.coords.longitude.to_string());
+                                                    location_status.set(format!("Clinic coordinates captured. Accuracy about {:.0} metres.", position.coords.accuracy));
+                                                }
+                                                Err(err) => location_status.set(format!("Could not read location: {err}. Grant permission or enter coordinates manually.")),
+                                            }
+                                            location_loading.set(false);
+                                        });
+                                    },
+                                    if location_loading() { "Getting location…" } else { "Use this device's location" }
+                                }
+                                label { "Latitude" }
+                                input { r#type: "number", value: "{service_area_latitude}", placeholder: "e.g. 22.5726", oninput: move |e| service_area_latitude.set(e.value()) }
+                                label { "Longitude" }
+                                input { r#type: "number", value: "{service_area_longitude}", placeholder: "e.g. 88.3639", oninput: move |e| service_area_longitude.set(e.value()) }
+                                label { "Service radius in kilometres" }
+                                input { r#type: "number", min: "1", max: "100", value: "{service_area_radius}", oninput: move |e| service_area_radius.set(e.value()) }
+                                if !location_status().is_empty() { p { class: "ml-small ml-muted", "{location_status}" } }
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: service_area_saving(),
+                                    onclick: move |_| {
+                                        let c = client.read().as_ref().cloned(); let s = session();
+                                        let input = DoctorServiceAreaInput {
+                                            locality: service_locality_input().trim().to_string(),
+                                            city: service_city_input().trim().to_string(),
+                                            state: service_state_input().trim().to_string(),
+                                            latitude: service_area_latitude().parse::<f64>().unwrap_or(f64::NAN),
+                                            longitude: service_area_longitude().parse::<f64>().unwrap_or(f64::NAN),
+                                            radius_km: service_area_radius().parse::<f64>().unwrap_or(f64::NAN),
+                                        };
+                                        service_area_saving.set(true); error.set(String::new());
+                                        spawn(async move {
+                                            if let (Some(c), Some(s)) = (c, s) {
+                                                match c.upsert_doctor_service_area(&s, &input).await {
+                                                    Ok((updated_session, area)) => {
+                                                        session.set(Some(updated_session));
+                                                        let mut rows = service_areas();
+                                                        rows.retain(|item| item.id != area.id);
+                                                        rows.insert(0, area);
+                                                        service_areas.set(rows);
+                                                        notice.set("Clinic service area saved. Nearby matching can now include this location.".to_string());
+                                                    }
+                                                    Err(err) => error.set(err.to_string()),
+                                                }
+                                            }
+                                            service_area_saving.set(false);
+                                        });
+                                    },
+                                    if service_area_saving() { "Saving service area…" } else { "Save clinic service area" }
+                                }
+                                if service_areas().is_empty() {
+                                    p { class: "ml-small ml-muted", "No geolocated clinic areas saved yet." }
+                                } else {
+                                    for area in service_area_rows.iter() {
+                                        div { class: "ml-request-card",
+                                            strong { "{area.locality}, {area.city}, {area.state}" }
+                                            p { class: "ml-small ml-muted", "Radius: {area.radius_km:.0} km · {area.latitude.unwrap_or_default():.5}, {area.longitude.unwrap_or_default():.5}" }
+                                        }
+                                    }
+                                }
                             }
                         }
-                        session.set(None);
-                        profile.set(None);
-                        requests.set(Vec::new());
-                        ledger.set(Vec::new());
-                        wallet.set(None);
-                        withdrawals.set(Vec::new());
-                        credentials.set(Vec::new());
-                        credential_signed_url.set(None);
-                        service_areas.set(Vec::new());
-                        service_area_latitude.set(String::new());
-                        service_area_longitude.set(String::new());
-                        active_consultation_id.set(None);
-                        active_audio_call.set(None);
-                        audio_call_status.set("not connected".to_string());
-                        audio_call_error.set(String::new());
-                        chat_messages.set(Vec::new());
-                        chat_input.set(String::new());
-                        clinical_note.set(None);
-                        prescriptions.set(Vec::new());
-                        note_subjective.set(String::new());
-                        note_objective.set(String::new());
-                        note_assessment.set(String::new());
-                        note_plan.set(String::new());
-                        prescription_diagnosis.set(String::new());
-                        prescription_medicines.set(String::new());
-                        prescription_instructions.set(String::new());
-                        prescription_follow_up.set(String::new());
-                        audio_call_muted.set(false);
-                        loading.set(false);
-                    });
-                }, "Sign out" }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::ShieldCheck,
+                            icon_tone: "is-teal".to_string(),
+                            title: "Professional Credentials".to_string(),
+                            subtitle: Some("Registration proof, degrees & certificates".to_string()),
+                            trailing_badge: Some(format!("{} files", credential_rows.len())),
+                            expanded: creds_open,
+                            on_click: move |_| {
+                                if profile_section().as_deref() == Some("credentials") {
+                                    profile_section.set(None);
+                                } else {
+                                    profile_section.set(Some("credentials".to_string()));
+                                }
+                            },
+                        }
+                        if creds_open {
+                            div { class: "ml-acct-drawer",
+                                p { class: "ml-small ml-muted", "Private credential locker (PDF, JPEG, PNG under 20 MB)." }
+                                label { "Document title" }
+                                input { value: "{credential_title}", placeholder: "e.g. Medical registration certificate", oninput: move |e| credential_title.set(e.value()) }
+                                label { "Credential type" }
+                                select {
+                                    value: "{credential_type}",
+                                    oninput: move |e| credential_type.set(e.value()),
+                                    option { value: "medical_registration", "Medical registration" }
+                                    option { value: "degree", "Medical degree" }
+                                    option { value: "identity", "Identity document" }
+                                    option { value: "specialty_certificate", "Speciality certificate" }
+                                    option { value: "other", "Other" }
+                                }
+                                input {
+                                    r#type: "file",
+                                    accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
+                                    disabled: credential_uploading(),
+                                    onchange: move |event| {
+                                        let files = event.files();
+                                        let active_session = session();
+                                        let c = client.read().as_ref().cloned();
+                                        let title = credential_title().trim().to_string();
+                                        let credential_type = credential_type();
+                                        credential_error.set(None);
+                                        credential_notice.set(None);
+                                        if title.is_empty() {
+                                            credential_error.set(Some("Enter a document title before choosing a file.".to_string()));
+                                            return;
+                                        }
+                                        credential_uploading.set(true);
+                                        spawn(async move {
+                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                for file in files {
+                                                    if file.size() == 0 || file.size() > 20 * 1024 * 1024 {
+                                                        credential_error.set(Some("Files must be smaller than 20 MB.".to_string()));
+                                                        continue;
+                                                    }
+                                                    let file_name = file.name();
+                                                    let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                                        "pdf" => "application/pdf".to_string(),
+                                                        "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                                        "png" => "image/png".to_string(),
+                                                        _ => "application/octet-stream".to_string(),
+                                                    });
+                                                    let bytes = match file.read_bytes().await {
+                                                        Ok(bytes) => bytes,
+                                                        Err(_) => {
+                                                            credential_error.set(Some("The selected file could not be read.".to_string()));
+                                                            continue;
+                                                        }
+                                                    };
+                                                    let input = DoctorCredentialUpload {
+                                                        credential_type: credential_type.clone(),
+                                                        title: title.clone(),
+                                                        file_name,
+                                                        mime_type,
+                                                        bytes: bytes.to_vec(),
+                                                    };
+                                                    match c.upload_doctor_credential(&active_session, &input).await {
+                                                        Ok((updated_session, credential)) => {
+                                                            session.set(Some(updated_session));
+                                                            let mut rows = credentials();
+                                                            rows.insert(0, credential);
+                                                            credentials.set(rows);
+                                                            credential_title.set(String::new());
+                                                            credential_notice.set(Some("Credential document uploaded and submitted for review.".to_string()));
+                                                        }
+                                                        Err(err) => credential_error.set(Some(err.to_string())),
+                                                    }
+                                                }
+                                            } else {
+                                                credential_error.set(Some("Sign in again to upload credentials.".to_string()));
+                                            }
+                                            credential_uploading.set(false);
+                                        });
+                                    }
+                                }
+                                if credential_uploading() { p { class: "ml-small ml-muted", "Uploading your credential…" } }
+                                if let Some(message) = credential_notice() { div { class: "ml-alert ml-alert--success", "{message}" } }
+                                if let Some(message) = credential_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
+                                if credentials().is_empty() {
+                                    p { class: "ml-small ml-muted", "No credential documents submitted yet." }
+                                } else {
+                                    {credential_rows.iter().map(|credential| {
+                                        let credential_id = credential.id.clone();
+                                        let credential_title_value = credential.title.clone();
+                                        let credential_status = credential.review_status.clone();
+                                        let credential_type_label = credential.credential_type.replace('_', " ");
+                                        rsx! {
+                                        div { class: "ml-profile-row",
+                                            div { style: "flex:1",
+                                                strong { "{credential_title_value}" }
+                                                p { class: "ml-small ml-muted", "{credential_type_label}" }
+                                            }
+                                            if credential_status != "approved" {
+                                                StatusPill { label: credential_status.to_uppercase(), tone: Some(if credential_status == "rejected" { "danger" } else { "warning" }.to_string()) }
+                                            }
+                                            button {
+                                                class: "ml-button ml-button--secondary",
+                                                onclick: move |_| {
+                                                    let c = client.read().as_ref().cloned(); let s = session(); let id = credential_id.clone();
+                                                    spawn(async move {
+                                                        if let (Some(c), Some(s)) = (c, s) {
+                                                            match c.signed_doctor_credential_url(&s, &id).await {
+                                                                Ok((updated_session, url)) => {
+                                                                    session.set(Some(updated_session));
+                                                                    credential_signed_url.set(Some(url));
+                                                                }
+                                                                Err(err) => credential_error.set(Some(err.to_string())),
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                                "View"
+                                            }
+                                        }
+                                        }
+                                    })}
+                                }
+                                if let Some(url) = credential_signed_url() {
+                                    a { class: "ml-button ml-button--secondary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", "Open selected credential" }
+                                    p { class: "ml-small ml-muted", "This private link expires after five minutes." }
+                                }
+                            }
+                        }
+                        div { class: "ml-acct-lang-row",
+                            div { style: "display:flex;align-items:center;gap:12px;",
+                                div { class: "ml-acct-row-icon is-amber", SvgIcon { icon: ClinicalIcon::Chat, size: 18 } }
+                                div { class: "ml-acct-row-copy",
+                                    span { class: "ml-acct-row-title", "Language" }
+                                    span { class: "ml-acct-row-sub", "Workspace preference" }
+                                }
+                            }
+                            div { class: "ml-acct-lang-pills",
+                                for (code, label) in [("en", "EN"), ("hi", "हिन्दी"), ("bn", "বাংলা")] {
+                                    {
+                                        let active = doctor_lang == code;
+                                        let next_code = code.to_string();
+                                        rsx! {
+                                            button {
+                                                key: "{code}",
+                                                class: if active { "ml-acct-lang-chip is-active" } else { "ml-acct-lang-chip" },
+                                                onclick: move |_| {
+                                                    let next_language = next_code.clone();
+                                                    preferred_language.set(next_language.clone());
+                                                    let c = client.read().as_ref().cloned();
+                                                    let active_session = session();
+                                                    spawn(async move {
+                                                        if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                            match c.set_doctor_language(&active_session, &next_language).await {
+                                                                Ok(updated_session) => {
+                                                                    session.set(Some(updated_session));
+                                                                    notice.set("Language preference saved.".to_string());
+                                                                }
+                                                                Err(err) => error.set(format!("Language preference could not be saved: {err}")),
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                                "{label}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    p { class: "ml-acct-group-title", "Help & Legal" }
+                    div { class: "ml-acct-menu",
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Chat,
+                            icon_tone: "is-blue".to_string(),
+                            title: "Help & Support".to_string(),
+                            subtitle: Some("Raise a practitioner support request".to_string()),
+                            on_click: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); },
+                        }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::ShieldCheck,
+                            icon_tone: "is-indigo".to_string(),
+                            title: "About Medlive Care".to_string(),
+                            subtitle: Some("Practitioner platform & clinical model".to_string()),
+                            on_click: move |_| info_page.set(Some("about".to_string())),
+                        }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Records,
+                            icon_tone: "is-teal".to_string(),
+                            title: "Privacy policy".to_string(),
+                            subtitle: Some("Data security & confidentiality".to_string()),
+                            on_click: move |_| info_page.set(Some("privacy".to_string())),
+                        }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Records,
+                            icon_tone: "is-amber".to_string(),
+                            title: "Terms and conditions".to_string(),
+                            subtitle: Some("Practitioner & consultation terms".to_string()),
+                            on_click: move |_| info_page.set(Some("terms".to_string())),
+                        }
+                    }
+                    button {
+                        class: "ml-acct-logout",
+                        disabled: loading(),
+                        onclick: move |_| {
+                            let c = client.read().as_ref().cloned(); let active_session = session();
+                            loading.set(true);
+                            error.set(String::new());
+                            spawn(async move {
+                                if let (Some(c), Some(active_session)) = (c, active_session) {
+                                    if let Err(err) = c.set_doctor_online(&active_session, false).await {
+                                        error.set(format!("Could not confirm offline status before sign-out: {err}"));
+                                    }
+                                    if let Err(err) = c.sign_out(&active_session).await {
+                                        error.set(format!("Sign-out request failed: {err}"));
+                                    }
+                                }
+                                session.set(None);
+                                profile.set(None);
+                                requests.set(Vec::new());
+                                ledger.set(Vec::new());
+                                wallet.set(None);
+                                withdrawals.set(Vec::new());
+                                credentials.set(Vec::new());
+                                credential_signed_url.set(None);
+                                service_areas.set(Vec::new());
+                                service_area_latitude.set(String::new());
+                                service_area_longitude.set(String::new());
+                                active_consultation_id.set(None);
+                                active_audio_call.set(None);
+                                audio_call_status.set("not connected".to_string());
+                                audio_call_error.set(String::new());
+                                chat_messages.set(Vec::new());
+                                chat_input.set(String::new());
+                                clinical_note.set(None);
+                                prescriptions.set(Vec::new());
+                                note_subjective.set(String::new());
+                                note_objective.set(String::new());
+                                note_assessment.set(String::new());
+                                note_plan.set(String::new());
+                                prescription_diagnosis.set(String::new());
+                                prescription_medicines.set(String::new());
+                                prescription_instructions.set(String::new());
+                                prescription_follow_up.set(String::new());
+                                audio_call_muted.set(false);
+                                loading.set(false);
+                            });
+                        },
+                        SvgIcon { icon: ClinicalIcon::Back, size: 16 }
+                        span { "Sign out" }
+                    }
+                    p { class: "ml-acct-version", "•medlive care• · Version 0.1.0" }
+                }
             }
         },
     };
@@ -2437,62 +2607,66 @@ fn App() -> Element {
     rsx! {
         style { "{styles()}" }
         div { class: "ml-care-app",
-            header { class: "ml-care-topbar",
-                div { class: "ml-loc-row",
-                    button {
-                        class: "ml-loc-pill",
-                        onclick: move |_| selected.set(DoctorTab::Profile),
-                        SvgIcon { icon: ClinicalIcon::Location, size: 17 }
-                        span { "{clinic_locality}" }
-                        span { style: "font-size:12px; color:var(--color-text-tertiary);", "▾" }
-                    }
-                    StatusPill {
-                        label: if current_profile.verification_status == "verified" { "VERIFIED".to_string() } else { "PENDING".to_string() },
-                        tone: Some(if current_profile.verification_status == "verified" { "success" } else { "warning" }.to_string()),
-                    }
-                }
-                div { class: "ml-search-action-row",
-                    div { class: "ml-practo-search",
-                        SvgIcon { icon: ClinicalIcon::Search, size: 17 }
-                        input {
-                            class: "ml-search-input",
-                            r#type: "text",
-                            value: "{request_query}",
-                            placeholder: "Search patients or symptoms",
-                            aria_label: "Search patient requests",
-                            oninput: move |event| {
-                                request_query.set(event.value());
-                            },
+            if selected() == DoctorTab::Overview && info_page().is_none() {
+                header { class: "ml-care-topbar",
+                    div { class: "ml-loc-row",
+                        button {
+                            class: "ml-loc-pill",
+                            onclick: move |_| selected.set(DoctorTab::Profile),
+                            SvgIcon { icon: ClinicalIcon::Location, size: 17 }
+                            span { "{clinic_locality}" }
+                            span { style: "font-size:12px; color:var(--color-text-tertiary);", "▾" }
                         }
-                        if !request_query().trim().is_empty() {
-                            button {
-                                class: "ml-search-clear",
-                                onclick: move |_| request_query.set(String::new()),
-                                "×"
+                        if current_profile.verification_status != "verified" {
+                            StatusPill {
+                                label: "PENDING".to_string(),
+                                tone: Some("warning".to_string()),
                             }
                         }
                     }
-                    button {
-                        class: if is_online { "ml-right-pill ml-right-pill--online" } else { "ml-right-pill" },
-                        disabled: current_profile.verification_status != "verified" || loading(),
-                        onclick: move |_| {
-                            let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
-                            loading.set(true); error.set(String::new());
-                            spawn(async move {
-                                if let (Some(c), Some(s)) = (c, s) {
-                                    match c.set_doctor_online(&s, next).await {
-                                        Ok(s) => {
-                                            session.set(Some(s));
-                                            if let Some(mut p) = profile() { p.is_accepting_requests = next; profile.set(Some(p)); }
-                                        }
-                                        Err(err) => error.set(err.to_string()),
-                                    }
+                    div { class: "ml-search-action-row",
+                        div { class: "ml-practo-search",
+                            SvgIcon { icon: ClinicalIcon::Search, size: 17 }
+                            input {
+                                class: "ml-search-input",
+                                r#type: "text",
+                                value: "{request_query}",
+                                placeholder: "Search patients or symptoms",
+                                aria_label: "Search patient requests",
+                                oninput: move |event| {
+                                    request_query.set(event.value());
+                                },
+                            }
+                            if !request_query().trim().is_empty() {
+                                button {
+                                    class: "ml-search-clear",
+                                    onclick: move |_| request_query.set(String::new()),
+                                    "×"
                                 }
-                                loading.set(false);
-                            });
-                        },
-                        SvgIcon { icon: ClinicalIcon::PhoneCall, size: 14 }
-                        span { if is_online { "ONLINE" } else { "OFFLINE" } }
+                            }
+                        }
+                        button {
+                            class: if is_online { "ml-right-pill ml-right-pill--online" } else { "ml-right-pill" },
+                            disabled: current_profile.verification_status != "verified" || loading(),
+                            onclick: move |_| {
+                                let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
+                                loading.set(true); error.set(String::new());
+                                spawn(async move {
+                                    if let (Some(c), Some(s)) = (c, s) {
+                                        match c.set_doctor_online(&s, next).await {
+                                            Ok(s) => {
+                                                session.set(Some(s));
+                                                if let Some(mut p) = profile() { p.is_accepting_requests = next; profile.set(Some(p)); }
+                                            }
+                                            Err(err) => error.set(err.to_string()),
+                                        }
+                                    }
+                                    loading.set(false);
+                                });
+                            },
+                            SvgIcon { icon: ClinicalIcon::PhoneCall, size: 14 }
+                            span { if is_online { "ONLINE" } else { "OFFLINE" } }
+                        }
                     }
                 }
             }

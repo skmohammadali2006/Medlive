@@ -410,6 +410,9 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   gap: 14px;
   animation: mlEnter {m_enter}ms var(--ease-standard) both;
 }}
+.ml-main.is-subtab, .ml-care-main.is-subtab {{
+  padding-top: calc(16px + env(safe-area-inset-top, 0px));
+}}
 @keyframes mlEnter {{
   from {{ opacity: 0; transform: translateY(6px); }}
   to {{ opacity: 1; transform: translateY(0); }}
@@ -960,35 +963,361 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   place-items: center;
   flex-shrink: 0;
 }}
+.ml-call-concern-grid {{
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 8px;
+}}
 .ml-brand-footer {{
-  padding: 22px 12px 10px;
+  margin-top: 6px;
+  padding: 6px 0 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}}
+.ml-brand-proof-card {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: 18px;
+  padding: 14px 8px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 3px 12px rgba(18, 34, 71, 0.04);
+}}
+.ml-proof-col {{
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
+  text-align: center;
+  gap: 4px;
+  padding: 0 6px;
+}}
+.ml-proof-col + .ml-proof-col {{
+  border-left: 1px solid var(--color-border);
+}}
+.ml-proof-icon {{
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-info-muted) 90%, #FFFFFF);
+  color: var(--color-clinical-indigo);
+  display: grid;
+  place-items: center;
+  margin-bottom: 2px;
+}}
+.ml-proof-value {{
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: var(--color-text-primary);
+  line-height: 1.15;
+}}
+.ml-proof-label {{
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+  line-height: 1.25;
+}}
+.ml-wordmark-wrap {{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
   text-align: center;
 }}
-.ml-footer-stat-value {{
-  font-size: 24px;
-  font-weight: 850;
-  letter-spacing: -0.02em;
-  color: var(--color-text-primary);
-  line-height: 1.1;
-}}
-.ml-footer-stat-label {{
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--color-text-secondary);
-}}
 .ml-wordmark {{
-  font-size: 32px;
+  font-size: 25px;
   font-weight: 850;
   letter-spacing: -0.04em;
   color: var(--color-clinical-indigo);
+  line-height: 1;
 }}
 .ml-wordmark-dot {{ color: var(--color-clinical-cyan); }}
+.ml-brand-tagline {{
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.01em;
+}}
+
+/* Practo-Inspired Account / Profile Experience */
+.ml-acct-hero {{
+  border-radius: 20px;
+  padding: 16px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-info-muted) 55%, var(--color-background-surface)) 0%, var(--color-background-surface) 92px);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 4px 16px rgba(18, 34, 71, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}}
+.ml-acct-hero-top {{
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}}
+.ml-acct-avatar {{
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--color-clinical-indigo) 0%, #1976D2 100%);
+  color: #FFFFFF;
+  font-size: 21px;
+  font-weight: 850;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(35, 51, 142, 0.24);
+}}
+.ml-acct-identity {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.ml-acct-name {{
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}}
+.ml-acct-sub {{
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}}
+.ml-acct-edit-btn {{
+  border: 1px solid var(--color-border-emphasized);
+  background: var(--color-background-surface);
+  color: var(--color-clinical-indigo);
+  border-radius: var(--radius-full);
+  padding: 7px 13px;
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+  flex-shrink: 0;
+}}
+.ml-acct-meta-strip {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}}
+.ml-acct-meta-cell {{
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px;
+  min-width: 0;
+}}
+.ml-acct-meta-cell:first-child {{ padding-left: 0; }}
+.ml-acct-meta-cell + .ml-acct-meta-cell {{
+  border-left: 1px solid var(--color-border);
+}}
+.ml-acct-meta-label {{
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--color-text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}}
+.ml-acct-meta-val {{
+  font-size: 12.5px;
+  font-weight: 750;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}}
+.ml-acct-bento-3 {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}}
+.ml-acct-bento-tile {{
+  border-radius: 16px;
+  padding: 12px 10px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 8px rgba(18, 34, 71, 0.04);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  cursor: pointer;
+}}
+.ml-acct-bento-icon {{
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-info-muted) 92%, #FFFFFF);
+  color: var(--color-clinical-indigo);
+  display: grid;
+  place-items: center;
+}}
+.ml-acct-bento-label {{
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--color-text-primary);
+  line-height: 1.15;
+}}
+.ml-acct-bento-sub {{
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+}}
+.ml-acct-group-title {{
+  margin: 4px 2px -6px;
+  font-size: 11.5px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+}}
+.ml-acct-menu {{
+  border-radius: 18px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 8px rgba(18, 34, 71, 0.04);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}}
+.ml-acct-row {{
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  background: transparent;
+  padding: 13px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+}}
+.ml-acct-menu > :last-child {{
+  border-bottom: 0;
+}}
+.ml-acct-row-icon {{
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+.ml-acct-row-icon.is-blue {{ background: #EAF3FF; color: #1976D2; }}
+.ml-acct-row-icon.is-indigo {{ background: #EEF0FA; color: #23338E; }}
+.ml-acct-row-icon.is-teal {{ background: #E6F7F4; color: #0F766E; }}
+.ml-acct-row-icon.is-amber {{ background: #FEF3C7; color: #B45309; }}
+.ml-acct-row-copy {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.ml-acct-row-title {{
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}}
+.ml-acct-row-sub {{
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}}
+.ml-acct-row-badge {{
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}}
+.ml-acct-chev {{
+  color: var(--color-text-tertiary);
+  display: grid;
+  place-items: center;
+  transition: transform var(--duration-fast) var(--ease-standard);
+}}
+.ml-acct-chev.is-open {{
+  transform: rotate(90deg);
+  color: var(--color-clinical-indigo);
+}}
+.ml-acct-drawer {{
+  padding: 14px;
+  border-bottom: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-background-muted) 65%, var(--color-background-surface));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}}
+.ml-acct-lang-row {{
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--color-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.ml-acct-lang-pills {{
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-full);
+  background: var(--color-background-muted);
+  border: 1px solid var(--color-border);
+}}
+.ml-acct-lang-chip {{
+  border: 0;
+  background: transparent;
+  padding: 5px 10px;
+  border-radius: var(--radius-full);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}}
+.ml-acct-lang-chip.is-active {{
+  background: var(--color-clinical-indigo);
+  color: #FFFFFF;
+}}
+.ml-acct-logout {{
+  width: 100%;
+  min-height: 48px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--color-error) 28%, var(--color-border));
+  background: var(--color-background-surface);
+  color: var(--color-error);
+  font-size: 14px;
+  font-weight: 750;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+}}
+.ml-acct-version {{
+  margin: 0;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+  padding-bottom: 6px;
+}}
 .ml-search-input {{
   flex: 1;
   min-width: 0;
