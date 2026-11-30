@@ -939,38 +939,55 @@ fn App() -> Element {
                             p { class: "ml-emergency-copy", {crate::i18n::tr(&language(), "For a life-threatening emergency, call India's emergency number.")} }
                         }
                         a { class: "ml-button ml-button--danger", href: "tel:112", {crate::i18n::tr(&language(), "Call 112")} }
+                        if patient_location().is_none() {
+                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Share your location in Explore doctors before requesting the nearest available doctor.")} }
+                            button {
+                                class: "ml-button ml-button--secondary ml-button--block",
+                                onclick: move |_| selected.set(UserTab::Doctors),
+                                {crate::i18n::tr(&language(), "Share location")}
+                            }
+                        }
                         button {
                             class: "ml-button ml-button--secondary",
-                            disabled: consultation_request_busy(),
+                            disabled: consultation_request_busy() || patient_location().is_none(),
                             onclick: move |_| {
                                 let patient_client = api.read().as_ref().ok().cloned();
                                 let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                 let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                 let active_session = session();
+                                let coordinates = patient_location();
                                 consultation_request_busy.set(true);
                                 error.set(None); request_notice.set(None);
                                 spawn(async move {
-                                    if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                    if let (Some(client), Some(active_session), Some(fix)) = (patient_client, active_session, coordinates) {
                                         let input = ConsultationRequestInput {
                                             request_type: "emergency".to_string(),
                                             specialty: None,
                                             symptoms_summary: None,
-                                            patient_latitude: patient_location().map(|fix| fix.0),
-                                            patient_longitude: patient_location().map(|fix| fix.1),
+                                            patient_latitude: Some(fix.0),
+                                            patient_longitude: Some(fix.1),
                                         };
                                         match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
                                             Ok((updated_session, created)) => {
-                                                session.set(Some(updated_session));
+                                                session.set(Some(updated_session.clone()));
+                                                selected.set(UserTab::Activity);
                                                 request_notice.set(Some(if created.request_status == "offered" {
-                                                    crate::i18n::tr(&language(), "Urgent request sent to an available verified doctor. Keep your phone available.").to_string()
+                                                    crate::i18n::tr(&language(), "Your urgent request reached an available verified doctor. Keep your phone available.").to_string()
                                                 } else {
-                                                    crate::i18n::tr(&language(), "Urgent request queued. If this is life-threatening, call 112 now.").to_string()
+                                                    crate::i18n::tr(&language(), "Your urgent request is searching for a nearby verified doctor. If this is life-threatening, call 112 now.").to_string()
                                                 }));
+                                                match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
+                                                    Ok((next_session, rows)) => {
+                                                        session.set(Some(next_session));
+                                                        consultations.set(rows);
+                                                    }
+                                                    Err(err) => consultation_error.set(Some(format!("Urgent request created, but Activity could not refresh: {err}"))),
+                                                }
                                             }
                                             Err(err) => error.set(Some(err.to_string())),
                                         }
                                     } else {
-                                        error.set(Some(crate::i18n::tr(&language(), "Sign in and complete your patient profile to request an urgent doctor call. For immediate danger, call 112.").to_string()));
+                                        error.set(Some(crate::i18n::tr(&language(), "Sign in, complete your patient profile and share your location before requesting an urgent doctor call. For immediate danger, call 112.").to_string()));
                                     }
                                     consultation_request_busy.set(false);
                                 });
@@ -1156,12 +1173,13 @@ fn App() -> Element {
                                 }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
-                                    disabled: consultation_request_busy() || upi_payment_busy(),
+                                    disabled: consultation_request_busy() || upi_payment_busy() || patient_location().is_none(),
                                     onclick: move |_| {
                                         let patient_client = api.read().as_ref().ok().cloned();
                                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                         let active_session = session();
+                                        let coordinates = patient_location();
                                         let specialty = requested_specialty.clone();
                                         request_notice.set(None); error.set(None);
                                         consultation_request_busy.set(true);
@@ -1171,8 +1189,8 @@ fn App() -> Element {
                                                     request_type: "standard".to_string(),
                                                     specialty: Some(specialty),
                                                     symptoms_summary: None,
-                                                    patient_latitude: patient_location().map(|fix| fix.0),
-                                                    patient_longitude: patient_location().map(|fix| fix.1),
+                                                    patient_latitude: coordinates.map(|fix| fix.0),
+                                                    patient_longitude: coordinates.map(|fix| fix.1),
                                                 };
                                                 match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
                                                     Ok((updated_session, created)) => {
@@ -1204,9 +1222,9 @@ fn App() -> Element {
                                                             }
                                                             upi_payment_busy.set(false);
                                                         } else if created.request_status == "offered" {
-                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request has been matched with a doctor. Check Activity for updates.").to_string()));
+                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request is being offered to the nearest verified doctor who is available. Check Activity for updates.").to_string()));
                                                         } else {
-                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request is queued. We will notify you when a verified doctor becomes available.").to_string()));
+                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request is queued for the nearest verified available doctor. It will be matched after payment verification.").to_string()));
                                                         }
                                                     }
                                                     Err(err) => error.set(Some(err.to_string())),
@@ -1217,7 +1235,7 @@ fn App() -> Element {
                                             consultation_request_busy.set(false);
                                         });
                                     },
-                                    if consultation_request_busy() { {crate::i18n::tr(&language(), "Finding a doctor…")} } else { "Call nearest available doctor" }
+                                    if consultation_request_busy() { {crate::i18n::tr(&language(), "Finding a doctor…")} } else if patient_location().is_none() { {crate::i18n::tr(&language(), "Share location first")} } else { "Call nearest available doctor" }
                                 }
                             }
                             }
