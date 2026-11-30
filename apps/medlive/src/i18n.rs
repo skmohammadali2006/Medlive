@@ -16,7 +16,7 @@ impl Language {
 pub fn text(code: &str, key: &str) -> &'static str {
     let source = match key {
         "home" => "Home",
-        "doctors" => "Doctors",
+        "call" => "Call",
         "activity" => "Activity",
         "health" => "Health records",
         "profile" => "Profile",
@@ -32,13 +32,52 @@ pub fn tr<'a>(code: &str, source: &'a str) -> &'a str {
     let language = Language::from_code(code);
     match (language, source) {
         (Language::Hindi, "Home") => "होम",
-        (Language::Hindi, "Doctors") => "डॉक्टर",
+        (Language::Hindi, "Call") => "कॉल",
+        (Language::Bengali, "Call") => "কল",
         (Language::Hindi, "Activity") => "गतिविधि",
         (Language::Hindi, "Health records") => "स्वास्थ्य रिकॉर्ड",
         (Language::Hindi, "Health") => "स्वास्थ्य",
         (Language::Hindi, "Profile") => "प्रोफ़ाइल",
         (Language::Hindi, "Language") => "भाषा",
         (Language::Hindi, "Choose app language") => "ऐप की भाषा चुनें",
+        (Language::Hindi, "A doctor, one call away.") => "एक कॉल पर डॉक्टर से जुड़ें।",
+        (Language::Bengali, "A doctor, one call away.") => "একটি কলেই ডাক্তারের সঙ্গে যোগাযোগ করুন।",
+        (Language::Hindi, "Talk to an available verified doctor without browsing profiles or choosing a doctor.") => "बिना प्रोफ़ाइल देखे या डॉक्टर चुने उपलब्ध सत्यापित डॉक्टर से बात करें।",
+        (Language::Bengali, "Talk to an available verified doctor without browsing profiles or choosing a doctor.") => "প্রোফাইল দেখা বা ডাক্তার বেছে নেওয়া ছাড়াই উপলব্ধ যাচাইকৃত ডাক্তারের সঙ্গে কথা বলুন।",
+        (Language::Hindi, "Call a doctor. We handle the matching.") => "डॉक्टर को कॉल करें। मिलान हम करेंगे।",
+        (Language::Bengali, "Call a doctor. We handle the matching.") => "ডাক্তারকে কল করুন। ম্যাচিং আমরা করব।",
+        (Language::Hindi, "Medlive sends your request to verified doctors who are online and available. The first doctor who accepts your request becomes your doctor.") => "Medlive आपका अनुरोध ऑनलाइन और उपलब्ध सत्यापित डॉक्टरों को भेजता है। जो डॉक्टर पहले स्वीकार करेगा, वही आपका डॉक्टर होगा।",
+        (Language::Bengali, "Medlive sends your request to verified doctors who are online and available. The first doctor who accepts your request becomes your doctor.") => "Medlive আপনার অনুরোধ অনলাইন ও উপলব্ধ যাচাইকৃত ডাক্তারদের পাঠায়। যিনি প্রথমে গ্রহণ করবেন, তিনিই আপনার ডাক্তার হবেন।",
+        (Language::Hindi, "Call a doctor") => "डॉक्टर को कॉल करें",
+        (Language::Bengali, "Call a doctor") => "ডাক্তারকে কল করুন",
+        (Language::Hindi, "Contacting available doctors…") => "उपलब्ध डॉक्टरों से संपर्क किया जा रहा है…",
+        (Language::Bengali, "Contacting available doctors…") => "উপলব্ধ ডাক্তারদের সঙ্গে যোগাযোগ করা হচ্ছে…",
+        (Language::Hindi, "How it works") => "यह कैसे काम करता है",
+        (Language::Bengali, "How it works") => "এটি যেভাবে কাজ করে",
+        (Language::Hindi, "Tap Call a doctor and allow location access for this request.") => "डॉक्टर को कॉल करें दबाएँ और इस अनुरोध के लिए स्थान की अनुमति दें।",
+        (Language::Bengali, "Tap Call a doctor and allow location access for this request.") => "Call a doctor চাপুন এবং এই অনুরোধের জন্য অবস্থানের অনুমতি দিন।",
+        (Language::Hindi, "Medlive contacts verified doctors who are online and available.") => "Medlive ऑनलाइन और उपलब्ध सत्यापित डॉक्टरों से संपर्क करता है।",
+        (Language::Bengali, "Medlive contacts verified doctors who are online and available.") => "Medlive অনলাইন ও উপলব্ধ যাচাইকৃত ডাক্তারদের সঙ্গে যোগাযোগ করে।",
+        (Language::Hindi, "When a doctor accepts, join the audio consultation from Activity.") => "डॉक्टर के स्वीकार करने पर Activity से ऑडियो परामर्श में जुड़ें।",
+        (Language::Bengali, "When a doctor accepts, join the audio consultation from Activity.") => "ডাক্তার গ্রহণ করলে Activity থেকে অডিও পরামর্শে যোগ দিন।",
+        (Language::Hindi, "No doctor directory or profile selection is shown in the patient app.") => "मरीज ऐप में डॉक्टरों की सूची या प्रोफ़ाइल चयन नहीं दिखेगा।",
+        (Language::Bengali, "No doctor directory or profile selection is shown in the patient app.") => "রোগীর অ্যাপে ডাক্তারের তালিকা বা প্রোফাইল বাছাই দেখানো হবে না।",
+        (Language::Hindi, "One request. Automatic matching. No doctor list.") => "एक अनुरोध। स्वचालित मिलान। डॉक्टरों की कोई सूची नहीं।",
+        (Language::Bengali, "One request. Automatic matching. No doctor list.") => "একটি অনুরোধ। স্বয়ংক্রিয় ম্যাচিং। ডাক্তারের কোনও তালিকা নেই।",
+        (Language::Hindi, "Automatic doctor matching") => "डॉक्टर का स्वचालित मिलान",
+        (Language::Bengali, "Automatic doctor matching") => "স্বয়ংক্রিয় ডাক্তার ম্যাচিং",
+        (Language::Hindi, "Only verified doctors who are online and within their service area can receive your request.") => "केवल ऑनलाइन और आपके सेवा क्षेत्र में मौजूद सत्यापित डॉक्टर ही आपका अनुरोध प्राप्त कर सकते हैं।",
+        (Language::Bengali, "Only verified doctors who are online and within their service area can receive your request.") => "শুধু অনলাইন এবং আপনার পরিষেবা এলাকার যাচাইকৃত ডাক্তাররাই আপনার অনুরোধ পাবেন।",
+        (Language::Hindi, "After a doctor accepts, open Activity and join the secure audio call.") => "डॉक्टर के स्वीकार करने के बाद Activity खोलें और सुरक्षित ऑडियो कॉल में जुड़ें।",
+        (Language::Bengali, "After a doctor accepts, open Activity and join the secure audio call.") => "ডাক্তার গ্রহণ করলে Activity খুলে নিরাপদ অডিও কলে যোগ দিন।",
+        (Language::Hindi, "Allow location access or add your locality in Profile before requesting a doctor call.") => "डॉक्टर कॉल का अनुरोध करने से पहले स्थान की अनुमति दें या Profile में अपना इलाका जोड़ें।",
+        (Language::Bengali, "Allow location access or add your locality in Profile before requesting a doctor call.") => "ডাক্তার কলের অনুরোধের আগে অবস্থানের অনুমতি দিন অথবা Profile-এ নিজের এলাকা যোগ করুন।",
+        (Language::Hindi, "Sign in to request a doctor call.") => "डॉक्टर कॉल का अनुरोध करने के लिए साइन इन करें।",
+        (Language::Bengali, "Sign in to request a doctor call.") => "ডাক্তার কলের অনুরোধ করতে সাইন ইন করুন।",
+        (Language::Hindi, "Your request reached an available verified doctor. The doctor must accept before the call starts.") => "आपका अनुरोध उपलब्ध सत्यापित डॉक्टर तक पहुँच गया है। कॉल शुरू होने से पहले डॉक्टर को स्वीकार करना होगा।",
+        (Language::Bengali, "Your request reached an available verified doctor. The doctor must accept before the call starts.") => "আপনার অনুরোধ একজন উপলব্ধ যাচাইকৃত ডাক্তারের কাছে পৌঁছেছে। কল শুরু হওয়ার আগে ডাক্তারকে গ্রহণ করতে হবে।",
+        (Language::Hindi, "Your request is in the matching queue. Medlive is contacting available verified doctors.") => "आपका अनुरोध कतार में है। Medlive उपलब्ध सत्यापित डॉक्टरों से संपर्क कर रहा है।",
+        (Language::Bengali, "Your request is in the matching queue. Medlive is contacting available verified doctors.") => "আপনার অনুরোধ অপেক্ষমাণ তালিকায় আছে। Medlive উপলব্ধ যাচাইকৃত ডাক্তারদের সঙ্গে যোগাযোগ করছে।",
         (Language::Hindi, "Care that keeps up with you.") => "आपकी ज़रूरतों के साथ चलने वाली देखभाल।",
         (Language::Hindi, "Find a verified doctor, get guidance and keep your health information together.") => "सत्यापित डॉक्टर खोजें, सलाह लें और अपनी स्वास्थ्य जानकारी सुरक्षित रखें।",
         (Language::Hindi, "Talk to a doctor, wherever you are.") => "आप कहीं भी हों, डॉक्टर से बात करें।",
@@ -403,7 +442,7 @@ mod tests {
     #[test]
     fn patient_language_options_are_complete_for_primary_navigation() {
         for language in ["en", "hi", "bn"] {
-            for label in ["Home", "Doctors", "Activity", "Health records", "Profile"] {
+            for label in ["Home", "Call", "Activity", "Health records", "Profile"] {
                 assert!(!tr(language, label).is_empty());
             }
         }
