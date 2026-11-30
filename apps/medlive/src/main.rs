@@ -5,9 +5,9 @@ mod i18n;
 use medlive_design_system::{ChatBubble, ContactPage, ContactRequestData, EmptyState, InformationPage, InlineAlert, BRAND_NAME};
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
-    AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
-    AudioCallSession, ConsultationMessage, PatientConsultation, PatientHealthRecord,
-    PatientHealthRecordUpload, SupabaseClient, SupabaseError,
+    AudioCallSession, AuthSession, ConsultationMessage, ConsultationRequestInput,
+    MatchedDoctorSummary, PatientConsultation, PatientHealthRecord, PatientHealthRecordUpload,
+    PatientProfile, PatientProfileInput, SignUpOutcome, SupabaseClient, SupabaseError,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -15,6 +15,117 @@ use crate::validation::{
 
 const TERMS_VERSION: &str = "medlive-terms-draft-v1";
 const PRIVACY_VERSION: &str = "medlive-privacy-draft-v1";
+
+fn doctor_endpoint_config() -> (String, String) {
+    (
+        option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string(),
+        option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string(),
+    )
+}
+
+fn format_doctor_ringing_label(doctor: Option<&MatchedDoctorSummary>) -> String {
+    match doctor {
+        Some(doc) => match doc.distance_km {
+            Some(km) => format!(
+                "Calling {} ({:.1} km away)… Waiting for doctor to answer.",
+                doc.full_name, km
+            ),
+            None => format!(
+                "Calling {}… Waiting for doctor to answer.",
+                doc.full_name
+            ),
+        },
+        None => "Checking nearest online verified doctors…".to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn connect_consultation_audio_call(
+    client: SupabaseClient,
+    active_session: AuthSession,
+    doctor_url: String,
+    doctor_key: String,
+    consultation_id: String,
+    patient_id: String,
+    mut session: Signal<Option<AuthSession>>,
+    mut active_audio_call: Signal<Option<AudioCallSession>>,
+    mut audio_call_loading: Signal<bool>,
+    mut audio_call_status: Signal<String>,
+    mut audio_call_error: Signal<String>,
+    audio_call_muted: Signal<bool>,
+    mut live_call_stage: Signal<Option<String>>,
+) {
+    audio_call_loading.set(true);
+    audio_call_error.set(String::new());
+    let (mut current_session, call_result) =
+        match client.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+            Ok((updated_session, Some(call))) => (updated_session, Ok(call)),
+            Ok((updated_session, None)) => match client.start_audio_call(&updated_session, &doctor_url, &doctor_key, &consultation_id).await {
+                Ok((next_session, call)) => (next_session, Ok(call)),
+                Err(err) => (updated_session, Err(err)),
+            },
+            Err(err) => (active_session.clone(), Err(err)),
+        };
+
+    match call_result {
+        Ok(mut call) => {
+            let role = if call.initiated_by.as_deref() == Some(patient_id.as_str()) {
+                "initiator"
+            } else if call.status == "ringing" {
+                match client.accept_audio_call(&current_session, &doctor_url, &doctor_key, &call).await {
+                    Ok((updated_session, accepted)) => {
+                        current_session = updated_session;
+                        call = accepted;
+                        "answerer"
+                    }
+                    Err(err) => {
+                        audio_call_error.set(err.to_string());
+                        audio_call_loading.set(false);
+                        live_call_stage.set(None);
+                        return;
+                    }
+                }
+            } else {
+                "answerer"
+            };
+            match client.get_audio_ice_servers(&current_session, &doctor_url, &doctor_key, &call).await {
+                Ok((updated_session, ice_servers)) => {
+                    let access_token = updated_session.access_token.clone();
+                    if updated_session.access_token != active_session.access_token {
+                        session.set(Some(updated_session));
+                    }
+                    let config = serde_json::json!({
+                        "endpoint": format!("{}/functions/v1/audio-call", doctor_url.trim_end_matches('/')),
+                        "publishableKey": doctor_key,
+                        "accessToken": access_token,
+                        "call": call.clone(),
+                        "role": role,
+                        "iceServers": ice_servers,
+                    });
+                    active_audio_call.set(Some(call));
+                    audio_call_status.set("connecting".to_string());
+                    live_call_stage.set(None);
+                    medlive_audio::launch_audio_client(
+                        &config,
+                        audio_call_status,
+                        audio_call_error,
+                        audio_call_muted,
+                    );
+                }
+                Err(err) => {
+                    audio_call_error.set(err.to_string());
+                    let _ = client.end_audio_call(&current_session, &doctor_url, &doctor_key, &call, true).await;
+                    live_call_stage.set(None);
+                }
+            }
+        }
+        Err(err) => {
+            audio_call_error.set(err.to_string());
+            live_call_stage.set(None);
+        }
+    }
+    audio_call_loading.set(false);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -69,6 +180,9 @@ fn App() -> Element {
     let mut upi_submission_busy = use_signal(|| false);
     let mut matching_resume_busy = use_signal(|| false);
     let mut consultation_request_busy = use_signal(|| false);
+    let mut live_call_request_id = use_signal(|| None::<String>);
+    let mut live_call_stage = use_signal(|| None::<String>);
+    let mut matched_doctor_preview = use_signal(|| None::<MatchedDoctorSummary>);
     let mut upi_payment_error = use_signal(|| None::<String>);
     let mut upi_payment_notice = use_signal(|| None::<String>);
     let mut health_record_title = use_signal(String::new);
@@ -297,6 +411,109 @@ fn App() -> Element {
                     }
                 }
             });
+        }
+    });
+
+    use_effect(move || {
+        let Some(tracked_id) = live_call_request_id() else {
+            return;
+        };
+        spawn(async move {
+            let mut consecutive_errors = 0u8;
+            loop {
+                futures_timer::Delay::new(std::time::Duration::from_secs(2)).await;
+                if live_call_request_id.peek().as_deref() != Some(tracked_id.as_str()) {
+                    break;
+                }
+                let Some(client) = api.peek().as_ref().ok().cloned() else {
+                    break;
+                };
+                let Some(active_session) = session.peek().clone() else {
+                    break;
+                };
+                let (doctor_url, doctor_key) = doctor_endpoint_config();
+                match client.get_consultation_call_status(&active_session, &doctor_url, &doctor_key, &tracked_id).await {
+                    Ok((updated_session, status)) => {
+                        consecutive_errors = 0;
+                        if updated_session.access_token != active_session.access_token {
+                            session.set(Some(updated_session.clone()));
+                        }
+                        matched_doctor_preview.set(status.matched_doctor.clone());
+
+                        let mut updated_rows = consultations.peek().clone();
+                        if let Some(slot) = updated_rows.iter_mut().find(|item| item.id == status.request.id) {
+                            *slot = status.request.clone();
+                        } else {
+                            updated_rows.insert(0, status.request.clone());
+                        }
+                        consultations.set(updated_rows);
+
+                        match status.request.status.as_str() {
+                            "in_progress" => {
+                                live_call_stage.set(Some("Doctor connected! Starting audio call…".to_string()));
+                                live_call_request_id.set(None);
+                                selected.set(UserTab::Activity);
+                                let patient_id = updated_session.user.id.clone();
+                                connect_consultation_audio_call(
+                                    client,
+                                    updated_session,
+                                    doctor_url,
+                                    doctor_key,
+                                    status.request.id,
+                                    patient_id,
+                                    session,
+                                    active_audio_call,
+                                    audio_call_loading,
+                                    audio_call_status,
+                                    audio_call_error,
+                                    audio_call_muted,
+                                    live_call_stage,
+                                ).await;
+                                break;
+                            }
+                            "accepted" => {
+                                live_call_stage.set(Some("Doctor accepted your call. Opening audio room…".to_string()));
+                            }
+                            "offered" => {
+                                live_call_stage.set(Some(format_doctor_ringing_label(status.matched_doctor.as_ref())));
+                            }
+                            "pending" | "declined" => {
+                                live_call_stage.set(Some("Checking the next nearest online verified doctor…".to_string()));
+                            }
+                            "expired" => {
+                                live_call_request_id.set(None);
+                                live_call_stage.set(None);
+                                matched_doctor_preview.set(None);
+                                error.set(Some("No nearby online doctor answered in time. Tap Call a doctor again to retry, or call 112 for emergencies.".to_string()));
+                                break;
+                            }
+                            "cancelled" | "completed" => {
+                                live_call_request_id.set(None);
+                                live_call_stage.set(None);
+                                matched_doctor_preview.set(None);
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Err(err) => {
+                        consecutive_errors += 1;
+                        if consecutive_errors >= 10 {
+                            live_call_request_id.set(None);
+                            live_call_stage.set(None);
+                            consultation_error.set(Some(format!("Live call status interrupted: {err}")));
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    });
+
+    use_effect(move || {
+        let current_status = audio_call_status();
+        if matches!(current_status.as_str(), "ended" | "failed" | "call declined") && active_audio_call.peek().is_some() {
+            active_audio_call.set(None);
         }
     });
 
@@ -865,6 +1082,60 @@ fn App() -> Element {
         _ => rsx! {},
     };
 
+    let render_live_call_banner = || -> Element {
+        let stage = live_call_stage();
+        let req_id = live_call_request_id();
+        let matched = matched_doctor_preview();
+        if stage.is_none() && req_id.is_none() {
+            return rsx! {};
+        }
+        rsx! {
+            div { class: "ml-call-panel", role: "status",
+                div { class: "ml-eyebrow", "LIVE DOCTOR CALL" }
+                if let Some(status_text) = stage {
+                    p { class: "ml-small", strong { "{status_text}" } }
+                }
+                if let Some(doc) = matched {
+                    p { class: "ml-small ml-muted",
+                        if let Some(km) = doc.distance_km {
+                            "Nearest online doctor: {doc.full_name} · {km:.1} km away"
+                        } else {
+                            "Nearest online doctor: {doc.full_name}"
+                        }
+                    }
+                }
+                if let Some(active_req_id) = req_id {
+                    button {
+                        class: "ml-button ml-button--secondary ml-button--block",
+                        onclick: move |_| {
+                            let client = api.peek().as_ref().ok().cloned();
+                            let active_session = session.peek().clone();
+                            let consultation_id = active_req_id.clone();
+                            let (doctor_url, doctor_key) = doctor_endpoint_config();
+                            live_call_request_id.set(None);
+                            live_call_stage.set(None);
+                            matched_doctor_preview.set(None);
+                            spawn(async move {
+                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                    if let Ok(updated_session) = client.cancel_consultation_request(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                        if let Ok((next_session, rows)) = client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
+                                            session.set(Some(next_session));
+                                            consultations.set(rows);
+                                        } else {
+                                            session.set(Some(updated_session));
+                                        }
+                                    }
+                                }
+                                request_notice.set(Some("Live call request cancelled.".to_string()));
+                            });
+                        },
+                        "Cancel call"
+                    }
+                }
+            }
+        }
+    };
+
     let main_page = match selected() {
         UserTab::Home => rsx! {
             section { class: "ml-main",
@@ -872,17 +1143,21 @@ fn App() -> Element {
                     h1 { class: "ml-heading", {crate::i18n::tr(&language(), "A doctor, one call away.")} }
                     p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Talk to an available verified doctor without browsing profiles or choosing a doctor.")} }
                 }
+                {render_live_call_banner()}
                 section { class: "ml-hero",
                     div { class: "ml-hero-kicker", "DIRECT DOCTOR ACCESS" }
                     h2 { class: "ml-hero-title", {crate::i18n::tr(&language(), "Call a doctor. We handle the matching.")} }
                     p { class: "ml-hero-copy", {crate::i18n::tr(&language(), "Medlive sends your request to verified doctors who are online and available. The first doctor who accepts your request becomes your doctor.")} }
                     button {
                         class: "ml-button ml-button--on-blue",
-                        disabled: consultation_request_busy(),
+                        disabled: consultation_request_busy() || audio_call_loading() || active_audio_call().is_some(),
                         onclick: move |_| request_direct_doctor_call(
-                            api.read().as_ref().ok().cloned(), session(), profile(), language(),
+                            api.read().as_ref().ok().cloned(), session(), language(),
                             session, selected, consultations, consultation_request_busy,
+                            live_call_request_id, live_call_stage, matched_doctor_preview,
                             request_notice, error, consultation_error,
+                            active_audio_call, audio_call_loading, audio_call_status,
+                            audio_call_error, audio_call_muted,
                         ),
                         {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }}
                     }
@@ -930,6 +1205,7 @@ fn App() -> Element {
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Call a doctor")} }
                     p { class: "ml-page-description", {crate::i18n::tr(&language(), "One request. Automatic matching. No doctor list.")} }
                 }
+                {render_live_call_banner()}
                 div { class: "ml-card ml-list",
                     div { class: "ml-doctor-row",
                         div { class: "ml-doctor-avatar", "＋" }
@@ -940,11 +1216,14 @@ fn App() -> Element {
                     }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
-                        disabled: consultation_request_busy(),
+                        disabled: consultation_request_busy() || audio_call_loading() || active_audio_call().is_some(),
                         onclick: move |_| request_direct_doctor_call(
-                            api.read().as_ref().ok().cloned(), session(), profile(), language(),
+                            api.read().as_ref().ok().cloned(), session(), language(),
                             session, selected, consultations, consultation_request_busy,
+                            live_call_request_id, live_call_stage, matched_doctor_preview,
                             request_notice, error, consultation_error,
+                            active_audio_call, audio_call_loading, audio_call_status,
+                            audio_call_error, audio_call_muted,
                         ),
                         {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }}
                     }
@@ -974,8 +1253,12 @@ fn App() -> Element {
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Consultation activity.")} }
                     p { class: "ml-page-description", {crate::i18n::tr(&language(), "Track your consultation requests and completed care.")} }
                 }
+                {render_live_call_banner()}
                 if let Some(message) = request_notice() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
+                }
+                if let Some(message) = error() {
+                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                 }
                 if let Some(message) = upi_payment_error() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
@@ -1059,7 +1342,9 @@ fn App() -> Element {
                                                     match client.resume_consultation_matching(&active_session, &doctor_url, &doctor_key, &request_id).await {
                                                         Ok(updated_session) => {
                                                             session.set(Some(updated_session.clone()));
-                                                            request_notice.set(Some("Doctor matching has been restarted. Check Activity again for the next offer.".to_string()));
+                                                            live_call_request_id.set(Some(request_id.clone()));
+                                                            live_call_stage.set(Some("Searching for the nearest online verified doctor…".to_string()));
+                                                            request_notice.set(Some("Doctor matching has been restarted. Connecting automatically once accepted.".to_string()));
                                                             match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
                                                                 Ok((next_session, rows)) => {
                                                                     session.set(Some(next_session));
@@ -1081,7 +1366,7 @@ fn App() -> Element {
                                 }
                             }
                             if item.payment_status == "pending" || item.payment_status == "failed"
-                                || (item.payment_status == "deferred" && item.status == "completed" && item.request_type == "emergency") {
+                                || (item.payment_status == "deferred" && item.status == "completed") {
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
                                     disabled: upi_payment_busy(),
@@ -1193,74 +1478,30 @@ fn App() -> Element {
                                     disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined"),
                                     onclick: move |_| {
                                         let client = api.read().as_ref().ok().cloned();
-                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let (doctor_url, doctor_key) = doctor_endpoint_config();
                                         let active_session = session();
                                         let consultation_id = audio_consultation_id.clone();
                                         let patient_id = patient_id_for_call.clone();
-                                        audio_call_loading.set(true);
-                                        audio_call_error.set(String::new());
                                         spawn(async move {
                                             if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                let (mut current_session, call_result) =
-                                                    match client.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
-                                                        Ok((updated_session, Some(call))) => (updated_session, Ok(call)),
-                                                        Ok((updated_session, None)) => match client.start_audio_call(&updated_session, &doctor_url, &doctor_key, &consultation_id).await {
-                                                            Ok((next_session, call)) => (next_session, Ok(call)),
-                                                            Err(err) => (updated_session, Err(err)),
-                                                        },
-                                                        Err(err) => (active_session.clone(), Err(err)),
-                                                    };
-                                                match call_result {
-                                                    Ok(mut call) => {
-                                                        let role = if call.initiated_by.as_deref() == Some(patient_id.as_str()) {
-                                                            "initiator"
-                                                        } else if call.status == "ringing" {
-                                                            match client.accept_audio_call(&current_session, &doctor_url, &doctor_key, &call).await {
-                                                                Ok((updated_session, accepted)) => {
-                                                                    current_session = updated_session;
-                                                                    call = accepted;
-                                                                    "answerer"
-                                                                }
-                                                                Err(err) => {
-                                                                    audio_call_error.set(err.to_string());
-                                                                    audio_call_loading.set(false);
-                                                                    return;
-                                                                }
-                                                            }
-                                                        } else {
-                                                            "answerer"
-                                                        };
-                                                        match client.get_audio_ice_servers(&current_session, &doctor_url, &doctor_key, &call).await {
-                                                            Ok((updated_session, ice_servers)) => {
-                                                                let access_token = updated_session.access_token.clone();
-                                                                session.set(Some(updated_session));
-                                                                let config = serde_json::json!({
-                                                                    "endpoint": format!("{}/functions/v1/audio-call", doctor_url.trim_end_matches('/')),
-                                                                    "publishableKey": doctor_key,
-                                                                    "accessToken": access_token,
-                                                                    "call": call.clone(),
-                                                                    "role": role,
-                                                                    "iceServers": ice_servers,
-                                                                });
-                                                                active_audio_call.set(Some(call));
-                                                                audio_call_status.set("connecting".to_string());
-                                                                medlive_audio::launch_audio_client(
-                                                                    &config,
-                                                                    audio_call_status,
-                                                                    audio_call_error,
-                                                                    audio_call_muted,
-                                                                );
-                                                            }
-                                                            Err(err) => audio_call_error.set(err.to_string()),
-                                                        }
-                                                    }
-                                                    Err(err) => audio_call_error.set(err.to_string()),
-                                                }
+                                                connect_consultation_audio_call(
+                                                    client,
+                                                    active_session,
+                                                    doctor_url,
+                                                    doctor_key,
+                                                    consultation_id,
+                                                    patient_id,
+                                                    session,
+                                                    active_audio_call,
+                                                    audio_call_loading,
+                                                    audio_call_status,
+                                                    audio_call_error,
+                                                    audio_call_muted,
+                                                    live_call_stage,
+                                                ).await;
                                             } else {
                                                 audio_call_error.set("Sign in again to start an audio call.".to_string());
                                             }
-                                            audio_call_loading.set(false);
                                         });
                                     },
                                     if audio_call_loading() { "Connecting…" } else { "Join audio consultation" }
@@ -1921,78 +2162,127 @@ fn App() -> Element {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn request_direct_doctor_call(
     patient_client: Option<SupabaseClient>,
     active_session: Option<AuthSession>,
-    saved_profile: Option<PatientProfile>,
     language_code: String,
     mut session_signal: Signal<Option<AuthSession>>,
     mut selected_tab: Signal<UserTab>,
     mut consultations_signal: Signal<Vec<PatientConsultation>>,
     mut busy_signal: Signal<bool>,
+    mut live_call_request_id: Signal<Option<String>>,
+    mut live_call_stage: Signal<Option<String>>,
+    mut matched_doctor_preview: Signal<Option<MatchedDoctorSummary>>,
     mut notice_signal: Signal<Option<String>>,
     mut error_signal: Signal<Option<String>>,
     mut consultation_error_signal: Signal<Option<String>>,
+    active_audio_call: Signal<Option<AudioCallSession>>,
+    audio_call_loading: Signal<bool>,
+    audio_call_status: Signal<String>,
+    audio_call_error: Signal<String>,
+    audio_call_muted: Signal<bool>,
 ) {
+    if *busy_signal.peek() || active_audio_call.peek().is_some() {
+        return;
+    }
     busy_signal.set(true);
     notice_signal.set(None);
     error_signal.set(None);
+    consultation_error_signal.set(None);
+    matched_doctor_preview.set(None);
+    live_call_stage.set(Some("Checking your live location…".to_string()));
     spawn(async move {
         if let (Some(client), Some(active_session)) = (patient_client, active_session) {
-            let location = Geolocation::get_current_position_with_permission_request_async(PositionOptions {
+            let position = match Geolocation::get_current_position_with_permission_request_async(PositionOptions {
                 enable_high_accuracy: true,
                 timeout: 12_000,
-                maximum_age: 30_000,
-            }).await.ok().map(|position| {
-                let coords = position.coords;
-                (coords.latitude, coords.longitude)
-            });
-            let has_locality = saved_profile.as_ref()
-                .and_then(|saved| saved.locality.as_deref())
-                .is_some_and(|value| !value.trim().is_empty());
-            if location.is_none() && !has_locality {
-                error_signal.set(Some(crate::i18n::tr(
-                    &language_code,
-                    "Allow location access or add your locality in Profile before requesting a doctor call.",
-                ).to_string()));
-            } else {
-                let input = ConsultationRequestInput {
-                    request_type: "emergency".to_string(),
-                    specialty: None,
-                    symptoms_summary: None,
-                    patient_latitude: location.map(|point| point.0),
-                    patient_longitude: location.map(|point| point.1),
-                };
-                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("");
-                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("");
-                match client.request_consultation(&active_session, doctor_url, doctor_key, &input).await {
-                    Ok((updated_session, created)) => {
-                        if updated_session.access_token != active_session.access_token {
-                            session_signal.set(Some(updated_session.clone()));
-                        }
-                        selected_tab.set(UserTab::Activity);
-                        let status_message = if created.request_status == "offered" {
-                            "Your request reached an available verified doctor. The doctor must accept before the call starts."
-                        } else {
-                            "Your request is in the matching queue. Medlive is contacting available verified doctors."
-                        };
-                        notice_signal.set(Some(crate::i18n::tr(&language_code,status_message).to_string()));
-                        match client.list_patient_consultations(&updated_session,doctor_url,doctor_key).await {
-                            Ok((next_session,rows)) => {
-                                if next_session.access_token != updated_session.access_token {
-                                    session_signal.set(Some(next_session));
-                                }
-                                consultations_signal.set(rows);
-                                consultation_error_signal.set(None);
-                            }
-                            Err(err) => consultation_error_signal.set(Some(format!("Request created, but Activity could not refresh: {err}"))),
-                        }
+                maximum_age: 5_000,
+            }).await {
+                Ok(pos) => pos,
+                Err(err) => {
+                    live_call_stage.set(None);
+                    error_signal.set(Some(format!(
+                        "Live location is required to find the nearest online doctor: {err}. Allow location access and enable GPS, then tap Call a doctor again."
+                    )));
+                    busy_signal.set(false);
+                    return;
+                }
+            };
+
+            let coords = position.coords;
+            live_call_stage.set(Some("Checking nearest online verified doctors in Supabase…".to_string()));
+            let input = ConsultationRequestInput {
+                request_type: "emergency".to_string(),
+                specialty: None,
+                symptoms_summary: None,
+                patient_latitude: Some(coords.latitude),
+                patient_longitude: Some(coords.longitude),
+                immediate_dispatch: true,
+                allow_specialty_fallback: true,
+            };
+            let (doctor_url, doctor_key) = doctor_endpoint_config();
+            match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
+                Ok((updated_session, created)) => {
+                    if updated_session.access_token != active_session.access_token {
+                        session_signal.set(Some(updated_session.clone()));
                     }
-                    Err(err) => error_signal.set(Some(err.to_string())),
+                    match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
+                        Ok((next_session, rows)) => {
+                            if next_session.access_token != updated_session.access_token {
+                                session_signal.set(Some(next_session));
+                            }
+                            consultations_signal.set(rows);
+                            consultation_error_signal.set(None);
+                        }
+                        Err(err) => consultation_error_signal.set(Some(format!("Request created, but Activity could not refresh: {err}"))),
+                    }
+                    if created.online_doctor_found == Some(false) || created.request_status == "expired" {
+                        live_call_request_id.set(None);
+                        matched_doctor_preview.set(None);
+                        live_call_stage.set(None);
+                        error_signal.set(Some(created.message.unwrap_or_else(|| {
+                            "No verified doctor is currently online nearby right now. Please try again shortly, or call 112 for emergencies.".to_string()
+                        })));
+                    } else {
+                        matched_doctor_preview.set(created.matched_doctor.clone());
+                        selected_tab.set(UserTab::Activity);
+                        if created.request_status == "in_progress" {
+                            live_call_request_id.set(None);
+                            live_call_stage.set(Some("Connecting your active audio consultation…".to_string()));
+                            let patient_id = updated_session.user.id.clone();
+                            busy_signal.set(false);
+                            connect_consultation_audio_call(
+                                client,
+                                updated_session,
+                                doctor_url,
+                                doctor_key,
+                                created.request_id,
+                                patient_id,
+                                session_signal,
+                                active_audio_call,
+                                audio_call_loading,
+                                audio_call_status,
+                                audio_call_error,
+                                audio_call_muted,
+                                live_call_stage,
+                            ).await;
+                            return;
+                        }
+                        let status_message = format_doctor_ringing_label(created.matched_doctor.as_ref());
+                        live_call_stage.set(Some(status_message.clone()));
+                        notice_signal.set(Some(status_message));
+                        live_call_request_id.set(Some(created.request_id));
+                    }
+                }
+                Err(err) => {
+                    live_call_stage.set(None);
+                    error_signal.set(Some(err.to_string()));
                 }
             }
         } else {
-            error_signal.set(Some(crate::i18n::tr(&language_code,"Sign in to request a doctor call.").to_string()));
+            live_call_stage.set(None);
+            error_signal.set(Some(crate::i18n::tr(&language_code, "Sign in to request a doctor call.").to_string()));
         }
         busy_signal.set(false);
     });

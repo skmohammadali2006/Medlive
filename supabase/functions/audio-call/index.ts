@@ -203,12 +203,14 @@ Deno.serve(async (req: Request) => {
     if (action === "start") {
       const consultation = await requireConsultation(consultationId, participant);
       const existing = await getRows("audio_call_sessions", {
-        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by",
+        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by,last_activity_at",
         consultation_id: `eq.${consultationId}`,
         limit: "1",
       });
       const current = existing?.[0];
-      if (current && ["ringing", "connected"].includes(current.status)) {
+      const staleRinging = current?.status === "ringing" && elapsedSince(current.last_activity_at) > 120_000;
+      const staleConnected = current?.status === "connected" && elapsedSince(current.last_activity_at) > 7_200_000;
+      if (current && ["ringing", "connected"].includes(current.status) && !staleRinging && !staleConnected) {
         return reply(200, { call: current, already_active: true });
       }
 
@@ -229,18 +231,32 @@ Deno.serve(async (req: Request) => {
         });
         call = updated?.[0];
       } else {
-        const created = await postRows("audio_call_sessions", {
-          consultation_id: consultationId,
-          doctor_id: consultation.doctor_id,
-          patient_id: consultation.patient_id,
-          status: "ringing",
-          room_id: roomId,
-          patient_joined_at: participant.role === "patient" ? new Date().toISOString() : null,
-          doctor_joined_at: participant.role === "doctor" ? new Date().toISOString() : null,
-          initiated_by: participant.id,
-          last_activity_at: new Date().toISOString(),
-        });
-        call = created?.[0];
+        try {
+          const created = await postRows("audio_call_sessions", {
+            consultation_id: consultationId,
+            doctor_id: consultation.doctor_id,
+            patient_id: consultation.patient_id,
+            status: "ringing",
+            room_id: roomId,
+            patient_joined_at: participant.role === "patient" ? new Date().toISOString() : null,
+            doctor_joined_at: participant.role === "doctor" ? new Date().toISOString() : null,
+            initiated_by: participant.id,
+            last_activity_at: new Date().toISOString(),
+          });
+          call = created?.[0];
+        } catch (err) {
+          // Concurrent start by the peer participant hits unique(consultation_id); return their active session.
+          const concurrent = await getRows("audio_call_sessions", {
+            select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by",
+            consultation_id: `eq.${consultationId}`,
+            status: "in.(ringing,connected)",
+            limit: "1",
+          });
+          if (concurrent?.[0]) {
+            return reply(200, { call: concurrent[0], already_active: true });
+          }
+          throw err;
+        }
       }
       if (!call?.id) throw new Error("The audio call could not be created.");
       return reply(201, { call, already_active: false });

@@ -1,7 +1,10 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
-const MEDLIVE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
-const MEDLIVE_PUBLISHABLE_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
+const MEDLIVE_URL = Deno.env.get("MEDLIVE_PATIENT_SUPABASE_URL") ?? "https://psfbuzkgbvusqmiogrmt.supabase.co";
+const MEDLIVE_PUBLISHABLE_KEY = Deno.env.get("MEDLIVE_PATIENT_SUPABASE_PUBLISHABLE_KEY") ?? "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
+const OFFER_LEASE_SECONDS = 25;
+const MAX_OFFER_ATTEMPTS = 10;
+
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
@@ -14,9 +17,29 @@ type ConsultationRow = {
   id: string;
   patient_id: string;
   doctor_id: string | null;
+  specialty: string | null;
+  request_type: string;
   status: string;
   payment_status: string;
+  symptoms_summary: string | null;
+  patient_price_paise: number;
+  doctor_entitlement_paise: number;
+  platform_fee_paise: number;
+  offer_attempt_count: number;
   offer_expires_at: string | null;
+  created_at: string | null;
+  accepted_at: string | null;
+  completed_at: string | null;
+};
+
+type MatchedDoctorSummary = {
+  id: string;
+  full_name: string;
+  specialty: string;
+  locality: string | null;
+  city: string | null;
+  distance_km: number | null;
+  years_experience: number | null;
 };
 
 function reply(status: number, body: unknown) {
@@ -37,7 +60,10 @@ function adminHeaders(serviceRoleKey: string) {
 
 async function readConsultation(doctorUrl: string, serviceRoleKey: string, requestId: string) {
   const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
-  url.searchParams.set("select", "id,patient_id,doctor_id,status,payment_status,offer_expires_at");
+  url.searchParams.set(
+    "select",
+    "id,patient_id,doctor_id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
+  );
   url.searchParams.set("id", `eq.${requestId}`);
   url.searchParams.set("limit", "1");
   const response = await fetch(url, { headers: adminHeaders(serviceRoleKey) });
@@ -46,11 +72,133 @@ async function readConsultation(doctorUrl: string, serviceRoleKey: string, reque
   return rows[0] ?? null;
 }
 
-async function offerNextDoctor(doctorUrl: string, serviceRoleKey: string, requestId: string) {
+async function readLatestActivePatientConsultation(doctorUrl: string, serviceRoleKey: string, patientId: string) {
+  const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
+  url.searchParams.set(
+    "select",
+    "id,patient_id,doctor_id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
+  );
+  url.searchParams.set("patient_id", `eq.${patientId}`);
+  url.searchParams.set("status", "in.(payment_pending,pending,offered,accepted,in_progress)");
+  url.searchParams.set("order", "created_at.desc");
+  url.searchParams.set("limit", "1");
+  const response = await fetch(url, { headers: adminHeaders(serviceRoleKey) });
+  if (!response.ok) return null;
+  const rows = await response.json() as ConsultationRow[];
+  return rows[0] ?? null;
+}
+
+async function readDoctorSummary(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  doctorId: string,
+  fallbackName?: string | null,
+  fallbackSpecialty?: string | null,
+  distanceKm?: number | null,
+): Promise<MatchedDoctorSummary | null> {
+  const profileUrl = new URL(`${doctorUrl}/rest/v1/doctor_profiles`);
+  profileUrl.searchParams.set("select", "id,full_name,years_experience");
+  profileUrl.searchParams.set("id", `eq.${doctorId}`);
+  profileUrl.searchParams.set("limit", "1");
+
+  const areaUrl = new URL(`${doctorUrl}/rest/v1/doctor_service_areas`);
+  areaUrl.searchParams.set("select", "locality,city");
+  areaUrl.searchParams.set("doctor_id", `eq.${doctorId}`);
+  areaUrl.searchParams.set("limit", "1");
+
+  const specUrl = new URL(`${doctorUrl}/rest/v1/doctor_specialties`);
+  specUrl.searchParams.set("select", "specialty");
+  specUrl.searchParams.set("doctor_id", `eq.${doctorId}`);
+  specUrl.searchParams.set("limit", "1");
+
+  const headers = adminHeaders(serviceRoleKey);
+  const [profileRes, areaRes, specRes] = await Promise.all([
+    fetch(profileUrl, { headers }),
+    fetch(areaUrl, { headers }),
+    fetch(specUrl, { headers }),
+  ]);
+
+  const profileRows = profileRes.ok ? await profileRes.json() : [];
+  const areaRows = areaRes.ok ? await areaRes.json() : [];
+  const specRows = specRes.ok ? await specRes.json() : [];
+  const profile = profileRows?.[0];
+  const fullName = profile?.full_name ?? fallbackName ?? "Verified doctor";
+  const specialty = fallbackSpecialty ?? specRows?.[0]?.specialty ?? "Medical consultation";
+
+  return {
+    id: doctorId,
+    full_name: String(fullName),
+    specialty: String(specialty),
+    locality: areaRows?.[0]?.locality ?? null,
+    city: areaRows?.[0]?.city ?? null,
+    distance_km: typeof distanceKm === "number" && Number.isFinite(distanceKm) ? distanceKm : null,
+    years_experience: typeof profile?.years_experience === "number" ? profile.years_experience : null,
+  };
+}
+
+async function readActiveAudioCall(doctorUrl: string, serviceRoleKey: string, consultationId: string) {
+  const url = new URL(`${doctorUrl}/rest/v1/audio_call_sessions`);
+  url.searchParams.set(
+    "select",
+    "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by",
+  );
+  url.searchParams.set("consultation_id", `eq.${consultationId}`);
+  url.searchParams.set("status", "in.(ringing,connected)");
+  url.searchParams.set("limit", "1");
+  const response = await fetch(url, { headers: adminHeaders(serviceRoleKey) });
+  if (!response.ok) return null;
+  const rows = await response.json();
+  return rows?.[0] ?? null;
+}
+
+async function anyOnlineVerifiedDoctorExists(doctorUrl: string, serviceRoleKey: string) {
+  const url = new URL(`${doctorUrl}/rest/v1/doctor_profiles`);
+  url.searchParams.set("select", "id");
+  url.searchParams.set("verification_status", "eq.verified");
+  url.searchParams.set("is_accepting_requests", "eq.true");
+  url.searchParams.set("limit", "1");
+  const response = await fetch(url, { headers: adminHeaders(serviceRoleKey) });
+  if (!response.ok) return false;
+  const rows = await response.json();
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+async function updateTerminalRequestState(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  requestId: string,
+  targetStatus: "cancelled" | "expired",
+) {
+  const now = new Date().toISOString();
+  const attemptUrl = new URL(`${doctorUrl}/rest/v1/doctor_offer_attempts`);
+  attemptUrl.searchParams.set("consultation_id", `eq.${requestId}`);
+  attemptUrl.searchParams.set("state", "eq.offered");
+  await fetch(attemptUrl, {
+    method: "PATCH",
+    headers: adminHeaders(serviceRoleKey),
+    body: JSON.stringify({ state: targetStatus, responded_at: now }),
+  });
+
+  const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
+  url.searchParams.set("id", `eq.${requestId}`);
+  url.searchParams.set("status", "in.(payment_pending,pending,offered,declined)");
+  await fetch(url, {
+    method: "PATCH",
+    headers: adminHeaders(serviceRoleKey),
+    body: JSON.stringify({ status: targetStatus, offer_expires_at: null }),
+  });
+}
+
+async function offerNextDoctor(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  requestId: string,
+  offerSeconds = OFFER_LEASE_SECONDS,
+) {
   const response = await fetch(`${doctorUrl}/rest/v1/rpc/offer_next_doctor`, {
     method: "POST",
     headers: adminHeaders(serviceRoleKey),
-    body: JSON.stringify({ p_request_id: requestId, p_offer_seconds: 10 }),
+    body: JSON.stringify({ p_request_id: requestId, p_offer_seconds: offerSeconds }),
   });
   if (!response.ok) {
     const detail = await response.text();
@@ -61,17 +209,23 @@ async function offerNextDoctor(doctorUrl: string, serviceRoleKey: string, reques
   return Array.isArray(rows) ? rows[0] : rows;
 }
 
-// Runs after the patient has received the request ID. The first doctor gets a
-// strict 10-second lease. Declines advance immediately; silence expires the lease.
+// Runs after the patient has received the request ID. Each online doctor gets a
+// strict lease window. Declines advance immediately; silence expires the lease.
 // The loop is bounded so one Edge Runtime invocation cannot run indefinitely.
 async function dispatchOfferRotation(doctorUrl: string, serviceRoleKey: string, requestId: string) {
   try {
-    for (let attempt = 0; attempt < 12; attempt++) {
-      const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId);
-      if (!offer?.assigned_doctor_id) return;
+    for (let attempt = 0; attempt < MAX_OFFER_ATTEMPTS; attempt++) {
+      const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
+      if (!offer?.assigned_doctor_id) {
+        const current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
+        if (current && ["pending", "declined"].includes(current.status)) {
+          await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
+        }
+        return;
+      }
       const assignedDoctorId = String(offer.assigned_doctor_id);
       const expiresAt = Date.parse(String(offer.offer_expires_at ?? ""));
-      const deadline = Number.isFinite(expiresAt) ? expiresAt : Date.now() + 10_000;
+      const deadline = Number.isFinite(expiresAt) ? expiresAt : Date.now() + OFFER_LEASE_SECONDS * 1000;
 
       while (Date.now() < deadline + 250) {
         const current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
@@ -84,8 +238,10 @@ async function dispatchOfferRotation(doctorUrl: string, serviceRoleKey: string, 
         }
         await sleep(Math.min(1000, Math.max(150, deadline - Date.now())));
       }
-      // The next RPC call atomically marks an expired attempt and selects the next
-      // eligible verified doctor. If there are no more online doctors it returns pending.
+    }
+    const finalRow = await readConsultation(doctorUrl, serviceRoleKey, requestId);
+    if (finalRow && ["pending", "offered", "declined"].includes(finalRow.status)) {
+      await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
     }
   } catch (error) {
     console.error("Offer rotation stopped", error instanceof Error ? error.message : error);
@@ -116,7 +272,79 @@ Deno.serve(async (req: Request) => {
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!doctorUrl || !serviceRoleKey) return reply(503, { error: "Consultation service is not configured." });
 
-  if (input.action === "resume") {
+  const action = typeof input.action === "string" ? input.action : "create";
+
+  if (action === "cancel") {
+    const requestId = typeof input.request_id === "string" ? input.request_id : "";
+    if (!/^[0-9a-f-]{36}$/i.test(requestId)) return reply(400, { error: "A valid consultation request ID is required." });
+    const current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
+    if (!current || current.patient_id !== user.id) return reply(404, { error: "Consultation request not found." });
+    if (["accepted", "in_progress", "completed"].includes(current.status)) {
+      return reply(409, { error: "This consultation has already been accepted by a doctor." });
+    }
+    await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "cancelled");
+    return reply(200, { cancelled: true, request_id: requestId });
+  }
+
+  if (action === "call_status") {
+    const requestId = typeof input.request_id === "string" ? input.request_id : "";
+    if (!/^[0-9a-f-]{36}$/i.test(requestId)) return reply(400, { error: "A valid consultation request ID is required." });
+    let current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
+    if (!current || current.patient_id !== user.id) return reply(404, { error: "Consultation request not found." });
+
+    let offeredDistanceKm: number | null = null;
+    let offeredName: string | null = null;
+    let offeredSpecialty: string | null = null;
+
+    const offerExpired = current.status === "offered"
+      && (!current.offer_expires_at || Date.parse(current.offer_expires_at) <= Date.now() - 1000);
+    const needsRotation = current.status === "declined"
+      || offerExpired
+      || (current.status === "pending" && ["paid", "deferred"].includes(current.payment_status));
+
+    if (needsRotation) {
+      if (current.offer_attempt_count < MAX_OFFER_ATTEMPTS) {
+        const nextOffer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
+        if (!nextOffer?.assigned_doctor_id) {
+          await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
+        } else {
+          offeredName = nextOffer.matched_doctor_name ?? null;
+          offeredSpecialty = nextOffer.matched_doctor_specialty ?? null;
+          offeredDistanceKm = typeof nextOffer.matched_distance_km === "number" ? nextOffer.matched_distance_km : null;
+        }
+      } else {
+        await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
+      }
+      current = (await readConsultation(doctorUrl, serviceRoleKey, requestId)) ?? current;
+    } else if (current.status === "offered" && current.doctor_id) {
+      const currentOffer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
+      offeredName = currentOffer?.matched_doctor_name ?? null;
+      offeredSpecialty = currentOffer?.matched_doctor_specialty ?? null;
+      offeredDistanceKm = typeof currentOffer?.matched_distance_km === "number" ? currentOffer.matched_distance_km : null;
+    }
+
+    const [matchedDoctor, activeCall] = await Promise.all([
+      current.doctor_id
+        ? readDoctorSummary(
+            doctorUrl,
+            serviceRoleKey,
+            current.doctor_id,
+            offeredName,
+            offeredSpecialty ?? current.specialty,
+            offeredDistanceKm,
+          )
+        : Promise.resolve(null),
+      current.status === "in_progress" ? readActiveAudioCall(doctorUrl, serviceRoleKey, requestId) : Promise.resolve(null),
+    ]);
+
+    return reply(200, {
+      request: current,
+      matched_doctor: matchedDoctor,
+      active_call: activeCall,
+    });
+  }
+
+  if (action === "resume") {
     const requestId = typeof input.request_id === "string" ? input.request_id : "";
     if (!/^[0-9a-f-]{36}$/i.test(requestId)) return reply(400, { error: "A valid consultation request ID is required." });
     const current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
@@ -124,8 +352,22 @@ Deno.serve(async (req: Request) => {
     if (!["pending", "offered", "declined"].includes(current.status) || !["paid", "deferred"].includes(current.payment_status)) {
       return reply(409, { error: "This consultation is not ready for doctor matching." });
     }
-    EdgeRuntime.waitUntil(dispatchOfferRotation(doctorUrl, serviceRoleKey, requestId));
-    return reply(202, { request: current, dispatch_started: true });
+    const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
+    if (offer?.assigned_doctor_id) {
+      EdgeRuntime.waitUntil(dispatchOfferRotation(doctorUrl, serviceRoleKey, requestId));
+    }
+    const updated = (await readConsultation(doctorUrl, serviceRoleKey, requestId)) ?? current;
+    const matchedDoctor = updated.doctor_id
+      ? await readDoctorSummary(
+          doctorUrl,
+          serviceRoleKey,
+          updated.doctor_id,
+          offer?.matched_doctor_name ?? null,
+          offer?.matched_doctor_specialty ?? updated.specialty,
+          typeof offer?.matched_distance_km === "number" ? offer.matched_distance_km : null,
+        )
+      : null;
+    return reply(202, { request: updated, matched_doctor: matchedDoctor, dispatch_started: Boolean(offer?.assigned_doctor_id) });
   }
 
   const profileResponse = await fetch(
@@ -138,6 +380,8 @@ Deno.serve(async (req: Request) => {
   if (!profile?.full_name) return reply(403, { error: "Complete your patient profile before requesting a consultation." });
 
   const requestType = input.request_type === "emergency" ? "emergency" : "standard";
+  const immediateDispatch = input.immediate_dispatch === true || requestType === "emergency";
+  const allowSpecialtyFallback = input.allow_specialty_fallback !== false;
   const specialty = typeof input.specialty === "string" ? input.specialty.trim().slice(0, 80) : "";
   const symptoms = typeof input.symptoms_summary === "string" ? input.symptoms_summary.trim().slice(0, 4000) : "";
   const latitude = input.patient_latitude == null ? null : Number(input.patient_latitude);
@@ -146,6 +390,40 @@ Deno.serve(async (req: Request) => {
       (latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
         !Number.isFinite(longitude) || longitude! < -180 || longitude! > 180))) {
     return reply(400, { error: "The shared location coordinates are invalid." });
+  }
+
+  const existingActive = await readLatestActivePatientConsultation(doctorUrl, serviceRoleKey, String(user.id));
+  if (existingActive) {
+    const expiredOffer = existingActive.status === "offered"
+      && (!existingActive.offer_expires_at || Date.parse(existingActive.offer_expires_at) <= Date.now());
+    const replaceable = immediateDispatch && (
+      existingActive.status === "pending"
+      || expiredOffer
+      || (existingActive.status === "payment_pending" && ["pending", "failed"].includes(existingActive.payment_status))
+    );
+    if (replaceable) {
+      await updateTerminalRequestState(doctorUrl, serviceRoleKey, existingActive.id, "cancelled");
+    } else if (["offered", "accepted", "in_progress"].includes(existingActive.status)) {
+      const matchedDoctor = existingActive.doctor_id
+        ? await readDoctorSummary(doctorUrl, serviceRoleKey, existingActive.doctor_id, null, existingActive.specialty, null)
+        : null;
+      return reply(200, {
+        request: {
+          request_id: existingActive.id,
+          assigned_doctor_id: existingActive.doctor_id,
+          request_status: existingActive.status,
+          payment_status: existingActive.payment_status,
+          offer_expires_at: existingActive.offer_expires_at,
+          matched_doctor: matchedDoctor,
+          online_doctor_found: true,
+          reused_active: true,
+          message: existingActive.status === "in_progress"
+            ? "Reconnecting your active consultation call."
+            : "Continuing your active doctor request.",
+        },
+        dispatch_started: false,
+      });
+    }
   }
 
   const rpcResponse = await fetch(`${doctorUrl}/rest/v1/rpc/create_matched_consultation_request`, {
@@ -160,20 +438,78 @@ Deno.serve(async (req: Request) => {
       p_symptoms_summary: symptoms || null,
       p_patient_latitude: latitude,
       p_patient_longitude: longitude,
+      p_immediate_dispatch: immediateDispatch,
+      p_allow_specialty_fallback: allowSpecialtyFallback,
     }),
   });
   if (!rpcResponse.ok) {
     const details = await rpcResponse.text();
-    if (details.includes("active consultation request")) return reply(409, { error: "You already have an active consultation request." });
+    if (details.includes("active consultation request")) {
+      return reply(409, { error: "You already have an active consultation request." });
+    }
     console.error("create_matched_consultation_request failed", details.slice(0, 500));
     return reply(502, { error: "The consultation request could not be created." });
   }
   const result = await rpcResponse.json();
-  const request = Array.isArray(result) ? result[0] : result;
-  if (!request?.request_id) return reply(502, { error: "The consultation request ID was not returned." });
+  const created = Array.isArray(result) ? result[0] : result;
+  if (!created?.request_id) return reply(502, { error: "The consultation request ID was not returned." });
 
-  if (requestType === "emergency") {
-    EdgeRuntime.waitUntil(dispatchOfferRotation(doctorUrl, serviceRoleKey, String(request.request_id)));
+  if (!immediateDispatch) {
+    return reply(200, { request: created, dispatch_started: false });
   }
-  return reply(200, { request, dispatch_started: requestType === "emergency" });
+
+  const firstOffer = await offerNextDoctor(
+    doctorUrl,
+    serviceRoleKey,
+    String(created.request_id),
+    OFFER_LEASE_SECONDS,
+  );
+
+  if (!firstOffer?.assigned_doctor_id) {
+    await updateTerminalRequestState(doctorUrl, serviceRoleKey, String(created.request_id), "expired");
+    const anyOnline = await anyOnlineVerifiedDoctorExists(doctorUrl, serviceRoleKey);
+    const message = anyOnline
+      ? "No verified online doctor is currently covering your area or schedule right now. Please try again shortly, or call 112 for emergencies."
+      : "No verified doctor is currently online in the network right now. Please try again shortly, or call 112 for emergencies.";
+    return reply(200, {
+      request: {
+        request_id: created.request_id,
+        assigned_doctor_id: null,
+        request_status: "expired",
+        payment_status: created.payment_status,
+        offer_expires_at: null,
+        matched_doctor: null,
+        online_doctor_found: false,
+        reused_active: false,
+        message,
+      },
+      dispatch_started: false,
+    });
+  }
+
+  const matchedDoctor = await readDoctorSummary(
+    doctorUrl,
+    serviceRoleKey,
+    String(firstOffer.assigned_doctor_id),
+    firstOffer.matched_doctor_name ?? null,
+    firstOffer.matched_doctor_specialty ?? (specialty || null),
+    typeof firstOffer.matched_distance_km === "number" ? firstOffer.matched_distance_km : null,
+  );
+
+  EdgeRuntime.waitUntil(dispatchOfferRotation(doctorUrl, serviceRoleKey, String(created.request_id)));
+
+  return reply(200, {
+    request: {
+      request_id: created.request_id,
+      assigned_doctor_id: firstOffer.assigned_doctor_id,
+      request_status: firstOffer.request_status ?? "offered",
+      payment_status: created.payment_status,
+      offer_expires_at: firstOffer.offer_expires_at ?? null,
+      matched_doctor: matchedDoctor,
+      online_doctor_found: true,
+      reused_active: false,
+      message: null,
+    },
+    dispatch_started: true,
+  });
 });

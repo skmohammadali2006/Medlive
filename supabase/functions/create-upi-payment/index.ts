@@ -64,10 +64,9 @@ Deno.serve(async (req: Request) => {
     const standardDue = consultation.request_type === "standard"
       && consultation.status === "payment_pending"
       && ["pending","failed"].includes(consultation.payment_status);
-    const emergencyDue = consultation.request_type === "emergency"
-      && consultation.status === "completed"
+    const deferredDue = consultation.status === "completed"
       && consultation.payment_status === "deferred";
-    if (!standardDue && !emergencyDue) {
+    if (!standardDue && !deferredDue) {
       return reply(409,{error:"This consultation is not waiting for UPI payment."});
     }
     const existing = await rows(base,key,"consultation_payments",{
