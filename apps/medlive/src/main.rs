@@ -429,7 +429,10 @@ fn App() -> Element {
                         } else if matches!(*screen.peek(), Screen::SignUp | Screen::SignIn) {
                             error.set(None);
                             screen.set(Screen::Welcome);
-                        } else if *screen.peek() == Screen::App && *selected.peek() != UserTab::Home {
+                        } else if matches!(*screen.peek(), Screen::ForgotPassword | Screen::EmailConfirmation) {
+                            error.set(None);
+                            screen.set(Screen::SignIn);
+                        } else if *screen.peek() == Screen::Main && *selected.peek() != UserTab::Home {
                             selected.set(UserTab::Home);
                         } else {
                             medlive_location::move_task_to_back();
@@ -437,7 +440,7 @@ fn App() -> Element {
                     }
                     "refresh" => {
                         let client = api.read().as_ref().ok().cloned();
-                        let Some(mut active_session) = session.peek().clone() else {
+                        let Some(mut active_session) = (*session.peek()).clone() else {
                             continue;
                         };
                         let Some(client) = client else {
@@ -445,7 +448,7 @@ fn App() -> Element {
                         };
                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                        let chat_id = selected_chat_id.peek().clone();
+                        let chat_id = (*selected_chat_id.peek()).clone();
                         spawn(async move {
                             if let Ok((updated_session, rows)) = client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
                                 active_session = updated_session;
@@ -458,7 +461,7 @@ fn App() -> Element {
                                     chat_messages.set(messages);
                                 }
                             }
-                            if let Ok((updated_session, docs)) = client.list_patient_documents(&active_session).await {
+                            if let Ok((updated_session, docs)) = client.list_patient_health_records(&active_session).await {
                                 active_session = updated_session;
                                 health_records.set(docs);
                                 health_error.set(None);

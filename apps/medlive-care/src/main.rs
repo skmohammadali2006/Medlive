@@ -319,7 +319,6 @@ fn App() -> Element {
     let mut requests = use_signal(Vec::<DoctorRequest>::new);
     let mut ledger = use_signal(Vec::<DoctorLedgerEntry>::new);
     let mut wallet = use_signal(|| None::<DoctorWalletSummary>);
-    let mut wallet_refreshing = use_signal(|| false);
     let mut withdrawals = use_signal(Vec::<DoctorWithdrawalRequest>::new);
     let mut withdrawal_amount = use_signal(String::new);
     let mut withdrawal_method = use_signal(|| "online_upi".to_string());
@@ -641,15 +640,15 @@ fn App() -> Element {
                     "back" => {
                         if info_page.peek().is_some() {
                             info_page.set(None);
-                        } else if chat_consultation_id.peek().is_some() {
-                            chat_consultation_id.set(None);
+                        } else if active_consultation_id.peek().is_some() {
+                            active_consultation_id.set(None);
                             chat_input.set(String::new());
                         } else if session.peek().is_none() && *is_signup.peek() {
                             is_signup.set(false);
                             error.set(String::new());
                             notice.set(String::new());
-                        } else if session.peek().is_some() && profile.peek().is_some() && *tab.peek() != DoctorTab::Overview {
-                            tab.set(DoctorTab::Overview);
+                        } else if session.peek().is_some() && profile.peek().is_some() && *selected.peek() != DoctorTab::Overview {
+                            selected.set(DoctorTab::Overview);
                         } else {
                             medlive_location::move_task_to_back();
                         }
@@ -658,13 +657,13 @@ fn App() -> Element {
                         let Some(c) = client.read().as_ref().cloned() else {
                             continue;
                         };
-                        let Some(mut active_session) = session.peek().clone() else {
+                        let Some(mut active_session) = (*session.peek()).clone() else {
                             continue;
                         };
                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                        let active_chat_id = chat_consultation_id.peek().clone();
-                        let active_tab = *tab.peek();
+                        let active_chat_id = (*active_consultation_id.peek()).clone();
+                        let active_tab = *selected.peek();
                         spawn(async move {
                             if let Ok((updated_session, doc_profile)) = c.get_doctor_profile(&active_session).await {
                                 active_session = updated_session;
