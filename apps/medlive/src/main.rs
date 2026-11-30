@@ -3,11 +3,11 @@ use dioxus::prelude::*;
 mod validation;
 mod i18n;
 use medlive_design_system::{
-    clinical_stylesheet, filter_concerns, infer_specialty_for_query, BottomTabButton,
-    CareShortcutTile, ChatBubble, ClinicalIcon, ContactPage, ContactRequestData,
-    Emergency112Banner, EmptyState, InformationPage, InlineAlert, LiveBannerCarousel,
-    LiveBannerItem, LiveBannerTone, StatusPill, SvgIcon, SymptomTriageChip, TrustStrip,
-    BRAND_NAME, CLINICAL_CONCERNS,
+    clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
+    BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ContactPage,
+    ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, StatusPill, SvgIcon, SymptomTriageChip,
+    CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
@@ -189,6 +189,7 @@ fn App() -> Element {
     let mut symptom_query = use_signal(String::new);
     let mut selected_concern = use_signal(|| None::<String>);
     let mut selected_specialty = use_signal(|| None::<String>);
+    let mut concern_group = use_signal(|| "general".to_string());
     let mut health_section = use_signal(|| "records".to_string());
     let mut home_banner_idx = use_signal(|| 0usize);
     let mut live_call_request_id = use_signal(|| None::<String>);
@@ -1243,7 +1244,33 @@ fn App() -> Element {
         });
     });
 
-    let matched_concerns = filter_concerns(&symptom_query());
+    let concern_thumbnail = |id: &str| -> Option<Asset> {
+        match id {
+            "fever" => Some(asset!("/assets/concern-fever.jpg")),
+            "cough" => Some(asset!("/assets/concern-cough.jpg")),
+            "skin" => Some(asset!("/assets/concern-skin.jpg")),
+            "stomach" => Some(asset!("/assets/concern-stomach.jpg")),
+            "child" => Some(asset!("/assets/concern-child.jpg")),
+            _ => None,
+        }
+    };
+
+    let matched_concerns = {
+        let query = symptom_query();
+        if !query.trim().is_empty() {
+            filter_concerns(&query)
+        } else if concern_group() == "specialist" {
+            CLINICAL_CONCERNS
+                .iter()
+                .filter(|c| matches!(c.id, "skin" | "heart" | "mental" | "pain"))
+                .collect()
+        } else {
+            CLINICAL_CONCERNS
+                .iter()
+                .filter(|c| matches!(c.id, "fever" | "cough" | "stomach" | "child"))
+                .collect()
+        }
+    };
     let active_consultation_badge = consultations()
         .iter()
         .filter(|c| matches!(c.status.as_str(), "pending" | "offered" | "accepted" | "in_progress"))
@@ -1254,60 +1281,66 @@ fn App() -> Element {
         let active_req = live_call_request_id();
         let live_stage = live_call_stage();
         let first_slide = if active_call.is_some() {
-            LiveBannerItem {
-                tag: "LIVE CALL".to_string(),
+            PeekBannerItem {
+                title: format!("Audio Consultation\n{}", audio_call_status()),
+                cta_label: "Open Room".to_string(),
+                footer: "Encrypted live audio & chat in progress".to_string(),
+                tone: PeekBannerTone::Teal,
                 is_live: true,
-                title: format!("Audio call: {}", audio_call_status()),
-                subtitle: "Tap to return to your active consultation room".to_string(),
-                cta_label: "Open call".to_string(),
-                tone: LiveBannerTone::Teal,
+                live_label: Some("LIVE CALL".to_string()),
+                thumb_1: Some(asset!("/assets/hero-instant-consult.jpg")),
+                thumb_2: None,
                 icon: ClinicalIcon::PhoneCall,
             }
         } else if active_req.is_some() {
-            LiveBannerItem {
-                tag: "LIVE MATCHING".to_string(),
-                is_live: true,
+            PeekBannerItem {
                 title: matched_doctor_preview()
-                    .map(|d| format!("Ringing {}", d.full_name))
-                    .unwrap_or_else(|| "Contacting nearest doctor".to_string()),
-                subtitle: live_stage.unwrap_or_else(|| "Checking nearest verified doctor via GPS".to_string()),
-                cta_label: "Track live".to_string(),
-                tone: LiveBannerTone::Navy,
+                    .map(|d| format!("Ringing\n{}", d.full_name))
+                    .unwrap_or_else(|| "Contacting Nearest\nOnline Doctor".to_string()),
+                cta_label: "Track Live".to_string(),
+                footer: live_stage.unwrap_or_else(|| "GPS matching active".to_string()),
+                tone: PeekBannerTone::Blue,
+                is_live: true,
+                live_label: Some("RINGING".to_string()),
+                thumb_1: Some(asset!("/assets/concern-fever.jpg")),
+                thumb_2: Some(asset!("/assets/concern-cough.jpg")),
                 icon: ClinicalIcon::PhoneCall,
             }
         } else {
-            LiveBannerItem {
-                tag: "LIVE · GPS".to_string(),
+            PeekBannerItem {
+                title: "Instant Care by\nVerified Doctors".to_string(),
+                cta_label: if consultation_request_busy() { "Contacting…".to_string() } else { "Call Doctor".to_string() },
+                footer: "Nearest GPS match · ₹200 per consult".to_string(),
+                tone: PeekBannerTone::Blue,
                 is_live: true,
-                title: "Instant Verified Doctor Consult".to_string(),
-                subtitle: "Auto-connects to the nearest online doctor with audio & chat".to_string(),
-                cta_label: "Call now".to_string(),
-                tone: LiveBannerTone::Navy,
-                icon: ClinicalIcon::Stethoscope,
+                live_label: Some("LIVE".to_string()),
+                thumb_1: Some(asset!("/assets/concern-fever.jpg")),
+                thumb_2: Some(asset!("/assets/concern-skin.jpg")),
+                icon: ClinicalIcon::PhoneCall,
             }
         };
         vec![
             first_slide,
-            LiveBannerItem {
-                tag: "HEALTH VAULT".to_string(),
-                is_live: false,
-                title: format!(
-                    "{} Prescriptions · {} Files",
-                    patient_prescriptions().len(),
-                    health_records().len()
-                ),
-                subtitle: "View signed prescriptions and private medical documents".to_string(),
+            PeekBannerItem {
+                title: "Prescriptions &\nHealth Locker".to_string(),
                 cta_label: "Open Vault".to_string(),
-                tone: LiveBannerTone::Teal,
+                footer: format!("{} Rx PDFs · {} uploaded files", patient_prescriptions().len(), health_records().len()),
+                tone: PeekBannerTone::Purple,
+                is_live: false,
+                live_label: None,
+                thumb_1: Some(asset!("/assets/hero-health-vault.jpg")),
+                thumb_2: None,
                 icon: ClinicalIcon::Prescription,
             },
-            LiveBannerItem {
-                tag: "24X7 HELPLINE".to_string(),
-                is_live: false,
-                title: "Urgent Medical Emergency?".to_string(),
-                subtitle: "Dial India's national 112 service directly without waiting".to_string(),
+            PeekBannerItem {
+                title: "24/7 Urgent\nHelpline 112".to_string(),
                 cta_label: "Call 112".to_string(),
-                tone: LiveBannerTone::Crimson,
+                footer: "Direct ambulance & emergency response".to_string(),
+                tone: PeekBannerTone::Teal,
+                is_live: false,
+                live_label: None,
+                thumb_1: None,
+                thumb_2: None,
                 icon: ClinicalIcon::Emergency,
             },
         ]
@@ -1333,67 +1366,72 @@ fn App() -> Element {
                         }
                     }
                 }
-                section { class: "ml-practo-search-card",
-                    div { class: "ml-practo-card-head",
-                        h1 { class: "ml-practo-card-title", {crate::i18n::tr(&language(), "A doctor, one call away.")} }
-                        StatusPill { label: "₹200 · AUDIO".to_string(), tone: Some("info".to_string()) }
-                    }
-                    div { class: "ml-search-pill",
-                        SvgIcon { icon: ClinicalIcon::Search, size: 18 }
-                        input {
-                            class: "ml-search-input",
-                            r#type: "text",
-                            value: "{symptom_query}",
-                            placeholder: "Search symptoms (fever, cough, skin, BP…)",
-                            aria_label: "Search symptoms or health concern",
-                            oninput: move |event| symptom_query.set(event.value()),
+                div { class: "ml-bento-sheet",
+                    div { class: "ml-bento-hero-grid",
+                        BentoHeroTile {
+                            title: "Instant Audio\nConsultation".to_string(),
+                            subtitle: Some(if consultation_request_busy() { "Connecting…".to_string() } else { "₹200 · Nearest GPS".to_string() }),
+                            image: asset!("/assets/hero-instant-consult.jpg"),
+                            on_click: move |_| {
+                                let inferred = selected_specialty()
+                                    .or_else(|| infer_specialty_for_query(&symptom_query()).map(ToString::to_string));
+                                let note = {
+                                    let trimmed = symptom_query().trim().to_string();
+                                    if trimmed.is_empty() { None } else { Some(trimmed) }
+                                };
+                                request_direct_doctor_call(
+                                    api.read().as_ref().ok().cloned(), session(), language(),
+                                    inferred, note,
+                                    session, selected, consultations, consultation_request_busy,
+                                    live_call_request_id, live_call_stage, matched_doctor_preview,
+                                    request_notice, error, consultation_error,
+                                    active_audio_call, audio_call_loading, audio_call_status,
+                                    audio_call_error, audio_call_muted,
+                                );
+                            },
                         }
-                        if !symptom_query().trim().is_empty() {
-                            button {
-                                class: "ml-search-clear",
-                                onclick: move |_| symptom_query.set(String::new()),
-                                "Clear"
-                            }
-                        }
-                    }
-                    if let Some(specialty_label) = selected_specialty() {
-                        div { class: "ml-request-head",
-                            StatusPill { label: format!("Selected: {specialty_label}"), tone: Some("success".to_string()) }
-                            button {
-                                class: "ml-section-link",
-                                onclick: move |_| {
-                                    selected_concern.set(None);
-                                    selected_specialty.set(None);
-                                },
-                                "Clear selection"
-                            }
+                        BentoHeroTile {
+                            title: "Health Vault &\nPrescriptions".to_string(),
+                            subtitle: Some(format!("{} files", health_records().len() + patient_prescriptions().len())),
+                            image: asset!("/assets/hero-health-vault.jpg"),
+                            on_click: move |_| {
+                                health_section.set("records".to_string());
+                                selected.set(UserTab::Health);
+                            },
                         }
                     }
-                    button {
-                        class: "ml-button ml-button--indigo ml-button--block",
-                        disabled: consultation_request_busy() || audio_call_loading() || active_audio_call().is_some(),
-                        onclick: move |_| {
-                            let inferred = selected_specialty()
-                                .or_else(|| infer_specialty_for_query(&symptom_query()).map(ToString::to_string));
-                            let note = {
-                                let trimmed = symptom_query().trim().to_string();
-                                if trimmed.is_empty() { None } else { Some(trimmed) }
-                            };
-                            request_direct_doctor_call(
-                                api.read().as_ref().ok().cloned(), session(), language(),
-                                inferred, note,
-                                session, selected, consultations, consultation_request_busy,
-                                live_call_request_id, live_call_stage, matched_doctor_preview,
-                                request_notice, error, consultation_error,
-                                active_audio_call, audio_call_loading, audio_call_status,
-                                audio_call_error, audio_call_muted,
-                            );
-                        },
-                        SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
-                        span { {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }} }
+                    div { class: "ml-bento-sub-grid",
+                        BentoSubTile {
+                            icon: ClinicalIcon::PhoneCall,
+                            label: "Consult\nDesk".to_string(),
+                            on_click: move |_| selected.set(UserTab::Call),
+                        }
+                        BentoSubTile {
+                            icon: ClinicalIcon::Activity,
+                            label: "My\nVisits".to_string(),
+                            on_click: move |_| selected.set(UserTab::Activity),
+                        }
+                        BentoSubTile {
+                            icon: ClinicalIcon::Prescription,
+                            label: "Rx\nPDFs".to_string(),
+                            on_click: move |_| {
+                                health_section.set("prescriptions".to_string());
+                                selected.set(UserTab::Health);
+                            },
+                        }
+                        BentoSubTile {
+                            icon: ClinicalIcon::Emergency,
+                            label: "Urgent\nHelp".to_string(),
+                            highlight_navy: true,
+                            tag: Some("112 SOS".to_string()),
+                            tag_sos: true,
+                            on_click: move |_| {
+                                medlive_location::open_dialer("112");
+                            },
+                        }
                     }
                 }
-                LiveBannerCarousel {
+                PeekLiveBannerRail {
                     slides: patient_live_slides,
                     active_index: home_banner_idx(),
                     on_select: move |idx| home_banner_idx.set(idx),
@@ -1430,10 +1468,49 @@ fn App() -> Element {
                         }
                     },
                 }
-                TrustStrip {
-                    verified_label: "Verified doctors".to_string(),
-                    location_label: "Nearest GPS".to_string(),
-                    locker_label: "Private records".to_string(),
+                if let Some(specialty_label) = selected_specialty() {
+                    div { class: "ml-strip-cta",
+                        div { style: "display:flex;align-items:center;gap:10px;",
+                            div { class: "ml-strip-icon-bubble",
+                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
+                            }
+                            div {
+                                strong { class: "ml-small", "Selected: {specialty_label}" }
+                                p { class: "ml-small ml-muted", "Tap to call the nearest online doctor now" }
+                            }
+                        }
+                        div { style: "display:flex;align-items:center;gap:8px;",
+                            button {
+                                class: "ml-section-link",
+                                onclick: move |_| {
+                                    selected_concern.set(None);
+                                    selected_specialty.set(None);
+                                },
+                                "Clear"
+                            }
+                            button {
+                                class: "ml-strip-arrow",
+                                onclick: move |_| {
+                                    let inferred = selected_specialty()
+                                        .or_else(|| infer_specialty_for_query(&symptom_query()).map(ToString::to_string));
+                                    let note = {
+                                        let trimmed = symptom_query().trim().to_string();
+                                        if trimmed.is_empty() { None } else { Some(trimmed) }
+                                    };
+                                    request_direct_doctor_call(
+                                        api.read().as_ref().ok().cloned(), session(), language(),
+                                        inferred, note,
+                                        session, selected, consultations, consultation_request_busy,
+                                        live_call_request_id, live_call_stage, matched_doctor_preview,
+                                        request_notice, error, consultation_error,
+                                        active_audio_call, audio_call_loading, audio_call_status,
+                                        audio_call_error, audio_call_muted,
+                                    );
+                                },
+                                SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
+                            }
+                        }
+                    }
                 }
                 if let Some(message) = request_notice() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
@@ -1443,78 +1520,118 @@ fn App() -> Element {
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Common symptoms & care" }
-                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Call), "Consult desk" }
+                        h2 { class: "ml-section-title", "Consult by health concern" }
+                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Call), "Consult desk >" }
                     }
-                    div { class: "ml-triage-grid",
-                        {matched_concerns.into_iter().map(|concern| {
-                            let concern_id = concern.id.to_string();
-                            let concern_specialty = concern.specialty.to_string();
-                            let concern_label = concern.label.to_string();
-                            let is_selected = selected_concern().as_deref() == Some(concern.id);
-                            rsx! {
-                                SymptomTriageChip {
-                                    key: "{concern.id}",
-                                    concern: *concern,
-                                    label: concern_label,
-                                    selected: is_selected,
-                                    on_select: move |_| {
-                                        if selected_concern().as_deref() == Some(concern_id.as_str()) {
-                                            selected_concern.set(None);
-                                            selected_specialty.set(None);
-                                        } else {
-                                            selected_concern.set(Some(concern_id.clone()));
-                                            selected_specialty.set(Some(concern_specialty.clone()));
-                                        }
-                                    },
-                                }
+                    div { class: "ml-specialty-sheet",
+                        div { class: "ml-segmented",
+                            button {
+                                class: if concern_group() != "specialist" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                onclick: move |_| concern_group.set("general".to_string()),
+                                "General Care"
                             }
-                        })}
+                            button {
+                                class: if concern_group() == "specialist" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                onclick: move |_| concern_group.set("specialist".to_string()),
+                                "Specialist Care"
+                            }
+                        }
+                        div { class: "ml-concern-rail",
+                            {matched_concerns.into_iter().map(|concern| {
+                                let concern_id = concern.id.to_string();
+                                let concern_specialty = concern.specialty.to_string();
+                                let concern_label = concern.label.to_string();
+                                let is_selected = selected_concern().as_deref() == Some(concern.id);
+                                let thumb = concern_thumbnail(concern.id);
+                                let fallback_style = format!("background:{}; color:{};", concern.tint_bg, concern.tint_fg);
+                                rsx! {
+                                    button {
+                                        key: "{concern.id}",
+                                        class: if is_selected { "ml-concern-tile is-selected" } else { "ml-concern-tile" },
+                                        onclick: move |_| {
+                                            if selected_concern().as_deref() == Some(concern_id.as_str()) {
+                                                selected_concern.set(None);
+                                                selected_specialty.set(None);
+                                            } else {
+                                                selected_concern.set(Some(concern_id.clone()));
+                                                selected_specialty.set(Some(concern_specialty.clone()));
+                                            }
+                                        },
+                                        div { class: "ml-concern-img-wrap", style: "{fallback_style}",
+                                            if let Some(src) = thumb {
+                                                img { class: "ml-concern-img", src: src, alt: "{concern_label}" }
+                                            } else {
+                                                SvgIcon { icon: concern.icon, size: 32 }
+                                            }
+                                        }
+                                        span { class: "ml-concern-label", "{concern_label}" }
+                                    }
+                                }
+                            })}
+                        }
                     }
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Quick care services" }
+                        h2 { class: "ml-section-title", "Recent care" }
+                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Activity), "Explore all >" }
                     }
-                    div { class: "ml-service-grid",
-                        CareShortcutTile {
-                            icon: ClinicalIcon::PhoneCall,
-                            title: "Instant Consult".to_string(),
-                            subtitle: "Live GPS matching".to_string(),
-                            on_click: move |_| selected.set(UserTab::Call),
+                    if consultations().is_empty() {
+                        button {
+                            class: "ml-strip-cta",
+                            onclick: move |_| selected.set(UserTab::Call),
+                            div { style: "display:flex;align-items:center;gap:10px;",
+                                div { class: "ml-strip-icon-bubble",
+                                    SvgIcon { icon: ClinicalIcon::Chat, size: 18 }
+                                }
+                                div {
+                                    div { style: "display:flex;align-items:center;gap:6px;",
+                                        strong { class: "ml-small", "Need medical advice?" }
+                                        StatusPill { label: "Live GPS".to_string(), tone: Some("warning".to_string()) }
+                                    }
+                                    p { class: "ml-small ml-muted", "Speak directly with an available verified doctor" }
+                                }
+                            }
+                            div { class: "ml-strip-arrow",
+                                SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
+                            }
                         }
-                        CareShortcutTile {
-                            icon: ClinicalIcon::Activity,
-                            title: "My Visits".to_string(),
-                            subtitle: format!("{} consultations", consultations().len()),
-                            on_click: move |_| selected.set(UserTab::Activity),
-                        }
-                        CareShortcutTile {
-                            icon: ClinicalIcon::Records,
-                            title: "Health Vault".to_string(),
-                            subtitle: format!("{} documents", health_records().len()),
-                            on_click: move |_| {
-                                health_section.set("records".to_string());
-                                selected.set(UserTab::Health);
-                            },
-                        }
-                        CareShortcutTile {
-                            icon: ClinicalIcon::Prescription,
-                            title: "Prescriptions".to_string(),
-                            subtitle: format!("{} issued PDFs", patient_prescriptions().len()),
-                            on_click: move |_| {
-                                health_section.set("prescriptions".to_string());
-                                selected.set(UserTab::Health);
-                            },
+                    } else {
+                        div { class: "ml-feed-rail",
+                            {consultations().into_iter().take(4).map(|item| {
+                                let title = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+                                let status_label = item.status.replace('_', " ").to_uppercase();
+                                let tone = match item.status.as_str() {
+                                    "in_progress" | "accepted" | "completed" => "success",
+                                    "declined" | "expired" | "cancelled" => "danger",
+                                    _ => "info",
+                                };
+                                let subtitle = item.symptoms_summary.clone().unwrap_or_else(|| "Verified consultation record".to_string());
+                                rsx! {
+                                    button {
+                                        key: "{item.id}",
+                                        class: "ml-feed-card",
+                                        onclick: move |_| selected.set(UserTab::Activity),
+                                        div { class: "ml-request-head",
+                                            strong { class: "ml-small", "{title}" }
+                                            StatusPill { label: status_label, tone: Some(tone.to_string()) }
+                                        }
+                                        p { class: "ml-small ml-muted", "{subtitle}" }
+                                        div { class: "ml-divider" }
+                                        span { class: "ml-small", style: "color:var(--color-accent);font-weight:700;", "Open in Activity →" }
+                                    }
+                                }
+                            })}
                         }
                     }
                 }
-                section { class: "ml-section",
-                    Emergency112Banner {
-                        title: crate::i18n::tr(&language(), "Life-threatening emergency?").to_string(),
-                        copy: crate::i18n::tr(&language(), "Call India's emergency service directly. Do not wait for an app response.").to_string(),
-                        cta_label: crate::i18n::tr(&language(), "Call 112").to_string(),
-                    }
+                ClinicalWordmarkFooter {
+                    wordmark: "medlive".to_string(),
+                    pillars: vec![
+                        ("24 / 7".to_string(), "VERIFIED AUDIO CARE".to_string()),
+                        ("LIVE GPS".to_string(), "NEAREST DOCTOR MATCH".to_string()),
+                        ("PRIVATE".to_string(), "ENCRYPTED HEALTH VAULT".to_string()),
+                    ],
                 }
             }
         },
@@ -2402,33 +2519,55 @@ fn App() -> Element {
                 }
             } else if screen() == Screen::Main {
                 header { class: "ml-topbar",
-                    div { class: "ml-brand",
-                        img { class: "ml-brand-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
-                        div { class: "ml-brand-stack",
-                            span { class: "ml-brand-name", "{BRAND_NAME}" }
-                            span { class: "ml-brand-sub",
-                                SvgIcon { icon: ClinicalIcon::Location, size: 12 }
-                                span { "{location_caption}" }
-                            }
-                        }
-                    }
-                    div { class: "ml-topbar-actions",
-                        a {
-                            class: "ml-sos-chip",
-                            href: "tel:112",
-                            onclick: move |evt| {
-                                if medlive_location::open_dialer("112") {
-                                    evt.prevent_default();
-                                }
-                            },
-                            SvgIcon { icon: ClinicalIcon::PhoneCall, size: 13 }
-                            span { "112" }
+                    div { class: "ml-loc-row",
+                        button {
+                            class: "ml-loc-pill",
+                            onclick: move |_| selected.set(UserTab::Profile),
+                            SvgIcon { icon: ClinicalIcon::Location, size: 17 }
+                            span { "{location_caption}" }
+                            span { style: "font-size:12px; color:var(--color-text-tertiary);", "▾" }
                         }
                         button {
                             class: "ml-avatar",
                             aria_label: {crate::i18n::tr(&language(), "Open profile")},
                             onclick: move |_| selected.set(UserTab::Profile),
                             "{profile_avatar}"
+                        }
+                    }
+                    div { class: "ml-search-action-row",
+                        div { class: "ml-practo-search",
+                            SvgIcon { icon: ClinicalIcon::Search, size: 17 }
+                            input {
+                                class: "ml-search-input",
+                                r#type: "text",
+                                value: "{symptom_query}",
+                                placeholder: "Search symptoms & health concerns",
+                                aria_label: "Search symptoms or health concern",
+                                oninput: move |event| {
+                                    symptom_query.set(event.value());
+                                    if selected() != UserTab::Home && selected() != UserTab::Call {
+                                        selected.set(UserTab::Home);
+                                    }
+                                },
+                            }
+                            if !symptom_query().trim().is_empty() {
+                                button {
+                                    class: "ml-search-clear",
+                                    onclick: move |_| symptom_query.set(String::new()),
+                                    "×"
+                                }
+                            }
+                        }
+                        a {
+                            class: "ml-right-pill ml-right-pill--danger",
+                            href: "tel:112",
+                            onclick: move |evt| {
+                                if medlive_location::open_dialer("112") {
+                                    evt.prevent_default();
+                                }
+                            },
+                            SvgIcon { icon: ClinicalIcon::PhoneCall, size: 14 }
+                            span { "SOS 112" }
                         }
                     }
                 }

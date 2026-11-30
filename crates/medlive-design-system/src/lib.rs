@@ -6,10 +6,10 @@ pub mod tokens;
 pub const BRAND_NAME: &str = "Medlive";
 
 pub use components::{
-    BottomTabButton, CareShortcutTile, ChatBubble, ContactPage, ContactRequestData, DocumentRow,
-    Emergency112Banner, EmptyState, InformationPage, InlineAlert, LiveBannerCarousel,
-    LiveBannerItem, LiveBannerTone, MetricCard, SectionHeading, StatusPill, SymptomTriageChip,
-    TrustStrip,
+    BentoHeroTile, BentoSubTile, BottomTabButton, CareShortcutTile, ChatBubble,
+    ClinicalWordmarkFooter, ContactPage, ContactRequestData, DocumentRow, Emergency112Banner,
+    EmptyState, InformationPage, InlineAlert, MetricCard, PeekBannerItem, PeekBannerTone,
+    PeekLiveBannerRail, SectionHeading, StatusPill, SymptomTriageChip, TrustStrip,
 };
 pub use icons::{ClinicalIcon, SvgIcon};
 pub use tokens::{
@@ -134,11 +134,11 @@ mod tests {
     #[test]
     fn stylesheet_includes_practo_inspired_clinical_tokens_and_ptr() {
         let css = clinical_stylesheet();
-        assert!(css.contains("#28328C"));
+        assert!(css.contains("#23338E"));
         assert!(css.contains("#1976D2"));
-        assert!(css.contains(".ml-practo-search-card"));
-        assert!(css.contains(".ml-live-carousel"));
-        assert!(css.contains(".ml-triage-grid"));
+        assert!(css.contains(".ml-bento-sheet"));
+        assert!(css.contains(".ml-peek-rail"));
+        assert!(css.contains(".ml-concern-rail"));
         assert!(css.contains(".ml-ptr-indicator"));
         assert!(css.contains("prefers-color-scheme: dark"));
     }

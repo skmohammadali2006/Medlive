@@ -40,14 +40,14 @@ pub const LIGHT_PALETTE: ClinicalPalette = ClinicalPalette {
     accent_hover: "#125CA8",
     accent_muted: "#EAF3FF",
     on_accent: "#FFFFFF",
-    clinical_indigo: "#28328C",
-    clinical_indigo_deep: "#1B2369",
+    clinical_indigo: "#23338E",
+    clinical_indigo_deep: "#182469",
     clinical_cyan: "#14BEF0",
     text_primary: "#0F172A",
     text_secondary: "#475569",
     text_tertiary: "#64748B",
     text_disabled: "#94A3B8",
-    background_body: "#F4F7FB",
+    background_body: "#EFF3F9",
     background_surface: "#FFFFFF",
     background_card: "#FFFFFF",
     background_muted: "#EFF4FA",
@@ -398,16 +398,16 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
-  background: var(--color-background-body);
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-info-muted) 92%, #FFFFFF) 0%, var(--color-background-body) 280px, var(--color-background-body) 100%);
 }}
 .ml-main, .ml-care-main {{
   width: 100%;
   flex: 1 0 auto;
-  padding: 16px 16px 24px;
+  padding: 12px 14px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   animation: mlEnter {m_enter}ms var(--ease-standard) both;
 }}
 @keyframes mlEnter {{
@@ -415,20 +415,82 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   to {{ opacity: 1; transform: translateY(0); }}
 }}
 
-/* Sticky Top Clinical Bar */
+/* Borderless Practo-Style Top Bar & Search Row */
 .ml-topbar, .ml-care-topbar {{
   position: sticky;
   top: 0;
   z-index: 30;
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 8px;
+  background: color-mix(in srgb, var(--color-info-muted) 72%, var(--color-background-surface));
+  backdrop-filter: blur(12px);
+}}
+.ml-loc-row {{
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  min-height: 62px;
-  padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
-  background: color-mix(in srgb, var(--color-background-surface) 94%, transparent);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--color-border);
+  gap: 10px;
+}}
+.ml-loc-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: var(--color-text-primary);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  cursor: pointer;
+}}
+.ml-loc-pill svg {{ color: var(--color-clinical-indigo); }}
+.ml-search-action-row {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}}
+.ml-practo-search {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 2px 12px;
+  border-radius: 14px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 8px rgba(18, 34, 71, 0.04);
+}}
+.ml-practo-search svg {{ color: var(--color-text-tertiary); }}
+.ml-right-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 14px;
+  background: var(--color-background-surface);
+  border: 1.5px solid color-mix(in srgb, var(--color-clinical-cyan) 45%, var(--color-border));
+  box-shadow: 0 2px 8px rgba(18, 34, 71, 0.04);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--color-clinical-indigo);
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}}
+.ml-right-pill--danger {{
+  border-color: color-mix(in srgb, var(--color-error) 35%, var(--color-border));
+  color: var(--color-error);
+}}
+.ml-right-pill--online {{
+  border-color: color-mix(in srgb, var(--color-success) 55%, transparent);
+  background: var(--color-success-muted);
+  color: var(--color-success);
 }}
 .ml-brand {{
   display: flex;
@@ -504,103 +566,227 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   cursor: pointer;
 }}
 
-/* Practo-Inspired Clean Search + Live Editorial Banner Carousel */
-.ml-practo-search-card {{
-  border-radius: 20px;
-  padding: 16px;
-  background: var(--color-background-surface);
-  border: 1px solid var(--color-border);
-  box-shadow: var(--shadow-low);
+/* Practo-Inspired Hero Bento Sheet, Peeking Carousels & Concern Grid */
+.ml-bento-sheet {{
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}}
-.ml-practo-card-head {{
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 10px;
-}}
-.ml-practo-card-title {{
-  margin: 0;
-  font-size: 19px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: var(--color-text-primary);
-}}
-.ml-search-pill {{
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 46px;
-  padding: 4px 12px 4px 14px;
-  border-radius: 13px;
-  background: var(--color-background-muted);
+  padding: 10px;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--color-background-surface) 88%, transparent);
   border: 1px solid var(--color-border);
-  color: var(--color-text-primary);
+  box-shadow: 0 4px 18px rgba(18, 34, 71, 0.05);
 }}
-.ml-search-pill svg {{ color: var(--color-text-tertiary); }}
-.ml-search-input {{
-  flex: 1;
-  min-width: 0;
-  border: 0 !important;
-  outline: none !important;
-  background: transparent !important;
-  padding: 6px 0 !important;
-  min-height: 36px !important;
-  font-size: 14px;
-  color: var(--color-text-primary) !important;
+.ml-bento-hero-grid {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
 }}
-.ml-search-clear {{
-  border: 0;
-  background: var(--color-background-surface);
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 700;
-  padding: 4px 9px;
-  border-radius: var(--radius-full);
+.ml-bento-hero-tile {{
+  position: relative;
+  overflow: hidden;
+  min-height: 104px;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid #DAE6F6;
+  background: linear-gradient(135deg, #E8F2FC 0%, #F7FAFF 100%);
+  text-align: left;
   cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  transition: transform var(--duration-fast) var(--ease-standard);
 }}
+.ml-bento-hero-tile:active {{ transform: scale(.98); }}
+.ml-bento-hero-tile.is-online {{
+  border-color: color-mix(in srgb, var(--color-success) 45%, #DAE6F6);
+  background: linear-gradient(135deg, #E6F7EE 0%, #F4FBF7 100%);
+}}
+.ml-bento-hero-title {{
+  position: relative;
+  z-index: 2;
+  max-width: 65%;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
+  color: #0F172A;
+  white-space: pre-line;
+}}
+.ml-bento-hero-sub {{
+  position: relative;
+  z-index: 2;
+  margin-top: 4px;
+  max-width: 62%;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-accent);
+}}
+.ml-bento-hero-img {{
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 78px;
+  height: 78px;
+  object-fit: cover;
+  border-top-left-radius: 14px;
+  z-index: 1;
+  pointer-events: none;
+}}
+.ml-bento-sub-grid {{
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  padding-bottom: 6px;
+}}
+.ml-bento-sub-tile {{
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 82px;
+  padding: 9px 4px 10px;
+  border-radius: 14px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 6px rgba(18, 34, 71, 0.04);
+  text-align: center;
+  cursor: pointer;
+  color: var(--color-text-primary);
+  text-decoration: none;
+  transition: transform var(--duration-fast) var(--ease-standard);
+}}
+.ml-bento-sub-tile:active {{ transform: scale(.97); }}
+.ml-bento-sub-tile svg {{ color: var(--color-text-primary); }}
+.ml-bento-sub-tile.is-navy {{
+  background: linear-gradient(160deg, #0D1C57 0%, #1C3182 100%);
+  border-color: #16286B;
+  color: #FFFFFF;
+}}
+.ml-bento-sub-tile.is-navy svg {{ color: #FBBF24; }}
+.ml-bento-sub-label {{
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: pre-line;
+}}
+.ml-bento-tag-pill {{
+  position: absolute;
+  bottom: -8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: #DCFCE7;
+  color: #15803D;
+  font-size: 9.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+}}
+.ml-bento-tag-pill.is-sos {{
+  background: #FEE2E2;
+  color: #B91C1C;
+}}
+
+/* Horizontal Peeking Promo / Live Banner Rail */
 .ml-live-carousel {{
   display: flex;
   flex-direction: column;
   gap: 8px;
 }}
-.ml-live-slide {{
+.ml-peek-rail {{
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 0 4px;
+}}
+.ml-peek-rail::-webkit-scrollbar, .ml-concern-rail::-webkit-scrollbar, .ml-feed-rail::-webkit-scrollbar {{ display: none; }}
+.ml-peek-banner {{
+  flex: 0 0 86%;
+  scroll-snap-align: start;
+  min-height: 122px;
+  border-radius: 18px;
+  padding: 15px 15px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  min-height: 124px;
-  padding: 16px 18px;
-  border-radius: 18px;
+  gap: 10px;
   color: #FFFFFF;
-  box-shadow: var(--shadow-medium);
-  transition: background 220ms var(--ease-standard);
+  box-shadow: 0 8px 20px rgba(24, 58, 128, 0.14);
+  cursor: pointer;
 }}
-.ml-live-slide.is-navy {{ background: #232C7D; }}
-.ml-live-slide.is-teal {{ background: #0E5E5C; }}
-.ml-live-slide.is-crimson {{ background: #961F28; }}
-.ml-live-slide.is-slate {{ background: #1B2A47; }}
-.ml-live-copy {{
+.ml-peek-banner.is-blue {{ background: linear-gradient(125deg, #2176E8 0%, #44A1FF 100%); }}
+.ml-peek-banner.is-purple {{ background: linear-gradient(125deg, #5B2CE0 0%, #7C4DFF 100%); }}
+.ml-peek-banner.is-teal {{ background: linear-gradient(125deg, #0D7A72 0%, #159A8F 100%); }}
+.ml-peek-banner-copy {{
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 5px;
+  gap: 7px;
 }}
-.ml-live-tag {{
+.ml-peek-banner-title {{
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 800;
+  line-height: 1.18;
+  color: #FFFFFF;
+}}
+.ml-peek-banner-cta {{
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0;
   border-radius: var(--radius-full);
-  background: rgba(255, 255, 255, 0.16);
+  background: #FFFFFF;
+  color: #0F172A;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}}
+.ml-peek-banner-foot {{
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+}}
+.ml-banner-thumbs {{
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}}
+.ml-banner-thumbs-row {{
+  display: flex;
+  gap: 5px;
+}}
+.ml-banner-thumb {{
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  background: #FFFFFF;
+}}
+.ml-live-pill-mini {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.18);
   font-size: 10px;
   font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   color: #FFFFFF;
 }}
 .ml-live-dot {{
@@ -615,66 +801,214 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   0%, 100% {{ opacity: 1; transform: scale(1); }}
   50% {{ opacity: 0.55; transform: scale(0.85); }}
 }}
-.ml-live-title {{
-  margin: 0;
-  font-size: 17px;
-  font-weight: 800;
-  line-height: 1.22;
-  letter-spacing: -0.015em;
-  color: #FFFFFF;
-}}
-.ml-live-sub {{
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.38;
-  color: rgba(255, 255, 255, 0.86);
-}}
-.ml-live-cta {{
-  margin-top: 4px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0 13px;
-  border: 0;
-  border-radius: var(--radius-full);
-  background: #FFFFFF;
-  color: #151E4D;
-  font-size: 12px;
-  font-weight: 800;
-  cursor: pointer;
-  text-decoration: none;
-}}
-.ml-live-emblem {{
-  width: 68px;
-  height: 68px;
-  flex: 0 0 68px;
-  border-radius: 20px;
-  background: rgba(255, 255, 255, 0.13);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  display: grid;
-  place-items: center;
-  color: #FFFFFF;
-}}
 .ml-live-dots {{
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
 }}
 .ml-live-dot-btn {{
-  width: 7px;
-  height: 7px;
+  width: 5px;
+  height: 5px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-full);
   background: var(--color-border-emphasized);
   cursor: pointer;
-  transition: width 180ms ease, background 180ms ease;
 }}
 .ml-live-dot-btn.is-active {{
-  width: 20px;
-  background: var(--color-clinical-indigo);
+  width: 16px;
+  background: var(--color-text-primary);
+}}
+
+/* Specialty Rounded Sheet + Segmented Pill Switch + 3.3 Peeking Tiles */
+.ml-specialty-sheet {{
+  border-radius: 20px;
+  padding: 12px 12px 14px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 3px 12px rgba(18, 34, 71, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}}
+.ml-segmented {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 3px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  background: var(--color-background-muted);
+}}
+.ml-seg-btn {{
+  min-height: 36px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 680;
+  cursor: pointer;
+}}
+.ml-seg-btn.is-active {{
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  font-weight: 800;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}}
+.ml-concern-rail {{
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: calc(30.5% - 6px);
+  gap: 10px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}}
+.ml-concern-tile {{
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  text-align: center;
+}}
+.ml-concern-img-wrap {{
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #F4F7FB;
+  border: 2px solid transparent;
+  display: grid;
+  place-items: center;
+}}
+.ml-concern-tile.is-selected .ml-concern-img-wrap {{
+  border-color: var(--color-clinical-indigo);
+  box-shadow: 0 4px 12px rgba(35, 51, 142, 0.18);
+}}
+.ml-concern-img {{
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}}
+.ml-concern-label {{
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--color-text-primary);
+}}
+
+/* Peeking Recent Care Feed + Query Bar + Brand Wordmark Footer */
+.ml-feed-rail {{
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}}
+.ml-feed-card {{
+  flex: 0 0 82%;
+  scroll-snap-align: start;
+  border-radius: 16px;
+  padding: 13px 14px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 8px rgba(18, 34, 71, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}}
+.ml-strip-cta {{
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 8px rgba(18, 34, 71, 0.04);
+  text-align: left;
+  cursor: pointer;
+}}
+.ml-strip-icon-bubble {{
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: #EAF3FF;
+  color: #1976D2;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+.ml-strip-arrow {{
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #1976D2;
+  color: #FFFFFF;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+.ml-brand-footer {{
+  padding: 22px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  text-align: center;
+}}
+.ml-footer-stat-value {{
+  font-size: 24px;
+  font-weight: 850;
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
+  line-height: 1.1;
+}}
+.ml-footer-stat-label {{
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}}
+.ml-wordmark {{
+  font-size: 32px;
+  font-weight: 850;
+  letter-spacing: -0.04em;
+  color: var(--color-clinical-indigo);
+}}
+.ml-wordmark-dot {{ color: var(--color-clinical-cyan); }}
+.ml-search-input {{
+  flex: 1;
+  min-width: 0;
+  border: 0 !important;
+  outline: none !important;
+  background: transparent !important;
+  padding: 6px 0 !important;
+  min-height: 36px !important;
+  font-size: 14px;
+  color: var(--color-text-primary) !important;
+}}
+.ml-search-clear {{
+  border: 0;
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: var(--radius-full);
+  cursor: pointer;
 }}
 .ml-button--indigo {{
   background: var(--color-clinical-indigo);
@@ -1331,65 +1665,65 @@ input[type="file"] {{
   box-shadow: var(--shadow-medium);
 }}
 
-/* Bottom Navigation Bar */
+/* Floating White Capsule Bottom Navigation Bar with Solid Indigo Active Pill */
 .ml-bottom-nav, .ml-care-nav {{
   position: fixed;
   left: 50%;
   transform: translateX(-50%);
-  bottom: 0;
-  z-index: 40;
-  width: 100%;
-  max-width: 680px;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  z-index: 45;
+  width: calc(100% - 28px);
+  max-width: 650px;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px));
-  background: color-mix(in srgb, var(--color-background-surface) 96%, transparent);
-  backdrop-filter: blur(14px);
-  border-top: 1px solid var(--color-border);
-  box-shadow: 0 -4px 18px rgba(15, 23, 42, 0.06);
+  gap: 2px;
+  padding: 5px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--color-background-surface) 97%, transparent);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
 }}
 .ml-nav-item, .ml-care-nav-item {{
   position: relative;
   border: 0;
   background: transparent;
-  padding: 6px 4px;
+  min-height: 46px;
+  padding: 5px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  font-size: 11px;
+  gap: 2px;
+  font-size: 10.5px;
   font-weight: 680;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
   cursor: pointer;
-  border-radius: 12px;
+  border-radius: var(--radius-full);
+  transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
 }}
 .ml-nav-item.is-active, .ml-care-nav-item.is-active {{
-  color: var(--color-accent);
-  font-weight: 800;
+  background: var(--color-clinical-indigo);
+  color: #FFFFFF;
+  font-weight: 750;
+  box-shadow: 0 4px 12px rgba(35, 51, 142, 0.28);
 }}
 .ml-nav-icon, .ml-care-nav-icon {{
-  width: 42px;
-  height: 28px;
-  border-radius: var(--radius-full);
   display: grid;
   place-items: center;
-  transition: background var(--duration-fast) var(--ease-standard);
-}}
-.ml-nav-item.is-active .ml-nav-icon, .ml-care-nav-item.is-active .ml-care-nav-icon {{
-  background: var(--color-accent-muted);
+  line-height: 1;
 }}
 .ml-nav-badge {{
   position: absolute;
   top: 4px;
-  right: 14px;
-  min-width: 16px;
-  height: 16px;
+  right: 12px;
+  min-width: 15px;
+  height: 15px;
   padding: 0 4px;
   border-radius: var(--radius-full);
   background: var(--color-error);
   color: #FFFFFF;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 800;
   display: grid;
   place-items: center;

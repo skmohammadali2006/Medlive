@@ -158,31 +158,92 @@ pub fn Emergency112Banner(title: String, copy: String, cta_label: String) -> Ele
     }
 }
 
-/// Visual color variant for Practo-style editorial live banner slides.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LiveBannerTone {
-    Navy,
-    Teal,
-    Crimson,
-    Slate,
+/// Large sky-tinted Practo hero bento tile with editorial artwork anchored bottom-right.
+#[component]
+pub fn BentoHeroTile(
+    title: String,
+    #[props(default = None)] subtitle: Option<String>,
+    image: Asset,
+    #[props(default = false)] is_online: bool,
+    on_click: EventHandler<()>,
+) -> Element {
+    let cls = if is_online {
+        "ml-bento-hero-tile is-online"
+    } else {
+        "ml-bento-hero-tile"
+    };
+    rsx! {
+        button {
+            class: "{cls}",
+            onclick: move |_| on_click.call(()),
+            span { class: "ml-bento-hero-title", "{title}" }
+            if let Some(sub) = subtitle {
+                span { class: "ml-bento-hero-sub", "{sub}" }
+            }
+            img { class: "ml-bento-hero-img", src: image, alt: "" }
+        }
+    }
 }
 
-/// Data model for a single live homepage banner slide.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct LiveBannerItem {
-    pub tag: String,
-    pub is_live: bool,
+/// Compact square action tile positioned in the 4-column lower bento row.
+#[component]
+pub fn BentoSubTile(
+    icon: ClinicalIcon,
+    label: String,
+    #[props(default = false)] highlight_navy: bool,
+    #[props(default = None)] tag: Option<String>,
+    #[props(default = false)] tag_sos: bool,
+    on_click: EventHandler<()>,
+) -> Element {
+    let cls = if highlight_navy {
+        "ml-bento-sub-tile is-navy"
+    } else {
+        "ml-bento-sub-tile"
+    };
+    let tag_cls = if tag_sos {
+        "ml-bento-tag-pill is-sos"
+    } else {
+        "ml-bento-tag-pill"
+    };
+    rsx! {
+        button {
+            class: "{cls}",
+            onclick: move |_| on_click.call(()),
+            SvgIcon { icon, size: 22 }
+            span { class: "ml-bento-sub-label", "{label}" }
+            if let Some(tag_text) = tag {
+                span { class: "{tag_cls}", "{tag_text}" }
+            }
+        }
+    }
+}
+
+/// Visual color variant for Practo's horizontal peeking live banner rail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PeekBannerTone {
+    Blue,
+    Purple,
+    Teal,
+}
+
+/// Single peeking horizontal banner card matching Practo's blue/purple promo/live cards.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PeekBannerItem {
     pub title: String,
-    pub subtitle: String,
     pub cta_label: String,
-    pub tone: LiveBannerTone,
+    pub footer: String,
+    pub tone: PeekBannerTone,
+    pub is_live: bool,
+    pub live_label: Option<String>,
+    pub thumb_1: Option<Asset>,
+    pub thumb_2: Option<Asset>,
     pub icon: ClinicalIcon,
 }
 
-/// Practo-inspired horizontal live editorial banner strip with indicator dots and CTA trigger.
+/// Horizontal peeking live banner rail (`86%` card width) with live dot indicator & framed thumbnails.
 #[component]
-pub fn LiveBannerCarousel(
-    slides: Vec<LiveBannerItem>,
+pub fn PeekLiveBannerRail(
+    slides: Vec<PeekBannerItem>,
     active_index: usize,
     on_select: EventHandler<usize>,
     on_cta: EventHandler<usize>,
@@ -191,36 +252,64 @@ pub fn LiveBannerCarousel(
         return rsx! {};
     }
     let idx = active_index % slides.len();
-    let slide = &slides[idx];
-    let tone_class = match slide.tone {
-        LiveBannerTone::Navy => "ml-live-slide is-navy",
-        LiveBannerTone::Teal => "ml-live-slide is-teal",
-        LiveBannerTone::Crimson => "ml-live-slide is-crimson",
-        LiveBannerTone::Slate => "ml-live-slide is-slate",
-    };
-
     rsx! {
         div { class: "ml-live-carousel",
-            div { class: "{tone_class}",
-                div { class: "ml-live-copy",
-                    span { class: "ml-live-tag",
-                        if slide.is_live {
-                            span { class: "ml-live-dot" }
+            div { class: "ml-peek-rail",
+                {slides.iter().enumerate().map(|(slide_idx, slide)| {
+                    let cls = match slide.tone {
+                        PeekBannerTone::Blue => "ml-peek-banner is-blue",
+                        PeekBannerTone::Purple => "ml-peek-banner is-purple",
+                        PeekBannerTone::Teal => "ml-peek-banner is-teal",
+                    };
+                    rsx! {
+                        div {
+                            key: "{slide_idx}",
+                            class: "{cls}",
+                            onclick: move |_| {
+                                on_select.call(slide_idx);
+                                on_cta.call(slide_idx);
+                            },
+                            div { class: "ml-peek-banner-copy",
+                                h2 { class: "ml-peek-banner-title", "{slide.title}" }
+                                button {
+                                    class: "ml-peek-banner-cta",
+                                    onclick: move |evt| {
+                                        evt.stop_propagation();
+                                        on_cta.call(slide_idx);
+                                    },
+                                    "{slide.cta_label}"
+                                }
+                                p { class: "ml-peek-banner-foot", "{slide.footer}" }
+                            }
+                            div { class: "ml-banner-thumbs",
+                                if slide.is_live {
+                                    span { class: "ml-live-pill-mini",
+                                        span { class: "ml-live-dot" }
+                                        span { {slide.live_label.clone().unwrap_or_else(|| "LIVE".to_string())} }
+                                    }
+                                }
+                                if slide.thumb_1.is_some() || slide.thumb_2.is_some() {
+                                    div { class: "ml-banner-thumbs-row",
+                                        if let Some(t1) = slide.thumb_1 {
+                                            img { class: "ml-banner-thumb", src: t1, alt: "" }
+                                        }
+                                        if let Some(t2) = slide.thumb_2 {
+                                            img { class: "ml-banner-thumb", src: t2, alt: "" }
+                                        }
+                                    }
+                                } else {
+                                    div { class: "ml-banner-thumbs-row",
+                                        div {
+                                            class: "ml-banner-thumb",
+                                            style: "display:grid;place-items:center;color:#23338E;",
+                                            SvgIcon { icon: slide.icon, size: 22 }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        span { "{slide.tag}" }
                     }
-                    h2 { class: "ml-live-title", "{slide.title}" }
-                    p { class: "ml-live-sub", "{slide.subtitle}" }
-                    button {
-                        class: "ml-live-cta",
-                        onclick: move |_| on_cta.call(idx),
-                        span { "{slide.cta_label}" }
-                        SvgIcon { icon: ClinicalIcon::ChevronRight, size: 14 }
-                    }
-                }
-                div { class: "ml-live-emblem",
-                    SvgIcon { icon: slide.icon, size: 30 }
-                }
+                })}
             }
             if slides.len() > 1 {
                 div { class: "ml-live-dots",
@@ -237,6 +326,26 @@ pub fn LiveBannerCarousel(
                         }
                     })}
                 }
+            }
+        }
+    }
+}
+
+/// Signature centered clinical wordmark footer with verified platform pillars.
+#[component]
+pub fn ClinicalWordmarkFooter(wordmark: String, pillars: Vec<(String, String)>) -> Element {
+    rsx! {
+        footer { class: "ml-brand-footer",
+            for (headline, caption) in pillars {
+                div {
+                    div { class: "ml-footer-stat-value", "{headline}" }
+                    div { class: "ml-footer-stat-label", "{caption}" }
+                }
+            }
+            div { class: "ml-wordmark",
+                span { class: "ml-wordmark-dot", "•" }
+                span { "{wordmark}" }
+                span { class: "ml-wordmark-dot", "•" }
             }
         }
     }
