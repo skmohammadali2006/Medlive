@@ -250,8 +250,8 @@ extern "Kotlin" {
     pub fn checkPermissionsJson(this: &GeolocationPlugin) -> String;
     pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
     pub fn readStoredSessionJson(this: &GeolocationPlugin) -> String;
-    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> bool;
-    pub fn clearStoredSession(this: &GeolocationPlugin) -> bool;
+    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> i32;
+    pub fn clearStoredSession(this: &GeolocationPlugin) -> i32;
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
