@@ -7,7 +7,7 @@ use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
     AudioCallSession, ConsultationMessage, PatientConsultation, PatientHealthRecord,
-    PatientHealthRecordUpload, SupabaseClient, SupabaseError, VerifiedDoctor,
+    PatientHealthRecordUpload, SupabaseClient, SupabaseError,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -30,7 +30,7 @@ enum Screen {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UserTab {
     Home,
-    Doctors,
+    Call,
     Activity,
     Health,
     Profile,
@@ -61,22 +61,6 @@ fn App() -> Element {
     let mut auth_restoring = use_signal(|| true);
     let mut session_restore_complete = use_signal(|| false);
     let mut profile = use_signal(|| None::<PatientProfile>);
-    let doctor_api = use_signal(|| {
-        match (
-            option_env!("MEDLIVE_DOCTOR_SUPABASE_URL"),
-            option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"),
-        ) {
-            (Some(url), Some(key)) => SupabaseClient::new(url, key),
-            _ => Err(SupabaseError::ConfigurationMissing),
-        }
-    });
-    let mut doctors = use_signal(Vec::<VerifiedDoctor>::new);
-    let mut geolocation = use_signal(Geolocation::new);
-    let mut patient_location = use_signal(|| None::<(f64, f64, f64)>);
-    let mut location_radius_km = use_signal(|| "30".to_string());
-    let mut location_loading = use_signal(|| false);
-    let mut location_notice = use_signal(|| None::<String>);
-    let mut favorite_doctors = use_signal(Vec::<String>::new);
     let mut health_records = use_signal(Vec::<PatientHealthRecord>::new);
     let mut patient_prescriptions = use_signal(Vec::<medlive_supabase::PatientPrescription>::new);
     let mut upi_payment_intent = use_signal(|| None::<medlive_supabase::UpiPaymentIntent>);
@@ -178,27 +162,6 @@ fn App() -> Element {
     });
 
     use_effect(move || {
-        let client = doctor_api.read().as_ref().ok().cloned();
-        let current_location = patient_location();
-        let radius = location_radius_km().parse::<f64>().unwrap_or(30.0).clamp(1.0, 100.0);
-        if let Some(client) = client {
-            doctor_loading.set(true);
-            spawn(async move {
-                let result = if let Some((latitude, longitude, _accuracy)) = current_location {
-                    client.list_verified_doctors_nearby(latitude, longitude, radius, None).await
-                } else {
-                    client.list_verified_doctors().await
-                };
-                match result {
-                    Ok(rows) => { doctors.set(rows); doctor_error.set(None); }
-                    Err(err) => doctor_error.set(Some(err.to_string())),
-                }
-                doctor_loading.set(false);
-            });
-        }
-    });
-
-    use_effect(move || {
         if let Some(active_session) = session() {
             let patient_client = api.read().as_ref().ok().cloned();
             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
@@ -229,27 +192,6 @@ fn App() -> Element {
             consultations.set(Vec::new());
             consultation_loading.set(false);
             consultation_error.set(None);
-        }
-    });
-
-    use_effect(move || {
-        if let Some(active_session) = session() {
-            let patient_client = api.read().as_ref().ok().cloned();
-            if let Some(client) = patient_client {
-                spawn(async move {
-                    match client.list_patient_favorite_doctors(&active_session).await {
-                        Ok((updated_session, rows)) => {
-                            if updated_session.access_token != active_session.access_token {
-                                session.set(Some(updated_session));
-                            }
-                            favorite_doctors.set(rows.into_iter().map(|row| row.doctor_id).collect());
-                        }
-                        Err(err) => doctor_error.set(Some(err.to_string())),
-                    }
-                });
-            }
-        } else {
-            favorite_doctors.set(Vec::new());
         }
     });
 
@@ -334,6 +276,33 @@ fn App() -> Element {
         }
     });
 
+    use_effect(move || {
+        if selected() != UserTab::Activity { return; }
+        let patient_client = api.read().as_ref().ok().cloned();
+        let current_session = session();
+        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+        if let (Some(client), Some(mut active_session)) = (patient_client,current_session) {
+            spawn(async move {
+                loop {
+                    futures_timer::Delay::new(std::time::Duration::from_secs(3)).await;
+                    if selected() != UserTab::Activity { break; }
+                    match client.list_patient_consultations(&active_session,&doctor_url,&doctor_key).await {
+                        Ok((updated_session,rows)) => {
+                            if updated_session.access_token != active_session.access_token {
+                                session.set(Some(updated_session.clone()));
+                            }
+                            active_session=updated_session;
+                            consultations.set(rows);
+                            consultation_error.set(None);
+                        }
+                        Err(err) => consultation_error.set(Some(err.to_string())),
+                    }
+                }
+            });
+        }
+    });
+
     let styles = include_str!("../../../crates/medlive-design-system/assets/medlive.css");
     let signed_in_email = session().and_then(|active| active.user.email).unwrap_or_default();
     let current_patient_id = session().map(|active| active.user.id).unwrap_or_default();
@@ -345,14 +314,6 @@ fn App() -> Element {
     let profile_avatar = if profile_name.is_empty() { "ML".to_string() } else { profile_initial.clone() };
     let confirmation_email = email();
     let config_error = api.read().as_ref().err().map(ToString::to_string);
-    let doctor_query = doctor_search().trim().to_lowercase();
-    let visible_doctors: Vec<VerifiedDoctor> = doctors().into_iter().filter(|doctor| {
-        doctor_query.is_empty()
-            || doctor.full_name.to_lowercase().contains(&doctor_query)
-            || doctor.specialty.to_lowercase().contains(&doctor_query)
-            || doctor.city.as_deref().unwrap_or("").to_lowercase().contains(&doctor_query)
-    }).collect();
-
     let auth_page = match screen() {
         Screen::Welcome => rsx! {
             section { class: "ml-auth-main",
@@ -915,83 +876,23 @@ fn App() -> Element {
         UserTab::Home => rsx! {
             section { class: "ml-main",
                 div { class: "ml-page-top",
-                    div { class: "ml-eyebrow", "YOUR HEALTH, IN ONE PLACE" }
-                    h1 { class: "ml-heading", {crate::i18n::tr(&language(), "Care that keeps up with you.")} }
-                    p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Find a verified doctor, get guidance and keep your health information together.")} }
+                    div { class: "ml-eyebrow", "MEDLIVE CARE" }
+                    h1 { class: "ml-heading", {crate::i18n::tr(&language(), "A doctor, one call away.")} }
+                    p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Talk to an available verified doctor without browsing profiles or choosing a doctor.")} }
                 }
                 section { class: "ml-hero",
-                    div { class: "ml-hero-kicker", "MEDLIVE CARE NETWORK" }
-                    h2 { class: "ml-hero-title", {crate::i18n::tr(&language(), "Talk to a doctor, wherever you are.")} }
-                    p { class: "ml-hero-copy", {crate::i18n::tr(&language(), "Connect with a verified medical professional through a secure audio consultation.")} }
+                    div { class: "ml-hero-kicker", "DIRECT DOCTOR ACCESS" }
+                    h2 { class: "ml-hero-title", {crate::i18n::tr(&language(), "Call a doctor. We handle the matching.")} }
+                    p { class: "ml-hero-copy", {crate::i18n::tr(&language(), "Medlive sends your request to verified doctors who are online and available. The first doctor who accepts your request becomes your doctor.")} }
                     button {
                         class: "ml-button ml-button--on-blue",
-                        onclick: move |_| selected.set(UserTab::Doctors),
-                        "Explore doctors"
-                        span { "→" }
-                    }
-                }
-                section { class: "ml-section",
-                    div { class: "ml-emergency",
-                        div {
-                            h3 { class: "ml-emergency-title", {crate::i18n::tr(&language(), "Need emergency help?")} }
-                            p { class: "ml-emergency-copy", {crate::i18n::tr(&language(), "For a life-threatening emergency, call India's emergency number.")} }
-                        }
-                        a { class: "ml-button ml-button--danger", href: "tel:112", {crate::i18n::tr(&language(), "Call 112")} }
-                        if patient_location().is_none() {
-                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Share your location in Explore doctors before requesting the nearest available doctor.")} }
-                            button {
-                                class: "ml-button ml-button--secondary ml-button--block",
-                                onclick: move |_| selected.set(UserTab::Doctors),
-                                {crate::i18n::tr(&language(), "Share location")}
-                            }
-                        }
-                        button {
-                            class: "ml-button ml-button--secondary",
-                            disabled: consultation_request_busy() || patient_location().is_none(),
-                            onclick: move |_| {
-                                let patient_client = api.read().as_ref().ok().cloned();
-                                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                let active_session = session();
-                                let coordinates = patient_location();
-                                consultation_request_busy.set(true);
-                                error.set(None); request_notice.set(None);
-                                spawn(async move {
-                                    if let (Some(client), Some(active_session), Some(fix)) = (patient_client, active_session, coordinates) {
-                                        let input = ConsultationRequestInput {
-                                            request_type: "emergency".to_string(),
-                                            specialty: None,
-                                            symptoms_summary: None,
-                                            patient_latitude: Some(fix.0),
-                                            patient_longitude: Some(fix.1),
-                                        };
-                                        match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
-                                            Ok((updated_session, created)) => {
-                                                session.set(Some(updated_session.clone()));
-                                                selected.set(UserTab::Activity);
-                                                request_notice.set(Some(if created.request_status == "offered" {
-                                                    crate::i18n::tr(&language(), "Your urgent request reached an available verified doctor. Keep your phone available.").to_string()
-                                                } else {
-                                                    crate::i18n::tr(&language(), "Your urgent request is searching for a nearby verified doctor. If this is life-threatening, call 112 now.").to_string()
-                                                }));
-                                                match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
-                                                    Ok((next_session, rows)) => {
-                                                        session.set(Some(next_session));
-                                                        consultations.set(rows);
-                                                    }
-                                                    Err(err) => consultation_error.set(Some(format!("Urgent request created, but Activity could not refresh: {err}"))),
-                                                }
-                                            }
-                                            Err(err) => error.set(Some(err.to_string())),
-                                        }
-                                    } else {
-                                        error.set(Some(crate::i18n::tr(&language(), "Sign in, complete your patient profile and share your location before requesting an urgent doctor call. For immediate danger, call 112.").to_string()));
-                                    }
-                                    consultation_request_busy.set(false);
-                                });
-                            },
-                            {if consultation_request_busy() { crate::i18n::tr(&language(), "Finding a nearby doctor…") } else { crate::i18n::tr(&language(), "Request urgent doctor call") }}
-                        }
+                        disabled: consultation_request_busy(),
+                        onclick: move |_| request_direct_doctor_call(
+                            api.read().as_ref().ok().cloned(), session(), profile(), language(),
+                            session, selected, consultations, consultation_request_busy,
+                            request_notice, error, consultation_error,
+                        ),
+                        if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }
                     }
                 }
                 if let Some(message) = request_notice() {
@@ -1001,32 +902,21 @@ fn App() -> Element {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                 }
                 section { class: "ml-section",
-                    div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Explore healthcare")} }
-                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Doctors), {crate::i18n::tr(&language(), "View all")} }
-                    }
-                    div { class: "ml-grid-3",
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✚" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "General physician")} } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "♡" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "Cardiology")} } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "✿" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "Dermatology")} } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "⌂" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "Paediatrics")} } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "☼" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "Women's health")} } }
-                        button { class: "ml-category", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-category-symbol", "＋" } span { class: "ml-category-label", {crate::i18n::tr(&language(), "All specialities")} } }
+                    div { class: "ml-card ml-list",
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "How it works")} }
+                        div { class: "ml-small", strong { "1. " } {crate::i18n::tr(&language(), "Tap Call a doctor and allow location access for this request.")} }
+                        div { class: "ml-small", strong { "2. " } {crate::i18n::tr(&language(), "Medlive contacts verified doctors who are online and available.")} }
+                        div { class: "ml-small", strong { "3. " } {crate::i18n::tr(&language(), "When a doctor accepts, join the audio consultation from Activity.")} }
+                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No doctor directory or profile selection is shown in the patient app.")} }
                     }
                 }
                 section { class: "ml-section",
-                    div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Your care network")} }
-                        span { class: "ml-pill", {crate::i18n::tr(&language(), "Verified network")} }
-                    }
-                    div { class: "ml-card",
-                        div { class: "ml-doctor-row",
-                            div { class: "ml-doctor-avatar", "MD" }
-                            div { style: "flex:1",
-                                strong { {crate::i18n::tr(&language(), "A growing network of verified clinicians")} }
-                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "The directory shows only doctors whose professional verification is approved and who are accepting requests.")} }
-                            }
+                    div { class: "ml-emergency",
+                        div {
+                            h3 { class: "ml-emergency-title", {crate::i18n::tr(&language(), "Life-threatening emergency?")} }
+                            p { class: "ml-emergency-copy", {crate::i18n::tr(&language(), "Call India's emergency service directly. Do not wait for an app response.")} }
                         }
+                        a { class: "ml-button ml-button--danger", href: "tel:112", {crate::i18n::tr(&language(), "Call 112")} }
                     }
                 }
                 section { class: "ml-section",
@@ -1041,207 +931,47 @@ fn App() -> Element {
                 }
             }
         },
-        UserTab::Doctors => rsx! {
+        UserTab::Call => rsx! {
             section { class: "ml-main",
                 div { class: "ml-page-top",
-                    div { class: "ml-eyebrow", "MEDLIVE DOCTOR NETWORK" }
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Find the right doctor.")} }
-                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Browse specialities and request an audio consultation.")} }
+                    div { class: "ml-eyebrow", "MEDLIVE DIRECT CONNECT" }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Call a doctor")} }
+                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "One request. Automatic matching. No doctor list.")} }
                 }
                 div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Find verified doctors near you")} }
-                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Location is requested only when you tap this button. Your exact coordinates are used for this search and emergency matching, not stored in your consultation record.")} }
-                    label { {crate::i18n::tr(&language(), "Search radius")} }
-                    select {
-                        value: "{location_radius_km}",
-                        oninput: move |e| location_radius_km.set(e.value()),
-                        option { value: "5", "5 km" }
-                        option { value: "10", "10 km" }
-                        option { value: "20", "20 km" }
-                        option { value: "30", "30 km" }
-                        option { value: "50", "50 km" }
-                        option { value: "100", "100 km" }
+                    div { class: "ml-doctor-row",
+                        div { class: "ml-doctor-avatar", "＋" }
+                        div { style: "flex:1",
+                            strong { {crate::i18n::tr(&language(), "Automatic doctor matching")} }
+                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Only verified doctors who are online and within their service area can receive your request.")} }
+                        }
                     }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
-                        disabled: location_loading(),
-                        onclick: move |_| {
-                            location_loading.set(true);
-                            location_notice.set(None);
-                            spawn(async move {
-                                let result = Geolocation::get_current_position_with_permission_request_async(PositionOptions {
-                                    enable_high_accuracy: true,
-                                    timeout: 12_000,
-                                    maximum_age: 30_000,
-                                }).await;
-                                match result {
-                                    Ok(position) => {
-                                        let coords = position.coords;
-                                        if coords.accuracy > 10_000.0 {
-                                            location_notice.set(Some(format!("Location accuracy is approximately {:.0} metres. You can still search, but a manually selected locality may be more reliable.", coords.accuracy)));
-                                        } else {
-                                            location_notice.set(Some(format!("Nearby doctor search centred on your location, accuracy about {:.0} metres.", coords.accuracy)));
-                                        }
-                                        patient_location.set(Some((coords.latitude, coords.longitude, coords.accuracy)));
-                                    }
-                                    Err(err) => {
-                                        location_notice.set(Some(format!("Location is unavailable: {err}. Grant location access in the system prompt, then tap Use my current location again. You can also continue using your saved locality.")));
-                                        patient_location.set(None);
-                                    }
-                                }
-                                location_loading.set(false);
-                            });
-                        },
-                        if location_loading() { "Checking device location…" } else if patient_location().is_some() { "Refresh my location" } else { "Use my current location" }
+                        disabled: consultation_request_busy(),
+                        onclick: move |_| request_direct_doctor_call(
+                            api.read().as_ref().ok().cloned(), session(), profile(), language(),
+                            session, selected, consultations, consultation_request_busy,
+                            request_notice, error, consultation_error,
+                        ),
+                        if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }
                     }
-                    if let Some(message) = location_notice() {
-                        div { class: "ml-alert ml-alert--info", "{message}" }
-                    }
-                    if let Some((_, _, accuracy)) = patient_location() {
-                        p { class: "ml-small ml-muted", "Location active for this search only. Accuracy: {accuracy:.0} m." }
-                    }
-                }
-                div { class: "ml-search",
-                    span { class: "ml-muted", "⌕" }
-                    input { r#type: "search", value: "{doctor_search}", placeholder: {crate::i18n::tr(&language(), "Search doctors or specialities")}, aria_label: {crate::i18n::tr(&language(), "Search doctors or specialities")}, oninput: move |e| doctor_search.set(e.value()) }
+                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "After a doctor accepts, open Activity and join the secure audio call.")} }
                 }
                 if let Some(message) = request_notice() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
                 }
-                section { class: "ml-section",
-                    p { class: "ml-small ml-muted", "Choosing a doctor card selects the speciality only. Medlive automatically offers your request to the nearest verified doctor who is available in that speciality. You do not directly book the doctor shown on the card." }
-                    div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Verified doctors")} }
-                        span { class: "ml-muted ml-small", "{doctors().len()} available" }
-                    }
-                    if doctor_loading() {
-                        div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "Loading verified doctors…")} } }
-                    } else if let Some(message) = doctor_error() {
-                        div { class: "ml-alert ml-alert--error", "{message}" }
-                    } else if visible_doctors.is_empty() {
-                        div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "No verified doctors match this search yet. Try another speciality or check again later.")} } }
-                    } else {
-                        {visible_doctors.iter().map(|doctor| {
-                            let requested_specialty = doctor.specialty.clone();
-                            let doctor_id_for_save = doctor.id.clone();
-                            let is_saved_doctor = favorite_doctors().contains(&doctor.id);
-                            let doctor_locality = doctor.locality.clone().unwrap_or_else(|| doctor.city.clone().unwrap_or_else(|| "Service area not listed".to_string()));
-                            rsx! {
-                            div { class: "ml-card ml-list",
-                                div { class: "ml-doctor-row",
-                                    div { class: "ml-doctor-avatar", "DR" }
-                                    div { style: "flex:1",
-                                        strong { "{doctor.full_name}" }
-                                        p { class: "ml-small ml-muted", "{doctor.specialty} · {doctor.years_experience} years experience" }
-                                        p { class: "ml-small ml-muted", "{doctor_locality}" }
-                                        if let Some(distance) = doctor.distance_km {
-                                            p { class: "ml-small ml-muted", "{distance:.1} km away" }
-                                        }
-                                    }
-                                }
-                                if let Some(description) = doctor.bio.clone() { p { class: "ml-small ml-muted", "{description}" } }
-                                button {
-                                    class: "ml-button ml-button--secondary ml-button--block",
-                                    onclick: move |_| {
-                                        let patient_client = api.read().as_ref().ok().cloned();
-                                        let active_session = session();
-                                        let doctor_id = doctor_id_for_save.clone();
-                                        let is_saved = is_saved_doctor;
-                                        spawn(async move {
-                                            if let (Some(client), Some(active_session)) = (patient_client, active_session) {
-                                                let result = if is_saved {
-                                                    client.remove_patient_favorite_doctor(&active_session, &doctor_id).await
-                                                } else {
-                                                    client.add_patient_favorite_doctor(&active_session, &doctor_id).await
-                                                };
-                                                match result {
-                                                    Ok(updated_session) => {
-                                                        session.set(Some(updated_session));
-                                                        let mut ids = favorite_doctors();
-                                                        if is_saved { ids.retain(|saved_id| saved_id != &doctor_id); }
-                                                        else if !ids.contains(&doctor_id) { ids.push(doctor_id); }
-                                                        favorite_doctors.set(ids);
-                                                    }
-                                                    Err(err) => doctor_error.set(Some(err.to_string())),
-                                                }
-                                            }
-                                        });
-                                    },
-                                    if is_saved_doctor { {crate::i18n::tr(&language(), "Saved doctor")} } else { {crate::i18n::tr(&language(), "Save doctor")} }
-                                }
-                                button {
-                                    class: "ml-button ml-button--primary ml-button--block",
-                                    disabled: consultation_request_busy() || upi_payment_busy() || patient_location().is_none(),
-                                    onclick: move |_| {
-                                        let patient_client = api.read().as_ref().ok().cloned();
-                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                        let active_session = session();
-                                        let coordinates = patient_location();
-                                        let specialty = requested_specialty.clone();
-                                        request_notice.set(None); error.set(None);
-                                        consultation_request_busy.set(true);
-                                        spawn(async move {
-                                            if let (Some(client), Some(active_session)) = (patient_client, active_session) {
-                                                let input = ConsultationRequestInput {
-                                                    request_type: "standard".to_string(),
-                                                    specialty: Some(specialty),
-                                                    symptoms_summary: None,
-                                                    patient_latitude: coordinates.map(|fix| fix.0),
-                                                    patient_longitude: coordinates.map(|fix| fix.1),
-                                                };
-                                                match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
-                                                    Ok((updated_session, created)) => {
-                                                        session.set(Some(updated_session.clone()));
-                                                        if created.request_status == "payment_pending" {
-                                                            upi_payment_busy.set(true);
-                                                            upi_payment_error.set(None);
-                                                            upi_payment_notice.set(None);
-                                                            match client.create_upi_payment(&updated_session, &doctor_url, &doctor_key, &created.request_id).await {
-                                                                Ok((next_session, intent)) => {
-                                                                    session.set(Some(next_session.clone()));
-                                                                    upi_payment_intent.set(Some(intent));
-                                                                    upi_payment_utr.set(String::new());
-                                                                    selected.set(UserTab::Activity);
-                                                                    request_notice.set(Some(crate::i18n::tr(&language(), "Scan the UPI QR and pay ₹200. Submit your UTR after payment. The doctor will be assigned after verification.").to_string()));
-                                                                    match client.list_patient_consultations(&next_session, &doctor_url, &doctor_key).await {
-                                                                        Ok((refreshed_session, rows)) => {
-                                                                            session.set(Some(refreshed_session));
-                                                                            consultations.set(rows);
-                                                                        }
-                                                                        Err(err) => consultation_error.set(Some(format!("UPI QR is ready, but Activity could not refresh: {err}"))),
-                                                                    }
-                                                                }
-                                                                Err(err) => {
-                                                                    upi_payment_error.set(Some(err.to_string()));
-                                                                    request_notice.set(Some(crate::i18n::tr(&language(), "Your ₹200 consultation request was created, but the UPI QR could not be loaded. Open Activity and tap Pay by UPI to retry.").to_string()));
-                                                                    selected.set(UserTab::Activity);
-                                                                }
-                                                            }
-                                                            upi_payment_busy.set(false);
-                                                        } else if created.request_status == "offered" {
-                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request is being offered to the nearest verified doctor who is available. Check Activity for updates.").to_string()));
-                                                        } else {
-                                                            request_notice.set(Some(crate::i18n::tr(&language(), "Your request is queued for the nearest verified available doctor. It will be matched after payment verification.").to_string()));
-                                                        }
-                                                    }
-                                                    Err(err) => error.set(Some(err.to_string())),
-                                                }
-                                            } else {
-                                                error.set(Some(crate::i18n::tr(&language(), "Sign in to request a consultation.").to_string()));
-                                            }
-                                            consultation_request_busy.set(false);
-                                        });
-                                    },
-                                    if consultation_request_busy() { {crate::i18n::tr(&language(), "Finding a doctor…")} } else if patient_location().is_none() { {crate::i18n::tr(&language(), "Share location first")} } else { "Call nearest available doctor" }
-                                }
-                            }
-                            }
-                        })}
-                    }
-                }
                 if let Some(message) = error() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                }
+                section { class: "ml-section",
+                    div { class: "ml-emergency",
+                        div {
+                            h3 { class: "ml-emergency-title", {crate::i18n::tr(&language(), "Life-threatening emergency?")} }
+                            p { class: "ml-emergency-copy", {crate::i18n::tr(&language(), "Call India's emergency service directly. Do not wait for an app response.")} }
+                        }
+                        a { class: "ml-button ml-button--danger", href: "tel:112", {crate::i18n::tr(&language(), "Call 112")} }
+                    }
                 }
             }
         },
@@ -1299,7 +1029,7 @@ fn App() -> Element {
                     div { class: "ml-card ml-empty",
                         h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "No consultations yet")} }
                         p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Your consultation requests and their status will appear here.")} }
-                        button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(UserTab::Doctors), {crate::i18n::tr(&language(), "Find a doctor")} }
+                        button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(UserTab::Call), {crate::i18n::tr(&language(), "Call a doctor")} }
                     }
                 } else {
                     {consultations().into_iter().map(|item| {
@@ -1541,7 +1271,7 @@ fn App() -> Element {
                                             audio_call_loading.set(false);
                                         });
                                     },
-                                    if audio_call_loading() { "Preparing audio call…" } else { "Call doctor" }
+                                    if audio_call_loading() { "Connecting…" } else { "Join audio consultation" }
                                 }
                             }
                             if consultation_is_active {
@@ -2179,7 +1909,7 @@ fn App() -> Element {
                 }
                 nav { class: "ml-bottom-nav", aria_label: {crate::i18n::tr(&language(), "Main navigation")},
                     button { class: if selected() == UserTab::Home { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Home", onclick: move |_| selected.set(UserTab::Home), span { class: "ml-nav-icon", "⌂" } span { {crate::i18n::text(&language(), "home")} } }
-                    button { class: if selected() == UserTab::Doctors { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Doctors", onclick: move |_| selected.set(UserTab::Doctors), span { class: "ml-nav-icon", "⌕" } span { {crate::i18n::text(&language(), "doctors")} } }
+                    button { class: if selected() == UserTab::Call { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Call", onclick: move |_| selected.set(UserTab::Call), span { class: "ml-nav-icon", "☎" } span { {crate::i18n::text(&language(), "call")} } }
                     button { class: if selected() == UserTab::Activity { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Activity", onclick: move |_| selected.set(UserTab::Activity), span { class: "ml-nav-icon", "↗" } span { {crate::i18n::text(&language(), "activity")} } }
                     button { class: if selected() == UserTab::Health { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Health records", onclick: move |_| selected.set(UserTab::Health), span { class: "ml-nav-icon", "▤" } span { {crate::i18n::text(&language(), "health")} } }
                     button { class: if selected() == UserTab::Profile { "ml-nav-item is-active" } else { "ml-nav-item" }, aria_label: "Profile", onclick: move |_| selected.set(UserTab::Profile), span { class: "ml-nav-icon", "◉" } span { {crate::i18n::text(&language(), "profile")} } }
@@ -2201,6 +1931,79 @@ fn App() -> Element {
             }
         }
     }
+}
+
+fn request_direct_doctor_call(
+    patient_client: Option<SupabaseClient>,
+    active_session: Option<AuthSession>,
+    saved_profile: Option<PatientProfile>,
+    language_code: String,
+    mut session_signal: Signal<Option<AuthSession>>,
+    mut selected_tab: Signal<UserTab>,
+    mut consultations_signal: Signal<Vec<PatientConsultation>>,
+    mut busy_signal: Signal<bool>,
+    mut notice_signal: Signal<Option<String>>,
+    mut error_signal: Signal<Option<String>>,
+    mut consultation_error_signal: Signal<Option<String>>,
+) {
+    busy_signal.set(true);
+    notice_signal.set(None);
+    error_signal.set(None);
+    spawn(async move {
+        if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+            let location = Geolocation::get_current_position_with_permission_request_async(PositionOptions {
+                enable_high_accuracy: true,
+                timeout: 12_000,
+                maximum_age: 30_000,
+            }).await.ok().map(|position| {
+                let coords = position.coords;
+                (coords.latitude, coords.longitude)
+            });
+            let has_locality = saved_profile.as_ref()
+                .and_then(|saved| saved.locality.as_deref())
+                .is_some_and(|value| !value.trim().is_empty());
+            if location.is_none() && !has_locality {
+                error_signal.set(Some(crate::i18n::tr(
+                    &language_code,
+                    "Allow location access or add your locality in Profile before requesting a doctor call.",
+                ).to_string()));
+            } else {
+                let input = ConsultationRequestInput {
+                    request_type: "emergency".to_string(),
+                    specialty: None,
+                    symptoms_summary: None,
+                    patient_latitude: location.map(|point| point.0),
+                    patient_longitude: location.map(|point| point.1),
+                };
+                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("");
+                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("");
+                match client.request_consultation(&active_session, doctor_url, doctor_key, &input).await {
+                    Ok((updated_session, created)) => {
+                        session_signal.set(Some(updated_session.clone()));
+                        selected_tab.set(UserTab::Activity);
+                        let status_message = if created.request_status == "offered" {
+                            "Your request reached an available verified doctor. The doctor must accept before the call starts."
+                        } else {
+                            "Your request is in the matching queue. Medlive is contacting available verified doctors."
+                        };
+                        notice_signal.set(Some(crate::i18n::tr(&language_code,status_message).to_string()));
+                        match client.list_patient_consultations(&updated_session,doctor_url,doctor_key).await {
+                            Ok((next_session,rows)) => {
+                                session_signal.set(Some(next_session));
+                                consultations_signal.set(rows);
+                                consultation_error_signal.set(None);
+                            }
+                            Err(err) => consultation_error_signal.set(Some(format!("Request created, but Activity could not refresh: {err}"))),
+                        }
+                    }
+                    Err(err) => error_signal.set(Some(err.to_string())),
+                }
+            }
+        } else {
+            error_signal.set(Some(crate::i18n::tr(&language_code,"Sign in to request a doctor call.").to_string()));
+        }
+        busy_signal.set(false);
+    });
 }
 
 #[component]
