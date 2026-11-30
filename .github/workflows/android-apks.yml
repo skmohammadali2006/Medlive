@@ -63,7 +63,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
           components: rustfmt
 
       - name: Cache Rust build
@@ -121,6 +121,54 @@ jobs:
           test -s artifacts/Medlive-patient.apk
           test -s artifacts/Medlive-care.apk
           ls -lh artifacts/
+
+      - name: Build x86_64 emulator smoke APKs
+        run: |
+          mkdir -p smoke-apks
+          find target/dx -type f -name '*.apk' -delete
+
+          (cd apps/medlive && dx bundle --android --release --package-types apk --target x86_64-linux-android)
+          patient_smoke_apk="$(find target/dx -type f -name '*.apk' | head -n 1)"
+          test -n "$patient_smoke_apk"
+          cp "$patient_smoke_apk" smoke-apks/Medlive-patient-smoke.apk
+
+          find target/dx -type f -name '*.apk' -delete
+          (cd apps/medlive-care && dx bundle --android --release --package-types apk --target x86_64-linux-android)
+          doctor_smoke_apk="$(find target/dx -type f -name '*.apk' | head -n 1)"
+          test -n "$doctor_smoke_apk"
+          cp "$doctor_smoke_apk" smoke-apks/Medlive-care-smoke.apk
+
+      - name: Launch both apps on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          script: |
+            set -euo pipefail
+            adb install -r smoke-apks/Medlive-patient-smoke.apk
+            adb install -r smoke-apks/Medlive-care-smoke.apk
+
+            check_launch() {
+              package="$1"
+              adb logcat -c
+              adb shell am force-stop "$package" >/dev/null 2>&1 || true
+              adb shell monkey -p "$package" -c android.intent.category.LAUNCHER 1
+              sleep 12
+
+              log_file="/tmp/${package//./_}-launch.log"
+              adb logcat -d -v threadtime > "$log_file"
+
+              if ! adb shell pidof "$package" >/dev/null 2>&1 || grep -Eq "FATAL EXCEPTION|Fatal signal" "$log_file"; then
+                echo "Launch smoke test failed for $package. Android logcat follows."
+                cat "$log_file"
+                exit 1
+              fi
+              echo "Launch smoke test passed for $package."
+            }
+
+            check_launch com.medlive.patient
+            check_launch com.medlive.care
 
       - name: Upload both APKs
         uses: actions/upload-artifact@v4

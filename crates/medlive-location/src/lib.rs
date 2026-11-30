@@ -220,6 +220,54 @@ impl SecureSessionStore {
         }
         Ok(())
     }
+
+    /// Read the secure session on a worker thread so JNI and Android Keystore
+    /// work never runs inside the first UI render/effect.
+    pub async fn load_async() -> Result<Option<String>> {
+        run_secure_session_task(|| {
+            let mut store = Self::new();
+            store.load()
+        }).await
+    }
+
+    /// Persist session data away from the WebView/UI thread.
+    pub async fn save_async(session_json: String) -> Result<()> {
+        run_secure_session_task(move || {
+            let mut store = Self::new();
+            store.save(&session_json)
+        }).await
+    }
+
+    /// Clear session data away from the WebView/UI thread.
+    pub async fn clear_async() -> Result<()> {
+        run_secure_session_task(|| {
+            let mut store = Self::new();
+            store.clear()
+        }).await
+    }
+}
+
+async fn run_secure_session_task<T>(
+    operation: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T>
+where
+    T: Send + 'static,
+{
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("medlive-secure-session".to_string())
+        .spawn(move || {
+            let _ = sender.send(operation());
+        })
+        .map_err(|error| LocationError::Bridge(format!(
+            "Unable to start secure session worker: {error}"
+        )))?;
+
+    receiver
+        .await
+        .map_err(|_| LocationError::Bridge(
+            "The secure session worker stopped unexpectedly.".to_string()
+        ))?
 }
 
 impl Default for SecureSessionStore {
