@@ -8,7 +8,6 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.location.Location
-import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
