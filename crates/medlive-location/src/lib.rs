@@ -133,6 +133,26 @@ impl Geolocation {
         }
         self.get_current_position(options)
     }
+    /// Runs the synchronous native bridge on a dedicated worker thread so
+    /// mobile UI executors never wait for GPS callbacks or permission handling.
+    pub async fn get_current_position_with_permission_request_async(
+        options: PositionOptions,
+    ) -> Result<Position> {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("medlive-location".to_string())
+            .spawn(move || {
+                let mut geolocation = Geolocation::new();
+                let result = geolocation.get_current_position_with_permission_request(options);
+                let _ = sender.send(result);
+            })
+            .map_err(|error| LocationError::Bridge(format!("Unable to start location worker: {error}")))?;
+
+        receiver
+            .await
+            .map_err(|_| LocationError::Bridge("The location worker stopped unexpectedly.".to_string()))?
+    }
+
 
     pub fn get_current_position(&mut self, options: PositionOptions) -> Result<Position> {
         let current = self.check_permissions()?;
