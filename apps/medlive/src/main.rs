@@ -319,11 +319,7 @@ fn App() -> Element {
                     span { "Medlive" }
                 }
                 div { class: "ml-auth-intro",
-                    div { class: "ml-eyebrow", "YOUR HEALTH, MORE CONNECTED" }
                     h1 { class: "ml-auth-title", {crate::i18n::tr(&language(), "Good care starts with a conversation.")} }
-                    p { class: "ml-page-description",
-                        {crate::i18n::tr(&language(), "Connect with verified doctors through secure audio consultations. Keep your prescriptions and health information together.")}
-                    }
                 }
                 div { class: "ml-auth-feature-list",
                     div { class: "ml-auth-feature",
@@ -712,7 +708,7 @@ fn App() -> Element {
                     else { error.set(None); screen.set(Screen::Main); }
                 } }
                 div { class: "ml-auth-heading",
-                    div { class: "ml-eyebrow", if is_new_profile() { "PROFILE SETUP" } else { "YOUR ACCOUNT" } }
+                    div { class: "ml-eyebrow", if is_new_profile() { "PROFILE SETUP" } else { "EDIT PROFILE" } }
                     h1 { class: "ml-page-heading", {if is_new_profile() { crate::i18n::tr(&language(), "A little about you") } else { crate::i18n::tr(&language(), "Edit your profile") }} }
                     p { class: "ml-page-description", {crate::i18n::tr(&language(), "Keep your patient details accurate so the care team can identify your account.")} }
                 }
@@ -873,7 +869,6 @@ fn App() -> Element {
         UserTab::Home => rsx! {
             section { class: "ml-main",
                 div { class: "ml-page-top",
-                    div { class: "ml-eyebrow", "MEDLIVE CARE" }
                     h1 { class: "ml-heading", {crate::i18n::tr(&language(), "A doctor, one call away.")} }
                     p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Talk to an available verified doctor without browsing profiles or choosing a doctor.")} }
                 }
@@ -1710,7 +1705,6 @@ fn App() -> Element {
         UserTab::Profile => rsx! {
             section { class: "ml-main",
                 div { class: "ml-page-top",
-                    div { class: "ml-eyebrow", "ACCOUNT" }
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Your profile.")} }
                     p { class: "ml-page-description", {crate::i18n::tr(&language(), "Manage your contact details and account preferences.")} }
                 }
@@ -1750,46 +1744,7 @@ fn App() -> Element {
                                 }
                             }, {crate::i18n::tr(&language(), "Edit profile")}
                         }
-                        button {
-                            class: "ml-button ml-button--danger ml-button--block",
-                            disabled: is_loading(),
-                            onclick: move |_| {
-                                let active_session = session();
-                                let api_client = api.read().clone();
-                                is_loading.set(true);
-                                spawn(async move {
-                                    if let (Some(active_session), Ok(client)) = (active_session, api_client) {
-                                        let _ = client.sign_out(&active_session).await;
-                                    }
-                                    session.set(None);
-                                    profile.set(None);
-                                    password.set(String::new());
-                                    confirm_password.set(String::new());
-                                    consultations.set(Vec::new());
-                                    health_records.set(Vec::new());
-                                    patient_prescriptions.set(Vec::new());
-                                    upi_payment_intent.set(None);
-                                    upi_payment_utr.set(String::new());
-                                    upi_payment_error.set(None);
-                                    upi_payment_notice.set(None);
-                                    active_audio_call.set(None);
-                                    audio_call_status.set("not connected".to_string());
-                                    audio_call_error.set(String::new());
-                                    audio_call_muted.set(false);
-                                    selected_chat_id.set(None);
-                                    chat_messages.set(Vec::new());
-                                    chat_input.set(String::new());
-                                    health_document_url.set(None);
-                                    selected.set(UserTab::Home);
-                                    error.set(None);
-                                    consultation_error.set(None);
-                                    health_error.set(None);
-                                    notice.set(Some("You have been signed out on this device.".into()));
-                                    screen.set(Screen::Welcome);
-                                    is_loading.set(false);
-                                });
-                            }, {crate::i18n::tr(&language(), "Sign out")}
-                        }
+
                     }
                 } else {
                     div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
@@ -1833,6 +1788,47 @@ fn App() -> Element {
                     }
                     p { class: "ml-field-help", {crate::i18n::tr(&language(), "Legal pages are pre-release drafts and must be completed before public launch.")} }
                 }
+                button {
+                                            class: "ml-button ml-button--danger ml-button--block",
+                                            disabled: is_loading(),
+                                            onclick: move |_| {
+                                                let active_session = session();
+                                                let api_client = api.read().clone();
+                                                is_loading.set(true);
+                                                spawn(async move {
+                                                    if let (Some(active_session), Ok(client)) = (active_session, api_client) {
+                                                        let _ = client.sign_out(&active_session).await;
+                                                    }
+                                                    session.set(None);
+                                                    profile.set(None);
+                                                    password.set(String::new());
+                                                    confirm_password.set(String::new());
+                                                    consultations.set(Vec::new());
+                                                    health_records.set(Vec::new());
+                                                    patient_prescriptions.set(Vec::new());
+                                                    upi_payment_intent.set(None);
+                                                    upi_payment_utr.set(String::new());
+                                                    upi_payment_error.set(None);
+                                                    upi_payment_notice.set(None);
+                                                    active_audio_call.set(None);
+                                                    audio_call_status.set("not connected".to_string());
+                                                    audio_call_error.set(String::new());
+                                                    audio_call_muted.set(false);
+                                                    selected_chat_id.set(None);
+                                                    chat_messages.set(Vec::new());
+                                                    chat_input.set(String::new());
+                                                    health_document_url.set(None);
+                                                    selected.set(UserTab::Home);
+                                                    error.set(None);
+                                                    consultation_error.set(None);
+                                                    health_error.set(None);
+                                                    notice.set(Some("You have been signed out on this device.".into()));
+                                                    screen.set(Screen::Welcome);
+                                                    is_loading.set(false);
+                                                });
+                                            }, {crate::i18n::tr(&language(), "Sign out")}
+                                        }
+
             }
         },
     };
