@@ -1541,14 +1541,11 @@ fn App() -> Element {
                             location_status.set(String::new());
                             location_loading.set(true);
                             spawn(async move {
-                                let result = {
-                                    let mut geo = geolocation.write();
-                                    geo.get_current_position_with_permission_request(PositionOptions {
-                                        enable_high_accuracy: true,
-                                        timeout: 12_000,
-                                        maximum_age: 30_000,
-                                    })
-                                };
+                                let result = Geolocation::get_current_position_with_permission_request_async(PositionOptions {
+                                    enable_high_accuracy: true,
+                                    timeout: 12_000,
+                                    maximum_age: 30_000,
+                                }).await;
                                 match result {
                                     Ok(position) => {
                                         service_area_latitude.set(position.coords.latitude.to_string());
