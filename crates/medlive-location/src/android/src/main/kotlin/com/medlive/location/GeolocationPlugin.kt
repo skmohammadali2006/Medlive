@@ -244,26 +244,29 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
-  fun saveStoredSessionJson(sessionJson: String?): Boolean {
-    if (sessionJson.isNullOrBlank() || sessionJson.length > 65536) return false
+  // Use Int rather than Boolean across the generated JNI bridge. This avoids
+  // JNI boolean/int ABI mismatches in Manganis on Android.
+  fun saveStoredSessionJson(sessionJson: String?): Int {
+    if (sessionJson.isNullOrBlank() || sessionJson.length > 65536) return 0
     return try {
       val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
       cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, sessionEncryptionKey())
       val encrypted = cipher.doFinal(sessionJson.toByteArray(Charsets.UTF_8))
-      sessionPreferences().edit()
+      val saved = sessionPreferences().edit()
         .putString("iv", android.util.Base64.encodeToString(cipher.iv, android.util.Base64.NO_WRAP))
         .putString("ciphertext", android.util.Base64.encodeToString(encrypted, android.util.Base64.NO_WRAP))
         .commit()
+      if (saved) 1 else 0
     } catch (_: Exception) {
-      false
+      0
     }
   }
 
-  fun clearStoredSession(): Boolean {
+  fun clearStoredSession(): Int {
     return try {
-      sessionPreferences().edit().clear().commit()
+      if (sessionPreferences().edit().clear().commit()) 1 else 0
     } catch (_: Exception) {
-      false
+      0
     }
   }
 

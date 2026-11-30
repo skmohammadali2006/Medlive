@@ -200,7 +200,7 @@ impl SecureSessionStore {
     }
 
     pub fn load(&mut self) -> Result<Option<String>> {
-        let raw = readStoredSessionJson(self.get_plugin()?);
+        let raw = readStoredSessionJson(self.get_plugin()?)?;
         if raw.trim().is_empty() { Ok(None) } else { Ok(Some(raw)) }
     }
 
@@ -208,14 +208,14 @@ impl SecureSessionStore {
         if session_json.is_empty() || session_json.len() > 64 * 1024 {
             return Err(LocationError::Bridge("The session payload is invalid.".into()));
         }
-        if !saveStoredSessionJson(self.get_plugin()?, session_json.to_string()) {
+        if saveStoredSessionJson(self.get_plugin()?, session_json.to_string())? != 1 {
             return Err(LocationError::Bridge("The secure session could not be saved.".into()));
         }
         Ok(())
     }
 
     pub fn clear(&mut self) -> Result<()> {
-        if !clearStoredSession(self.get_plugin()?) {
+        if clearStoredSession(self.get_plugin()?)? != 1 {
             return Err(LocationError::Bridge("The secure session could not be cleared.".into()));
         }
         Ok(())
@@ -230,6 +230,9 @@ impl Default for Geolocation {
     fn default() -> Self { Self::new() }
 }
 
+// Manganis turns native bridge failures into Rust Results, so each call site
+// must propagate errors with ?. Integer status codes avoid JNI Boolean ABI issues
+// and keep the Kotlin, Swift and Rust declarations identical.
 #[cfg(target_os = "ios")]
 #[manganis::ffi("src/ios/plugin")]
 extern "Swift" {
@@ -238,8 +241,8 @@ extern "Swift" {
     pub fn checkPermissionsJson(this: &GeolocationPlugin) -> String;
     pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
     pub fn readStoredSessionJson(this: &GeolocationPlugin) -> String;
-    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> bool;
-    pub fn clearStoredSession(this: &GeolocationPlugin) -> bool;
+    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> i32;
+    pub fn clearStoredSession(this: &GeolocationPlugin) -> i32;
 }
 
 #[cfg(target_os = "android")]
@@ -250,8 +253,8 @@ extern "Kotlin" {
     pub fn checkPermissionsJson(this: &GeolocationPlugin) -> String;
     pub fn requestPermissionsJson(this: &GeolocationPlugin, permissionsJson: String) -> String;
     pub fn readStoredSessionJson(this: &GeolocationPlugin) -> String;
-    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> bool;
-    pub fn clearStoredSession(this: &GeolocationPlugin) -> bool;
+    pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> i32;
+    pub fn clearStoredSession(this: &GeolocationPlugin) -> i32;
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -283,20 +286,20 @@ fn getCurrentPositionJson(_: &GeolocationPlugin, _: String) -> Result<String> {
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[allow(non_snake_case)]
-fn readStoredSessionJson(_: &GeolocationPlugin) -> String {
-    String::new()
+fn readStoredSessionJson(_: &GeolocationPlugin) -> Result<String> {
+    Err(LocationError::UnsupportedPlatform)
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[allow(non_snake_case)]
-fn saveStoredSessionJson(_: &GeolocationPlugin, _: String) -> bool {
-    false
+fn saveStoredSessionJson(_: &GeolocationPlugin, _: String) -> Result<i32> {
+    Err(LocationError::UnsupportedPlatform)
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[allow(non_snake_case)]
-fn clearStoredSession(_: &GeolocationPlugin) -> bool {
-    false
+fn clearStoredSession(_: &GeolocationPlugin) -> Result<i32> {
+    Err(LocationError::UnsupportedPlatform)
 }
 
 #[cfg(test)]

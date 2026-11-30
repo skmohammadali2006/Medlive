@@ -52,8 +52,8 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
     return value
   }
 
-  @objc public func saveStoredSessionJson(_ sessionJson: String) -> Bool {
-    guard !sessionJson.isEmpty, sessionJson.utf8.count <= 65536 else { return false }
+  @objc public func saveStoredSessionJson(_ sessionJson: String) -> Int32 {
+    guard !sessionJson.isEmpty, sessionJson.utf8.count <= 65536 else { return 0 }
     let query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: "com.medlive.auth.session.v1",
@@ -63,17 +63,17 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
     var attributes = query
     attributes[kSecValueData as String] = Data(sessionJson.utf8)
     attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+    return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess ? 1 : 0
   }
 
-  @objc public func clearStoredSession() -> Bool {
+  @objc public func clearStoredSession() -> Int32 {
     let query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: "com.medlive.auth.session.v1",
       kSecAttrAccount as String: "session"
     ]
     let status = SecItemDelete(query as CFDictionary)
-    return status == errSecSuccess || status == errSecItemNotFound
+    return (status == errSecSuccess || status == errSecItemNotFound) ? 1 : 0
   }
 
   /**
