@@ -76,28 +76,69 @@ class GeolocationPlugin(private val activity: Activity) {
     successCallback: (Location) -> Unit,
     errorCallback: (String) -> Unit,
   ) {
-    val lastLocation = geolocation.getLastLocation(maximumAge)
-    if (lastLocation != null) {
-      successCallback(lastLocation)
+    // Never run this blocking bridge on Android's UI thread. The Rust caller
+    // executes it on a dedicated worker and waits on a bounded latch.
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      errorCallback("Location request must run off the main thread.")
       return
     }
 
-    val timer = Timer()
-    timer.schedule(timeout) {
-      activity.runOnUiThread { errorCallback("Timeout waiting for location.") }
+    val finished = AtomicBoolean(false)
+    fun finishWithError(message: String) {
+      if (finished.compareAndSet(false, true)) {
+        activity.runOnUiThread { errorCallback(message) }
+      }
+    }
+    fun finishWithLocation(location: Location) {
+      if (finished.compareAndSet(false, true)) {
+        activity.runOnUiThread { successCallback(location) }
+      }
     }
 
-    geolocation.sendLocation(
-      enableHighAccuracy,
-      { location ->
+    try {
+      if (activity.isFinishing || (android.os.Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) {
+        finishWithError("The app screen is no longer available. Reopen Medlive and try again.")
+        return
+      }
+
+      val lastLocation = geolocation.getLastLocation(maximumAge)
+      if (lastLocation != null) {
+        finishWithLocation(lastLocation)
+        return
+      }
+
+      val boundedTimeout = timeout.coerceIn(1_000L, 60_000L)
+      val timer = Timer("MedliveLocationTimeout", true)
+      timer.schedule(boundedTimeout) {
+        finishWithError("Location timed out. Check GPS and try again.")
+      }
+
+      try {
+        geolocation.sendLocation(
+          enableHighAccuracy,
+          { location ->
+            timer.cancel()
+            finishWithLocation(location)
+          },
+          { error ->
+            timer.cancel()
+            finishWithError(error)
+          },
+        )
+      } catch (error: SecurityException) {
         timer.cancel()
-        successCallback(location)
-      },
-      { error ->
+        finishWithError("Location permission was revoked. Grant access and try again.")
+      } catch (error: RuntimeException) {
         timer.cancel()
-        errorCallback(error)
-      },
-    )
+        finishWithError(error.localizedMessage ?: "Location is temporarily unavailable.")
+      }
+    } catch (error: SecurityException) {
+      finishWithError("Location permission was revoked. Grant access and try again.")
+    } catch (error: RuntimeException) {
+      finishWithError(error.localizedMessage ?: "Location is temporarily unavailable.")
+    } catch (error: Exception) {
+      finishWithError("The device could not read your location. Try again.")
+    }
   }
 
   private fun permissionToStatus(value: Int): String =
