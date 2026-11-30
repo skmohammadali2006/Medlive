@@ -259,23 +259,17 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     throw new Error("The saved doctor signature image is missing or invalid. Upload it again in your profile.");
   }
   const signatureMime = signatureObject.ContentType ?? "";
-  const signatureImage = signatureMime === "image/png"
-    ? await (async () => {
-        try { return await PDFDocument.create().then(async (tmp) => tmp.embedPng(signatureBytes)); }
-        catch { throw new Error("The saved PNG signature could not be read. Upload it again."); }
-      })()
-    : signatureMime === "image/jpeg"
-      ? await (async () => {
-          try { return await PDFDocument.create().then(async (tmp) => tmp.embedJpg(signatureBytes)); }
-          catch { throw new Error("The saved JPG signature could not be read. Upload it again."); }
-        })()
-      : null;
-  if (!signatureImage) throw new Error("The saved doctor signature must be a PNG or JPG image.");
+  if (!["image/png", "image/jpeg"].includes(signatureMime)) {
+    throw new Error("The saved doctor signature must be a PNG or JPG image.");
+  }
 
   const medicines = Array.isArray(prescription.medicines) ? prescription.medicines : [];
   if (medicines.length === 0) throw new Error("A prescription must contain at least one medicine.");
 
   const pdf = await PDFDocument.create();
+  const signatureImage = signatureMime === "image/png"
+    ? await pdf.embedPng(signatureBytes)
+    : await pdf.embedJpg(signatureBytes);
   pdf.setTitle("Medlive prescription");
   pdf.setAuthor("Medlive");
   pdf.setSubject("Doctor-approved consultation prescription");
