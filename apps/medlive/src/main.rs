@@ -415,6 +415,68 @@ fn App() -> Element {
     });
 
     use_effect(move || {
+        medlive_location::install_back_handler();
+        spawn(async move {
+            let mut eval = document::eval(medlive_design_system::MOBILE_NAVIGATION_AND_PTR_JS);
+            while let Ok(event) = eval.recv::<String>().await {
+                match event.as_str() {
+                    "back" => {
+                        if info_page.peek().is_some() {
+                            info_page.set(None);
+                        } else if selected_chat_id.peek().is_some() {
+                            selected_chat_id.set(None);
+                            chat_input.set(String::new());
+                        } else if matches!(*screen.peek(), Screen::SignUp | Screen::SignIn) {
+                            error.set(None);
+                            screen.set(Screen::Welcome);
+                        } else if *screen.peek() == Screen::App && *selected.peek() != UserTab::Home {
+                            selected.set(UserTab::Home);
+                        } else {
+                            medlive_location::move_task_to_back();
+                        }
+                    }
+                    "refresh" => {
+                        let client = api.read().as_ref().ok().cloned();
+                        let Some(mut active_session) = session.peek().clone() else {
+                            continue;
+                        };
+                        let Some(client) = client else {
+                            continue;
+                        };
+                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                        let chat_id = selected_chat_id.peek().clone();
+                        spawn(async move {
+                            if let Ok((updated_session, rows)) = client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
+                                active_session = updated_session;
+                                consultations.set(rows);
+                                consultation_error.set(None);
+                            }
+                            if let Some(consultation_id) = chat_id {
+                                if let Ok((updated_session, messages)) = client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                    active_session = updated_session;
+                                    chat_messages.set(messages);
+                                }
+                            }
+                            if let Ok((updated_session, docs)) = client.list_patient_documents(&active_session).await {
+                                active_session = updated_session;
+                                health_records.set(docs);
+                                health_error.set(None);
+                            }
+                            if let Ok((updated_session, rx)) = client.list_patient_prescriptions(&active_session, &doctor_url, &doctor_key).await {
+                                active_session = updated_session;
+                                patient_prescriptions.set(rx);
+                            }
+                            session.set(Some(active_session));
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+    });
+
+    use_effect(move || {
         let Some(tracked_id) = live_call_request_id() else {
             return;
         };
@@ -589,7 +651,16 @@ fn App() -> Element {
                 p { class: "ml-auth-footnote",
                     "Medlive is not an emergency response service. For a life-threatening emergency in India, call 112."
                 }
-                a { class: "ml-auth-emergency", href: "tel:112", "Call emergency services · 112" }
+                a {
+                    class: "ml-auth-emergency",
+                    href: "tel:112",
+                    onclick: move |evt| {
+                        if medlive_location::open_dialer("112") {
+                            evt.prevent_default();
+                        }
+                    },
+                    "Call emergency services · 112"
+                }
             }
         },
         Screen::SignUp => rsx! {
@@ -600,9 +671,7 @@ fn App() -> Element {
                     span { "Medlive" }
                 }
                 div { class: "ml-auth-heading",
-                    div { class: "ml-eyebrow", "GET STARTED" }
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Create your Medlive account")} }
-                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Use your email to create a secure patient account.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
 
@@ -677,7 +746,6 @@ fn App() -> Element {
                         }
                         span { {crate::i18n::tr(&language(), "I agree to the Medlive Terms of Service and Privacy Policy.")} }
                     }
-                    p { class: "ml-field-help", {crate::i18n::tr(&language(), "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch.")} }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: is_loading(),
@@ -1188,7 +1256,16 @@ fn App() -> Element {
                             h3 { class: "ml-emergency-title", {crate::i18n::tr(&language(), "Life-threatening emergency?")} }
                             p { class: "ml-emergency-copy", {crate::i18n::tr(&language(), "Call India's emergency service directly. Do not wait for an app response.")} }
                         }
-                        a { class: "ml-button ml-button--danger", href: "tel:112", {crate::i18n::tr(&language(), "Call 112")} }
+                        a {
+                            class: "ml-button ml-button--danger",
+                            href: "tel:112",
+                            onclick: move |evt| {
+                                if medlive_location::open_dialer("112") {
+                                    evt.prevent_default();
+                                }
+                            },
+                            {crate::i18n::tr(&language(), "Call 112")}
+                        }
                     }
                 }
                 section { class: "ml-section",
@@ -1244,7 +1321,16 @@ fn App() -> Element {
                             h3 { class: "ml-emergency-title", {crate::i18n::tr(&language(), "Life-threatening emergency?")} }
                             p { class: "ml-emergency-copy", {crate::i18n::tr(&language(), "Call India's emergency service directly. Do not wait for an app response.")} }
                         }
-                        a { class: "ml-button ml-button--danger", href: "tel:112", {crate::i18n::tr(&language(), "Call 112")} }
+                        a {
+                            class: "ml-button ml-button--danger",
+                            href: "tel:112",
+                            onclick: move |evt| {
+                                if medlive_location::open_dialer("112") {
+                                    evt.prevent_default();
+                                }
+                            },
+                            {crate::i18n::tr(&language(), "Call 112")}
+                        }
                     }
                 }
             }
@@ -1269,33 +1355,6 @@ fn App() -> Element {
                 }
                 if let Some(message) = consultation_error() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
-                }
-                button {
-                    class: "ml-button ml-button--secondary",
-                    disabled: consultation_loading(),
-                    onclick: move |_| {
-                        let client = api.read().as_ref().ok().cloned();
-                        let active_session = session();
-                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                        consultation_loading.set(true);
-                        consultation_error.set(None);
-                        spawn(async move {
-                            if let (Some(client), Some(active_session)) = (client, active_session) {
-                                match client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
-                                    Ok((updated_session, rows)) => {
-                                        if updated_session.access_token != active_session.access_token {
-                                            session.set(Some(updated_session));
-                                        }
-                                        consultations.set(rows);
-                                    }
-                                    Err(err) => consultation_error.set(Some(err.to_string())),
-                                }
-                            }
-                            consultation_loading.set(false);
-                        });
-                    },
-                    {crate::i18n::tr(&language(), "Refresh")}
                 }
                 if consultation_loading() {
                     div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "Loading consultation history…")} } }
@@ -1521,30 +1580,12 @@ fn App() -> Element {
                 }
                 {selected_chat_id().map(|active_chat_id| {
                     let chat_id_for_attachment = active_chat_id.clone();
-                    let chat_id_for_refresh = active_chat_id.clone();
                     let chat_id_for_text = active_chat_id.clone();
                     rsx! {
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
                             h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Consultation chat")} }
                             div { class: "ml-request-actions",
-                                button { class: "ml-section-link", onclick: move |_| {
-                                    let client = api.read().as_ref().ok().cloned();
-                                    let active_session = session();
-                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                    let consultation_id = chat_id_for_refresh.clone();
-                                    chat_loading.set(true);
-                                    spawn(async move {
-                                        if let (Some(client), Some(active_session)) = (client, active_session) {
-                                            match client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
-                                                Ok((updated_session, messages)) => { session.set(Some(updated_session)); chat_messages.set(messages); }
-                                                Err(err) => consultation_error.set(Some(err.to_string())),
-                                            }
-                                        }
-                                        chat_loading.set(false);
-                                    });
-                                }, "Refresh" }
                                 button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, {crate::i18n::tr(&language(), "Close")} }
                             }
                         }
@@ -1848,27 +1889,6 @@ fn App() -> Element {
                 section { class: "ml-section",
                     div { class: "ml-section-head",
                         h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Prescriptions from your doctors")} }
-                        button {
-                            class: "ml-section-link",
-                            onclick: move |_| {
-                                let client = api.read().as_ref().ok().cloned();
-                                let active_session = session();
-                                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                if let (Some(client), Some(active_session)) = (client, active_session) {
-                                    spawn(async move {
-                                        match client.list_patient_prescriptions(&active_session, &doctor_url, &doctor_key).await {
-                                            Ok((updated_session, rows)) => {
-                                                session.set(Some(updated_session));
-                                                patient_prescriptions.set(rows);
-                                            }
-                                            Err(err) => health_error.set(Some(err.to_string())),
-                                        }
-                                    });
-                                }
-                            },
-                            "Refresh prescriptions"
-                        }
                     }
                     if patient_prescriptions().is_empty() {
                         div { class: "ml-card",

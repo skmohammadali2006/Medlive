@@ -321,4 +321,124 @@ class GeolocationPlugin(private val activity: Activity) {
     return output ?: JSONObject(mapOf("error" to "Timeout waiting for location.")).toString()
   }
 
+  fun openDialer(phoneNumber: String?): Int {
+    val digits = phoneNumber?.trim().orEmpty().filter { it.isDigit() || it == '+' }
+    if (digits.isEmpty()) return 0
+    return try {
+      activity.runOnUiThread {
+        try {
+          val intent = android.content.Intent(
+            android.content.Intent.ACTION_DIAL,
+            android.net.Uri.parse("tel:$digits")
+          ).apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+          activity.startActivity(intent)
+        } catch (_: Exception) {
+        }
+      }
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
+  fun moveTaskToBack(): Int {
+    return try {
+      activity.runOnUiThread {
+        try {
+          activity.moveTaskToBack(true)
+        } catch (_: Exception) {
+        }
+      }
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
+  private fun findWebView(view: android.view.View?): WebView? {
+    if (view == null) return null
+    if (view is WebView) return view
+    if (view is android.view.ViewGroup) {
+      for (i in 0 until view.childCount) {
+        val found = findWebView(view.getChildAt(i))
+        if (found != null) return found
+      }
+    }
+    return null
+  }
+
+  private fun dispatchBackToWebView() {
+    val webView = findWebView(activity.window?.decorView) ?: return
+    webView.post {
+      try {
+        webView.evaluateJavascript(
+          "window.dispatchEvent(new CustomEvent('medlive-back'));",
+          null
+        )
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  fun installBackHandler(): Int {
+    return try {
+      activity.runOnUiThread {
+        try {
+          val window = activity.window ?: return@runOnUiThread
+          val currentCallback = window.callback
+          if (currentCallback != null && !installedBackActivities.contains(activity)) {
+            installedBackActivities.add(activity)
+            val proxy = java.lang.reflect.Proxy.newProxyInstance(
+              android.view.Window.Callback::class.java.classLoader,
+              arrayOf(android.view.Window.Callback::class.java)
+            ) { _, method, args ->
+              if (method.name == "dispatchKeyEvent" && args != null && args.size == 1) {
+                val event = args[0] as? android.view.KeyEvent
+                if (event != null && event.keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+                  if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                    return@newProxyInstance true
+                  }
+                  if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) {
+                    dispatchBackToWebView()
+                    return@newProxyInstance true
+                  }
+                }
+              }
+              val spreadArgs = args ?: emptyArray()
+              try {
+                method.invoke(currentCallback, *spreadArgs)
+              } catch (targetError: java.lang.reflect.InvocationTargetException) {
+                throw targetError.targetException ?: targetError
+              }
+            } as android.view.Window.Callback
+            window.callback = proxy
+
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+              try {
+                activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                  android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+                ) {
+                  dispatchBackToWebView()
+                }
+              } catch (_: Exception) {
+              }
+            }
+          }
+        } catch (_: Exception) {
+        }
+      }
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
+  companion object {
+    private val installedBackActivities = java.util.Collections.newSetFromMap(
+      java.util.WeakHashMap<Activity, Boolean>()
+    )
+  }
+
 }

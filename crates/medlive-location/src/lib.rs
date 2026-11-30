@@ -537,6 +537,77 @@ mod android_bridge {
     ) -> std::result::Result<i32, String> {
         call_i32_method(plugin, "clearStoredSession", None)
     }
+
+    #[allow(non_snake_case)]
+    pub(super) fn openDialer(
+        plugin: &GeolocationPlugin,
+        phone_number: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "openDialer", Some(&phone_number))
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn installBackHandler(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "installBackHandler", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn moveTaskToBack(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "moveTaskToBack", None)
+    }
+}
+
+/// Launches the native Android phone dialer pre-filled with `phone`.
+/// Returns `true` when handled natively (Android), `false` otherwise so
+/// standard `tel:` links continue working on web/desktop.
+pub fn open_dialer(phone: &str) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(android_bridge::openDialer(&plugin, phone.to_string()), Ok(1));
+        }
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = phone;
+        false
+    }
+}
+
+/// Installs the Android hardware/gesture back-button interceptor so pressing
+/// Back dispatches a `medlive-back` DOM event instead of closing the app.
+pub fn install_back_handler() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(android_bridge::installBackHandler(&plugin), Ok(1));
+        }
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Moves the Android task to the background when the user presses Back on a root screen.
+pub fn move_task_to_back() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(android_bridge::moveTaskToBack(&plugin), Ok(1));
+        }
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
 }
 
 #[cfg(target_os = "android")]

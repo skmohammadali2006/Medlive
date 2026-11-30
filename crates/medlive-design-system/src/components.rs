@@ -141,7 +141,16 @@ pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
                 div { class: "ml-info-card",
                     h2 { "A note about emergencies" }
                     p { "Medlive is not an emergency dispatch service. Do not wait for an app response when someone may be seriously ill or injured. In India, call 112 or go to the nearest emergency department." }
-                    a { class: "ml-inline-link", href: "tel:112", "Call India's emergency number, 112" }
+                    a {
+                        class: "ml-inline-link",
+                        href: "tel:112",
+                        onclick: move |evt| {
+                            if medlive_location::open_dialer("112") {
+                                evt.prevent_default();
+                            }
+                        },
+                        "Call India's emergency number, 112"
+                    }
                 }
                 div { class: "ml-info-card",
                     h2 { "Our current release" }
@@ -301,7 +310,16 @@ pub fn ContactPage(
             div { class: "ml-info-card",
                 h2 { "For urgent medical problems" }
                 p { "Contact us is not an emergency service. Call 112 in India or seek immediate local emergency care." }
-                a { class: "ml-inline-link", href: "tel:112", "Call 112" }
+                a {
+                    class: "ml-inline-link",
+                    href: "tel:112",
+                    onclick: move |evt| {
+                        if medlive_location::open_dialer("112") {
+                            evt.prevent_default();
+                        }
+                    },
+                    "Call 112"
+                }
             }
         }
     }
