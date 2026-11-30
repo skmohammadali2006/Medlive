@@ -376,7 +376,6 @@ fn App() -> Element {
                 header { class: "ml-care-topbar",
                     div { class: "ml-brand",
                         img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
-                        div { "Medlive Care" p { class: "ml-care-subtitle", "Doctor workspace" } }
                     }
                 }
                 main { class: "ml-care-main",
@@ -390,7 +389,6 @@ fn App() -> Element {
                         }
                         div { class: "ml-auth-brand",
                             img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
-                            div { "Medlive Care" p { class: "ml-care-subtitle", "Doctor workspace" } }
                         }
                         div { class: "ml-auth-heading",
                             div { class: "ml-eyebrow", "DOCTOR PORTAL" }
@@ -698,7 +696,6 @@ fn App() -> Element {
         DoctorTab::Overview => rsx! {
             section { class: "ml-care-main",
                 div { class: "ml-care-greeting",
-                    div { class: "ml-eyebrow", "MEDLIVE CARE" }
                     h1 { "Welcome, {current_profile.full_name}" }
                     p { "Your clinical workspace and consultation activity." }
                 }
@@ -2054,7 +2051,6 @@ fn App() -> Element {
             header { class: "ml-care-topbar",
                 div { class: "ml-brand",
                     img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
-                    div { "Medlive Care" p { class: "ml-care-subtitle", "Doctor workspace" } }
                 }
                 StatusPill { label: if is_online { "ONLINE".to_string() } else { "OFFLINE".to_string() }, tone: if is_online { Some("success".to_string()) } else { Some("neutral".to_string()) } }
             }
