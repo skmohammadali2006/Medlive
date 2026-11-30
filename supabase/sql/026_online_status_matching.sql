@@ -61,3 +61,47 @@ END;
 $migration$;
 
 NOTIFY pgrst, 'reload schema';
+
+-- Internal dispatch runs only with service_role privileges. Permit it to move
+-- a pending request to offered, while keeping patient/doctor transitions locked.
+CREATE OR REPLACE FUNCTION public.enforce_consultation_status_transition()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_role text := coalesce(current_setting('request.jwt.claim.role', true), '');
+BEGIN
+  IF new.status IS NOT DISTINCT FROM old.status THEN RETURN new; END IF;
+  IF v_role = 'service_role' THEN
+    IF (old.status = 'payment_pending' AND new.status IN ('pending','cancelled'))
+       OR (old.status = 'pending' AND new.status IN ('offered','cancelled'))
+       OR (old.status = 'offered' AND new.status IN ('pending','cancelled'))
+       OR (old.status = 'declined' AND new.status IN ('pending','cancelled')) THEN
+      RETURN new;
+    END IF;
+  END IF;
+  IF old.status = 'offered' AND new.status IN ('accepted','declined') THEN
+    IF old.offer_expires_at IS NULL OR old.offer_expires_at <= now() THEN RAISE EXCEPTION 'This doctor offer has expired'; END IF;
+    IF auth.uid() IS DISTINCT FROM old.doctor_id THEN RAISE EXCEPTION 'Only the currently assigned doctor can respond to this offer'; END IF;
+    IF new.doctor_id IS DISTINCT FROM old.doctor_id THEN RAISE EXCEPTION 'The assigned doctor cannot be changed while responding to an offer'; END IF;
+    IF new.status = 'accepted' AND NOT EXISTS (SELECT 1 FROM public.doctor_profiles p WHERE p.id = old.doctor_id AND p.verification_status = 'verified') THEN RAISE EXCEPTION 'A verified doctor is required to accept a request'; END IF;
+    new.offer_expires_at := NULL;
+    RETURN new;
+  END IF;
+  IF old.status = 'accepted' AND new.status = 'in_progress' THEN RETURN new; END IF;
+  IF old.status = 'in_progress' AND new.status = 'completed' THEN RETURN new; END IF;
+  RAISE EXCEPTION 'Invalid consultation status transition: % -> %', old.status, new.status;
+END;
+$$;
+
+DO $migration$
+DECLARE v_def text;
+BEGIN
+  SELECT pg_get_functiondef('public.offer_next_doctor(uuid,integer)'::regprocedure) INTO v_def;
+  IF position('perform set_config(''request.jwt.claim.role'',''service_role'',true);' in v_def) = 0 THEN
+    v_def := replace(v_def, E'begin\n', E'begin\n  perform set_config(''request.jwt.claim.role'',''service_role'',true);\n');
+    EXECUTE v_def;
+  END IF;
+END;
+$migration$;
