@@ -606,11 +606,15 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .ml-care-app input[type="radio"] { accent-color: var(--color-accent); }
 .ml-brand-logo {
   display: block;
-  width: 42px;
-  height: 42px;
-  flex: 0 0 42px;
+  width: 58px;
+  height: 58px;
+  min-width: 58px;
+  flex: 0 0 58px;
   object-fit: contain;
-  border-radius: 12px;
+  object-position: center;
+  border-radius: 16px;
+  background: #FFFFFF;
+  padding: 2px;
 }
 .ml-session-restore {
   display: flex;
@@ -625,22 +629,31 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 }
 .ml-session-logo {
   display: block;
-  width: 84px;
-  height: 84px;
-  flex: 0 0 84px;
-  padding: 8px;
+  width: 96px;
+  height: 96px;
+  min-width: 96px;
+  flex: 0 0 96px;
+  padding: 4px;
   object-fit: contain;
+  object-position: center;
   box-sizing: border-box;
-  border-radius: 20px;
-  background: var(--color-background-surface);
+  border-radius: 22px;
+  background: #FFFFFF;
+  box-shadow: var(--shadow-low);
 }
 .ml-auth-brand-image {
   display: block;
-  width: 54px;
-  height: 54px;
-  flex: 0 0 54px;
+  width: 80px;
+  height: 80px;
+  min-width: 80px;
+  flex: 0 0 80px;
   object-fit: contain;
-  border-radius: 16px;
+  object-position: center;
+  padding: 3px;
+  box-sizing: border-box;
+  border-radius: 20px;
+  background: #FFFFFF;
+  box-shadow: var(--shadow-low);
 }
 .ml-settings-field {
   display: flex;
