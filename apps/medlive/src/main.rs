@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 
 mod validation;
 mod i18n;
-use medlive_design_system::{tokens, ChatBubble, ContactPage, ContactRequestData, EmptyState, InformationPage, InlineAlert, BRAND_NAME};
+use medlive_design_system::{ChatBubble, ContactPage, ContactRequestData, EmptyState, InformationPage, InlineAlert, BRAND_NAME};
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
     AuthSession, ConsultationRequestInput, PatientProfile, PatientProfileInput, SignUpOutcome,
@@ -889,7 +889,7 @@ fn App() -> Element {
                             session, selected, consultations, consultation_request_busy,
                             request_notice, error, consultation_error,
                         ),
-                        if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }
+                        {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }}
                     }
                 }
                 if let Some(message) = request_notice() {
@@ -951,7 +951,7 @@ fn App() -> Element {
                             session, selected, consultations, consultation_request_busy,
                             request_notice, error, consultation_error,
                         ),
-                        if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }
+                        {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }}
                     }
                     p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "After a doctor accepts, open Activity and join the secure audio call.")} }
                 }
