@@ -250,26 +250,26 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     throw new Error("A verified doctor profile is required to issue a prescription.");
   }
   const signatureKey = typeof doctor.signature_storage_path === "string" ? doctor.signature_storage_path : "";
-  if (!signatureKey.startsWith(`doctors/${participant.id}/signatures/`)) {
-    throw new Error("Upload your prescription signature in your professional profile before issuing a prescription.");
-  }
-  const signatureObject = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: signatureKey }));
-  const signatureBytes = await signatureObject.Body?.transformToByteArray();
-  if (!signatureBytes || signatureBytes.length === 0 || signatureBytes.length > 2 * 1024 * 1024) {
-    throw new Error("The saved doctor signature image is missing or invalid. Upload it again in your profile.");
-  }
-  const signatureMime = signatureObject.ContentType ?? "";
-  if (!["image/png", "image/jpeg"].includes(signatureMime)) {
-    throw new Error("The saved doctor signature must be a PNG or JPG image.");
-  }
 
   const medicines = Array.isArray(prescription.medicines) ? prescription.medicines : [];
   if (medicines.length === 0) throw new Error("A prescription must contain at least one medicine.");
 
   const pdf = await PDFDocument.create();
-  const signatureImage = signatureMime === "image/png"
-    ? await pdf.embedPng(signatureBytes)
-    : await pdf.embedJpg(signatureBytes);
+  let signatureImage: Awaited<ReturnType<typeof pdf.embedPng>> | null = null;
+  if (signatureKey.startsWith(`doctors/${participant.id}/signatures/`)) {
+    const signatureObject = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: signatureKey }));
+    const signatureBytes = await signatureObject.Body?.transformToByteArray();
+    if (!signatureBytes || signatureBytes.length === 0 || signatureBytes.length > 2 * 1024 * 1024) {
+      throw new Error("The saved doctor signature image is missing or invalid. Upload it again in your profile.");
+    }
+    const signatureMime = signatureObject.ContentType ?? "";
+    if (!["image/png", "image/jpeg"].includes(signatureMime)) {
+      throw new Error("The saved doctor signature must be a PNG or JPG image.");
+    }
+    signatureImage = signatureMime === "image/png"
+      ? await pdf.embedPng(signatureBytes)
+      : await pdf.embedJpg(signatureBytes);
+  }
   pdf.setTitle("Medlive prescription");
   pdf.setAuthor("Medlive");
   pdf.setSubject("Doctor-approved consultation prescription");
@@ -415,17 +415,27 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   if (y < 155) addPage();
   y -= 4;
   section("Doctor's signature");
-  const sigScale = Math.min(1, 158 / signatureImage.width, 42 / signatureImage.height);
-  const sigWidth = signatureImage.width * sigScale;
-  const sigHeight = signatureImage.height * sigScale;
-  page.drawImage(signatureImage, { x: margin + 2, y: y - sigHeight + 5, width: sigWidth, height: sigHeight });
-  page.drawText(clean(doctor.full_name), { x: margin + 2, y: y - sigHeight - 10, size: 9, font: bold, color: ink });
-  page.drawText("Registered medical practitioner", {
-    x: margin + 2, y: y - sigHeight - 23, size: 8, font, color: muted,
-  });
-  page.drawText("Doctor-uploaded signature image", {
-    x: margin + 2, y: y - sigHeight - 36, size: 7, font, color: muted,
-  });
+  if (signatureImage) {
+    const sigScale = Math.min(1, 158 / signatureImage.width, 42 / signatureImage.height);
+    const sigWidth = signatureImage.width * sigScale;
+    const sigHeight = signatureImage.height * sigScale;
+    page.drawImage(signatureImage, { x: margin + 2, y: y - sigHeight + 5, width: sigWidth, height: sigHeight });
+    page.drawText(clean(doctor.full_name), { x: margin + 2, y: y - sigHeight - 10, size: 9, font: bold, color: ink });
+    page.drawText("Registered medical practitioner", {
+      x: margin + 2, y: y - sigHeight - 23, size: 8, font, color: muted,
+    });
+    page.drawText("Doctor-uploaded signature image", {
+      x: margin + 2, y: y - sigHeight - 36, size: 7, font, color: muted,
+    });
+  } else {
+    page.drawText(clean(doctor.full_name), { x: margin + 2, y: y - 18, size: 9, font: bold, color: ink });
+    page.drawText("No signature image is saved to this profile yet.", {
+      x: margin + 2, y: y - 33, size: 8, font, color: muted,
+    });
+    page.drawText("Upload a signature in the doctor profile to include it on future prescriptions.", {
+      x: margin + 2, y: y - 47, size: 7, font, color: muted,
+    });
+  }
 
   const pages = pdf.getPages();
   pages.forEach((target, index) => {
