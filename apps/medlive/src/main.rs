@@ -168,17 +168,15 @@ fn App() -> Element {
     use_effect(move || {
         if !session_restore_complete() { return; }
         let current = session();
-        spawn(async move {
-            let mut store = SecureSessionStore::new();
-            match current {
-                Some(active) => {
-                    if let Ok(serialized) = serde_json::to_string(&active) {
-                        let _ = store.save(&serialized);
-                    }
+        let mut store = SecureSessionStore::new();
+        match current {
+            Some(active) => {
+                if let Ok(serialized) = serde_json::to_string(&active) {
+                    let _ = store.save(&serialized);
                 }
-                None => { let _ = store.clear(); }
             }
-        });
+            None => { let _ = store.clear(); }
+        }
     });
 
     use_effect(move || {
