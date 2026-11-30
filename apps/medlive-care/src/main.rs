@@ -6,8 +6,7 @@ use medlive_supabase::AudioCallSession;
 const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
 const PRIVACY_VERSION: &str = "medlive-doctor-privacy-draft-v1";
 use medlive_supabase::{
-    AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorAvailability,
-    DoctorAvailabilityInput, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
+    AuthSession, ClinicalNote, ClinicalNoteInput, ConsultationMessage, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry, DoctorServiceArea, DoctorServiceAreaInput,
     DoctorProfile, DoctorProfileInput, DoctorRequest, Prescription, PrescriptionInput,
     DoctorWalletSummary, DoctorWithdrawalRequest, DoctorBankPayoutDetails, SignUpOutcome, SupabaseClient,
 };
@@ -78,7 +77,6 @@ fn App() -> Element {
     let mut withdrawal_busy = use_signal(|| false);
     let mut withdrawal_error = use_signal(String::new);
     let mut withdrawal_notice = use_signal(String::new);
-    let mut availability = use_signal(Vec::<DoctorAvailability>::new);
     let mut service_areas = use_signal(Vec::<DoctorServiceArea>::new);
     let mut geolocation = use_signal(Geolocation::new);
     let mut service_area_latitude = use_signal(String::new);
@@ -179,10 +177,6 @@ fn App() -> Element {
                             match auth_client.list_doctor_withdrawals(&current_session).await {
                                 Ok((updated, rows)) => { current_session = updated; withdrawals.set(rows); }
                                 Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
-                            }
-                            match auth_client.list_doctor_availability(&current_session).await {
-                                Ok((updated, rows)) => { current_session = updated; availability.set(rows); }
-                                Err(err) => error.set(err.to_string()),
                             }
                             match auth_client.list_doctor_credentials(&current_session).await {
                                 Ok((updated, rows)) => { current_session = updated; credentials.set(rows); }
@@ -671,7 +665,6 @@ fn App() -> Element {
     let prescription_rows = prescriptions();
     let chat_message_rows = chat_messages();
     let withdrawal_rows = withdrawals();
-    let availability_rows = availability();
     let credential_rows = credentials();
     let service_area_rows = service_areas();
     let is_online = current_profile.is_accepting_requests;
@@ -1782,80 +1775,6 @@ fn App() -> Element {
                                 p { class: "ml-small ml-muted", "Radius: {area.radius_km:.0} km. Coordinates: {area.latitude.unwrap_or_default():.5}, {area.longitude.unwrap_or_default():.5}" }
                             }
                         }
-                    }
-                }
-                div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "Weekly availability" }
-                    p { class: "ml-small ml-muted", "Set recurring consultation hours. Times use India Standard Time unless you change the timezone in your project settings." }
-                    label { "Weekday, 0 Sunday to 6 Saturday" }
-                    input { r#type: "number", min: "0", max: "6", value: "{schedule_weekday}", oninput: move |e| schedule_weekday.set(e.value()) }
-                    label { "Start time" }
-                    input { r#type: "time", value: "{schedule_start}", oninput: move |e| schedule_start.set(e.value()) }
-                    label { "End time" }
-                    input { r#type: "time", value: "{schedule_end}", oninput: move |e| schedule_end.set(e.value()) }
-                    button {
-                        class: "ml-button ml-button--primary ml-button--block",
-                        disabled: schedule_saving(),
-                        onclick: move |_| {
-                            let c = client.read().as_ref().cloned(); let s = session();
-                            let input = DoctorAvailabilityInput {
-                                weekday: schedule_weekday().parse::<i16>().unwrap_or(-1),
-                                start_time: schedule_start().clone(),
-                                end_time: schedule_end().clone(),
-                                timezone: "Asia/Kolkata".to_string(),
-                                is_enabled: true,
-                            };
-                            schedule_saving.set(true); error.set(String::new());
-                            spawn(async move {
-                                if let (Some(c), Some(s)) = (c, s) {
-                                    match c.add_doctor_availability(&s, &input).await {
-                                        Ok((updated_session, row)) => {
-                                            session.set(Some(updated_session));
-                                            let mut current = availability(); current.push(row); availability.set(current);
-                                            notice.set("Availability added.".to_string());
-                                        }
-                                        Err(err) => error.set(err.to_string()),
-                                    }
-                                }
-                                schedule_saving.set(false);
-                            });
-                        },
-                        if schedule_saving() { "Adding hours…" } else { "Add availability" }
-                    }
-                    if availability().is_empty() {
-                        p { class: "ml-small ml-muted", "No weekly hours added yet." }
-                    } else {
-                        {availability_rows.iter().map(|entry| {
-                            let availability_id = entry.id.clone();
-                            let day_label = weekday_name(entry.weekday);
-                            let hours_label = format!("{} to {}", entry.start_time, entry.end_time);
-                            rsx! {
-                            div { class: "ml-profile-row",
-                                div { style: "flex:1",
-                                    strong { "{day_label}" }
-                                    p { class: "ml-small ml-muted", "{hours_label} · {entry.timezone}" }
-                                }
-                                button {
-                                    class: "ml-button ml-button--secondary",
-                                    onclick: move |_| {
-                                        let c = client.read().as_ref().cloned(); let s = session(); let id = availability_id.clone();
-                                        spawn(async move {
-                                            if let (Some(c), Some(s)) = (c, s) {
-                                                match c.delete_doctor_availability(&s, &id).await {
-                                                    Ok(updated_session) => {
-                                                        session.set(Some(updated_session));
-                                                        availability.set(availability().into_iter().filter(|row| row.id != id).collect());
-                                                    }
-                                                    Err(err) => error.set(err.to_string()),
-                                                }
-                                            }
-                                        });
-                                    },
-                                    "Remove"
-                                }
-                            }
-                            }
-                        })}
                     }
                 }
                 if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
