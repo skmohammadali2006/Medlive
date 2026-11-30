@@ -612,6 +612,28 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   object-fit: contain;
   border-radius: 12px;
 }
+.ml-session-restore {
+  display: flex;
+  min-height: 100dvh;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 32px 20px;
+  text-align: center;
+  background: var(--color-background-body);
+}
+.ml-session-logo {
+  display: block;
+  width: 84px;
+  height: 84px;
+  flex: 0 0 84px;
+  padding: 8px;
+  object-fit: contain;
+  box-sizing: border-box;
+  border-radius: 20px;
+  background: var(--color-background-surface);
+}
 .ml-auth-brand-image {
   display: block;
   width: 54px;
