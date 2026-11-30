@@ -219,8 +219,8 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
 
   const rows = await doctorRows("prescriptions", {
     select: "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at",
-    id: \`eq.\${prescriptionId}\`,
-    doctor_id: \`eq.\${participant.id}\`,
+    id: `eq.${prescriptionId}`,
+    doctor_id: `eq.${participant.id}`,
     limit: "1",
   });
   const prescription = rows?.[0];
@@ -230,7 +230,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
 
   const consultationRows = await doctorRows("consultation_requests", {
     select: "id,patient_id,doctor_id,patient_display_name,status,specialty",
-    id: \`eq.\${prescription.consultation_id}\`,
+    id: `eq.${prescription.consultation_id}`,
     limit: "1",
   });
   const consultation = consultationRows?.[0];
@@ -242,7 +242,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
 
   const doctorRowsData = await doctorRows("doctor_profiles", {
     select: "id,full_name,registration_number,registration_council,verification_status,signature_storage_path",
-    id: \`eq.\${participant.id}\`,
+    id: `eq.${participant.id}`,
     limit: "1",
   });
   const doctor = doctorRowsData?.[0];
@@ -250,7 +250,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     throw new Error("A verified doctor profile is required to issue a prescription.");
   }
   const signatureKey = typeof doctor.signature_storage_path === "string" ? doctor.signature_storage_path : "";
-  if (!signatureKey.startsWith(\`doctors/\${participant.id}/signatures/\`)) {
+  if (!signatureKey.startsWith(`doctors/${participant.id}/signatures/`)) {
     throw new Error("Upload your prescription signature in your professional profile before issuing a prescription.");
   }
   const signatureObject = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: signatureKey }));
@@ -318,7 +318,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     const lines: string[] = [];
     let line = "";
     for (const word of words) {
-      const candidate = line ? \`\${line} \${word}\` : word;
+      const candidate = line ? `${line} ${word}` : word;
       if (line && selectedFont.widthOfTextAtSize(candidate, size) > maxWidth) {
         lines.push(line);
         line = word;
@@ -351,7 +351,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     page.drawText(clean(value).slice(0, 60), { x: x + 11, y: top - 39, size: 10, font: bold, color: ink });
   };
 
-  page.drawText(\`Issued: \${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC\`, {
+  page.drawText(`Issued: ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`, {
     x: margin, y, size: 8, font, color: muted,
   });
   y -= 27;
@@ -361,8 +361,8 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   infoCard(margin, cardTop, cardWidth, "Patient", consultation.patient_display_name || "Patient");
   infoCard(margin + cardWidth + cardGap, cardTop, cardWidth, "Doctor", doctor.full_name);
   y = cardTop - 77;
-  drawWrapped(\`Registration: \${doctor.registration_number || "Not recorded"}\`, margin, cardWidth, 8, false, 11);
-  drawWrapped(\`Council: \${doctor.registration_council || "Not recorded"}\`, margin + cardWidth + cardGap, cardWidth, 8, false, 11);
+  drawWrapped(`Registration: ${doctor.registration_number || "Not recorded"}`, margin, cardWidth, 8, false, 11);
+  drawWrapped(`Council: ${doctor.registration_council || "Not recorded"}`, margin + cardWidth + cardGap, cardWidth, 8, false, 11);
   y -= 8;
 
   section("Diagnosis");
@@ -378,7 +378,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     const duration = clean(item.duration || "Duration not specified");
     const rowLines = Math.max(
       wrapLines(name, 10, contentWidth - 38, true).length,
-      wrapLines(\`\${dose}  |  \${frequency}  |  \${duration}\`, 8, contentWidth - 38).length,
+      wrapLines(`${dose}  |  ${frequency}  |  ${duration}`, 8, contentWidth - 38).length,
     );
     const rowHeight = Math.max(48, 28 + rowLines * 12);
     if (y - rowHeight < 70) addPage();
@@ -394,7 +394,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       page.drawText(line, { x: margin + 34, y: rowY, size: 10, font: bold, color: ink });
       rowY -= 12;
     }
-    for (const line of wrapLines(\`\${dose}  |  \${frequency}  |  \${duration}\`, 8, contentWidth - 38)) {
+    for (const line of wrapLines(`${dose}  |  ${frequency}  |  ${duration}`, 8, contentWidth - 38)) {
       page.drawText(line, { x: margin + 34, y: rowY - 1, size: 8, font, color: muted });
       rowY -= 11;
     }
@@ -435,10 +435,10 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       thickness: 0.6,
       color: border,
     });
-    target.drawText(\`Consultation: \${clean(prescription.consultation_id)}\`, {
+    target.drawText(`Consultation: ${clean(prescription.consultation_id)}`, {
       x: margin, y: 25, size: 7, font, color: muted,
     });
-    target.drawText(\`Page \${index + 1} of \${pages.length}\`, {
+    target.drawText(`Page ${index + 1} of ${pages.length}`, {
       x: pageWidth - margin - 54, y: 25, size: 7, font, color: muted,
     });
   });
@@ -446,7 +446,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   const pdfBytes = await pdf.save();
   const digest = await crypto.subtle.digest("SHA-256", pdfBytes);
   const hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
-  const key = \`prescriptions/\${prescription.id}/\${crypto.randomUUID()}.pdf\`;
+  const key = `prescriptions/${prescription.id}/${crypto.randomUUID()}.pdf`;
 
   await r2.client.send(new PutObjectCommand({
     Bucket: r2.bucket,
@@ -459,7 +459,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
 
   const base = Deno.env.get("SUPABASE_URL")!;
   const update = await fetch(
-    \`\${base}/rest/v1/prescriptions?id=eq.\${prescription.id}&doctor_id=eq.\${participant.id}&status=eq.draft\`,
+    `${base}/rest/v1/prescriptions?id=eq.${prescription.id}&doctor_id=eq.${participant.id}&status=eq.draft`,
     {
       method: "PATCH",
       headers: {
@@ -475,7 +475,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
     throw new Error(
       details
-        ? \`The PDF was created but the prescription record could not be finalized: \${details.slice(0, 260)}\`
+        ? `The PDF was created but the prescription record could not be finalized: ${details.slice(0, 260)}`
         : "The PDF was created but the prescription record could not be finalized.",
     );
   }
@@ -486,8 +486,8 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
   const existingRows = await doctorRows("prescriptions", {
     select: "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at",
-    id: \`eq.\${prescription.id}\`,
-    doctor_id: \`eq.\${participant.id}\`,
+    id: `eq.${prescription.id}`,
+    doctor_id: `eq.${participant.id}`,
     limit: "1",
   });
   if (existingRows?.[0]?.status === "signed") {
