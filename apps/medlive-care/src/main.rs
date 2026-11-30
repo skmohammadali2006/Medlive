@@ -150,11 +150,8 @@ fn App() -> Element {
 
     use_effect(move || {
         let auth_client = client.read().as_ref().cloned();
-        let stored = {
-            let mut store = SecureSessionStore::new();
-            store.load().ok().flatten()
-        };
         spawn(async move {
+            let stored = SecureSessionStore::load_async().await.ok().flatten();
             if let (Some(auth_client), Some(serialized)) = (auth_client, stored) {
                 if let Ok(saved_session) = serde_json::from_str::<AuthSession>(&serialized) {
                     match auth_client.get_doctor_profile(&saved_session).await {
@@ -198,11 +195,10 @@ fn App() -> Element {
                             session.set(Some(current_session));
                         }
                         Ok((updated_session, None)) => session.set(Some(updated_session)),
-                        Err(_) => { let mut invalid_store = SecureSessionStore::new(); let _ = invalid_store.clear(); }
+                        Err(_) => { let _ = SecureSessionStore::clear_async().await; }
                     }
                 } else {
-                    let mut invalid_store = SecureSessionStore::new();
-                    let _ = invalid_store.clear();
+                    let _ = SecureSessionStore::clear_async().await;
                 }
             }
             session_restore_complete.set(true);
@@ -213,15 +209,18 @@ fn App() -> Element {
     use_effect(move || {
         if !session_restore_complete() { return; }
         let current = session();
-        let mut store = SecureSessionStore::new();
-        match current {
-            Some(active) => {
-                if let Ok(serialized) = serde_json::to_string(&active) {
-                    let _ = store.save(&serialized);
+        spawn(async move {
+            match current {
+                Some(active) => {
+                    if let Ok(serialized) = serde_json::to_string(&active) {
+                        let _ = SecureSessionStore::save_async(serialized).await;
+                    }
+                }
+                None => {
+                    let _ = SecureSessionStore::clear_async().await;
                 }
             }
-            None => { let _ = store.clear(); }
-        }
+        });
     });
 
     use_effect(move || {
