@@ -975,7 +975,7 @@ fn App() -> Element {
                                     consultation_request_busy.set(false);
                                 });
                             },
-                            {if consultation_request_busy() { crate::i18n::tr(&language(), "Sending urgent request…") } else { crate::i18n::tr(&language(), "Request urgent doctor") }}
+                            {if consultation_request_busy() { crate::i18n::tr(&language(), "Finding a nearby doctor…") } else { crate::i18n::tr(&language(), "Request urgent doctor call") }}
                         }
                     }
                 }
@@ -1217,7 +1217,7 @@ fn App() -> Element {
                                             consultation_request_busy.set(false);
                                         });
                                     },
-                                    if consultation_request_busy() { {crate::i18n::tr(&language(), "Requesting consultation…")} } else { "Request {requested_specialty} consultation" }
+                                    if consultation_request_busy() { {crate::i18n::tr(&language(), "Finding a doctor…")} } else { "Call nearest available doctor" }
                                 }
                             }
                             }
@@ -1525,7 +1525,7 @@ fn App() -> Element {
                                             audio_call_loading.set(false);
                                         });
                                     },
-                                    if audio_call_loading() { "Preparing audio call…" } else { "Start or join audio call" }
+                                    if audio_call_loading() { "Preparing audio call…" } else { "Call doctor" }
                                 }
                             }
                             if consultation_is_active {
@@ -2057,37 +2057,11 @@ fn App() -> Element {
                     div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
                 }
                 div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "About and support")} }
-                    div { class: "ml-profile-link-grid",
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), {crate::i18n::tr(&language(), "About Medlive")} }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), {crate::i18n::tr(&language(), "Privacy policy")} }
-                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), {crate::i18n::tr(&language(), "Terms and conditions")} }
-                        button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, {crate::i18n::tr(&language(), "Contact us")} }
-                    }
-                    p { class: "ml-field-help", {crate::i18n::tr(&language(), "Legal pages are pre-release drafts and must be completed before public launch.")} }
-                }
-                p { class: "ml-auth-footnote", {crate::i18n::tr(&language(), "For your security, session credentials are kept in app memory in this development milestone. Persistent login will be enabled only after Android Keystore and iOS Keychain storage are integrated.")} }
-            }
-        },
-    };
-
-    rsx! {
-        style { "{styles}" }
-        div { class: "ml-app",
-            if auth_restoring() {
-                section { class: "ml-session-restore",
-                    img { class: "ml-session-logo", src: asset!("/assets/medlive-patient-logo.png"), alt: "Medlive" }
-                    strong { "Medlive" }
-                    p { class: "ml-small ml-muted", "Restoring your secure session…" }
-                }
-            } else if screen() == Screen::Main {
-                header { class: "ml-topbar",
-                    div { class: "ml-brand",
-                        span { class: "ml-brand-mark", "M" }
-                        span { "{BRAND_NAME}" }
-                    }
-                    label { class: "ml-language-control", {crate::i18n::tr(&language(), "Language")}
+                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Settings")} }
+                    label { class: "ml-settings-field",
+                        span { {crate::i18n::tr(&language(), "Language")} }
                         select {
+                            class: "ml-settings-select",
                             value: "{language}",
                             aria_label: {crate::i18n::tr(&language(), "Choose app language")},
                             onchange: move |event| {
@@ -2108,6 +2082,37 @@ fn App() -> Element {
                             option { value: "hi", "हिन्दी" }
                             option { value: "bn", "বাংলা" }
                         }
+                    }
+                    p { class: "ml-field-help", {crate::i18n::tr(&language(), "Your language preference is saved to your Medlive profile.")} }
+                }
+                div { class: "ml-card ml-list",
+                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "About and support")} }
+                    div { class: "ml-profile-link-grid",
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("about".to_string())), {crate::i18n::tr(&language(), "About Medlive")} }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("privacy".to_string())), {crate::i18n::tr(&language(), "Privacy policy")} }
+                        button { class: "ml-profile-link", onclick: move |_| info_page.set(Some("terms".to_string())), {crate::i18n::tr(&language(), "Terms and conditions")} }
+                        button { class: "ml-profile-link", onclick: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); }, {crate::i18n::tr(&language(), "Contact us")} }
+                    }
+                    p { class: "ml-field-help", {crate::i18n::tr(&language(), "Legal pages are pre-release drafts and must be completed before public launch.")} }
+                }
+            }
+        },
+    };
+
+    rsx! {
+        style { "{styles}" }
+        div { class: "ml-app",
+            if auth_restoring() {
+                section { class: "ml-session-restore",
+                    img { class: "ml-session-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
+                    strong { "Medlive" }
+                    p { class: "ml-small ml-muted", "Restoring your secure session…" }
+                }
+            } else if screen() == Screen::Main {
+                header { class: "ml-topbar",
+                    div { class: "ml-brand",
+                        img { class: "ml-brand-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
+                        span { "{BRAND_NAME}" }
                     }
                     button {
                         class: "ml-avatar",
@@ -2169,18 +2174,6 @@ fn App() -> Element {
                     on_back: move |_| info_page.set(None),
                 }
             } else {
-                div { class: "ml-main ml-auth-info-links",
-                    label { class: "ml-language-control", {crate::i18n::tr(&language(), "Language")}
-                        select {
-                            value: "{language}",
-                            aria_label: {crate::i18n::tr(&language(), "Choose app language")},
-                            onchange: move |event| language.set(crate::i18n::Language::from_code(&event.value()).code().to_string()),
-                            option { value: "en", "English" }
-                            option { value: "hi", "हिन्दी" }
-                            option { value: "bn", "বাংলা" }
-                        }
-                    }
-                }
                 {auth_page}
                 div { class: "ml-main ml-auth-info-links",
                     div { class: "ml-profile-link-grid",
