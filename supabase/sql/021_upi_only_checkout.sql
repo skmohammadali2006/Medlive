@@ -151,6 +151,10 @@ begin
     update public.consultation_payments
     set status = 'paid', paid_at = now(), verified_at = now(), review_note = nullif(btrim(p_note), '')
     where id = p_payment_id;
+    -- This RPC is executable only by service_role. Set the transaction-local
+    -- legacy claim expected by enforce_consultation_status_transition().
+    -- It resets automatically when the transaction ends.
+    perform set_config('request.jwt.claim.role', 'service_role', true);
     update public.consultation_requests
     set payment_status = 'paid',
         status = case when v_standard then 'pending' else status end,
