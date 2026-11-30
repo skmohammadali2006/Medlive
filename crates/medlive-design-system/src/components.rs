@@ -111,10 +111,10 @@ pub struct ContactRequestData {
 /// Text is a pre-release draft and must be checked against the operating entity's final legal terms.
 #[component]
 pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
-    let (title, subtitle) = match page.as_str() {
-        "about" => ("About Medlive", "Connected care, with people and clinical decisions at the centre."),
-        "privacy" => ("Privacy policy", "A pre-release summary of how Medlive currently handles account and health information."),
-        _ => ("Terms and conditions", "Pre-release terms for using Medlive and Medlive Care."),
+    let title = match page.as_str() {
+        "about" => "About Medlive",
+        "privacy" => "Privacy policy",
+        _ => "Terms and conditions",
     };
 
     rsx! {
@@ -125,9 +125,7 @@ pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
                 "← Back"
             }
             div { class: "ml-page-top",
-                div { class: "ml-eyebrow", "MEDLIVE INFORMATION" }
                 h1 { class: "ml-page-heading", "{title}" }
-                p { class: "ml-page-description", "{subtitle}" }
             }
             if page == "about" {
                 div { class: "ml-info-card",
@@ -248,9 +246,7 @@ pub fn ContactPage(
                 "← Back"
             }
             div { class: "ml-page-top",
-                div { class: "ml-eyebrow", "HELP AND SUPPORT" }
                 h1 { class: "ml-page-heading", "Contact us" }
-                p { class: "ml-page-description", "Send a support request. Do not include passwords, OTPs or information about another patient." }
             }
             div { class: "ml-info-card ml-contact-form",
                 label { class: "ml-field-label", "What do you need help with?" }
