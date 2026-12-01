@@ -321,6 +321,65 @@ class GeolocationPlugin(private val activity: Activity) {
     return output ?: JSONObject(mapOf("error" to "Timeout waiting for location.")).toString()
   }
 
+  private fun resolveLocalityLabel(latitude: Double, longitude: Double): String {
+    val fallback = String.format(java.util.Locale.US, "%.4f, %.4f", latitude, longitude)
+    return try {
+      if (!android.location.Geocoder.isPresent()) return fallback
+      val geocoder = android.location.Geocoder(activity, java.util.Locale.getDefault())
+      var address: android.location.Address? = null
+      if (android.os.Build.VERSION.SDK_INT >= 33) {
+        val latch = CountDownLatch(1)
+        try {
+          geocoder.getFromLocation(latitude, longitude, 1) { list ->
+            address = list.firstOrNull()
+            latch.countDown()
+          }
+          latch.await(2500L, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+        }
+      } else {
+        @Suppress("DEPRECATION")
+        address = try { geocoder.getFromLocation(latitude, longitude, 1)?.firstOrNull() } catch (_: Exception) { null }
+      }
+      val resolved = address ?: return fallback
+      val parts = listOfNotNull(
+        resolved.subLocality?.trim()?.takeIf { it.isNotEmpty() },
+        resolved.locality?.trim()?.takeIf { it.isNotEmpty() },
+        resolved.subAdminArea?.trim()?.takeIf { it.isNotEmpty() },
+        resolved.adminArea?.trim()?.takeIf { it.isNotEmpty() },
+      ).distinct()
+      when {
+        parts.size >= 2 -> "${parts[0]}, ${parts[1]}"
+        parts.size == 1 -> parts[0]
+        else -> fallback
+      }
+    } catch (_: Exception) {
+      fallback
+    }
+  }
+
+  fun detectCurrentLocalityJson(optionsJson: String?): String {
+    val rawPos = getCurrentPositionJson(optionsJson)
+    return try {
+      val parsed = JSONObject(rawPos)
+      if (parsed.has("error")) {
+        rawPos
+      } else {
+        val coords = parsed.getJSONObject("coords")
+        val lat = coords.getDouble("latitude")
+        val lng = coords.getDouble("longitude")
+        val label = resolveLocalityLabel(lat, lng)
+        JSONObject().apply {
+          put("latitude", lat)
+          put("longitude", lng)
+          put("label", label)
+        }.toString()
+      }
+    } catch (_: Exception) {
+      JSONObject(mapOf("error" to "Could not resolve location label.")).toString()
+    }
+  }
+
   fun openDialer(phoneNumber: String?): Int {
     val digits = phoneNumber?.trim().orEmpty().filter { it.isDigit() || it == '+' }
     if (digits.isEmpty()) return 0

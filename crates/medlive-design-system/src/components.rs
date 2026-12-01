@@ -331,34 +331,42 @@ pub fn PeekLiveBannerRail(
     }
 }
 
-/// Signature frosted trust-pillar card & clinical wordmark footer.
+/// Signature dark-indigo closing brand & clinical trust showcase card.
 #[component]
 pub fn ClinicalWordmarkFooter(
     wordmark: String,
+    logo: Asset,
+    badge_label: String,
     pillars: Vec<(ClinicalIcon, String, String)>,
     #[props(default = None)] tagline: Option<String>,
 ) -> Element {
     rsx! {
         footer { class: "ml-brand-footer",
-            div { class: "ml-brand-proof-card",
-                for (pillar_icon, headline, caption) in pillars {
-                    div { class: "ml-proof-col",
-                        div { class: "ml-proof-icon",
-                            SvgIcon { icon: pillar_icon, size: 17 }
+            div { class: "ml-footer-card",
+                div { class: "ml-footer-glow" }
+                div { class: "ml-footer-brand-row",
+                    div { class: "ml-footer-brand-left",
+                        img { class: "ml-footer-logo", src: logo, alt: "{wordmark}" }
+                        div { class: "ml-footer-brand-meta",
+                            strong { class: "ml-footer-wordmark", "{wordmark}" }
+                            if let Some(ref sub) = tagline {
+                                span { class: "ml-footer-tagline", "{sub}" }
+                            }
                         }
-                        div { class: "ml-proof-value", "{headline}" }
-                        div { class: "ml-proof-label", "{caption}" }
                     }
+                    span { class: "ml-footer-badge", "{badge_label}" }
                 }
-            }
-            div { class: "ml-wordmark-wrap",
-                div { class: "ml-wordmark",
-                    span { class: "ml-wordmark-dot", "•" }
-                    span { "{wordmark}" }
-                    span { class: "ml-wordmark-dot", "•" }
-                }
-                if let Some(sub) = tagline {
-                    p { class: "ml-brand-tagline", "{sub}" }
+                div { class: "ml-footer-divider" }
+                div { class: "ml-footer-pillars",
+                    for (pillar_icon, headline, caption) in pillars {
+                        div { class: "ml-footer-tile",
+                            div { class: "ml-footer-tile-icon",
+                                SvgIcon { icon: pillar_icon, size: 17 }
+                            }
+                            span { class: "ml-footer-tile-val", "{headline}" }
+                            span { class: "ml-footer-tile-cap", "{caption}" }
+                        }
+                    }
                 }
             }
         }

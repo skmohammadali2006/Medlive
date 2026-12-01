@@ -972,78 +972,124 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   gap: 10px 8px;
 }}
 .ml-brand-footer {{
-  margin-top: 6px;
-  padding: 6px 0 12px;
+  margin-top: 8px;
+  padding: 4px 0 14px;
+}}
+.ml-footer-card {{
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  padding: 18px 16px;
+  background: linear-gradient(145deg, #21328F 0%, #162266 58%, #0E1745 100%);
+  border: 1px solid rgba(125, 211, 252, 0.22);
+  box-shadow: 0 14px 34px rgba(21, 34, 99, 0.22);
+  color: #FFFFFF;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 16px;
+  gap: 14px;
 }}
-.ml-brand-proof-card {{
+.ml-footer-glow {{
+  position: absolute;
+  top: -42px;
+  right: -42px;
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(20, 190, 240, 0.28) 0%, transparent 70%);
+  pointer-events: none;
+}}
+.ml-footer-brand-row {{
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}}
+.ml-footer-brand-left {{
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}}
+.ml-footer-logo {{
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: #FFFFFF;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  flex-shrink: 0;
+}}
+.ml-footer-brand-meta {{
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}}
+.ml-footer-wordmark {{
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: #FFFFFF;
+  line-height: 1.15;
+}}
+.ml-footer-tagline {{
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.78);
+  line-height: 1.3;
+}}
+.ml-footer-badge {{
+  padding: 5px 10px;
+  border-radius: var(--radius-full);
+  background: rgba(20, 190, 240, 0.18);
+  border: 1px solid rgba(20, 190, 240, 0.42);
+  color: #7DD3FC;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}}
+.ml-footer-divider {{
+  height: 1px;
+  background: rgba(255, 255, 255, 0.14);
+}}
+.ml-footer-pillars {{
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-radius: 18px;
-  padding: 14px 8px;
-  background: var(--color-background-surface);
-  border: 1px solid var(--color-border);
-  box-shadow: 0 3px 12px rgba(18, 34, 71, 0.04);
+  gap: 8px;
 }}
-.ml-proof-col {{
+.ml-footer-tile {{
+  border-radius: 14px;
+  padding: 10px 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 4px;
-  padding: 0 6px;
+  gap: 3px;
 }}
-.ml-proof-col + .ml-proof-col {{
-  border-left: 1px solid var(--color-border);
-}}
-.ml-proof-icon {{
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--color-info-muted) 90%, #FFFFFF);
-  color: var(--color-clinical-indigo);
+.ml-footer-tile-icon {{
+  color: #7DD3FC;
   display: grid;
   place-items: center;
   margin-bottom: 2px;
 }}
-.ml-proof-value {{
-  font-size: 13px;
+.ml-footer-tile-val {{
+  font-size: 12.5px;
   font-weight: 800;
-  letter-spacing: -0.015em;
-  color: var(--color-text-primary);
+  color: #FFFFFF;
   line-height: 1.15;
 }}
-.ml-proof-label {{
+.ml-footer-tile-cap {{
   font-size: 10.5px;
-  font-weight: 600;
-  color: var(--color-text-tertiary);
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.72);
   line-height: 1.25;
-}}
-.ml-wordmark-wrap {{
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 0;
-  text-align: center;
-}}
-.ml-wordmark {{
-  font-size: 25px;
-  font-weight: 850;
-  letter-spacing: -0.04em;
-  color: var(--color-clinical-indigo);
-  line-height: 1;
-}}
-.ml-wordmark-dot {{ color: var(--color-clinical-cyan); }}
-.ml-brand-tagline {{
-  margin: 0;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--color-text-tertiary);
-  letter-spacing: 0.01em;
 }}
 
 /* Practo-Inspired Account / Profile Experience */
@@ -2156,6 +2202,13 @@ input[type="file"] {{
   font-weight: 800;
   color: var(--color-text-primary);
 }}
+.ml-auth-brand.is-centered {{
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 6px 0 4px;
+}}
 .ml-auth-brand-image {{
   width: 48px;
   height: 48px;
@@ -2165,7 +2218,33 @@ input[type="file"] {{
   border: 1px solid var(--color-border);
   box-shadow: var(--shadow-low);
 }}
+.ml-auth-brand.is-centered .ml-auth-brand-image {{
+  width: 62px;
+  height: 62px;
+  border-radius: 18px;
+  box-shadow: 0 10px 26px rgba(35, 51, 142, 0.14);
+}}
+.ml-auth-brand-name {{
+  font-size: 23px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--color-clinical-indigo);
+  line-height: 1.15;
+}}
 .ml-auth-intro, .ml-auth-heading {{ display: flex; flex-direction: column; gap: 6px; }}
+.ml-auth-intro.is-centered, .ml-auth-heading.is-centered {{ align-items: center; text-align: center; }}
+.ml-inline-link-btn {{
+  display: inline;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--color-accent);
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}}
 .ml-auth-feature-list {{ display: flex; flex-direction: column; gap: 10px; }}
 .ml-auth-feature {{
   display: flex;
@@ -2247,6 +2326,14 @@ input[type="file"] {{
 .ml-splash--doctor {{
   background: radial-gradient(circle at 50% 42%, #DC2626 0%, #B91C1C 62%, #881313 100%);
 }}
+.ml-splash-inner {{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+}}
 .ml-splash-logo {{
   width: 112px;
   height: 112px;
@@ -2254,6 +2341,20 @@ input[type="file"] {{
   object-fit: cover;
   box-shadow: 0 20px 48px rgba(15, 23, 42, 0.22);
   animation: mlSplashReveal 420ms var(--ease-standard) both;
+}}
+.ml-splash-title {{
+  font-size: 27px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  animation: mlSplashReveal 480ms var(--ease-standard) both;
+}}
+.ml-splash-title.is-patient {{
+  color: #23338E;
+}}
+.ml-splash-title.is-doctor {{
+  color: #FFFFFF;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
 }}
 @keyframes mlSplashReveal {{
   0% {{ opacity: 0; transform: scale(0.86); }}

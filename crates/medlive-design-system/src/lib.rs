@@ -142,6 +142,7 @@ mod tests {
         assert!(css.contains(".ml-peek-rail"));
         assert!(css.contains(".ml-concern-rail"));
         assert!(css.contains(".ml-splash"));
+        assert!(css.contains(".ml-footer-card"));
         assert!(css.contains(".ml-celebrate-card"));
         assert!(css.contains(".ml-ptr-indicator"));
         assert!(css.contains("prefers-color-scheme: dark"));

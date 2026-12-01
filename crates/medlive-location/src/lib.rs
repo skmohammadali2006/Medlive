@@ -567,6 +567,79 @@ mod android_bridge {
     ) -> std::result::Result<String, String> {
         call_string_method(plugin, "pickFileJson", Some(&options_json))
     }
+
+    #[allow(non_snake_case)]
+    pub(super) fn detectCurrentLocalityJson(
+        plugin: &GeolocationPlugin,
+        options_json: String,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "detectCurrentLocalityJson", Some(&options_json))
+    }
+}
+
+/// Live GPS position with human-readable locality label.
+#[derive(Debug, Clone)]
+pub struct DetectedLocality {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub label: String,
+}
+
+/// Detects current device GPS coordinates and resolves a clean neighbourhood/city label.
+pub async fn detect_current_locality_async(options: PositionOptions) -> Result<DetectedLocality> {
+    #[cfg(target_os = "android")]
+    {
+        let options_json = serde_json::to_string(&options)?;
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("medlive-locality".to_string())
+            .spawn(move || {
+                let res = (|| -> Result<DetectedLocality> {
+                    let mut geo = Geolocation::new();
+                    let current = geo.check_permissions()?;
+                    let granted = current.location == PermissionState::Granted
+                        || current.coarse_location == PermissionState::Granted;
+                    if !granted {
+                        let req = geo.request_permissions()?;
+                        if req.location != PermissionState::Granted
+                            && req.coarse_location != PermissionState::Granted
+                        {
+                            return Err(LocationError::PermissionDenied);
+                        }
+                    }
+                    let plugin = geo.get_plugin()?;
+                    let raw = android_bridge::detectCurrentLocalityJson(plugin, options_json)?;
+                    let val: serde_json::Value = serde_json::from_str(&raw)?;
+                    if let Some(msg) = val.get("error").and_then(serde_json::Value::as_str) {
+                        return Err(LocationError::LocationUnavailable(msg.to_string()));
+                    }
+                    let lat = val.get("latitude").and_then(serde_json::Value::as_f64).ok_or_else(|| LocationError::LocationUnavailable("Missing latitude.".into()))?;
+                    let lng = val.get("longitude").and_then(serde_json::Value::as_f64).ok_or_else(|| LocationError::LocationUnavailable("Missing longitude.".into()))?;
+                    let label = val.get("label").and_then(serde_json::Value::as_str).unwrap_or("Live GPS").to_string();
+                    Ok(DetectedLocality {
+                        latitude: lat,
+                        longitude: lng,
+                        label,
+                    })
+                })();
+                let _ = sender.send(res);
+            })
+            .map_err(|e| LocationError::Bridge(format!("Unable to start location worker: {e}")))?;
+
+        receiver
+            .await
+            .map_err(|_| LocationError::Bridge("Location detection interrupted.".into()))?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let pos = Geolocation::get_current_position_with_permission_request_async(options).await?;
+        let label = format!("{:.4}, {:.4}", pos.coords.latitude, pos.coords.longitude);
+        Ok(DetectedLocality {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            label,
+        })
+    }
 }
 
 /// Result returned from the native Android document picker bridge.

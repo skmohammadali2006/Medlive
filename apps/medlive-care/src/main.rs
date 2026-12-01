@@ -396,6 +396,8 @@ fn App() -> Element {
     let mut rx_med_duration = use_signal(|| "3 days".to_string());
     let mut completed_celebration = use_signal(|| None::<(String, i64, String)>);
     let mut info_page = use_signal(|| None::<String>);
+    let mut detected_locality = use_signal(|| None::<String>);
+    let mut detecting_location = use_signal(|| false);
     let mut support_busy = use_signal(|| false);
     let mut support_error = use_signal(|| None::<String>);
     let mut support_notice = use_signal(|| None::<String>);
@@ -750,7 +752,10 @@ fn App() -> Element {
             style { "{styles()}" }
             div { class: "ml-care-app",
                 section { class: "ml-splash ml-splash--doctor",
-                    img { class: "ml-splash-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
+                    div { class: "ml-splash-inner",
+                        img { class: "ml-splash-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care" }
+                        span { class: "ml-splash-title is-doctor", "MedLive Care" }
+                    }
                 }
             }
         };
@@ -761,7 +766,7 @@ fn App() -> Element {
             style { "{styles()}" }
             div { class: "ml-care-app",
                 div { class: "ml-care-main",
-                    h1 { "Medlive Care setup required" }
+                    h1 { "MedLive Care setup required" }
                     p { "Add MEDLIVE_DOCTOR_SUPABASE_URL and MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY to the workspace .env file, then rebuild." }
                 }
             }
@@ -772,62 +777,101 @@ fn App() -> Element {
         return rsx! {
             style { "{styles()}" }
             div { class: "ml-care-app",
-                header { class: "ml-care-topbar",
-                    div { class: "ml-brand",
-                        img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
-                        div { class: "ml-brand-stack",
-                            span { class: "ml-brand-name", "Medlive Care" }
+                if let Some(page_name) = info_page() {
+                    main { class: "ml-care-main",
+                        InformationPage {
+                            page: page_name,
+                            on_back: move |_| { info_page.set(None); },
                         }
                     }
-                }
-                main { class: "ml-care-main",
-                    div { class: "ml-auth-main ml-care-auth-main",
-                        if is_signup() {
-                            button {
-                                class: "ml-auth-back",
-                                onclick: move |_| { is_signup.set(false); error.set(String::new()); notice.set(String::new()); },
-                                SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                span { "Back to sign in" }
-                            }
-                        }
-                        div { class: "ml-auth-brand",
-                            img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
-                            span { "Medlive Care" }
-                        }
-                        div { class: "ml-auth-heading",
-                            h1 { class: "ml-auth-title", if is_signup() { "Create your doctor account" } else { "Welcome back, doctor" } }
-                        }
-                        div { class: "ml-form-card",
+                } else {
+                    main { class: "ml-care-main",
+                        div { class: "ml-auth-main ml-care-auth-main",
                             if is_signup() {
-                                div { class: "ml-form-field",
-                                    label { "Full name" }
-                                    input { class: "ml-input", value: "{full_name}", placeholder: "Dr. Full name", autocomplete: "name", oninput: move |e| full_name.set(e.value()) }
-                                }
-                                div { class: "ml-form-field",
-                                    label { "Phone number" }
-                                    input { class: "ml-input", r#type: "tel", value: "{phone}", placeholder: "+91...", autocomplete: "tel", oninput: move |e| phone.set(e.value()) }
+                                button {
+                                    class: "ml-auth-back",
+                                    onclick: move |_| { is_signup.set(false); error.set(String::new()); notice.set(String::new()); },
+                                    SvgIcon { icon: ClinicalIcon::Back, size: 15 }
+                                    span { "Back to sign in" }
                                 }
                             }
-                            div { class: "ml-form-field",
-                                label { "Email address" }
-                                input { class: "ml-input", r#type: "email", value: "{email}", placeholder: "name@example.com", autocomplete: "email", oninput: move |e| email.set(e.value()) }
+                            div { class: "ml-auth-brand is-centered",
+                                img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care" }
+                                span { class: "ml-auth-brand-name", "MedLive Care" }
                             }
-                            div { class: "ml-form-field",
-                                label { "Password" }
-                                input { class: "ml-input", r#type: "password", value: "{password}", placeholder: "Your password", autocomplete: if is_signup() { "new-password" } else { "current-password" }, oninput: move |e| password.set(e.value()) }
+                            div { class: "ml-auth-heading is-centered",
+                                h1 { class: "ml-auth-title", if is_signup() { "Create your doctor account" } else { "Welcome back, doctor" } }
                             }
-                            if !error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{error}" } }
-                            if !notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{notice}" } }
-                            button {
-                                class: "ml-button ml-button--primary ml-button--block",
-                                disabled: loading(),
-                                onclick: move |_| {
-                                    let c = client.read().as_ref().cloned();
-                                    let e = email().trim().to_string();
-                                    let p = password();
-                                    let n = full_name().trim().to_string();
-                                    let ph = phone().trim().to_string();
-                                    loading.set(true); error.set(String::new()); notice.set(String::new());
+                            div { class: "ml-form-card",
+                                if is_signup() {
+                                    div { class: "ml-form-field",
+                                        label { "Full name" }
+                                        input { class: "ml-input", value: "{full_name}", placeholder: "Dr. Full name", autocomplete: "name", oninput: move |e| full_name.set(e.value()) }
+                                    }
+                                    div { class: "ml-form-field",
+                                        label { "Phone number" }
+                                        input { class: "ml-input", r#type: "tel", value: "{phone}", placeholder: "+91...", autocomplete: "tel", oninput: move |e| phone.set(e.value()) }
+                                    }
+                                }
+                                div { class: "ml-form-field",
+                                    label { "Email address" }
+                                    input { class: "ml-input", r#type: "email", value: "{email}", placeholder: "name@example.com", autocomplete: "email", oninput: move |e| email.set(e.value()) }
+                                }
+                                div { class: "ml-form-field",
+                                    label { "Password" }
+                                    input { class: "ml-input", r#type: "password", value: "{password}", placeholder: "Your password", autocomplete: if is_signup() { "new-password" } else { "current-password" }, oninput: move |e| password.set(e.value()) }
+                                }
+                                if is_signup() {
+                                    label { class: "ml-consent-row",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: consent_accepted(),
+                                            onchange: move |event| consent_accepted.set(event.checked()),
+                                            aria_label: "Accept MedLive Care Terms of Service and Privacy Policy",
+                                        }
+                                        span {
+                                            "I agree to the "
+                                            button {
+                                                r#type: "button",
+                                                class: "ml-inline-link-btn",
+                                                onclick: move |evt: MouseEvent| {
+                                                    evt.stop_propagation();
+                                                    evt.prevent_default();
+                                                    info_page.set(Some("terms".to_string()));
+                                                },
+                                                "Terms of Service"
+                                            }
+                                            " and "
+                                            button {
+                                                r#type: "button",
+                                                class: "ml-inline-link-btn",
+                                                onclick: move |evt: MouseEvent| {
+                                                    evt.stop_propagation();
+                                                    evt.prevent_default();
+                                                    info_page.set(Some("privacy".to_string()));
+                                                },
+                                                "Privacy Policy"
+                                            }
+                                            "."
+                                        }
+                                    }
+                                }
+                                if !error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{error}" } }
+                                if !notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{notice}" } }
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: loading(),
+                                    onclick: move |_| {
+                                        if is_signup() && !consent_accepted() {
+                                            error.set("Please accept the Terms of Service and Privacy Policy before creating an account.".to_string());
+                                            return;
+                                        }
+                                        let c = client.read().as_ref().cloned();
+                                        let e = email().trim().to_string();
+                                        let p = password();
+                                        let n = full_name().trim().to_string();
+                                        let ph = phone().trim().to_string();
+                                        loading.set(true); error.set(String::new()); notice.set(String::new());
                                     spawn(async move {
                                         if let Some(c) = c {
                                             let result = if is_signup() {
@@ -922,6 +966,7 @@ fn App() -> Element {
                         p { class: "ml-auth-footnote", "New accounts remain pending until professional registration and submitted credentials are reviewed by an authorised administrator." }
                     }
                 }
+                }
             }
         };
     }
@@ -930,19 +975,27 @@ fn App() -> Element {
         return rsx! {
             style { "{styles()}" }
             div { class: "ml-care-app",
-                header { class: "ml-care-topbar",
-                    div { class: "ml-brand",
-                        img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "Medlive Care" }
-                        div { class: "ml-brand-stack",
-                            span { class: "ml-brand-name", "Medlive Care" }
-                            span { class: "ml-brand-sub", "Professional onboarding" }
+                if let Some(page_name) = info_page() {
+                    main { class: "ml-care-main",
+                        InformationPage {
+                            page: page_name,
+                            on_back: move |_| { info_page.set(None); },
                         }
                     }
-                    button { class: "ml-section-link", onclick: move |_| {
-                        let c = client.read().as_ref().cloned(); let s = session();
-                        spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
-                    }, "Sign out" }
-                }
+                } else {
+                    header { class: "ml-care-topbar",
+                        div { class: "ml-brand",
+                            img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care" }
+                            div { class: "ml-brand-stack",
+                                span { class: "ml-brand-name", "MedLive Care" }
+                                span { class: "ml-brand-sub", "Professional onboarding" }
+                            }
+                        }
+                        button { class: "ml-section-link", onclick: move |_| {
+                            let c = client.read().as_ref().cloned(); let s = session();
+                            spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
+                        }, "Sign out" }
+                    }
                 main { class: "ml-care-main",
                     SectionHeading { title: "Complete your professional profile".to_string(), subtitle: Some("Your account remains pending until an authorised review is complete.".to_string()) }
                     label { "Full name" }
@@ -1049,9 +1102,33 @@ fn App() -> Element {
                                 r#type: "checkbox",
                                 checked: consent_accepted(),
                                 onchange: move |event| consent_accepted.set(event.checked()),
-                                aria_label: "Accept Medlive Care Terms and Privacy Policy",
+                                aria_label: "Accept MedLive Care Terms of Service and Privacy Policy",
                             }
-                            span { "I have read and accept the Medlive Care Terms and Conditions and Privacy Policy." }
+                            span {
+                                "I have read and accept the MedLive Care "
+                                button {
+                                    r#type: "button",
+                                    class: "ml-inline-link-btn",
+                                    onclick: move |evt: MouseEvent| {
+                                        evt.stop_propagation();
+                                        evt.prevent_default();
+                                        info_page.set(Some("terms".to_string()));
+                                    },
+                                    "Terms of Service"
+                                }
+                                " and "
+                                button {
+                                    r#type: "button",
+                                    class: "ml-inline-link-btn",
+                                    onclick: move |evt: MouseEvent| {
+                                        evt.stop_propagation();
+                                        evt.prevent_default();
+                                        info_page.set(Some("privacy".to_string()));
+                                    },
+                                    "Privacy Policy"
+                                }
+                                "."
+                            }
                         }
                     }
                     if !error().is_empty() { div { class: "ml-alert ml-alert--error", role: "alert", "{error}" } }
@@ -1129,6 +1206,7 @@ fn App() -> Element {
                         if loading() { "Submitting…" } else { "Submit for verification" }
                     }
                     p { class: "ml-small ml-muted", "Upload of registration certificates, identity proof, degree documents and administrator review controls are managed in the verification workflow. Do not upload documents over an untrusted public link." }
+                }
                 }
             }
         };
@@ -1260,10 +1338,14 @@ fn App() -> Element {
     });
 
     let active_cases_count = request_rows.iter().filter(|r| matches!(r.status.as_str(), "accepted" | "in_progress")).count();
-    let clinic_locality = service_areas()
-        .first()
-        .map(|a| format!("{}, {}", a.locality, a.city))
-        .unwrap_or_else(|| "Set Clinic GPS".to_string());
+    let clinic_locality = detected_locality()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            service_areas()
+                .first()
+                .map(|a| format!("{}, {}", a.locality, a.city))
+        })
+        .unwrap_or_else(|| "Detect Clinic GPS".to_string());
     let filtered_requests: Vec<_> = {
         let q = request_query().trim().to_ascii_lowercase();
         if q.is_empty() {
@@ -1479,7 +1561,9 @@ fn App() -> Element {
                     }
                 }
                 ClinicalWordmarkFooter {
-                    wordmark: "medlive care".to_string(),
+                    wordmark: "MedLive Care".to_string(),
+                    logo: asset!("/assets/medlive-doctor-icon.png"),
+                    badge_label: "Practitioner".to_string(),
                     pillars: vec![
                         (ClinicalIcon::Wallet, "₹190".to_string(), "Per consult".to_string()),
                         (ClinicalIcon::Mic, "Live Audio".to_string(), "SOAP & R2 Rx".to_string()),
@@ -3077,6 +3161,7 @@ fn App() -> Element {
                                 credentials.set(Vec::new());
                                 credential_signed_url.set(None);
                                 service_areas.set(Vec::new());
+                                detected_locality.set(None);
                                 service_area_latitude.set(String::new());
                                 service_area_longitude.set(String::new());
                                 active_consultation_id.set(None);
@@ -3116,9 +3201,30 @@ fn App() -> Element {
                     div { class: "ml-loc-row",
                         button {
                             class: "ml-loc-pill",
-                            onclick: move |_| selected.set(DoctorTab::Profile),
+                            disabled: detecting_location(),
+                            onclick: move |_| {
+                                detecting_location.set(true);
+                                error.set(String::new());
+                                spawn(async move {
+                                    match medlive_location::detect_current_locality_async(PositionOptions {
+                                        enable_high_accuracy: true,
+                                        timeout: 10_000,
+                                        maximum_age: 60_000,
+                                    }).await {
+                                        Ok(loc) => {
+                                            detected_locality.set(Some(loc.label));
+                                            service_area_latitude.set(loc.latitude.to_string());
+                                            service_area_longitude.set(loc.longitude.to_string());
+                                        }
+                                        Err(err) => {
+                                            error.set(format!("Could not detect current location: {err}"));
+                                        }
+                                    }
+                                    detecting_location.set(false);
+                                });
+                            },
                             SvgIcon { icon: ClinicalIcon::Location, size: 17 }
-                            span { "{clinic_locality}" }
+                            span { if detecting_location() { "Locating…" } else { "{clinic_locality}" } }
                             span { style: "font-size:12px; color:var(--color-text-tertiary);", "▾" }
                         }
                         if current_profile.verification_status != "verified" {
