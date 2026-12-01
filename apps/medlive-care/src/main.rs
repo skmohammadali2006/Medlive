@@ -2026,7 +2026,7 @@ fn App() -> Element {
                                                             requests.set(rows);
                                                         }
                                                         active_consultation_id.set(None);
-                                                        completed_celebration.set(Some((pop_name, pop_paise, pop_pay)));
+                                                        completed_celebration.set(Some((pop_name, i64::from(pop_paise), pop_pay)));
                                                         selected.set(DoctorTab::Requests);
                                                     }
                                                     Err(err) => error.set(err.to_string()),
