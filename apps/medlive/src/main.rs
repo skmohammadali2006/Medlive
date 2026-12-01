@@ -3057,7 +3057,7 @@ fn App() -> Element {
                                             }
                                         }
                                         for rec in current_records {
-                                            if let Ok(next_session) = client.delete_patient_health_record(&active_session, &rec.id).await {
+                                            if let Ok(next_session) = client.delete_patient_health_record(&active_session, &doctor_url, &doctor_key, &rec.id).await {
                                                 active_session = next_session;
                                             }
                                         }
