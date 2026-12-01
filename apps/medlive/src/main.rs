@@ -6,8 +6,8 @@ use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
     BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, PractoAccountMenuRow, StatusPill, SvgIcon,
-    CLINICAL_CONCERNS,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, PractoAccountMenuRow, SectionHeading,
+    StatusPill, SvgIcon, CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
