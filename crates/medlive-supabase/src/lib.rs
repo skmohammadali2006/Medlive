@@ -413,28 +413,32 @@ pub struct DoctorBankPayoutDetails {
     pub ifsc_code: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct UpiPaymentIntent {
-    pub payment_id: String,
-    pub consultation_id: String,
-    pub transaction_reference: String,
-    pub amount_paise: i32,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientWalletTransaction {
+    pub id: String,
+    pub entry_type: String,
+    pub amount_paise: i64,
+    #[serde(default)]
+    pub balance_after_paise: i64,
+    #[serde(default)]
     pub currency: String,
-    pub upi_vpa: String,
-    pub payee_name: String,
-    pub upi_uri: String,
-    pub qr_code_data_url: String,
-    pub expires_at: Option<String>,
-    pub status: String,
-    pub instructions: String,
+    #[serde(default)]
+    pub consultation_id: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct UpiPaymentSubmission {
-    pub payment_id: String,
-    pub consultation_id: String,
-    pub status: String,
-    pub message: String,
+pub struct PatientWalletSummary {
+    pub balance_paise: i64,
+    #[serde(default)]
+    pub currency: String,
+    #[serde(default)]
+    pub consultation_fee_paise: i64,
+    #[serde(default)]
+    pub transactions: Vec<PatientWalletTransaction>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -654,6 +658,8 @@ pub struct ConsultationRequestCreated {
     #[serde(default)]
     pub reused_active: Option<bool>,
     #[serde(default)]
+    pub wallet_balance_paise: Option<i64>,
+    #[serde(default)]
     pub message: Option<String>,
 }
 
@@ -669,6 +675,14 @@ pub struct ConsultationCallStatus {
     pub matched_doctor: Option<MatchedDoctorSummary>,
     #[serde(default)]
     pub active_call: Option<AudioCallSession>,
+    #[serde(default)]
+    pub wallet_balance_paise: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct CancelConsultationResponse {
+    #[serde(default)]
+    wallet_balance_paise: Option<i64>,
 }
 
 
@@ -1000,10 +1014,12 @@ impl SupabaseClient {
                 || lower.contains("schema cache"))
         {
             "Account deletion is not set up on this Supabase project yet. Run the account deletion SQL migration."
+        } else if status == StatusCode::PAYMENT_REQUIRED || lower.contains("insufficient wallet balance") {
+            return SupabaseError::Api(
+                "Insufficient wallet balance. Add at least ₹200 to your MedLive Wallet before placing a call.".to_string(),
+            );
         } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             "Your session could not be verified. Sign in again."
-        } else if status == StatusCode::SERVICE_UNAVAILABLE && lower.contains("upi receiving id") {
-            "UPI checkout is not configured. The Medlive receiving UPI ID must be added to the Doctor project's Edge Function secrets."
         } else if status == StatusCode::SERVICE_UNAVAILABLE && (
             lower.contains("r2_not_configured")
                 || lower.contains("private document storage is not configured")
@@ -1916,7 +1932,7 @@ impl SupabaseClient {
         doctor_project_url: &str,
         doctor_publishable_key: &str,
         consultation_id: &str,
-    ) -> Result<AuthSession, SupabaseError> {
+    ) -> Result<(AuthSession, Option<i64>), SupabaseError> {
         let valid_session = self.refresh_if_expiring(session).await?;
         let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "request-consultation")?;
         let response = self.http.post(url)
@@ -1924,8 +1940,53 @@ impl SupabaseClient {
             .bearer_auth(&valid_session.access_token)
             .json(&json!({ "action": "cancel", "request_id": consultation_id }))
             .send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(response).await?;
-        Ok(valid_session)
+        let parsed: CancelConsultationResponse = Self::read_json(response).await?;
+        Ok((valid_session, parsed.wallet_balance_paise))
+    }
+
+    pub async fn get_patient_wallet_summary(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+    ) -> Result<(AuthSession, PatientWalletSummary), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "patient-wallet")?;
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({ "action": "summary" }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let summary: PatientWalletSummary = Self::read_json(response).await?;
+        Ok((valid_session, summary))
+    }
+
+    pub async fn top_up_patient_wallet(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        amount_paise: i32,
+        note: Option<&str>,
+    ) -> Result<(AuthSession, PatientWalletSummary), SupabaseError> {
+        if !(10_000..=5_000_000).contains(&amount_paise) {
+            return Err(SupabaseError::Api(
+                "Enter an amount between ₹100 and ₹50,000 to add to your wallet.".into(),
+            ));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "patient-wallet")?;
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "action": "topup",
+                "amount_paise": amount_paise,
+                "note": note.unwrap_or("Added money to MedLive Wallet"),
+            }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let summary: PatientWalletSummary = Self::read_json(response).await?;
+        Ok((valid_session, summary))
     }
 
 
@@ -2527,62 +2588,6 @@ impl SupabaseClient {
     }
 
 
-
-    pub async fn create_upi_payment(
-        &self,
-        session: &AuthSession,
-        doctor_project_url: &str,
-        doctor_publishable_key: &str,
-        consultation_id: &str,
-    ) -> Result<(AuthSession, UpiPaymentIntent), SupabaseError> {
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let base = reqwest::Url::parse(doctor_project_url.trim())
-            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
-        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
-            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
-        }
-        let url = format!("{}/functions/v1/create-upi-payment", doctor_project_url.trim().trim_end_matches('/'));
-        let response = self.http.post(url)
-            .header("apikey", doctor_publishable_key.trim())
-            .bearer_auth(&valid_session.access_token)
-            .json(&json!({ "consultation_id": consultation_id }))
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        let intent: UpiPaymentIntent = Self::read_json(response).await?;
-        if intent.amount_paise != 20_000 || !intent.upi_uri.starts_with("upi://pay?")
-            || !intent.qr_code_data_url.starts_with("data:image/") {
-            return Err(SupabaseError::InvalidResponse);
-        }
-        Ok((valid_session, intent))
-    }
-
-    pub async fn submit_upi_payment(
-        &self,
-        session: &AuthSession,
-        doctor_project_url: &str,
-        doctor_publishable_key: &str,
-        payment_id: &str,
-        utr: &str,
-    ) -> Result<(AuthSession, UpiPaymentSubmission), SupabaseError> {
-        let clean_utr: String = utr.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
-        if clean_utr.len() < 6 || clean_utr.len() > 35
-            || !clean_utr.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return Err(SupabaseError::Api("Enter a valid UPI UTR or transaction reference.".into()));
-        }
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let base = reqwest::Url::parse(doctor_project_url.trim())
-            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
-        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
-            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
-        }
-        let url = format!("{}/functions/v1/submit-upi-payment", doctor_project_url.trim().trim_end_matches('/'));
-        let response = self.http.post(url)
-            .header("apikey", doctor_publishable_key.trim())
-            .bearer_auth(&valid_session.access_token)
-            .json(&json!({ "payment_id": payment_id, "utr": clean_utr }))
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        let result: UpiPaymentSubmission = Self::read_json(response).await?;
-        Ok((valid_session, result))
-    }
 
     pub async fn resume_consultation_matching(
         &self,
@@ -3190,6 +3195,41 @@ mod tests {
             &serde_json::json!({ "message": "permission denied for table doctor_profiles" }),
         );
         assert!(err.to_string().contains("latest Supabase SQL migration"));
+    }
+
+    #[test]
+    fn patient_wallet_summary_deserializes_with_transactions() {
+        let raw = r#"{
+            "balance_paise": 30000,
+            "currency": "INR",
+            "consultation_fee_paise": 20000,
+            "transactions": [
+                {
+                    "id": "tx-2",
+                    "entry_type": "consultation_debit",
+                    "amount_paise": -20000,
+                    "balance_after_paise": 30000,
+                    "currency": "INR",
+                    "consultation_id": "req-3",
+                    "description": "Instant doctor consultation call",
+                    "created_at": "2026-12-01T12:00:00Z"
+                },
+                {
+                    "id": "tx-1",
+                    "entry_type": "topup",
+                    "amount_paise": 50000,
+                    "balance_after_paise": 50000,
+                    "currency": "INR",
+                    "description": "Added money to MedLive Wallet",
+                    "created_at": "2026-12-01T11:55:00Z"
+                }
+            ]
+        }"#;
+        let summary: PatientWalletSummary = serde_json::from_str(raw).unwrap();
+        assert_eq!(summary.balance_paise, 30_000);
+        assert_eq!(summary.consultation_fee_paise, 20_000);
+        assert_eq!(summary.transactions.len(), 2);
+        assert_eq!(summary.transactions[0].amount_paise, -20_000);
     }
 
     #[test]

@@ -258,10 +258,12 @@ fn App() -> Element {
     let mut profile = use_signal(|| None::<PatientProfile>);
     let mut health_records = use_signal(Vec::<PatientHealthRecord>::new);
     let mut patient_prescriptions = use_signal(Vec::<medlive_supabase::PatientPrescription>::new);
-    let mut upi_payment_intent = use_signal(|| None::<medlive_supabase::UpiPaymentIntent>);
-    let mut upi_payment_utr = use_signal(String::new);
-    let mut upi_payment_busy = use_signal(|| false);
-    let mut upi_submission_busy = use_signal(|| false);
+    let mut patient_wallet = use_signal(|| None::<medlive_supabase::PatientWalletSummary>);
+    let mut wallet_open = use_signal(|| false);
+    let mut wallet_amount_input = use_signal(|| "500".to_string());
+    let mut wallet_busy = use_signal(|| false);
+    let mut wallet_error = use_signal(|| None::<String>);
+    let mut wallet_notice = use_signal(|| None::<String>);
     let mut matching_resume_busy = use_signal(|| false);
     let mut consultation_request_busy = use_signal(|| false);
     let mut symptom_query = use_signal(String::new);
@@ -273,8 +275,6 @@ fn App() -> Element {
     let mut live_call_request_id = use_signal(|| None::<String>);
     let mut live_call_stage = use_signal(|| None::<String>);
     let mut matched_doctor_preview = use_signal(|| None::<MatchedDoctorSummary>);
-    let mut upi_payment_error = use_signal(|| None::<String>);
-    let mut upi_payment_notice = use_signal(|| None::<String>);
     let mut health_record_title = use_signal(String::new);
     let mut health_record_type = use_signal(|| "lab_report".to_string());
     let mut health_uploading = use_signal(|| false);
@@ -373,18 +373,21 @@ fn App() -> Element {
             if let Some(client) = patient_client {
                 consultation_loading.set(true);
                 spawn(async move {
-                    match client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
+                    let mut next_session = active_session.clone();
+                    match client.list_patient_consultations(&next_session, &doctor_url, &doctor_key).await {
                         Ok((updated_session, rows)) => {
-                            // Persist refreshed credentials only. Writing an identical
-                            // session here would retrigger this effect and all other
-                            // session-backed loaders in a continuous request loop.
-                            if updated_session.access_token != active_session.access_token {
-                                session.set(Some(updated_session));
-                            }
+                            next_session = updated_session;
                             consultations.set(rows);
                             consultation_error.set(None);
                         }
                         Err(err) => consultation_error.set(Some(err.to_string())),
+                    }
+                    if let Ok((updated_session, summary)) = client.get_patient_wallet_summary(&next_session, &doctor_url, &doctor_key).await {
+                        next_session = updated_session;
+                        patient_wallet.set(Some(summary));
+                    }
+                    if next_session.access_token != active_session.access_token {
+                        session.set(Some(next_session));
                     }
                     consultation_loading.set(false);
                 });
@@ -394,6 +397,7 @@ fn App() -> Element {
             }
         } else {
             consultations.set(Vec::new());
+            patient_wallet.set(None);
             consultation_loading.set(false);
             consultation_error.set(None);
         }
@@ -549,6 +553,8 @@ fn App() -> Element {
                         if *delete_modal_open.peek() && !*delete_busy.peek() {
                             delete_modal_open.set(false);
                             delete_confirmed.set(false);
+                        } else if *wallet_open.peek() {
+                            wallet_open.set(false);
                         } else if *carecore_open.peek() {
                             carecore_open.set(false);
                         } else if *qa_open.peek() {
@@ -601,6 +607,10 @@ fn App() -> Element {
                             if let Ok((updated_session, rx)) = client.list_patient_prescriptions(&active_session, &doctor_url, &doctor_key).await {
                                 active_session = updated_session;
                                 patient_prescriptions.set(rx);
+                            }
+                            if let Ok((updated_session, summary)) = client.get_patient_wallet_summary(&active_session, &doctor_url, &doctor_key).await {
+                                active_session = updated_session;
+                                patient_wallet.set(Some(summary));
                             }
                             session.set(Some(active_session));
                         });
@@ -681,13 +691,21 @@ fn App() -> Element {
                                 live_call_request_id.set(None);
                                 live_call_stage.set(None);
                                 matched_doctor_preview.set(None);
-                                error.set(Some("No nearby online doctor answered in time. Tap Call a doctor again to retry, or call 112 for emergencies.".to_string()));
+                                if let Ok((next_s, summary)) = client.get_patient_wallet_summary(&updated_session, &doctor_url, &doctor_key).await {
+                                    session.set(Some(next_s));
+                                    patient_wallet.set(Some(summary));
+                                }
+                                error.set(Some("No nearby online doctor answered in time. ₹200 was refunded to your MedLive Wallet.".to_string()));
                                 break;
                             }
                             "cancelled" | "completed" => {
                                 live_call_request_id.set(None);
                                 live_call_stage.set(None);
                                 matched_doctor_preview.set(None);
+                                if let Ok((next_s, summary)) = client.get_patient_wallet_summary(&updated_session, &doctor_url, &doctor_key).await {
+                                    session.set(Some(next_s));
+                                    patient_wallet.set(Some(summary));
+                                }
                                 break;
                             }
                             _ => {}
@@ -1374,9 +1392,9 @@ fn App() -> Element {
                         SvgIcon { icon: ClinicalIcon::Location, size: 14 }
                         span {
                             if let Some(km) = doc.distance_km {
-                                "{km:.1} km away · ₹200 consultation"
+                                "{km:.1} km away · Paid via MedLive Wallet"
                             } else {
-                                "Nearby verified doctor · ₹200 consultation"
+                                "Nearby verified doctor · Paid via MedLive Wallet"
                             }
                         }
                     }
@@ -1395,16 +1413,20 @@ fn App() -> Element {
                             matched_doctor_preview.set(None);
                             spawn(async move {
                                 if let (Some(client), Some(active_session)) = (client, active_session) {
-                                    if let Ok(updated_session) = client.cancel_consultation_request(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
-                                        if let Ok((next_session, rows)) = client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
-                                            session.set(Some(next_session));
+                                    if let Ok((updated_session, _refunded_bal)) = client.cancel_consultation_request(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                        let mut cur_session = updated_session;
+                                        if let Ok((next_session, rows)) = client.list_patient_consultations(&cur_session, &doctor_url, &doctor_key).await {
+                                            cur_session = next_session;
                                             consultations.set(rows);
-                                        } else {
-                                            session.set(Some(updated_session));
                                         }
+                                        if let Ok((next_session, summary)) = client.get_patient_wallet_summary(&cur_session, &doctor_url, &doctor_key).await {
+                                            cur_session = next_session;
+                                            patient_wallet.set(Some(summary));
+                                        }
+                                        session.set(Some(cur_session));
                                     }
                                 }
-                                request_notice.set(Some("Live call request cancelled.".to_string()));
+                                request_notice.set(Some("Live call request cancelled. ₹200 refunded to your MedLive Wallet.".to_string()));
                             });
                         },
                         SvgIcon { icon: ClinicalIcon::PhoneOff, size: 15 }
@@ -1468,6 +1490,8 @@ fn App() -> Element {
                 .collect()
         }
     };
+    let wallet_balance_paise = patient_wallet().as_ref().map(|w| w.balance_paise).unwrap_or(0);
+    let wallet_balance_display = format!("₹{:.2}", wallet_balance_paise as f64 / 100.0);
     let active_consultation_badge = consultations()
         .iter()
         .filter(|c| matches!(c.status.as_str(), "pending" | "offered" | "accepted" | "in_progress"))
@@ -1507,7 +1531,7 @@ fn App() -> Element {
             PeekBannerItem {
                 title: "Instant Care by\nVerified Doctors".to_string(),
                 cta_label: if consultation_request_busy() { "Contacting…".to_string() } else { "Call Doctor".to_string() },
-                footer: "Verified doctors nearby · ₹200 per consult".to_string(),
+                footer: format!("₹200 per consult · Wallet balance {wallet_balance_display}"),
                 tone: PeekBannerTone::Blue,
                 is_live: false,
                 live_label: None,
@@ -1655,6 +1679,7 @@ fn App() -> Element {
                                                             session, selected, consultations, consultation_request_busy,
                                                             live_call_request_id, live_call_stage, matched_doctor_preview,
                                                             request_notice, error, consultation_error,
+                                                            patient_wallet, wallet_open, wallet_error, wallet_notice,
                                                             active_audio_call, audio_call_loading, audio_call_status,
                                                             audio_call_error, audio_call_muted,
                                                         );
@@ -1778,7 +1803,7 @@ fn App() -> Element {
                     div { class: "ml-bento-hero-grid",
                         BentoHeroTile {
                             title: "Instant Audio\nConsultation".to_string(),
-                            subtitle: Some(if consultation_request_busy() { "Connecting…".to_string() } else { "₹200 · Audio consult".to_string() }),
+                            subtitle: Some(if consultation_request_busy() { "Connecting…".to_string() } else if wallet_balance_paise < 20_000 { format!("Wallet {wallet_balance_display} · Top up ₹200") } else { "₹200 via Wallet · Audio consult".to_string() }),
                             image: asset!("/assets/hero-instant-consult.jpg"),
                             on_click: move |_| {
                                 let inferred = selected_specialty()
@@ -1793,6 +1818,7 @@ fn App() -> Element {
                                     session, selected, consultations, consultation_request_busy,
                                     live_call_request_id, live_call_stage, matched_doctor_preview,
                                     request_notice, error, consultation_error,
+                                    patient_wallet, wallet_open, wallet_error, wallet_notice,
                                     active_audio_call, audio_call_loading, audio_call_status,
                                     audio_call_error, audio_call_muted,
                                 );
@@ -1861,6 +1887,7 @@ fn App() -> Element {
                                         session, selected, consultations, consultation_request_busy,
                                         live_call_request_id, live_call_stage, matched_doctor_preview,
                                         request_notice, error, consultation_error,
+                                        patient_wallet, wallet_open, wallet_error, wallet_notice,
                                         active_audio_call, audio_call_loading, audio_call_status,
                                         audio_call_error, audio_call_muted,
                                     );
@@ -1911,6 +1938,7 @@ fn App() -> Element {
                                         session, selected, consultations, consultation_request_busy,
                                         live_call_request_id, live_call_stage, matched_doctor_preview,
                                         request_notice, error, consultation_error,
+                                        patient_wallet, wallet_open, wallet_error, wallet_notice,
                                         active_audio_call, audio_call_loading, audio_call_status,
                                         audio_call_error, audio_call_muted,
                                     );
@@ -2179,6 +2207,30 @@ fn App() -> Element {
                         placeholder: "Briefly describe how you are feeling (duration, fever, pain, allergies)…",
                         oninput: move |e| symptom_query.set(e.value()),
                     }
+                    div { class: if wallet_balance_paise < 20_000 { "ml-wallet-bar is-low" } else { "ml-wallet-bar" },
+                        div { style: "display:flex;align-items:center;gap:10px;min-width:0;",
+                            div { class: "ml-acct-row-icon", SvgIcon { icon: ClinicalIcon::Wallet, size: 18 } }
+                            div { style: "min-width:0;",
+                                strong { class: "ml-small", "MedLive Wallet: {wallet_balance_display}" }
+                                p { class: "ml-small ml-muted",
+                                    if wallet_balance_paise < 20_000 {
+                                        "Add at least ₹200 to place a paid doctor call"
+                                    } else {
+                                        "₹200 will be deducted for this consultation"
+                                    }
+                                }
+                            }
+                        }
+                        button {
+                            class: "ml-section-link",
+                            onclick: move |_| {
+                                wallet_error.set(None);
+                                wallet_notice.set(None);
+                                wallet_open.set(true);
+                            },
+                            if wallet_balance_paise < 20_000 { "Add money >" } else { "Wallet >" }
+                        }
+                    }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: consultation_request_busy() || audio_call_loading() || active_audio_call().is_some(),
@@ -2195,12 +2247,18 @@ fn App() -> Element {
                                 session, selected, consultations, consultation_request_busy,
                                 live_call_request_id, live_call_stage, matched_doctor_preview,
                                 request_notice, error, consultation_error,
+                                patient_wallet, wallet_open, wallet_error, wallet_notice,
                                 active_audio_call, audio_call_loading, audio_call_status,
                                 audio_call_error, audio_call_muted,
                             );
                         },
-                        SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
-                        span { {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }} }
+                        if wallet_balance_paise < 20_000 && patient_wallet().is_some() {
+                            SvgIcon { icon: ClinicalIcon::Wallet, size: 18 }
+                            span { "Add money to Wallet to Call (₹200)" }
+                        } else {
+                            SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
+                            span { {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Call a doctor") }} }
+                        }
                     }
                 }
                 if let Some(message) = request_notice() {
@@ -2230,12 +2288,6 @@ fn App() -> Element {
                 if let Some(message) = error() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                 }
-                if let Some(message) = upi_payment_error() {
-                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
-                }
-                if let Some(message) = upi_payment_notice() {
-                    div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
-                }
                 if let Some(message) = consultation_error() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                 }
@@ -2256,7 +2308,6 @@ fn App() -> Element {
                         let consultation_id_for_chat = item.id.clone();
                         let consultation_is_active = item.status == "in_progress";
                                     let resume_request_id = item.id.clone();
-                                    let pay_consultation_id = item.id.clone();
                                     let audio_consultation_id = item.id.clone();
                                     let patient_id_for_call = current_patient_id.clone();
                         rsx! {
@@ -2273,8 +2324,22 @@ fn App() -> Element {
                                 }
                             }
                             p { class: "ml-small ml-muted", "{item.request_type} · {consultation_date}" }
-                            p { class: "ml-small", {if item.payment_status == "pending" || item.payment_status == "failed" { crate::i18n::tr(&language(), "Payment required: ₹200. No doctor has been assigned until payment confirmation.").to_string() } else if item.payment_status == "pending_verification" { crate::i18n::tr(&language(), "UPI reference submitted. Waiting for payment verification. A doctor has not been assigned yet.").to_string() } else if item.payment_status == "deferred" { crate::i18n::tr(&language(), "Emergency consultation. Care can proceed without prepayment. ₹200 is deferred until after care.").to_string() } else if item.payment_status == "paid" { crate::i18n::tr(&language(), "Payment verified. Doctor matching is in progress.").to_string() } else { format!("Payment status: {}", item.payment_status) }} }
-                            if item.payment_status == "paid" || item.payment_status == "deferred" {
+                            p { class: "ml-small",
+                                {
+                                    if item.payment_status == "refunded" {
+                                        "₹200 refunded to your MedLive Wallet".to_string()
+                                    } else if item.payment_status == "paid" && item.status == "completed" {
+                                        "Paid via MedLive Wallet (₹200)".to_string()
+                                    } else if item.payment_status == "paid" && matches!(item.status.as_str(), "accepted" | "in_progress") {
+                                        "Paid via MedLive Wallet · Doctor connected".to_string()
+                                    } else if item.payment_status == "paid" {
+                                        "Paid via MedLive Wallet (₹200) · Finding a doctor…".to_string()
+                                    } else {
+                                        "MedLive Wallet consultation".to_string()
+                                    }
+                                }
+                            }
+                            if item.payment_status == "paid" {
                                 if item.status == "pending" || item.status == "declined" || item.status == "offered" {
                                     button {
                                         class: "ml-button ml-button--secondary ml-button--block",
@@ -2314,113 +2379,6 @@ fn App() -> Element {
                                         {if matching_resume_busy() { crate::i18n::tr(&language(), "Searching for a doctor…") } else { crate::i18n::tr(&language(), "Search for an available doctor again") }}
                                     }
                                 }
-                            }
-                            if item.payment_status == "pending" || item.payment_status == "failed"
-                                || (item.payment_status == "deferred" && item.status == "completed") {
-                                button {
-                                    class: "ml-button ml-button--primary ml-button--block",
-                                    disabled: upi_payment_busy(),
-                                    onclick: move |_| {
-                                        let client = api.read().as_ref().ok().cloned();
-                                        let active_session = session();
-                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                        let request_id = pay_consultation_id.clone();
-                                        upi_payment_busy.set(true);
-                                        upi_payment_error.set(None);
-                                        upi_payment_notice.set(None);
-                                        spawn(async move {
-                                            if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                match client.create_upi_payment(&active_session, &doctor_url, &doctor_key, &request_id).await {
-                                                    Ok((updated_session, intent)) => {
-                                                        session.set(Some(updated_session));
-                                                        upi_payment_intent.set(Some(intent));
-                                                        upi_payment_utr.set(String::new());
-                                                    }
-                                                    Err(err) => upi_payment_error.set(Some(err.to_string())),
-                                                }
-                                            } else {
-                                                upi_payment_error.set(Some(crate::i18n::tr(&language(), "Sign in again before creating a UPI payment.").to_string()));
-                                            }
-                                            upi_payment_busy.set(false);
-                                        });
-                                    },
-                                    if upi_payment_busy() { "Preparing UPI QR…" } else { "Pay ₹200 by UPI" }
-                                }
-                            }
-                            if let Some(intent) = upi_payment_intent().filter(|intent| intent.consultation_id == item.id) {
-                                div { class: "ml-card ml-list",
-                                    h3 { class: "ml-section-title", {crate::i18n::tr(&language(), "Pay securely using UPI")} }
-                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Scan this QR using any UPI app. Pay exactly ₹200.")} }
-                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Use this QR for one ₹200 payment only. Do not scan and pay again while this transaction is awaiting verification.")} }
-                                    img { class: "ml-upi-qr", src: "{intent.qr_code_data_url}", alt: "UPI payment QR code", width: "280", height: "280" }
-                                    p { class: "ml-small",
-                                        span { {crate::i18n::tr(&language(), "Payee:")} }
-                                        span { " {intent.payee_name}" }
-                                    }
-                                    p { class: "ml-small",
-                                        span { {crate::i18n::tr(&language(), "UPI ID:")} }
-                                        span { " {intent.upi_vpa}" }
-                                    }
-                                    p { class: "ml-small",
-                                        span { {crate::i18n::tr(&language(), "Transaction reference:")} }
-                                        span { " {intent.transaction_reference}" }
-                                    }
-                                    a { class: "ml-button ml-button--secondary ml-button--block", href: "{intent.upi_uri}", {crate::i18n::tr(&language(), "Open UPI app")} }
-                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "After payment, enter the UTR/reference shown in your UPI receipt below. Do not submit your bank PIN or OTP.")} }
-                                    label { {crate::i18n::tr(&language(), "UPI UTR / transaction reference")} }
-                                    input {
-                                        value: "{upi_payment_utr}",
-                                        placeholder: {crate::i18n::tr(&language(), "Enter UTR from payment receipt")},
-                                        oninput: move |e| upi_payment_utr.set(e.value())
-                                    }
-                                    if let Some(message) = upi_payment_error() {
-                                        div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
-                                    }
-                                    button {
-                                        class: "ml-button ml-button--primary ml-button--block",
-                                        disabled: upi_submission_busy() || upi_payment_utr().trim().len() < 6 || upi_payment_notice().is_some(),
-                                        onclick: move |_| {
-                                            let client = api.read().as_ref().ok().cloned();
-                                            let active_session = session();
-                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                            let payment_id = intent.payment_id.clone();
-                                            let utr = upi_payment_utr().trim().to_string();
-                                            upi_submission_busy.set(true);
-                                            upi_payment_error.set(None);
-                                            upi_payment_notice.set(None);
-                                            spawn(async move {
-                                                if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                    match client.submit_upi_payment(&active_session, &doctor_url, &doctor_key, &payment_id, &utr).await {
-                                                        Ok((updated_session, result)) => {
-                                                            session.set(Some(updated_session.clone()));
-                                                            upi_payment_notice.set(Some(result.message));
-                                                            upi_payment_intent.set(None);
-                                                            upi_payment_utr.set(String::new());
-                                                            match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
-                                                                Ok((next_session, rows)) => {
-                                                                    session.set(Some(next_session));
-                                                                    consultations.set(rows);
-                                                                }
-                                                                Err(err) => upi_payment_error.set(Some(format!("UTR submitted, but status refresh failed: {err}"))),
-                                                            }
-                                                        }
-                                                        Err(err) => upi_payment_error.set(Some(err.to_string())),
-                                                    }
-                                                } else {
-                                                    upi_payment_error.set(Some("Sign in again before submitting your UTR.".to_string()));
-                                                }
-                                                upi_submission_busy.set(false);
-                                            });
-                                        },
-                                        {if upi_submission_busy() { crate::i18n::tr(&language(), "Submitting UTR…") } else { crate::i18n::tr(&language(), "Submit UTR for verification") }}
-                                    }
-                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your doctor is assigned only after Medlive verifies the UPI payment. QR generation alone does not confirm payment.")} }
-                                }
-                            }
-                            if item.request_type == "emergency" {
-                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Emergency escalation is not blocked by the standard upfront payment step. If this is life-threatening, call 112.")} }
                             }
                             if consultation_is_active {
                                 button {
@@ -3074,6 +3032,19 @@ fn App() -> Element {
                             trailing_badge: Some("Instant care".to_string()),
                             on_click: move |_| selected.set(UserTab::Call),
                         }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Wallet,
+                            title: "Wallet".to_string(),
+                            subtitle: Some("Add money & view wallet transactions".to_string()),
+                            trailing_badge: Some(wallet_balance_display.clone()),
+                            on_click: move |_| {
+                                wallet_error.set(None);
+                                wallet_notice.set(None);
+                                carecore_open.set(false);
+                                qa_open.set(false);
+                                wallet_open.set(true);
+                            },
+                        }
                     }
                     p { class: "ml-acct-group-title", "Account & Preferences" }
                     div { class: "ml-acct-menu",
@@ -3168,10 +3139,10 @@ fn App() -> Element {
                                 consultations.set(Vec::new());
                                 health_records.set(Vec::new());
                                 patient_prescriptions.set(Vec::new());
-                                upi_payment_intent.set(None);
-                                upi_payment_utr.set(String::new());
-                                upi_payment_error.set(None);
-                                upi_payment_notice.set(None);
+                                patient_wallet.set(None);
+                                wallet_open.set(false);
+                                wallet_error.set(None);
+                                wallet_notice.set(None);
                                 active_audio_call.set(None);
                                 audio_call_status.set("not connected".to_string());
                                 audio_call_error.set(String::new());
@@ -3229,7 +3200,7 @@ fn App() -> Element {
                     }
                 }
             } else if screen() == Screen::Main {
-                if selected() == UserTab::Home && info_page().is_none() && !carecore_open() && !qa_open() {
+                if selected() == UserTab::Home && info_page().is_none() && !carecore_open() && !qa_open() && !wallet_open() {
                     header { class: "ml-topbar",
                         div { class: "ml-loc-row",
                             button {
@@ -3310,6 +3281,7 @@ fn App() -> Element {
                                 aria_label: "Ask CareCore AI",
                                 onclick: move |_| {
                                     qa_open.set(false);
+                                    wallet_open.set(false);
                                     info_page.set(None);
                                     carecore_open.set(true);
                                 },
@@ -3323,7 +3295,172 @@ fn App() -> Element {
                     }
                 }
                 main {
-                    if carecore_open() {
+                    if wallet_open() {
+                        section { class: "ml-main is-subtab",
+                            div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
+                                button {
+                                    class: "ml-auth-back",
+                                    onclick: move |_| wallet_open.set(false),
+                                    SvgIcon { icon: ClinicalIcon::Back, size: 15 }
+                                    span { "Back" }
+                                }
+                                StatusPill { label: "MedLive Wallet".to_string(), tone: Some("info".to_string()) }
+                            }
+                            div { class: "ml-wallet-hero",
+                                span { class: "ml-wallet-eyebrow", "AVAILABLE WALLET BALANCE" }
+                                h1 { class: "ml-wallet-balance", "{wallet_balance_display}" }
+                                p { class: "ml-wallet-meta",
+                                    "₹200 flat fee per doctor call · Auto-refunded if unanswered or cancelled"
+                                }
+                            }
+                            if let Some(msg) = wallet_error() {
+                                div { class: "ml-alert ml-alert--error", role: "alert", "{msg}" }
+                            }
+                            if let Some(msg) = wallet_notice() {
+                                div { class: "ml-alert ml-alert--success", role: "status", "{msg}" }
+                            }
+                            div { class: "ml-card ml-list",
+                                h2 { class: "ml-section-title", "Add money to Wallet" }
+                                p { class: "ml-small ml-muted", "Add money before placing a paid doctor call (minimum ₹100; ₹200 required per consultation)." }
+                                div { class: "ml-wallet-presets",
+                                    for preset in ["200", "500", "1000", "2000"] {
+                                        {
+                                            let active = wallet_amount_input().trim() == preset;
+                                            let p_val = preset.to_string();
+                                            rsx! {
+                                                button {
+                                                    key: "{preset}",
+                                                    class: if active { "ml-wallet-preset-chip is-active" } else { "ml-wallet-preset-chip" },
+                                                    disabled: wallet_busy(),
+                                                    onclick: move |_| wallet_amount_input.set(p_val.clone()),
+                                                    "+₹{preset}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                label { "Enter amount (₹)" }
+                                input {
+                                    r#type: "number",
+                                    min: "100",
+                                    max: "50000",
+                                    step: "1",
+                                    value: "{wallet_amount_input}",
+                                    placeholder: "e.g. 500",
+                                    oninput: move |e| wallet_amount_input.set(e.value()),
+                                }
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: wallet_busy(),
+                                    onclick: move |_| {
+                                        let parsed_rupees = wallet_amount_input().trim().parse::<f64>().ok();
+                                        let amount_paise = parsed_rupees
+                                            .filter(|v| v.is_finite() && *v >= 100.0 && *v <= 50_000.0)
+                                            .map(|v| (v * 100.0).round() as i32);
+                                        let Some(amount_paise) = amount_paise else {
+                                            wallet_error.set(Some("Enter an amount between ₹100 and ₹50,000.".to_string()));
+                                            return;
+                                        };
+                                        let client = api.read().as_ref().ok().cloned();
+                                        let active_session = session();
+                                        let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                        wallet_busy.set(true);
+                                        wallet_error.set(None);
+                                        wallet_notice.set(None);
+                                        spawn(async move {
+                                            if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                match client.top_up_patient_wallet(
+                                                    &active_session,
+                                                    &doctor_url,
+                                                    &doctor_key,
+                                                    amount_paise,
+                                                    Some("Added money to MedLive Wallet"),
+                                                ).await {
+                                                    Ok((updated_session, updated_wallet)) => {
+                                                        session.set(Some(updated_session));
+                                                        let new_disp = format!("₹{:.2}", updated_wallet.balance_paise as f64 / 100.0);
+                                                        patient_wallet.set(Some(updated_wallet));
+                                                        error.set(None);
+                                                        wallet_notice.set(Some(format!(
+                                                            "₹{:.0} added to your MedLive Wallet. Available balance: {new_disp}.",
+                                                            amount_paise as f64 / 100.0
+                                                        )));
+                                                    }
+                                                    Err(err) => wallet_error.set(Some(err.to_string())),
+                                                }
+                                            } else {
+                                                wallet_error.set(Some("Sign in again to add money to your wallet.".to_string()));
+                                            }
+                                            wallet_busy.set(false);
+                                        });
+                                    },
+                                    if wallet_busy() {
+                                        "Adding money…"
+                                    } else {
+                                        {format!("Add ₹{} to Wallet", wallet_amount_input().trim())}
+                                    }
+                                }
+                                if wallet_balance_paise >= 20_000 {
+                                    button {
+                                        class: "ml-button ml-button--secondary ml-button--block",
+                                        onclick: move |_| {
+                                            wallet_open.set(false);
+                                            selected.set(UserTab::Call);
+                                        },
+                                        SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 }
+                                        span { "Call a Doctor Now (₹200)" }
+                                    }
+                                }
+                            }
+                            div { class: "ml-section-head",
+                                h2 { class: "ml-section-title", "Wallet activity" }
+                            }
+                            {
+                                let txs = patient_wallet().map(|w| w.transactions).unwrap_or_default();
+                                if txs.is_empty() {
+                                    rsx! {
+                                        div { class: "ml-card ml-empty",
+                                            p { class: "ml-small ml-muted", "No wallet transactions yet. Add money above to start a consultation." }
+                                        }
+                                    }
+                                } else {
+                                    rsx! {
+                                        div { class: "ml-list",
+                                            for tx in txs {
+                                                {
+                                                    let is_credit = tx.amount_paise >= 0;
+                                                    let amt_str = if is_credit {
+                                                        format!("+₹{:.2}", tx.amount_paise as f64 / 100.0)
+                                                    } else {
+                                                        format!("-₹{:.2}", tx.amount_paise.abs() as f64 / 100.0)
+                                                    };
+                                                    let label = match tx.entry_type.as_str() {
+                                                        "topup" => "WALLET TOP-UP",
+                                                        "consultation_debit" => "CONSULTATION DEBIT",
+                                                        "consultation_refund" => "WALLET REFUND",
+                                                        _ => "WALLET ENTRY",
+                                                    };
+                                                    let desc = tx.description.unwrap_or_else(|| label.to_string());
+                                                    let created = tx.created_at.unwrap_or_default();
+                                                    let bal_after = format!("Balance: ₹{:.2}", tx.balance_after_paise as f64 / 100.0);
+                                                    rsx! {
+                                                        div { key: "{tx.id}", class: "ml-request-card",
+                                                            div { class: "ml-request-head",
+                                                                strong { class: "ml-small", "{label}" }
+                                                                span { class: if is_credit { "ml-wallet-tx-credit" } else { "ml-wallet-tx-debit" }, "{amt_str}" }
+                                                            }
+                                                            p { class: "ml-small", "{desc}" }
+                                                            p { class: "ml-small ml-muted", "{bal_after} · {created}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if carecore_open() {
                         section { class: "ml-main is-subtab",
                             div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
                                 button {
@@ -3451,6 +3588,7 @@ fn App() -> Element {
                                                                         session, selected, consultations, consultation_request_busy,
                                                                         live_call_request_id, live_call_stage, matched_doctor_preview,
                                                                         request_notice, error, consultation_error,
+                                                                        patient_wallet, wallet_open, wallet_error, wallet_notice,
                                                                         active_audio_call, audio_call_loading, audio_call_status,
                                                                         audio_call_error, audio_call_muted,
                                                                     );
@@ -3607,6 +3745,7 @@ fn App() -> Element {
                                                             session, selected, consultations, consultation_request_busy,
                                                             live_call_request_id, live_call_stage, matched_doctor_preview,
                                                             request_notice, error, consultation_error,
+                                                            patient_wallet, wallet_open, wallet_error, wallet_notice,
                                                             active_audio_call, audio_call_loading, audio_call_status,
                                                             audio_call_error, audio_call_muted,
                                                         );
@@ -3664,14 +3803,14 @@ fn App() -> Element {
                         label: crate::i18n::text(&language(), "home").to_string(),
                         active: selected() == UserTab::Home,
                         aria_label: Some("Home".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Home); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Home); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::PhoneCall,
                         label: crate::i18n::text(&language(), "call").to_string(),
                         active: selected() == UserTab::Call,
                         aria_label: Some("Call".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Call); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Call); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::Activity,
@@ -3679,21 +3818,21 @@ fn App() -> Element {
                         active: selected() == UserTab::Activity,
                         badge_count: if active_consultation_badge > 0 { Some(active_consultation_badge) } else { None },
                         aria_label: Some("Activity".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Activity); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Activity); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::Records,
                         label: crate::i18n::text(&language(), "health").to_string(),
                         active: selected() == UserTab::Health,
                         aria_label: Some("Health records".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Health); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Health); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::User,
                         label: crate::i18n::text(&language(), "profile").to_string(),
                         active: selected() == UserTab::Profile,
                         aria_label: Some("Profile".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Profile); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Profile); },
                     }
                 }
             } else if let Some(page_name) = info_page() {
@@ -3758,7 +3897,7 @@ fn App() -> Element {
                                     error.set(None);
                                     spawn(async move {
                                         for req in current_consults.into_iter().filter(|c| matches!(c.status.as_str(), "pending" | "offered" | "payment_pending")) {
-                                            if let Ok(next_session) = client.cancel_consultation_request(&active_session, &doctor_url, &doctor_key, &req.id).await {
+                                            if let Ok((next_session, _bal)) = client.cancel_consultation_request(&active_session, &doctor_url, &doctor_key, &req.id).await {
                                                 active_session = next_session;
                                             }
                                         }
@@ -3777,10 +3916,10 @@ fn App() -> Element {
                                                 consultations.set(Vec::new());
                                                 health_records.set(Vec::new());
                                                 patient_prescriptions.set(Vec::new());
-                                                upi_payment_intent.set(None);
-                                                upi_payment_utr.set(String::new());
-                                                upi_payment_error.set(None);
-                                                upi_payment_notice.set(None);
+                                                patient_wallet.set(None);
+                                                wallet_open.set(false);
+                                                wallet_error.set(None);
+                                                wallet_notice.set(None);
                                                 active_audio_call.set(None);
                                                 audio_call_status.set("not connected".to_string());
                                                 audio_call_error.set(String::new());
@@ -3838,6 +3977,10 @@ fn request_direct_doctor_call(
     mut notice_signal: Signal<Option<String>>,
     mut error_signal: Signal<Option<String>>,
     mut consultation_error_signal: Signal<Option<String>>,
+    mut patient_wallet_signal: Signal<Option<medlive_supabase::PatientWalletSummary>>,
+    mut wallet_open_signal: Signal<bool>,
+    mut wallet_error_signal: Signal<Option<String>>,
+    mut wallet_notice_signal: Signal<Option<String>>,
     active_audio_call: Signal<Option<AudioCallSession>>,
     audio_call_loading: Signal<bool>,
     audio_call_status: Signal<String>,
@@ -3852,9 +3995,48 @@ fn request_direct_doctor_call(
     error_signal.set(None);
     consultation_error_signal.set(None);
     matched_doctor_preview.set(None);
-    live_call_stage.set(Some("Checking your live location…".to_string()));
+    live_call_stage.set(Some("Checking MedLive Wallet balance…".to_string()));
     spawn(async move {
-        if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+        if let (Some(client), Some(mut active_session)) = (patient_client, active_session) {
+            let (doctor_url, doctor_key) = doctor_endpoint_config();
+            let existing_wallet = { patient_wallet_signal.peek().clone() };
+            let wallet_summary = match existing_wallet {
+                Some(existing) => existing,
+                None => match client.get_patient_wallet_summary(&active_session, &doctor_url, &doctor_key).await {
+                    Ok((next_s, summary)) => {
+                        if next_s.access_token != active_session.access_token {
+                            session_signal.set(Some(next_s.clone()));
+                        }
+                        active_session = next_s;
+                        patient_wallet_signal.set(Some(summary.clone()));
+                        summary
+                    }
+                    Err(err) => {
+                        live_call_stage.set(None);
+                        wallet_error_signal.set(Some(err.to_string()));
+                        wallet_notice_signal.set(None);
+                        error_signal.set(Some(err.to_string()));
+                        busy_signal.set(false);
+                        return;
+                    }
+                },
+            };
+
+            if wallet_summary.balance_paise < 20_000 {
+                live_call_stage.set(None);
+                let msg = format!(
+                    "Insufficient MedLive Wallet balance (₹{:.2}). Add at least ₹200 before calling a doctor.",
+                    wallet_summary.balance_paise as f64 / 100.0
+                );
+                wallet_error_signal.set(Some(msg.clone()));
+                wallet_notice_signal.set(None);
+                wallet_open_signal.set(true);
+                error_signal.set(Some(msg));
+                busy_signal.set(false);
+                return;
+            }
+
+            live_call_stage.set(Some("Checking your live location…".to_string()));
             let position = match Geolocation::get_current_position_with_permission_request_async(PositionOptions {
                 enable_high_accuracy: true,
                 timeout: 12_000,
@@ -3874,7 +4056,7 @@ fn request_direct_doctor_call(
             let coords = position.coords;
             live_call_stage.set(Some("Finding the nearest available doctor…".to_string()));
             let input = ConsultationRequestInput {
-                request_type: "emergency".to_string(),
+                request_type: "standard".to_string(),
                 specialty: specialty_hint,
                 symptoms_summary,
                 patient_latitude: Some(coords.latitude),
@@ -3882,28 +4064,33 @@ fn request_direct_doctor_call(
                 immediate_dispatch: true,
                 allow_specialty_fallback: true,
             };
-            let (doctor_url, doctor_key) = doctor_endpoint_config();
             match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
                 Ok((updated_session, created)) => {
+                    let mut cur_session = updated_session.clone();
                     if updated_session.access_token != active_session.access_token {
                         session_signal.set(Some(updated_session.clone()));
                     }
-                    match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
+                    match client.list_patient_consultations(&cur_session, &doctor_url, &doctor_key).await {
                         Ok((next_session, rows)) => {
-                            if next_session.access_token != updated_session.access_token {
-                                session_signal.set(Some(next_session));
-                            }
+                            cur_session = next_session.clone();
                             consultations_signal.set(rows);
                             consultation_error_signal.set(None);
                         }
                         Err(err) => consultation_error_signal.set(Some(format!("Request created, but Activity could not refresh: {err}"))),
+                    }
+                    if let Ok((next_session, summary)) = client.get_patient_wallet_summary(&cur_session, &doctor_url, &doctor_key).await {
+                        cur_session = next_session;
+                        patient_wallet_signal.set(Some(summary));
+                    }
+                    if cur_session.access_token != active_session.access_token {
+                        session_signal.set(Some(cur_session.clone()));
                     }
                     if created.online_doctor_found == Some(false) || created.request_status == "expired" {
                         live_call_request_id.set(None);
                         matched_doctor_preview.set(None);
                         live_call_stage.set(None);
                         error_signal.set(Some(created.message.unwrap_or_else(|| {
-                            "No verified doctor is currently online nearby right now. Please try again shortly, or call 112 for emergencies.".to_string()
+                            "No verified doctor is currently online nearby right now. ₹200 was refunded to your MedLive Wallet.".to_string()
                         })));
                     } else {
                         matched_doctor_preview.set(created.matched_doctor.clone());
@@ -3911,11 +4098,11 @@ fn request_direct_doctor_call(
                         if created.request_status == "in_progress" {
                             live_call_request_id.set(None);
                             live_call_stage.set(Some("Connecting your active audio consultation…".to_string()));
-                            let patient_id = updated_session.user.id.clone();
+                            let patient_id = cur_session.user.id.clone();
                             busy_signal.set(false);
                             connect_consultation_audio_call(
                                 client,
-                                updated_session,
+                                cur_session,
                                 doctor_url,
                                 doctor_key,
                                 created.request_id,
@@ -3938,7 +4125,19 @@ fn request_direct_doctor_call(
                 }
                 Err(err) => {
                     live_call_stage.set(None);
-                    error_signal.set(Some(err.to_string()));
+                    let msg = err.to_string();
+                    if msg.to_ascii_lowercase().contains("insufficient wallet balance")
+                        || msg.contains("402")
+                    {
+                        if let Ok((next_s, summary)) = client.get_patient_wallet_summary(&active_session, &doctor_url, &doctor_key).await {
+                            session_signal.set(Some(next_s));
+                            patient_wallet_signal.set(Some(summary));
+                        }
+                        wallet_error_signal.set(Some(msg.clone()));
+                        wallet_notice_signal.set(None);
+                        wallet_open_signal.set(true);
+                    }
+                    error_signal.set(Some(msg));
                 }
             }
         } else {

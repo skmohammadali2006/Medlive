@@ -36,9 +36,26 @@ Deno.serve(async (req: Request) => {
   url.searchParams.set("patient_id", `eq.${user.id}`);
   url.searchParams.set("order", "created_at.desc");
   url.searchParams.set("limit", "50");
-  const response = await fetch(url, {
-    headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` },
-  });
+  const [response, walletRes] = await Promise.all([
+    fetch(url, {
+      headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` },
+    }),
+    fetch(`${doctorUrl}/rest/v1/rpc/get_patient_wallet_summary`, {
+      method: "POST",
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ p_patient_id: String(user.id) }),
+    }).catch(() => null),
+  ]);
   if (!response.ok) return reply(502, { error: "Consultation history is temporarily unavailable." });
-  return reply(200, { consultations: await response.json() });
+  let walletBalancePaise: number | null = null;
+  if (walletRes && walletRes.ok) {
+    const walletRows = await walletRes.json();
+    const row = Array.isArray(walletRows) ? walletRows[0] : walletRows;
+    if (row && row.balance_paise != null) walletBalancePaise = Number(row.balance_paise);
+  }
+  return reply(200, { consultations: await response.json(), wallet_balance_paise: walletBalancePaise });
 });
