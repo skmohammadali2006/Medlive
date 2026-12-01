@@ -26,6 +26,22 @@ fn doctor_endpoint_config() -> (String, String) {
     )
 }
 
+static DOCTOR_BANNER_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn human_doctor_call_status(status: &str) -> &'static str {
+    match status {
+        "connected" => "Live audio connected",
+        "ringing" => "Ringing…",
+        "incoming call" => "Incoming patient call",
+        "connecting" => "Connecting audio…",
+        "reconnecting" => "Reconnecting…",
+        "failed" => "Audio connection failed",
+        "ended" | "call declined" => "Call ended",
+        "not connected" => "Ready to connect audio",
+        _ => "Live audio consultation",
+    }
+}
+
 fn doctor_ringtone_unlock_js() -> &'static str {
     r#"
     (() => {
@@ -398,6 +414,9 @@ fn App() -> Element {
     let mut info_page = use_signal(|| None::<String>);
     let mut detected_locality = use_signal(|| None::<String>);
     let mut detecting_location = use_signal(|| false);
+    let mut delete_modal_open = use_signal(|| false);
+    let mut delete_confirmed = use_signal(|| false);
+    let mut delete_busy = use_signal(|| false);
     let mut support_busy = use_signal(|| false);
     let mut support_error = use_signal(|| None::<String>);
     let mut support_notice = use_signal(|| None::<String>);
@@ -665,7 +684,10 @@ fn App() -> Element {
             while let Ok(event) = eval.recv::<String>().await {
                 match event.as_str() {
                     "back" => {
-                        if info_page.peek().is_some() {
+                        if *delete_modal_open.peek() && !*delete_busy.peek() {
+                            delete_modal_open.set(false);
+                            delete_confirmed.set(false);
+                        } else if info_page.peek().is_some() {
                             info_page.set(None);
                         } else if active_consultation_id.peek().is_some() {
                             active_consultation_id.set(None);
@@ -730,17 +752,24 @@ fn App() -> Element {
     });
 
     use_effect(move || {
-        if session().is_none() || profile().is_none() || selected() != DoctorTab::Overview {
+        let is_overview = session().is_some() && profile().is_some() && selected() == DoctorTab::Overview;
+        let my_epoch = DOCTOR_BANNER_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if !is_overview {
             return;
         }
+        document::eval(&medlive_design_system::scroll_carousel_to_js(*doctor_banner_idx.peek(), true));
         spawn(async move {
             loop {
-                futures_timer::Delay::new(std::time::Duration::from_secs(5)).await;
+                futures_timer::Delay::new(std::time::Duration::from_millis(3800)).await;
+                if DOCTOR_BANNER_EPOCH.load(std::sync::atomic::Ordering::Relaxed) != my_epoch {
+                    break;
+                }
                 if session.peek().is_none() || profile.peek().is_none() || *selected.peek() != DoctorTab::Overview {
                     break;
                 }
                 let next = (*doctor_banner_idx.peek() + 1) % 3;
                 doctor_banner_idx.set(next);
+                document::eval(&medlive_design_system::scroll_carousel_to_js(next, false));
             }
         });
     });
@@ -1245,7 +1274,12 @@ fn App() -> Element {
         let accept_id = offer.id.clone();
         let decline_id = offer.id.clone();
         let patient_label = offer.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
-        let specialty_label = offer.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+        let specialty_label = offer.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
+        let offer_kind = if offer.request_type == "emergency" {
+            "Urgent consultation".to_string()
+        } else {
+            "Standard · ₹190 entitlement".to_string()
+        };
         let symptoms_label = offer.symptoms_summary.clone();
         let doctor_id_copy = doctor_id_for_offer_action.clone();
         rsx! {
@@ -1253,9 +1287,11 @@ fn App() -> Element {
                 div { class: "ml-call-top",
                     span { class: "ml-call-pill-live",
                         span { class: "ml-live-dot" }
-                        span { "INCOMING AUDIO CALL" }
+                        span { "Incoming patient call" }
                     }
-                    SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 }
+                    span { class: if offer.request_type == "emergency" { "ml-pill ml-pill--danger" } else { "ml-pill ml-pill--info" },
+                        if offer.request_type == "emergency" { "Emergency" } else { "₹190" }
+                    }
                 }
                 div { class: "ml-call-hero-row",
                     div { class: "ml-call-icon-orb",
@@ -1263,7 +1299,7 @@ fn App() -> Element {
                     }
                     div { style: "min-width:0;flex:1;",
                         h2 { class: "ml-section-title", "{patient_label}" }
-                        p { class: "ml-small ml-muted", "{specialty_label} · {offer.request_type}" }
+                        p { class: "ml-small ml-muted", "{specialty_label} · {offer_kind}" }
                     }
                 }
                 if let Some(symptoms) = symptoms_label {
@@ -1302,10 +1338,10 @@ fn App() -> Element {
                             });
                         },
                         SvgIcon { icon: ClinicalIcon::PhoneCall, size: 16 }
-                        span { if request_action_busy() { "Connecting…" } else { "Accept & Answer" } }
+                        span { if request_action_busy() { "Connecting…" } else { "Answer call" } }
                     }
                     button {
-                        class: "ml-call-control",
+                        class: "ml-call-control ml-call-control--soft-danger",
                         disabled: request_action_busy(),
                         onclick: move |_| {
                             let c = client.read().as_ref().cloned();
@@ -1345,7 +1381,7 @@ fn App() -> Element {
                 .first()
                 .map(|a| format!("{}, {}", a.locality, a.city))
         })
-        .unwrap_or_else(|| "Detect Clinic GPS".to_string());
+        .unwrap_or_else(|| "Detect location".to_string());
     let filtered_requests: Vec<_> = {
         let q = request_query().trim().to_ascii_lowercase();
         if q.is_empty() {
@@ -1371,11 +1407,11 @@ fn App() -> Element {
             } else {
                 "Go Online to\nReceive Offers".to_string()
             },
-            cta_label: if service_areas().is_empty() { "Set GPS".to_string() } else { "Open Queue".to_string() },
+            cta_label: if service_areas().is_empty() { "Set clinic".to_string() } else { "Open Queue".to_string() },
             footer: if service_areas().is_empty() {
-                "Save clinic coordinates in Profile".to_string()
+                "Save clinic location in Profile".to_string()
             } else {
-                "GPS radius active · Incoming offer triggers ringtone".to_string()
+                "Ready for nearby patient requests".to_string()
             },
             tone: PeekBannerTone::Blue,
             is_live: is_online,
@@ -1416,7 +1452,7 @@ fn App() -> Element {
                     div { class: "ml-bento-hero-grid",
                         BentoHeroTile {
                             title: if is_online { "Accepting\nLive Calls".to_string() } else { "Offline\nTap to Go Live".to_string() },
-                            subtitle: Some(if is_online { "ONLINE · GPS Active".to_string() } else if is_verified { "Tap to go online".to_string() } else { "Pending verification".to_string() }),
+                            subtitle: Some(if is_online { "Online · Accepting calls".to_string() } else if is_verified { "Tap to go online".to_string() } else { "Pending verification".to_string() }),
                             image: asset!("/assets/doctor-live-desk.jpg"),
                             is_online: is_online,
                             on_click: move |_| {
@@ -1460,7 +1496,7 @@ fn App() -> Element {
                         }
                         BentoSubTile {
                             icon: ClinicalIcon::Location,
-                            label: "Clinic\nGPS".to_string(),
+                            label: "Clinic\nArea".to_string(),
                             on_click: move |_| selected.set(DoctorTab::Profile),
                         }
                         BentoSubTile {
@@ -1492,7 +1528,7 @@ fn App() -> Element {
                 }
                 if service_areas().is_empty() {
                     div { class: "ml-alert ml-alert--warning",
-                        p { class: "ml-small", strong { "Clinic GPS location missing: " } "Save your clinic coordinates and radius in Profile to receive nearby patient calls." }
+                        p { class: "ml-small", strong { "Clinic location missing: " } "Save your clinic address and radius in Profile to receive nearby patient calls." }
                         button { class: "ml-section-link", onclick: move |_| selected.set(DoctorTab::Profile), "Set clinic location →" }
                     }
                 }
@@ -1526,8 +1562,8 @@ fn App() -> Element {
                                     SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 18 }
                                 }
                                 div {
-                                    strong { class: "ml-small", "Verify clinic GPS & credentials" }
-                                    p { class: "ml-small ml-muted", "Ensure your practice radius is active for live calls" }
+                                    strong { class: "ml-small", "Verify clinic area & credentials" }
+                                    p { class: "ml-small ml-muted", "Keep your practice area updated for patient consultations" }
                                 }
                             }
                             div { class: "ml-strip-arrow",
@@ -1566,10 +1602,10 @@ fn App() -> Element {
                     badge_label: "Practitioner".to_string(),
                     pillars: vec![
                         (ClinicalIcon::Wallet, "₹190".to_string(), "Per consult".to_string()),
-                        (ClinicalIcon::Mic, "Live Audio".to_string(), "SOAP & R2 Rx".to_string()),
-                        (ClinicalIcon::ShieldCheck, "Private".to_string(), "Credentials".to_string()),
+                        (ClinicalIcon::PhoneCall, "Live Audio".to_string(), "Direct consults".to_string()),
+                        (ClinicalIcon::ShieldCheck, "Private".to_string(), "Verified vault".to_string()),
                     ],
-                    tagline: Some("Practitioner workspace & encrypted prescriptions".to_string()),
+                    tagline: Some("Verified practitioner workspace".to_string()),
                 }
             }
         },
@@ -1878,22 +1914,22 @@ fn App() -> Element {
                                 div { class: "ml-call-top",
                                     span { class: "ml-call-pill-live",
                                         span { class: "ml-live-dot" }
-                                        span { "LIVE AUDIO ROOM" }
+                                        span { {human_doctor_call_status(&audio_call_status())} }
                                     }
                                     SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 }
                                 }
                                 div { class: "ml-call-hero-row",
                                     div { class: "ml-call-icon-orb",
-                                        SvgIcon { icon: ClinicalIcon::Mic, size: 22 }
+                                        SvgIcon { icon: ClinicalIcon::Mic, size: 20 }
                                     }
                                     div { style: "min-width:0;flex:1;",
                                         h3 { class: "ml-section-title", "{active_patient_name}" }
-                                        p { class: "ml-small ml-muted", "Status: {audio_call_status()}" }
+                                        p { class: "ml-small ml-muted", "Encrypted private audio room" }
                                     }
                                 }
                                 if call.status == "ringing" && call.initiated_by.as_deref() != Some(current_profile.id.as_str()) && matches!(audio_call_status().as_str(), "not connected" | "incoming call") {
                                     button {
-                                        class: "ml-call-control ml-call-control--danger",
+                                        class: "ml-call-control ml-call-control--soft-danger",
                                         onclick: move |_| {
                                             let c = client.read().as_ref().cloned();
                                             let call_for_action = call.clone();
@@ -1921,7 +1957,7 @@ fn App() -> Element {
                                 } else if !matches!(audio_call_status().as_str(), "not connected" | "incoming call" | "ended" | "failed" | "call declined") {
                                     div { class: "ml-call-controls",
                                         button {
-                                            class: "ml-call-control",
+                                            class: if audio_call_muted() { "ml-call-control is-muted" } else { "ml-call-control" },
                                             onclick: move |_| {
                                                 let next = !audio_call_muted();
                                                 document::eval(&format!("window.medliveAudio?.mute({});", if next { "true" } else { "false" }));
@@ -3081,8 +3117,11 @@ fn App() -> Element {
                                                 key: "{code}",
                                                 class: if active { "ml-acct-lang-chip is-active" } else { "ml-acct-lang-chip" },
                                                 onclick: move |_| {
+                                                    let previous_language = preferred_language();
                                                     let next_language = next_code.clone();
                                                     preferred_language.set(next_language.clone());
+                                                    error.set(String::new());
+                                                    notice.set(String::new());
                                                     let c = client.read().as_ref().cloned();
                                                     let active_session = session();
                                                     spawn(async move {
@@ -3090,9 +3129,16 @@ fn App() -> Element {
                                                             match c.set_doctor_language(&active_session, &next_language).await {
                                                                 Ok(updated_session) => {
                                                                     session.set(Some(updated_session));
+                                                                    if let Some(mut saved_profile) = profile() {
+                                                                        saved_profile.preferred_language = Some(next_language.clone());
+                                                                        profile.set(Some(saved_profile));
+                                                                    }
                                                                     notice.set("Language preference saved.".to_string());
                                                                 }
-                                                                Err(err) => error.set(format!("Language preference could not be saved: {err}")),
+                                                                Err(err) => {
+                                                                    preferred_language.set(previous_language);
+                                                                    error.set(format!("Language preference could not be saved: {err}"));
+                                                                }
                                                             }
                                                         }
                                                     });
@@ -3187,7 +3233,17 @@ fn App() -> Element {
                         SvgIcon { icon: ClinicalIcon::Back, size: 16 }
                         span { "Sign out" }
                     }
-                    p { class: "ml-acct-version", "•medlive care• · Version 0.1.0" }
+                    button {
+                        class: "ml-acct-delete",
+                        disabled: loading() || delete_busy(),
+                        onclick: move |_| {
+                            error.set(String::new());
+                            delete_confirmed.set(false);
+                            delete_modal_open.set(true);
+                        },
+                        span { "Delete account" }
+                    }
+                    p { class: "ml-acct-version", "•MedLive Care• · Version 0.1.0" }
                 }
             }
         },
@@ -3411,6 +3467,106 @@ fn App() -> Element {
                                 class: "ml-button ml-button--primary",
                                 onclick: move |_| completed_celebration.set(None),
                                 "Done"
+                            }
+                        }
+                    }
+                }
+            }
+            if delete_modal_open() {
+                div {
+                    class: "ml-modal-backdrop",
+                    role: "dialog",
+                    "aria-modal": "true",
+                    onclick: move |_| {
+                        if !delete_busy() {
+                            delete_modal_open.set(false);
+                            delete_confirmed.set(false);
+                        }
+                    },
+                    div {
+                        class: "ml-modal-sheet",
+                        onclick: move |evt| evt.stop_propagation(),
+                        h2 { class: "ml-modal-title", "Delete your MedLive Care account?" }
+                        p { class: "ml-modal-copy",
+                            "Your practitioner profile, credentials, uploaded signature, clinic area, ledger history and sign-in credentials will be permanently deleted. This action cannot be undone."
+                        }
+                        if !error().is_empty() {
+                            div { class: "ml-alert ml-alert--error", role: "alert", "{error}" }
+                        }
+                        label { class: "ml-consent-row",
+                            input {
+                                r#type: "checkbox",
+                                checked: delete_confirmed(),
+                                onchange: move |evt| delete_confirmed.set(evt.checked()),
+                            }
+                            span { "I understand this permanently deletes my doctor account." }
+                        }
+                        div { class: "ml-modal-actions",
+                            button {
+                                class: "ml-button ml-button--secondary",
+                                disabled: delete_busy(),
+                                onclick: move |_| {
+                                    delete_modal_open.set(false);
+                                    delete_confirmed.set(false);
+                                },
+                                "Cancel"
+                            }
+                            button {
+                                class: "ml-button ml-button--danger",
+                                disabled: !delete_confirmed() || delete_busy(),
+                                onclick: move |_| {
+                                    let Some(c) = client.read().as_ref().cloned() else { return; };
+                                    let Some(active_session) = session() else { return; };
+                                    delete_busy.set(true);
+                                    error.set(String::new());
+                                    spawn(async move {
+                                        match c.delete_doctor_account(&active_session).await {
+                                            Ok(()) => {
+                                                document::eval("window.medliveAudio?.hangup();");
+                                                document::eval(&doctor_ringtone_eval(false));
+                                                session.set(None);
+                                                profile.set(None);
+                                                requests.set(Vec::new());
+                                                ledger.set(Vec::new());
+                                                wallet.set(None);
+                                                withdrawals.set(Vec::new());
+                                                credentials.set(Vec::new());
+                                                credential_signed_url.set(None);
+                                                service_areas.set(Vec::new());
+                                                detected_locality.set(None);
+                                                service_area_latitude.set(String::new());
+                                                service_area_longitude.set(String::new());
+                                                active_consultation_id.set(None);
+                                                active_audio_call.set(None);
+                                                audio_call_status.set("not connected".to_string());
+                                                audio_call_error.set(String::new());
+                                                chat_messages.set(Vec::new());
+                                                chat_input.set(String::new());
+                                                clinical_note.set(None);
+                                                prescriptions.set(Vec::new());
+                                                note_subjective.set(String::new());
+                                                note_objective.set(String::new());
+                                                note_assessment.set(String::new());
+                                                note_plan.set(String::new());
+                                                prescription_diagnosis.set(String::new());
+                                                prescription_medicines.set(String::new());
+                                                prescription_instructions.set(String::new());
+                                                prescription_follow_up.set(String::new());
+                                                audio_call_muted.set(false);
+                                                delete_modal_open.set(false);
+                                                delete_confirmed.set(false);
+                                                selected.set(DoctorTab::Overview);
+                                                error.set(String::new());
+                                                notice.set("Your account has been permanently deleted.".to_string());
+                                            }
+                                            Err(err) => {
+                                                error.set(format!("Could not delete account: {err}"));
+                                            }
+                                        }
+                                        delete_busy.set(false);
+                                    });
+                                },
+                                if delete_busy() { "Deleting…" } else { "Permanently delete account" }
                             }
                         }
                     }

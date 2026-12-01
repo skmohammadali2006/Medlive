@@ -14,4 +14,6 @@ ALTER TABLE public.doctor_profiles
   ADD CONSTRAINT doctor_profiles_preferred_language_check
   CHECK (preferred_language IN ('en', 'hi', 'bn'));
 
+GRANT UPDATE (preferred_language) ON public.doctor_profiles TO authenticated;
+
 NOTIFY pgrst, 'reload schema';

@@ -704,9 +704,11 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   gap: 8px;
 }}
 .ml-peek-rail {{
+  position: relative;
   display: flex;
   gap: 10px;
   overflow-x: auto;
+  scroll-behavior: smooth;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
@@ -973,53 +975,37 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 }}
 .ml-brand-footer {{
   margin-top: 8px;
-  padding: 4px 0 14px;
+  padding: 4px 0 18px;
 }}
 .ml-footer-card {{
-  position: relative;
-  overflow: hidden;
-  border-radius: 22px;
-  padding: 18px 16px;
-  background: linear-gradient(145deg, #21328F 0%, #162266 58%, #0E1745 100%);
-  border: 1px solid rgba(125, 211, 252, 0.22);
-  box-shadow: 0 14px 34px rgba(21, 34, 99, 0.22);
-  color: #FFFFFF;
+  border-radius: 20px;
+  padding: 18px 16px 14px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
   display: flex;
   flex-direction: column;
   gap: 14px;
 }}
-.ml-footer-glow {{
-  position: absolute;
-  top: -42px;
-  right: -42px;
-  width: 150px;
-  height: 150px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(20, 190, 240, 0.28) 0%, transparent 70%);
-  pointer-events: none;
-}}
 .ml-footer-brand-row {{
-  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }}
 .ml-footer-brand-left {{
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   min-width: 0;
   flex: 1;
 }}
 .ml-footer-logo {{
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
   object-fit: cover;
-  background: #FFFFFF;
-  border: 1.5px solid rgba(255, 255, 255, 0.35);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--color-border);
   flex-shrink: 0;
 }}
 .ml-footer-brand-meta {{
@@ -1028,68 +1014,90 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   gap: 2px;
   min-width: 0;
 }}
+.ml-footer-name-line {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}}
+.ml-footer-cyan-dot {{
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-clinical-cyan);
+  flex-shrink: 0;
+}}
 .ml-footer-wordmark {{
-  font-size: 18px;
+  font-size: 16.5px;
   font-weight: 800;
   letter-spacing: -0.025em;
-  color: #FFFFFF;
+  color: var(--color-clinical-indigo);
   line-height: 1.15;
 }}
 .ml-footer-tagline {{
   font-size: 11.5px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.78);
+  color: var(--color-text-tertiary);
   line-height: 1.3;
 }}
 .ml-footer-badge {{
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-radius: var(--radius-full);
-  background: rgba(20, 190, 240, 0.18);
-  border: 1px solid rgba(20, 190, 240, 0.42);
-  color: #7DD3FC;
+  background: var(--color-info-muted);
+  border: 1px solid color-mix(in srgb, var(--color-accent) 20%, transparent);
+  color: var(--color-clinical-indigo);
   font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
+  font-weight: 700;
   white-space: nowrap;
   flex-shrink: 0;
 }}
 .ml-footer-divider {{
   height: 1px;
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--color-border);
 }}
 .ml-footer-pillars {{
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  padding: 2px 0;
 }}
 .ml-footer-tile {{
-  border-radius: 14px;
-  padding: 10px 8px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 4px 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
   gap: 3px;
 }}
+.ml-footer-tile:not(:last-child) {{
+  border-right: 1px solid var(--color-border);
+}}
 .ml-footer-tile-icon {{
-  color: #7DD3FC;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--color-info-muted);
+  color: var(--color-clinical-indigo);
   display: grid;
   place-items: center;
   margin-bottom: 2px;
 }}
 .ml-footer-tile-val {{
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 800;
-  color: #FFFFFF;
+  color: var(--color-text-primary);
   line-height: 1.15;
 }}
 .ml-footer-tile-cap {{
   font-size: 10.5px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--color-text-tertiary);
   line-height: 1.25;
+}}
+.ml-footer-note {{
+  margin: 0;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-tertiary);
 }}
 
 /* Practo-Inspired Account / Profile Experience */
@@ -1358,6 +1366,63 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   justify-content: center;
   gap: 8px;
   cursor: pointer;
+}}
+.ml-acct-delete {{
+  width: 100%;
+  min-height: 44px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-error);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}}
+.ml-modal-backdrop {{
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  animation: mlFadeOverlay 180ms ease both;
+}}
+.ml-modal-sheet {{
+  width: 100%;
+  max-width: 400px;
+  border-radius: 22px;
+  padding: 20px 18px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}}
+.ml-modal-title {{
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--color-text-primary);
+  letter-spacing: -0.02em;
+}}
+.ml-modal-copy {{
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--color-text-secondary);
+  line-height: 1.48;
+}}
+.ml-modal-actions {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 2px;
 }}
 .ml-acct-version {{
   margin: 0;
@@ -1799,30 +1864,26 @@ input[type="file"] {{
 .ml-emergency-title {{ margin: 0; font-size: 15px; font-weight: 800; color: var(--color-error); }}
 .ml-emergency-copy {{ margin: 2px 0 0; font-size: 12px; color: var(--color-text-secondary); }}
 
-/* Live Audio Call Dock & Doctor Offer Ring Card */
+/* Clean Native Consultation Call Card & Audio Room Dock */
 .ml-call-panel, .ml-audio-dock {{
   position: relative;
-  overflow: hidden;
-  border-radius: 22px;
+  border-radius: 20px;
   padding: 16px;
-  background: linear-gradient(145deg, #21328F 0%, #16236B 58%, #0E1747 100%);
-  border: 1px solid rgba(125, 211, 252, 0.24);
-  color: #FFFFFF;
-  box-shadow: 0 16px 38px rgba(21, 34, 99, 0.28);
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  border-top: 3px solid var(--color-clinical-indigo);
+  color: var(--color-text-primary);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   display: flex;
   flex-direction: column;
   gap: 12px;
 }}
-.ml-call-panel .ml-eyebrow, .ml-audio-dock .ml-eyebrow {{ color: #7DD3FC; letter-spacing: 0.08em; }}
-.ml-call-panel .ml-section-title, .ml-audio-dock .ml-section-title {{ color: #FFFFFF; font-size: 18px; font-weight: 800; }}
-.ml-call-panel .ml-muted, .ml-audio-dock .ml-muted {{ color: rgba(255, 255, 255, 0.80); }}
+.ml-call-panel .ml-eyebrow, .ml-audio-dock .ml-eyebrow {{ color: var(--color-accent); letter-spacing: 0.06em; }}
+.ml-call-panel .ml-section-title, .ml-audio-dock .ml-section-title {{ color: var(--color-text-primary); font-size: 17px; font-weight: 800; }}
+.ml-call-panel .ml-muted, .ml-audio-dock .ml-muted {{ color: var(--color-text-secondary); }}
 .ml-call-panel--ringing {{
-  border: 1.5px solid rgba(74, 222, 128, 0.65);
-  animation: mlRingPulse 1.35s ease-in-out infinite;
-}}
-@keyframes mlRingPulse {{
-  0%, 100% {{ box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.42), 0 16px 38px rgba(21, 34, 99, 0.28); }}
-  50% {{ box-shadow: 0 0 0 10px rgba(74, 222, 128, 0.0), 0 16px 38px rgba(21, 34, 99, 0.28); }}
+  border-top-color: var(--color-success);
+  border-color: color-mix(in srgb, var(--color-success) 32%, var(--color-border));
 }}
 .ml-call-top {{
   display: flex;
@@ -1836,13 +1897,11 @@ input[type="file"] {{
   gap: 6px;
   padding: 4px 10px;
   border-radius: var(--radius-full);
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  color: #FFFFFF;
-  text-transform: uppercase;
+  background: var(--color-success-muted);
+  border: 1px solid color-mix(in srgb, var(--color-success) 24%, transparent);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--color-success);
 }}
 .ml-call-hero-row {{
   display: flex;
@@ -1852,10 +1911,10 @@ input[type="file"] {{
 .ml-call-icon-orb {{
   width: 46px;
   height: 46px;
-  border-radius: 15px;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  color: #FFFFFF;
+  border-radius: 50%;
+  background: var(--color-info-muted);
+  border: 1px solid color-mix(in srgb, var(--color-accent) 22%, transparent);
+  color: var(--color-clinical-indigo);
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -1866,10 +1925,10 @@ input[type="file"] {{
   gap: 6px;
   padding: 8px 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.10);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--color-background-muted);
+  border: 1px solid var(--color-border);
   font-size: 12.5px;
-  color: rgba(255, 255, 255, 0.92);
+  color: var(--color-text-secondary);
 }}
 .ml-call-controls {{
   display: grid;
@@ -1884,21 +1943,32 @@ input[type="file"] {{
   min-height: 44px;
   padding: 10px 14px;
   border-radius: var(--radius-full);
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  background: rgba(255, 255, 255, 0.14);
-  color: #FFFFFF;
-  font-size: 13px;
+  border: 1px solid var(--color-border-emphasized);
+  background: var(--color-background-muted);
+  color: var(--color-text-primary);
+  font-size: 13.5px;
   font-weight: 700;
   cursor: pointer;
 }}
-.ml-call-control--accept {{
-  background: #16A34A;
-  border-color: #16A34A;
+.ml-call-control.is-muted {{
+  background: var(--color-clinical-indigo);
+  border-color: var(--color-clinical-indigo);
   color: #FFFFFF;
 }}
+.ml-call-control--accept {{
+  background: var(--color-success);
+  border-color: var(--color-success);
+  color: #FFFFFF;
+}}
+.ml-call-control--soft-danger {{
+  background: var(--color-error-muted);
+  border-color: color-mix(in srgb, var(--color-error) 28%, transparent);
+  color: var(--color-error);
+}}
 .ml-call-control--danger {{
-  background: #DC2626;
-  border-color: #DC2626;
+  background: var(--color-error);
+  border-color: var(--color-error);
+  color: #FFFFFF;
 }}
 
 /* Native-Ready Styled File Picker Trigger */
