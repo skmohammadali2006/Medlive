@@ -3051,34 +3051,34 @@ fn App() -> Element {
                     } else {
                         div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
                     }
-                    div { class: "ml-acct-bento-3",
-                        button {
-                            class: "ml-acct-bento-tile",
-                            onclick: move |_| selected.set(UserTab::Activity),
-                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::Activity, size: 18 } }
-                            span { class: "ml-acct-bento-label", "My Visits" }
-                            span { class: "ml-acct-bento-sub", "{total_consultations} visits" }
+                    p { class: "ml-acct-group-title", "Care & Health Records" }
+                    div { class: "ml-acct-menu",
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Activity,
+                            title: "My Visits".to_string(),
+                            subtitle: Some("Consultation history & live call updates".to_string()),
+                            trailing_badge: Some(format!("{total_consultations} visits")),
+                            on_click: move |_| selected.set(UserTab::Activity),
                         }
-                        button {
-                            class: "ml-acct-bento-tile",
-                            onclick: move |_| selected.set(UserTab::Health),
-                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::Records, size: 18 } }
-                            span { class: "ml-acct-bento-label", "Medical Vault" }
-                            span { class: "ml-acct-bento-sub", "{total_records} records" }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::Records,
+                            title: "Medical Vault".to_string(),
+                            subtitle: Some("Lab reports, scans & prescriptions".to_string()),
+                            trailing_badge: Some(format!("{total_records} records")),
+                            on_click: move |_| selected.set(UserTab::Health),
                         }
-                        button {
-                            class: "ml-acct-bento-tile",
-                            onclick: move |_| selected.set(UserTab::Call),
-                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 } }
-                            span { class: "ml-acct-bento-label", "Call Doctor" }
-                            span { class: "ml-acct-bento-sub", "Instant care" }
+                        PractoAccountMenuRow {
+                            icon: ClinicalIcon::PhoneCall,
+                            title: "Call Doctor".to_string(),
+                            subtitle: Some("Instant audio doctor consultation".to_string()),
+                            trailing_badge: Some("Instant care".to_string()),
+                            on_click: move |_| selected.set(UserTab::Call),
                         }
                     }
                     p { class: "ml-acct-group-title", "Account & Preferences" }
                     div { class: "ml-acct-menu",
                         PractoAccountMenuRow {
                             icon: ClinicalIcon::Location,
-                            icon_tone: "is-indigo".to_string(),
                             title: "Saved location".to_string(),
                             subtitle: Some(profile_locality.clone()),
                             trailing_badge: Some("Edit".to_string()),
@@ -3086,7 +3086,7 @@ fn App() -> Element {
                         }
                         div { class: "ml-acct-lang-row",
                             div { style: "display:flex;align-items:center;gap:12px;",
-                                div { class: "ml-acct-row-icon is-teal", SvgIcon { icon: ClinicalIcon::Chat, size: 18 } }
+                                div { class: "ml-acct-row-icon", SvgIcon { icon: ClinicalIcon::Globe, size: 19 } }
                                 div { class: "ml-acct-row-copy",
                                     span { class: "ml-acct-row-title", {crate::i18n::tr(&language(), "Language")} }
                                     span { class: "ml-acct-row-sub", "Interface & audio preferences" }
@@ -3126,29 +3126,25 @@ fn App() -> Element {
                     p { class: "ml-acct-group-title", "Help & Legal" }
                     div { class: "ml-acct-menu",
                         PractoAccountMenuRow {
-                            icon: ClinicalIcon::Chat,
-                            icon_tone: "is-blue".to_string(),
+                            icon: ClinicalIcon::HelpCircle,
                             title: crate::i18n::tr(&language(), "Help & Support").to_string(),
                             subtitle: Some("Raise a support ticket".to_string()),
                             on_click: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); },
                         }
                         PractoAccountMenuRow {
-                            icon: ClinicalIcon::ShieldCheck,
-                            icon_tone: "is-indigo".to_string(),
+                            icon: ClinicalIcon::Info,
                             title: crate::i18n::tr(&language(), "About Medlive").to_string(),
                             subtitle: Some("Platform overview & care model".to_string()),
                             on_click: move |_| info_page.set(Some("about".to_string())),
                         }
                         PractoAccountMenuRow {
-                            icon: ClinicalIcon::Records,
-                            icon_tone: "is-teal".to_string(),
+                            icon: ClinicalIcon::Lock,
                             title: crate::i18n::tr(&language(), "Privacy policy").to_string(),
                             subtitle: Some("How your health records stay private".to_string()),
                             on_click: move |_| info_page.set(Some("privacy".to_string())),
                         }
                         PractoAccountMenuRow {
                             icon: ClinicalIcon::Records,
-                            icon_tone: "is-amber".to_string(),
                             title: crate::i18n::tr(&language(), "Terms and conditions").to_string(),
                             subtitle: Some("Patient & consultation terms".to_string()),
                             on_click: move |_| info_page.set(Some("terms".to_string())),
