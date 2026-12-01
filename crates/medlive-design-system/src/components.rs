@@ -334,47 +334,28 @@ pub fn PeekLiveBannerRail(
     }
 }
 
-/// Clean Practo-inspired closing brand & clinical trust showcase card.
+/// Clean Practo-inspired closing editorial trust stats & wordmark footer.
 #[component]
 pub fn ClinicalWordmarkFooter(
     wordmark: String,
-    logo: Asset,
-    badge_label: String,
-    pillars: Vec<(ClinicalIcon, String, String)>,
-    #[props(default = None)] tagline: Option<String>,
+    stats: Vec<(String, String)>,
 ) -> Element {
     rsx! {
         footer { class: "ml-brand-footer",
-            div { class: "ml-footer-card",
-                div { class: "ml-footer-brand-row",
-                    div { class: "ml-footer-brand-left",
-                        img { class: "ml-footer-logo", src: logo, alt: "{wordmark}" }
-                        div { class: "ml-footer-brand-meta",
-                            div { class: "ml-footer-name-line",
-                                span { class: "ml-footer-cyan-dot" }
-                                strong { class: "ml-footer-wordmark", "{wordmark}" }
-                                span { class: "ml-footer-cyan-dot" }
-                            }
-                            if let Some(ref sub) = tagline {
-                                span { class: "ml-footer-tagline", "{sub}" }
-                            }
-                        }
-                    }
-                    span { class: "ml-footer-badge", "{badge_label}" }
-                }
-                div { class: "ml-footer-divider" }
-                div { class: "ml-footer-pillars",
-                    for (pillar_icon, headline, caption) in pillars {
-                        div { class: "ml-footer-tile",
-                            div { class: "ml-footer-tile-icon",
-                                SvgIcon { icon: pillar_icon, size: 15 }
-                            }
-                            span { class: "ml-footer-tile-val", "{headline}" }
-                            span { class: "ml-footer-tile-cap", "{caption}" }
+            div { class: "ml-footer-card ml-footer-practo",
+                div { class: "ml-footer-stats",
+                    for (headline, caption) in stats {
+                        div { class: "ml-footer-stat",
+                            strong { class: "ml-footer-stat-val", "{headline}" }
+                            span { class: "ml-footer-stat-cap", "{caption}" }
                         }
                     }
                 }
-                p { class: "ml-footer-note", "Private · Confidential · Encrypted healthcare platform" }
+                div { class: "ml-footer-wordmark-row",
+                    span { class: "ml-footer-cyan-dot" }
+                    span { class: "ml-footer-practo-brand", "{wordmark}" }
+                    span { class: "ml-footer-cyan-dot" }
+                }
             }
         }
     }
