@@ -280,7 +280,9 @@ begin
   end if;
   return new;
 end;
-$$;
+$;
+
+revoke all on function public.trg_refund_wallet_on_unanswered_consultation() from public, anon, authenticated;
 
 drop trigger if exists refund_wallet_on_unanswered_consultation on public.consultation_requests;
 create trigger refund_wallet_on_unanswered_consultation
@@ -490,6 +492,8 @@ begin
   return new;
 end;
 $function$;
+
+revoke all on function public.credit_doctor_after_paid_completion() from public, anon, authenticated;
 
 create or replace function public.get_doctor_wallet_summary_v2()
 returns table(
