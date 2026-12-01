@@ -195,3 +195,112 @@ pub fn SvgIcon(
         }
     }
 }
+
+/// Rich multi-layer editorial SVG illustration card artwork (`120x120`) for concerns
+/// that use pure-Rust vector studio artwork alongside raster concern thumbnails.
+#[component]
+pub fn ConcernArtwork(icon: ClinicalIcon) -> Element {
+    match icon {
+        ClinicalIcon::HeartBp => rsx! {
+            svg {
+                class: "ml-concern-img",
+                view_box: "0 0 120 120",
+                fill: "none",
+                "aria-hidden": "true",
+                rect { x: "0", y: "0", width: "120", height: "120", fill: "#FFF1F4" }
+                circle { cx: "92", cy: "28", r: "34", fill: "#FFE0E7", opacity: "0.75" }
+                circle { cx: "28", cy: "96", r: "28", fill: "#FFD2DC", opacity: "0.55" }
+                rect { x: "18", y: "22", width: "84", height: "76", rx: "20", fill: "#FFFFFF", stroke: "#FECDD6", stroke_width: "1.5" }
+                path {
+                    d: "M60 80C60 80 34 64.5 34 48.2C34 39.8 40.6 33.5 48.6 33.5C53.6 33.5 58 36.2 60 40C62 36.2 66.4 33.5 71.4 33.5C79.4 33.5 86 39.8 86 48.2C86 64.5 60 80 60 80Z",
+                    fill: "#F43F5E",
+                    opacity: "0.14",
+                    stroke: "#E11D48",
+                    stroke_width: "2.4",
+                    stroke_linejoin: "round",
+                }
+                path {
+                    d: "M31 56H44L49.5 44L56.5 68L63 51L67.5 56H89",
+                    stroke: "#E11D48",
+                    stroke_width: "2.8",
+                    stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                }
+                circle { cx: "82", cy: "34", r: "6", fill: "#10B981", opacity: "0.18" }
+                circle { cx: "82", cy: "34", r: "2.6", fill: "#10B981" }
+            }
+        },
+        ClinicalIcon::MentalCare => rsx! {
+            svg {
+                class: "ml-concern-img",
+                view_box: "0 0 120 120",
+                fill: "none",
+                "aria-hidden": "true",
+                rect { x: "0", y: "0", width: "120", height: "120", fill: "#F5F0FF" }
+                circle { cx: "32", cy: "26", r: "34", fill: "#E9DDFF", opacity: "0.7" }
+                circle { cx: "94", cy: "94", r: "30", fill: "#DDD6FE", opacity: "0.65" }
+                circle { cx: "60", cy: "60", r: "38", fill: "#FFFFFF", stroke: "#DDD6FE", stroke_width: "1.5" }
+                circle { cx: "60", cy: "60", r: "26", fill: "#EDE9FE", opacity: "0.7" }
+                path {
+                    d: "M66.5 39C56.8 40.5 49.5 48.9 49.5 59C49.5 70.3 58.7 79.5 70 79.5C73.8 79.5 77.3 78.4 80.3 76.6C76.2 81.8 69.8 85.2 62.6 85.2C50.2 85.2 40.2 75.2 40.2 62.8C40.2 50.8 49.6 41 61.5 40.3C63.2 40.2 64.9 39.8 66.5 39Z",
+                    fill: "#7C3AED",
+                    opacity: "0.88",
+                }
+                circle { cx: "76", cy: "45", r: "3", fill: "#A78BFA" }
+                circle { cx: "84", cy: "56", r: "2", fill: "#C4B5FD" }
+                path {
+                    d: "M42 74C49 69 57 69 64 74C70 78.5 76 78.5 82 74",
+                    stroke: "#6D28D9",
+                    stroke_width: "2.4",
+                    stroke_linecap: "round",
+                }
+            }
+        },
+        ClinicalIcon::Pain => rsx! {
+            svg {
+                class: "ml-concern-img",
+                view_box: "0 0 120 120",
+                fill: "none",
+                "aria-hidden": "true",
+                rect { x: "0", y: "0", width: "120", height: "120", fill: "#EEF6FF" }
+                circle { cx: "90", cy: "26", r: "34", fill: "#DBEAFE", opacity: "0.8" }
+                circle { cx: "28", cy: "94", r: "28", fill: "#BAE6FD", opacity: "0.55" }
+                rect { x: "18", y: "20", width: "84", height: "80", rx: "22", fill: "#FFFFFF", stroke: "#BFDBFE", stroke_width: "1.5" }
+                circle { cx: "60", cy: "56", r: "24", fill: "#E0F2FE", stroke: "#38BDF8", stroke_width: "1.8", opacity: "0.85" }
+                circle { cx: "60", cy: "56", r: "14", fill: "#BAE6FD", opacity: "0.9" }
+                path {
+                    d: "M63 34L47 59H59L56 86L75 55H62.5L63 34Z",
+                    fill: "#0284C7",
+                    stroke: "#0369A1",
+                    stroke_width: "1.5",
+                    stroke_linejoin: "round",
+                }
+                path {
+                    d: "M32 45C36 41 36 35 32 31",
+                    stroke: "#38BDF8",
+                    stroke_width: "2.2",
+                    stroke_linecap: "round",
+                }
+                path {
+                    d: "M88 45C84 41 84 35 88 31",
+                    stroke: "#38BDF8",
+                    stroke_width: "2.2",
+                    stroke_linecap: "round",
+                }
+            }
+        },
+        _ => rsx! {
+            svg {
+                class: "ml-concern-img",
+                view_box: "0 0 120 120",
+                fill: "none",
+                "aria-hidden": "true",
+                rect { x: "0", y: "0", width: "120", height: "120", fill: "#EFF6FF" }
+                circle { cx: "60", cy: "60", r: "36", fill: "#DBEAFE" }
+                g { transform: "translate(36, 36) scale(2)",
+                    SvgIcon { icon, size: 24 }
+                }
+            }
+        },
+    }
+}

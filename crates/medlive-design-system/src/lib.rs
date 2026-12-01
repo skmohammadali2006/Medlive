@@ -9,9 +9,10 @@ pub use components::{
     BentoHeroTile, BentoSubTile, BottomTabButton, CareShortcutTile, ChatBubble,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, DocumentRow, Emergency112Banner,
     EmptyState, InformationPage, InlineAlert, MetricCard, PeekBannerItem, PeekBannerTone,
-    PeekLiveBannerRail, SectionHeading, StatusPill, SymptomTriageChip, TrustStrip,
+    PeekLiveBannerRail, PractoAccountMenuRow, SectionHeading, StatusPill, SymptomTriageChip,
+    TrustStrip,
 };
-pub use icons::{ClinicalIcon, SvgIcon};
+pub use icons::{ClinicalIcon, ConcernArtwork, SvgIcon};
 pub use tokens::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, ClinicalConcern,
     CLINICAL_CONCERNS,
@@ -136,9 +137,12 @@ mod tests {
         let css = clinical_stylesheet();
         assert!(css.contains("#23338E"));
         assert!(css.contains("#1976D2"));
+        assert!(css.contains("Camphor"));
         assert!(css.contains(".ml-bento-sheet"));
         assert!(css.contains(".ml-peek-rail"));
         assert!(css.contains(".ml-concern-rail"));
+        assert!(css.contains(".ml-splash"));
+        assert!(css.contains(".ml-celebrate-card"));
         assert!(css.contains(".ml-ptr-indicator"));
         assert!(css.contains("prefers-color-scheme: dark"));
     }

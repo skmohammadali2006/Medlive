@@ -135,6 +135,7 @@ function scheduleIceRestart(delay = 1800) {
 }
 
 async function pollSignals() {
+  let fastPolls = 0;
   while (!stopped) {
     try {
       const result = await broker({ action: "poll", after_sequence: pollCursor });
@@ -149,7 +150,10 @@ async function pollSignals() {
     } catch (error) {
       emit("warning", { message: error.message || "Audio signaling temporarily unavailable." });
     }
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    const connected = pc && pc.connectionState === "connected";
+    const interval = connected || fastPolls >= 28 ? 1000 : 350;
+    fastPolls += 1;
+    await new Promise(resolve => setTimeout(resolve, interval));
   }
 }
 
