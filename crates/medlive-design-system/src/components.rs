@@ -321,7 +321,10 @@ pub fn PeekLiveBannerRail(
                                 key: "{dot_idx}",
                                 class: "{cls}",
                                 aria_label: "{label}",
-                                onclick: move |_| on_select.call(dot_idx),
+                                onclick: move |_| {
+                                    document::eval(&crate::scroll_carousel_to_js(dot_idx, true));
+                                    on_select.call(dot_idx);
+                                },
                             }
                         }
                     })}
@@ -331,7 +334,7 @@ pub fn PeekLiveBannerRail(
     }
 }
 
-/// Signature dark-indigo closing brand & clinical trust showcase card.
+/// Clean Practo-inspired closing brand & clinical trust showcase card.
 #[component]
 pub fn ClinicalWordmarkFooter(
     wordmark: String,
@@ -343,12 +346,15 @@ pub fn ClinicalWordmarkFooter(
     rsx! {
         footer { class: "ml-brand-footer",
             div { class: "ml-footer-card",
-                div { class: "ml-footer-glow" }
                 div { class: "ml-footer-brand-row",
                     div { class: "ml-footer-brand-left",
                         img { class: "ml-footer-logo", src: logo, alt: "{wordmark}" }
                         div { class: "ml-footer-brand-meta",
-                            strong { class: "ml-footer-wordmark", "{wordmark}" }
+                            div { class: "ml-footer-name-line",
+                                span { class: "ml-footer-cyan-dot" }
+                                strong { class: "ml-footer-wordmark", "{wordmark}" }
+                                span { class: "ml-footer-cyan-dot" }
+                            }
                             if let Some(ref sub) = tagline {
                                 span { class: "ml-footer-tagline", "{sub}" }
                             }
@@ -361,13 +367,14 @@ pub fn ClinicalWordmarkFooter(
                     for (pillar_icon, headline, caption) in pillars {
                         div { class: "ml-footer-tile",
                             div { class: "ml-footer-tile-icon",
-                                SvgIcon { icon: pillar_icon, size: 17 }
+                                SvgIcon { icon: pillar_icon, size: 15 }
                             }
                             span { class: "ml-footer-tile-val", "{headline}" }
                             span { class: "ml-footer-tile-cap", "{caption}" }
                         }
                     }
                 }
+                p { class: "ml-footer-note", "Private · Confidential · Encrypted healthcare platform" }
             }
         }
     }

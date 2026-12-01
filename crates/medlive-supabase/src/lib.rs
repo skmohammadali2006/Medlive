@@ -772,6 +772,10 @@ impl SupabaseClient {
         format!("{}/rest/v1/{}", self.base_url, path.trim_start_matches('/'))
     }
 
+    fn rpc_url(&self, fn_name: &str) -> String {
+        format!("{}/rest/v1/rpc/{}", self.base_url, fn_name.trim_start_matches('/'))
+    }
+
     fn public_headers(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         request
             .header("apikey", &self.publishable_key)
@@ -843,6 +847,19 @@ impl SupabaseClient {
             "An account already exists for this email address. Try signing in."
         } else if lower.contains("password") && lower.contains("weak") {
             "Choose a stronger password."
+        } else if status == StatusCode::FORBIDDEN
+            && (lower.contains("permission denied")
+                || lower.contains("insufficient_privilege")
+                || lower.contains("row-level security")
+                || lower.contains("not allowed"))
+        {
+            "This action is not permitted by database grants yet. Apply the latest Supabase SQL migration."
+        } else if lower.contains("delete_my_account")
+            && (status == StatusCode::NOT_FOUND
+                || lower.contains("could not find the function")
+                || lower.contains("schema cache"))
+        {
+            "Account deletion is not set up on this Supabase project yet. Run the account deletion SQL migration."
         } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             "Your session could not be verified. Sign in again."
         } else if status == StatusCode::SERVICE_UNAVAILABLE && lower.contains("upi receiving id") {
@@ -2555,6 +2572,34 @@ impl SupabaseClient {
         Ok(valid_session)
     }
 
+    /// Invokes the `delete_my_account()` PostgreSQL RPC on the authenticated Supabase project
+    /// (Patient or Doctor) to delete the caller's profile rows and `auth.users` account.
+    async fn delete_current_account_via_rpc(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self
+            .authenticated_headers(
+                self.http.post(self.rpc_url("delete_my_account")),
+                &valid_session,
+            )
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(())
+    }
+
+    pub async fn delete_patient_account(&self, session: &AuthSession) -> Result<(), SupabaseError> {
+        self.delete_current_account_via_rpc(session).await
+    }
+
+    pub async fn delete_doctor_account(&self, session: &AuthSession) -> Result<(), SupabaseError> {
+        self.delete_current_account_via_rpc(session).await
+    }
+
     pub async fn list_doctor_withdrawals(
         &self,
         session: &AuthSession,
@@ -2744,6 +2789,17 @@ mod tests {
         assert_eq!(status.request.offer_attempt_count, Some(1));
         assert_eq!(status.matched_doctor.unwrap().full_name, "Dr. Heart");
         assert_eq!(status.active_call.unwrap().room_id.as_deref(), Some("room-1"));
+    }
+
+    #[test]
+    fn rpc_url_and_permission_403_error_are_accurate() {
+        let client = SupabaseClient::new("https://example.supabase.co", "sb_publishable_test").unwrap();
+        assert_eq!(client.rpc_url("delete_my_account"), "https://example.supabase.co/rest/v1/rpc/delete_my_account");
+        let err = SupabaseClient::api_error(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({ "message": "permission denied for table doctor_profiles" }),
+        );
+        assert!(err.to_string().contains("latest Supabase SQL migration"));
     }
 }
 

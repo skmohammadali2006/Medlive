@@ -406,6 +406,18 @@ pub fn tr<'a>(code: &str, source: &'a str) -> &'a str {
         (Language::Bengali, "The policy version recorded for this development build is a draft. Final policy text and public links must be approved before launch.") => "এই ডেভেলপমেন্ট সংস্করণের নীতির পাঠ্য একটি খসড়া। চালুর আগে চূড়ান্ত নীতি ও প্রকাশ্য লিঙ্ক অনুমোদন করতে হবে।",
         (Language::Hindi, "Use this QR for one ₹200 payment only. Do not scan and pay again while this transaction is awaiting verification.") => "इस QR का उपयोग केवल एक बार ₹200 भुगतान के लिए करें। सत्यापन लंबित रहने पर दोबारा स्कैन करके भुगतान न करें।",
         (Language::Bengali, "Use this QR for one ₹200 payment only. Do not scan and pay again while this transaction is awaiting verification.") => "এই QR দিয়ে একবারই ₹২০০ পেমেন্ট করুন। যাচাই চলাকালীন আবার স্ক্যান করে পেমেন্ট করবেন না।",
+        (Language::Hindi, "Delete account") => "खाता हटाएँ",
+        (Language::Bengali, "Delete account") => "অ্যাকাউন্ট মুছে ফেলুন",
+        (Language::Hindi, "Delete your MedLive account?") => "अपना MedLive खाता हटाएँ?",
+        (Language::Bengali, "Delete your MedLive account?") => "আপনার MedLive অ্যাকাউন্ট মুছে ফেলবেন?",
+        (Language::Hindi, "Permanently delete account") => "खाता स्थायी रूप से हटाएँ",
+        (Language::Bengali, "Permanently delete account") => "স্থায়ীভাবে অ্যাকাউন্ট মুছুন",
+        (Language::Hindi, "Cancel") => "रद्द करें",
+        (Language::Bengali, "Cancel") => "বাতিল করুন",
+        (Language::Hindi, "I understand this permanently deletes my account and health vault.") => "मैं समझता/समझती हूँ कि इससे मेरा खाता और स्वास्थ्य रिकॉर्ड स्थायी रूप से हट जाएंगे।",
+        (Language::Bengali, "I understand this permanently deletes my account and health vault.") => "আমি বুঝতে পারছি যে এতে আমার অ্যাকাউন্ট ও স্বাস্থ্য ভল্ট স্থায়ীভাবে মুছে যাবে।",
+        (Language::Hindi, "Deleting…") => "हटाया जा रहा है…",
+        (Language::Bengali, "Deleting…") => "মুছে ফেলা হচ্ছে…",
         (_, _) => source,
     }
 }

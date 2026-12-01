@@ -128,6 +128,41 @@ pub const MOBILE_NAVIGATION_AND_PTR_JS: &str = r#"
 })();
 "#;
 
+/// Generates a WebView JavaScript snippet that smoothly scrolls every `.ml-peek-rail` banner
+/// track to the requested `index`, wrapping cleanly back to slide `0` and pausing auto-scroll
+/// briefly if the user has recently swiped manually (unless `force` is `true`).
+pub fn scroll_carousel_to_js(index: usize, force: bool) -> String {
+    format!(
+        r#"(() => {{
+  const rails = document.querySelectorAll('.ml-live-carousel .ml-peek-rail');
+  rails.forEach((rail) => {{
+    if (!rail.dataset.touchBound) {{
+      rail.dataset.touchBound = '1';
+      const pauseAuto = () => {{ rail.dataset.userTouchedUntil = String(Date.now() + 6500); }};
+      rail.addEventListener('touchstart', pauseAuto, {{ passive: true }});
+      rail.addEventListener('wheel', pauseAuto, {{ passive: true }});
+    }}
+    if (!{force} && rail.dataset.userTouchedUntil && Date.now() < Number(rail.dataset.userTouchedUntil)) {{
+      return;
+    }}
+    if ({force}) {{
+      rail.dataset.userTouchedUntil = '0';
+    }}
+    const slides = rail.children;
+    if (!slides || slides.length === 0) return;
+    const idx = {index} % slides.length;
+    const slide = slides[idx];
+    if (!slide) return;
+    const maxLeft = Math.max(0, rail.scrollWidth - rail.clientWidth);
+    const left = idx === slides.length - 1 ? maxLeft : Math.max(0, Math.min(maxLeft, slide.offsetLeft));
+    rail.scrollTo({{ left, behavior: 'smooth' }});
+  }});
+}})();"#,
+        force = if force { "true" } else { "false" },
+        index = index,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,8 +179,16 @@ mod tests {
         assert!(css.contains(".ml-splash"));
         assert!(css.contains(".ml-footer-card"));
         assert!(css.contains(".ml-celebrate-card"));
+        assert!(css.contains(".ml-modal-sheet"));
         assert!(css.contains(".ml-ptr-indicator"));
         assert!(css.contains("prefers-color-scheme: dark"));
+    }
+
+    #[test]
+    fn carousel_scroll_script_targets_peek_rail() {
+        let js = scroll_carousel_to_js(2, true);
+        assert!(js.contains(".ml-live-carousel .ml-peek-rail"));
+        assert!(js.contains("scrollTo"));
     }
 
     #[test]
