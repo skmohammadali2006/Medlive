@@ -2933,37 +2933,20 @@ fn App() -> Element {
                             }
                         }
                     }
-                    div { class: "ml-acct-bento-3",
-                        button {
-                            class: "ml-acct-bento-tile",
-                            onclick: move |_| selected.set(DoctorTab::Consultations),
-                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 } }
-                            span { class: "ml-acct-bento-label", "Calls" }
-                            span { class: "ml-acct-bento-sub", "{active_cases_count} active" }
-                        }
-                        button {
-                            class: "ml-acct-bento-tile",
-                            onclick: move |_| profile_section.set(Some("gps".to_string())),
-                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::Location, size: 18 } }
-                            span { class: "ml-acct-bento-label", "Clinic GPS" }
-                            span { class: "ml-acct-bento-sub", "{service_areas().len()} zone(s)" }
-                        }
-                        button {
-                            class: "ml-acct-bento-tile",
-                            onclick: move |_| selected.set(DoctorTab::Earnings),
-                            div { class: "ml-acct-bento-icon", SvgIcon { icon: ClinicalIcon::Wallet, size: 18 } }
-                            span { class: "ml-acct-bento-label", "Wallet" }
-                            span { class: "ml-acct-bento-sub", "{wallet_available_display}" }
-                        }
-                    }
                     if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
                     if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
-                    p { class: "ml-acct-group-title", "Practice & Verification" }
+                    p { class: "ml-acct-group-title", "Practice & Earnings" }
                     div { class: "ml-acct-menu",
                         PractoAccountMenuRow {
+                            icon: ClinicalIcon::PhoneCall,
+                            title: "Calls".to_string(),
+                            subtitle: Some("Active & assigned patient consultations".to_string()),
+                            trailing_badge: Some(format!("{active_cases_count} active")),
+                            on_click: move |_| selected.set(DoctorTab::Consultations),
+                        }
+                        PractoAccountMenuRow {
                             icon: ClinicalIcon::Location,
-                            icon_tone: "is-indigo".to_string(),
-                            title: "Clinic & GPS Service Area".to_string(),
+                            title: "Clinic GPS".to_string(),
                             subtitle: Some(gps_subtitle),
                             trailing_badge: if service_areas().is_empty() { Some("Setup".to_string()) } else { Some(format!("{} km", service_areas().first().map(|a| a.radius_km.round() as i32).unwrap_or(15))) },
                             expanded: gps_open,
@@ -3062,8 +3045,17 @@ fn App() -> Element {
                             }
                         }
                         PractoAccountMenuRow {
+                            icon: ClinicalIcon::Wallet,
+                            title: "Wallet".to_string(),
+                            subtitle: Some("Earnings, ledger & withdrawal requests".to_string()),
+                            trailing_badge: Some(wallet_available_display),
+                            on_click: move |_| selected.set(DoctorTab::Earnings),
+                        }
+                    }
+                    p { class: "ml-acct-group-title", "Verification & Credentials" }
+                    div { class: "ml-acct-menu",
+                        PractoAccountMenuRow {
                             icon: ClinicalIcon::Prescription,
-                            icon_tone: "is-blue".to_string(),
                             title: "Prescription Signature".to_string(),
                             subtitle: Some(if has_signature { "Signature image saved for issued prescriptions".to_string() } else { "Upload PNG or JPG signature image".to_string() }),
                             trailing_badge: Some(if has_signature { "Saved".to_string() } else { "Setup".to_string() }),
@@ -3184,7 +3176,6 @@ fn App() -> Element {
                         }
                         PractoAccountMenuRow {
                             icon: ClinicalIcon::ShieldCheck,
-                            icon_tone: "is-teal".to_string(),
                             title: "Professional Credentials".to_string(),
                             subtitle: Some("Registration proof, degrees & certificates".to_string()),
                             trailing_badge: Some(format!("{} files", credential_rows.len())),
@@ -3386,29 +3377,25 @@ fn App() -> Element {
                     p { class: "ml-acct-group-title", "Help & Legal" }
                     div { class: "ml-acct-menu",
                         PractoAccountMenuRow {
-                            icon: ClinicalIcon::Chat,
-                            icon_tone: "is-blue".to_string(),
+                            icon: ClinicalIcon::HelpCircle,
                             title: "Help & Support".to_string(),
                             subtitle: Some("Raise a practitioner support request".to_string()),
                             on_click: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); },
                         }
                         PractoAccountMenuRow {
-                            icon: ClinicalIcon::ShieldCheck,
-                            icon_tone: "is-indigo".to_string(),
+                            icon: ClinicalIcon::Info,
                             title: "About Medlive Care".to_string(),
                             subtitle: Some("Practitioner platform & clinical model".to_string()),
                             on_click: move |_| info_page.set(Some("about".to_string())),
                         }
                         PractoAccountMenuRow {
-                            icon: ClinicalIcon::Records,
-                            icon_tone: "is-teal".to_string(),
+                            icon: ClinicalIcon::Lock,
                             title: "Privacy policy".to_string(),
                             subtitle: Some("Data security & confidentiality".to_string()),
                             on_click: move |_| info_page.set(Some("privacy".to_string())),
                         }
                         PractoAccountMenuRow {
                             icon: ClinicalIcon::Records,
-                            icon_tone: "is-amber".to_string(),
                             title: "Terms and conditions".to_string(),
                             subtitle: Some("Practitioner & consultation terms".to_string()),
                             on_click: move |_| info_page.set(Some("terms".to_string())),

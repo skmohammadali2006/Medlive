@@ -361,18 +361,16 @@ pub fn ClinicalWordmarkFooter(
     }
 }
 
-/// Practo-style grouped account/profile list row with tinted icon bubble and chevron.
+/// Practo-style grouped account/profile list row with monochrome outline icon and chevron.
 #[component]
 pub fn PractoAccountMenuRow(
     icon: ClinicalIcon,
-    #[props(default = String::from("is-blue"))] icon_tone: String,
     title: String,
     #[props(default = None)] subtitle: Option<String>,
     #[props(default = None)] trailing_badge: Option<String>,
     #[props(default = false)] expanded: bool,
     on_click: EventHandler<()>,
 ) -> Element {
-    let icon_cls = format!("ml-acct-row-icon {icon_tone}");
     let chev_cls = if expanded {
         "ml-acct-chev is-open"
     } else {
@@ -382,8 +380,8 @@ pub fn PractoAccountMenuRow(
         button {
             class: "ml-acct-row",
             onclick: move |_| on_click.call(()),
-            div { class: "{icon_cls}",
-                SvgIcon { icon, size: 18 }
+            div { class: "ml-acct-row-icon",
+                SvgIcon { icon, size: 19 }
             }
             div { class: "ml-acct-row-copy",
                 span { class: "ml-acct-row-title", "{title}" }

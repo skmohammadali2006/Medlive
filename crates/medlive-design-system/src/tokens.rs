@@ -1439,11 +1439,11 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 
 /* Practo-Inspired Account / Profile Experience */
 .ml-acct-hero {{
-  border-radius: 20px;
+  border-radius: 18px;
   padding: 16px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--color-info-muted) 55%, var(--color-background-surface)) 0%, var(--color-background-surface) 92px);
+  background: var(--color-background-surface);
   border: 1px solid var(--color-border);
-  box-shadow: 0 4px 16px rgba(18, 34, 71, 0.05);
+  box-shadow: 0 2px 8px rgba(18, 34, 71, 0.04);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1454,17 +1454,16 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   gap: 12px;
 }}
 .ml-acct-avatar {{
-  width: 54px;
-  height: 54px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--color-clinical-indigo) 0%, #1976D2 100%);
+  background: var(--color-clinical-indigo);
   color: #FFFFFF;
-  font-size: 21px;
-  font-weight: 850;
+  font-size: 20px;
+  font-weight: 800;
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  box-shadow: 0 4px 12px rgba(35, 51, 142, 0.24);
 }}
 .ml-acct-identity {{
   flex: 1;
@@ -1534,44 +1533,6 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   overflow: hidden;
   text-overflow: ellipsis;
 }}
-.ml-acct-bento-3 {{
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 9px;
-}}
-.ml-acct-bento-tile {{
-  border-radius: 16px;
-  padding: 12px 10px;
-  background: var(--color-background-surface);
-  border: 1px solid var(--color-border);
-  box-shadow: 0 2px 8px rgba(18, 34, 71, 0.04);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 6px;
-  cursor: pointer;
-}}
-.ml-acct-bento-icon {{
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--color-info-muted) 92%, #FFFFFF);
-  color: var(--color-clinical-indigo);
-  display: grid;
-  place-items: center;
-}}
-.ml-acct-bento-label {{
-  font-size: 12px;
-  font-weight: 750;
-  color: var(--color-text-primary);
-  line-height: 1.15;
-}}
-.ml-acct-bento-sub {{
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--color-text-tertiary);
-}}
 .ml-acct-group-title {{
   margin: 4px 2px -6px;
   font-size: 11.5px;
@@ -1594,28 +1555,30 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   border: 0;
   border-bottom: 1px solid var(--color-border);
   background: transparent;
-  padding: 13px 14px;
+  padding: 14px 16px;
   display: flex;
   align-items: center;
   gap: 12px;
   text-align: left;
   cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard);
+}}
+.ml-acct-row:active {{
+  background: #F8FAFC;
 }}
 .ml-acct-menu > :last-child {{
   border-bottom: 0;
 }}
 .ml-acct-row-icon {{
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: transparent;
+  color: #1E293B;
   display: grid;
   place-items: center;
   flex-shrink: 0;
 }}
-.ml-acct-row-icon.is-blue {{ background: #EAF3FF; color: #1976D2; }}
-.ml-acct-row-icon.is-indigo {{ background: #EEF0FA; color: #23338E; }}
-.ml-acct-row-icon.is-teal {{ background: #E6F7F4; color: #0F766E; }}
-.ml-acct-row-icon.is-amber {{ background: #FEF3C7; color: #B45309; }}
 .ml-acct-row-copy {{
   flex: 1;
   min-width: 0;
@@ -1625,7 +1588,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 }}
 .ml-acct-row-title {{
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 650;
   color: var(--color-text-primary);
 }}
 .ml-acct-row-sub {{
@@ -1638,7 +1601,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   background: var(--color-background-muted);
   color: var(--color-text-secondary);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 650;
   flex-shrink: 0;
 }}
 .ml-acct-chev {{
@@ -1649,7 +1612,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 }}
 .ml-acct-chev.is-open {{
   transform: rotate(90deg);
-  color: var(--color-clinical-indigo);
+  color: var(--color-text-primary);
 }}
 .ml-acct-drawer {{
   padding: 14px;
@@ -1660,7 +1623,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   gap: 10px;
 }}
 .ml-acct-lang-row {{
-  padding: 12px 14px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--color-border);
   display: flex;
   align-items: center;
