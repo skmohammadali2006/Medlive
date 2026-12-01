@@ -167,6 +167,8 @@ fn App() -> Element {
     let mut selected = use_signal(|| UserTab::Home);
     let mut language = use_signal(|| "en".to_string());
     let mut info_page = use_signal(|| None::<String>);
+    let mut detected_locality = use_signal(|| None::<String>);
+    let mut detecting_location = use_signal(|| false);
     let mut support_busy = use_signal(|| false);
     let mut support_error = use_signal(|| None::<String>);
     let mut support_notice = use_signal(|| None::<String>);
@@ -604,11 +606,11 @@ fn App() -> Element {
     let auth_page = match screen() {
         Screen::Welcome => rsx! {
             section { class: "ml-auth-main",
-                div { class: "ml-auth-brand",
-                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
-                    span { "Medlive" }
+                div { class: "ml-auth-brand is-centered",
+                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive" }
+                    span { class: "ml-auth-brand-name", "MedLive" }
                 }
-                div { class: "ml-auth-intro",
+                div { class: "ml-auth-intro is-centered",
                     h1 { class: "ml-auth-title", {crate::i18n::tr(&language(), "Good care starts with a conversation.")} }
                 }
                 div { class: "ml-auth-feature-list",
@@ -677,12 +679,12 @@ fn App() -> Element {
         Screen::SignUp => rsx! {
             section { class: "ml-auth-main",
                 AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
-                div { class: "ml-auth-brand",
-                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
-                    span { "Medlive" }
+                div { class: "ml-auth-brand is-centered",
+                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive" }
+                    span { class: "ml-auth-brand-name", "MedLive" }
                 }
-                div { class: "ml-auth-heading",
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Create your Medlive account")} }
+                div { class: "ml-auth-heading is-centered",
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Create your MedLive account")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
 
@@ -755,7 +757,31 @@ fn App() -> Element {
                             onchange: move |event| terms_accepted.set(event.checked()),
                             aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")},
                         }
-                        span { {crate::i18n::tr(&language(), "I agree to the Medlive Terms of Service and Privacy Policy.")} }
+                        span {
+                            "I agree to the MedLive "
+                            button {
+                                r#type: "button",
+                                class: "ml-inline-link-btn",
+                                onclick: move |evt| {
+                                    evt.stop_propagation();
+                                    evt.prevent_default();
+                                    info_page.set(Some("terms".to_string()));
+                                },
+                                "Terms of Service"
+                            }
+                            " and "
+                            button {
+                                r#type: "button",
+                                class: "ml-inline-link-btn",
+                                onclick: move |evt| {
+                                    evt.stop_propagation();
+                                    evt.prevent_default();
+                                    info_page.set(Some("privacy".to_string()));
+                                },
+                                "Privacy Policy"
+                            }
+                            "."
+                        }
                     }
                     button {
                         class: "ml-button ml-button--primary ml-button--block",
@@ -834,12 +860,12 @@ fn App() -> Element {
         Screen::SignIn => rsx! {
             section { class: "ml-auth-main",
                 AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
-                div { class: "ml-auth-brand",
-                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
-                    span { "Medlive" }
+                div { class: "ml-auth-brand is-centered",
+                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive" }
+                    span { class: "ml-auth-brand-name", "MedLive" }
                 }
-                div { class: "ml-auth-heading",
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Sign in to Medlive")} }
+                div { class: "ml-auth-heading is-centered",
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Sign in to MedLive")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
@@ -953,10 +979,12 @@ fn App() -> Element {
         Screen::ForgotPassword => rsx! {
             section { class: "ml-auth-main",
                 AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
-                div { class: "ml-auth-heading",
-                    div { class: "ml-eyebrow", "ACCOUNT RECOVERY" }
+                div { class: "ml-auth-brand is-centered",
+                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive" }
+                    span { class: "ml-auth-brand-name", "MedLive" }
+                }
+                div { class: "ml-auth-heading is-centered",
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Reset your password")} }
-                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "We will send a recovery email to your registered address.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
@@ -997,9 +1025,6 @@ fn App() -> Element {
                         },
                         if is_loading() { "Sending…" } else { "Send recovery email" }
                     }
-                }
-                p { class: "ml-field-help ml-auth-footnote",
-                    "Password recovery deep-link handling and the approved redirect URL must be configured before production release. See docs/onboarding-auth.md."
                 }
             }
         },
@@ -1071,7 +1096,31 @@ fn App() -> Element {
                                 onchange: move |event| terms_accepted.set(event.checked()),
                                 aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")},
                             }
-                            span { {crate::i18n::tr(&language(), "I accept the Medlive Terms of Service and Privacy Policy.")} }
+                            span {
+                                "I accept the MedLive "
+                                button {
+                                    r#type: "button",
+                                    class: "ml-inline-link-btn",
+                                    onclick: move |evt| {
+                                        evt.stop_propagation();
+                                        evt.prevent_default();
+                                        info_page.set(Some("terms".to_string()));
+                                    },
+                                    "Terms of Service"
+                                }
+                                " and "
+                                button {
+                                    r#type: "button",
+                                    class: "ml-inline-link-btn",
+                                    onclick: move |evt| {
+                                        evt.stop_propagation();
+                                        evt.prevent_default();
+                                        info_page.set(Some("privacy".to_string()));
+                                    },
+                                    "Privacy Policy"
+                                }
+                                "."
+                            }
                         }
                     }
                     button {
@@ -1649,13 +1698,15 @@ fn App() -> Element {
                     }
                 }
                 ClinicalWordmarkFooter {
-                    wordmark: "medlive".to_string(),
+                    wordmark: "MedLive".to_string(),
+                    logo: asset!("/assets/medlive-patient-icon.png"),
+                    badge_label: "24×7 Care".to_string(),
                     pillars: vec![
                         (ClinicalIcon::ShieldCheck, "Verified".to_string(), "Licensed doctors".to_string()),
                         (ClinicalIcon::Location, "Live GPS".to_string(), "Instant match".to_string()),
                         (ClinicalIcon::Records, "Private".to_string(), "Health vault".to_string()),
                     ],
-                    tagline: Some("24×7 audio consultations & encrypted records".to_string()),
+                    tagline: Some("Instant audio care & encrypted vault".to_string()),
                 }
             }
         },
@@ -2730,10 +2781,14 @@ fn App() -> Element {
         },
     };
 
-        let location_caption = if profile_locality != "Not added" && !profile_locality.trim().is_empty() {
+    let location_caption = if detecting_location() {
+        "Detecting location…".to_string()
+    } else if let Some(live_label) = detected_locality() {
+        live_label
+    } else if profile_locality != "Not added" && !profile_locality.trim().is_empty() {
         profile_locality.clone()
     } else {
-        "Live GPS ready".to_string()
+        "Tap to detect GPS".to_string()
     };
 
     rsx! {
@@ -2741,7 +2796,10 @@ fn App() -> Element {
         div { class: "ml-app",
             if auth_restoring() {
                 section { class: "ml-splash ml-splash--patient",
-                    img { class: "ml-splash-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
+                    div { class: "ml-splash-inner",
+                        img { class: "ml-splash-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive" }
+                        span { class: "ml-splash-title is-patient", "MedLive" }
+                    }
                 }
             } else if screen() == Screen::Main {
                 if selected() == UserTab::Home && info_page().is_none() {
@@ -2749,7 +2807,26 @@ fn App() -> Element {
                         div { class: "ml-loc-row",
                             button {
                                 class: "ml-loc-pill",
-                                onclick: move |_| selected.set(UserTab::Profile),
+                                disabled: detecting_location(),
+                                onclick: move |_| {
+                                    detecting_location.set(true);
+                                    error.set(None);
+                                    spawn(async move {
+                                        match medlive_location::detect_current_locality_async(PositionOptions {
+                                            enable_high_accuracy: true,
+                                            timeout: 10_000,
+                                            maximum_age: 60_000,
+                                        }).await {
+                                            Ok(loc) => {
+                                                detected_locality.set(Some(loc.label));
+                                            }
+                                            Err(err) => {
+                                                error.set(Some(format!("Could not detect live location: {err}")));
+                                            }
+                                        }
+                                        detecting_location.set(false);
+                                    });
+                                },
                                 SvgIcon { icon: ClinicalIcon::Location, size: 17 }
                                 span { "{location_caption}" }
                                 span { style: "font-size:12px; color:var(--color-text-tertiary);", "▾" }
@@ -2872,6 +2949,13 @@ fn App() -> Element {
                         active: selected() == UserTab::Profile,
                         aria_label: Some("Profile".to_string()),
                         on_click: move |_| selected.set(UserTab::Profile),
+                    }
+                }
+            } else if let Some(page_name) = info_page() {
+                main { class: "ml-main is-subtab",
+                    InformationPage {
+                        page: page_name,
+                        on_back: move |_| { info_page.set(None); },
                     }
                 }
             } else {
