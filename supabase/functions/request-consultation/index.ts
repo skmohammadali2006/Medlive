@@ -151,6 +151,22 @@ async function readActiveAudioCall(doctorUrl: string, serviceRoleKey: string, co
   return rows?.[0] ?? null;
 }
 
+async function readWalletBalancePaise(doctorUrl: string, serviceRoleKey: string, patientId: string): Promise<number | null> {
+  try {
+    const res = await fetch(`${doctorUrl}/rest/v1/rpc/get_patient_wallet_summary`, {
+      method: "POST",
+      headers: adminHeaders(serviceRoleKey),
+      body: JSON.stringify({ p_patient_id: patientId }),
+    });
+    if (!res.ok) return null;
+    const rows = await res.json();
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    return typeof row?.balance_paise === "number" ? row.balance_paise : Number(row?.balance_paise ?? null);
+  } catch {
+    return null;
+  }
+}
+
 async function anyOnlineVerifiedDoctorExists(doctorUrl: string, serviceRoleKey: string) {
   const url = new URL(`${doctorUrl}/rest/v1/doctor_profiles`);
   url.searchParams.set("select", "id");
@@ -283,7 +299,8 @@ Deno.serve(async (req: Request) => {
       return reply(409, { error: "This consultation has already been accepted by a doctor." });
     }
     await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "cancelled");
-    return reply(200, { cancelled: true, request_id: requestId });
+    const walletBalancePaise = await readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id));
+    return reply(200, { cancelled: true, request_id: requestId, wallet_balance_paise: walletBalancePaise });
   }
 
   if (action === "call_status") {
@@ -323,7 +340,7 @@ Deno.serve(async (req: Request) => {
       offeredDistanceKm = typeof currentOffer?.matched_distance_km === "number" ? currentOffer.matched_distance_km : null;
     }
 
-    const [matchedDoctor, activeCall] = await Promise.all([
+    const [matchedDoctor, activeCall, walletBalancePaise] = await Promise.all([
       current.doctor_id
         ? readDoctorSummary(
             doctorUrl,
@@ -335,12 +352,14 @@ Deno.serve(async (req: Request) => {
           )
         : Promise.resolve(null),
       current.status === "in_progress" ? readActiveAudioCall(doctorUrl, serviceRoleKey, requestId) : Promise.resolve(null),
+      readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id)),
     ]);
 
     return reply(200, {
       request: current,
       matched_doctor: matchedDoctor,
       active_call: activeCall,
+      wallet_balance_paise: walletBalancePaise,
     });
   }
 
@@ -379,8 +398,8 @@ Deno.serve(async (req: Request) => {
   const profile = profiles?.[0];
   if (!profile?.full_name) return reply(403, { error: "Complete your patient profile before requesting a consultation." });
 
-  const requestType = input.request_type === "emergency" ? "emergency" : "standard";
-  const immediateDispatch = input.immediate_dispatch === true || requestType === "emergency";
+  const requestType = "standard";
+  const immediateDispatch = true;
   const allowSpecialtyFallback = input.allow_specialty_fallback !== false;
   const specialty = typeof input.specialty === "string" ? input.specialty.trim().slice(0, 80) : "";
   const symptoms = typeof input.symptoms_summary === "string" ? input.symptoms_summary.trim().slice(0, 4000) : "";
@@ -444,6 +463,12 @@ Deno.serve(async (req: Request) => {
   });
   if (!rpcResponse.ok) {
     const details = await rpcResponse.text();
+    if (details.includes("Insufficient wallet balance")) {
+      return reply(402, {
+        error: "Insufficient wallet balance. Add at least ₹200 to your MedLive Wallet before placing a call.",
+        code: "INSUFFICIENT_WALLET_BALANCE",
+      });
+    }
     if (details.includes("active consultation request")) {
       return reply(409, { error: "You already have an active consultation request." });
     }
@@ -455,7 +480,8 @@ Deno.serve(async (req: Request) => {
   if (!created?.request_id) return reply(502, { error: "The consultation request ID was not returned." });
 
   if (!immediateDispatch) {
-    return reply(200, { request: created, dispatch_started: false });
+    const walletBalancePaise = await readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id));
+    return reply(200, { request: { ...created, wallet_balance_paise: walletBalancePaise }, dispatch_started: false });
   }
 
   const firstOffer = await offerNextDoctor(
@@ -467,34 +493,41 @@ Deno.serve(async (req: Request) => {
 
   if (!firstOffer?.assigned_doctor_id) {
     await updateTerminalRequestState(doctorUrl, serviceRoleKey, String(created.request_id), "expired");
-    const anyOnline = await anyOnlineVerifiedDoctorExists(doctorUrl, serviceRoleKey);
+    const [anyOnline, walletBalancePaise] = await Promise.all([
+      anyOnlineVerifiedDoctorExists(doctorUrl, serviceRoleKey),
+      readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id)),
+    ]);
     const message = anyOnline
-      ? "No verified online doctor is currently covering your area or schedule right now. Please try again shortly, or call 112 for emergencies."
-      : "No verified doctor is currently online in the network right now. Please try again shortly, or call 112 for emergencies.";
+      ? "No verified online doctor is currently covering your area or schedule right now. ₹200 has been refunded to your MedLive Wallet."
+      : "No verified doctor is currently online right now. ₹200 has been refunded to your MedLive Wallet.";
     return reply(200, {
       request: {
         request_id: created.request_id,
         assigned_doctor_id: null,
         request_status: "expired",
-        payment_status: created.payment_status,
+        payment_status: "refunded",
         offer_expires_at: null,
         matched_doctor: null,
         online_doctor_found: false,
         reused_active: false,
+        wallet_balance_paise: walletBalancePaise,
         message,
       },
       dispatch_started: false,
     });
   }
 
-  const matchedDoctor = await readDoctorSummary(
-    doctorUrl,
-    serviceRoleKey,
-    String(firstOffer.assigned_doctor_id),
-    firstOffer.matched_doctor_name ?? null,
-    firstOffer.matched_doctor_specialty ?? (specialty || null),
-    typeof firstOffer.matched_distance_km === "number" ? firstOffer.matched_distance_km : null,
-  );
+  const [matchedDoctor, walletBalancePaise] = await Promise.all([
+    readDoctorSummary(
+      doctorUrl,
+      serviceRoleKey,
+      String(firstOffer.assigned_doctor_id),
+      firstOffer.matched_doctor_name ?? null,
+      firstOffer.matched_doctor_specialty ?? (specialty || null),
+      typeof firstOffer.matched_distance_km === "number" ? firstOffer.matched_distance_km : null,
+    ),
+    readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id)),
+  ]);
 
   EdgeRuntime.waitUntil(dispatchOfferRotation(doctorUrl, serviceRoleKey, String(created.request_id)));
 
@@ -508,6 +541,7 @@ Deno.serve(async (req: Request) => {
       matched_doctor: matchedDoctor,
       online_doctor_found: true,
       reused_active: false,
+      wallet_balance_paise: walletBalancePaise,
       message: null,
     },
     dispatch_started: true,

@@ -1273,7 +1273,6 @@ fn App() -> Element {
     let wallet_pending_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.pending_withdrawal_paise).unwrap_or(0) as f64 / 100.0);
     let wallet_earned_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.earned_paise).unwrap_or(0) as f64 / 100.0);
     let wallet_paid_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.paid_out_paise).unwrap_or(0) as f64 / 100.0);
-    let wallet_pending_payment_display = format!("₹{:.2}", wallet().as_ref().map(|v| v.pending_payment_paise).unwrap_or(0) as f64 / 100.0);
     let doctor_phone = current_profile.phone.clone().unwrap_or_else(|| "Not added".to_string());
     let doctor_registration = current_profile.registration_number.clone().unwrap_or_else(|| "Pending".to_string());
     let doctor_council = current_profile.registration_council.clone().unwrap_or_else(|| "Pending".to_string());
@@ -1449,7 +1448,7 @@ fn App() -> Element {
         PeekBannerItem {
             title: format!("{wallet_available_display}\nAvailable Balance"),
             cta_label: "Earnings".to_string(),
-            footer: "Request UPI or bank payout".to_string(),
+            footer: "Credited directly from patient wallet".to_string(),
             tone: PeekBannerTone::Teal,
             is_live: false,
             live_label: None,
@@ -1567,82 +1566,14 @@ fn App() -> Element {
                         rsx! {}
                     }
                 }
-                button {
-                    class: if is_online { "ml-duty-hero-card is-online" } else { "ml-duty-hero-card" },
-                    disabled: !is_verified || loading(),
-                    aria_label: if is_online { "Go offline" } else { "Go online" },
-                    onclick: move |_| {
-                        if !is_verified || loading() {
-                            return;
-                        }
-                        let c = client.read().as_ref().cloned();
-                        let s = session();
-                        let next = !is_online;
-                        loading.set(true);
-                        error.set(String::new());
-                        spawn(async move {
-                            if let (Some(c), Some(s)) = (c, s) {
-                                match c.set_doctor_online(&s, next).await {
-                                    Ok(s) => {
-                                        session.set(Some(s));
-                                        if let Some(mut p) = profile() {
-                                            p.is_accepting_requests = next;
-                                            profile.set(Some(p));
-                                        }
-                                    }
-                                    Err(err) => error.set(err.to_string()),
-                                }
-                            }
-                            loading.set(false);
-                        });
-                    },
-                    div { class: "ml-duty-hero-left",
-                        div { class: if is_online { "ml-duty-beacon is-online" } else { "ml-duty-beacon" },
-                            span { class: "ml-duty-beacon-core" }
-                        }
-                        div { style: "min-width:0;",
-                            h2 { class: "ml-section-title",
-                                if is_online { "You're Online for Calls" }
-                                else if is_verified { "You're Currently Offline" }
-                                else { "Verification Pending" }
-                            }
-                            p { class: "ml-small ml-muted",
-                                if is_online { "Available for live nearby patient consultations" }
-                                else if is_verified { "Turn on switch to start receiving patient calls" }
-                                else { "Approval required before going online" }
-                            }
-                        }
-                    }
-                    div { class: "ml-duty-big-track",
-                        div { class: "ml-duty-big-thumb" }
-                    }
-                }
                 div { class: "ml-bento-sheet",
                     div { class: "ml-bento-hero-grid",
                         BentoHeroTile {
-                            title: if is_online { "Accepting\nLive Calls".to_string() } else { "Offline\nTap to Go Live".to_string() },
-                            subtitle: Some(if is_online { "Online · Accepting calls".to_string() } else if is_verified { "Tap to go online".to_string() } else { "Pending verification".to_string() }),
+                            title: "Patient Requests\n& Queue".to_string(),
+                            subtitle: Some(if pending_count > 0 { format!("{pending_count} incoming") } else if is_online { "Ready for calls".to_string() } else if is_verified { "Go online in top right".to_string() } else { "Pending verification".to_string() }),
                             image: asset!("/assets/doctor-live-desk.jpg"),
                             is_online: is_online,
-                            on_click: move |_| {
-                                if !is_verified || loading() {
-                                    return;
-                                }
-                                let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
-                                loading.set(true); error.set(String::new());
-                                spawn(async move {
-                                    if let (Some(c), Some(s)) = (c, s) {
-                                        match c.set_doctor_online(&s, next).await {
-                                            Ok(s) => {
-                                                session.set(Some(s));
-                                                if let Some(mut p) = profile() { p.is_accepting_requests = next; profile.set(Some(p)); }
-                                            }
-                                            Err(err) => error.set(err.to_string()),
-                                        }
-                                    }
-                                    loading.set(false);
-                                });
-                            },
+                            on_click: move |_| selected.set(DoctorTab::Requests),
                         }
                         BentoHeroTile {
                             title: "Clinical Desk\n& EMR".to_string(),
@@ -1714,7 +1645,7 @@ fn App() -> Element {
                         MetricCard { label: "Open requests".to_string(), value: pending_count.to_string(), helper: Some("Assigned to you".to_string()) }
                         MetricCard { label: "Completed".to_string(), value: completed_count.to_string(), helper: Some("From your request history".to_string()) }
                         MetricCard { label: "Available wallet".to_string(), value: wallet_available_display.clone(), helper: Some("Ready for withdrawal".to_string()) }
-                        MetricCard { label: "Withdrawal payouts".to_string(), value: withdrawal_rows.len().to_string(), helper: Some("UPI & bank transfers".to_string()) }
+                        MetricCard { label: "Withdrawal payouts".to_string(), value: withdrawal_rows.len().to_string(), helper: Some("Processed payouts".to_string()) }
                     }
                 }
                 section { class: "ml-section",
@@ -1928,10 +1859,9 @@ fn App() -> Element {
                         p { class: "ml-small", "{request_type} consultation" }
                         if let Some(summary) = item.symptoms_summary.clone() { p { class: "ml-small ml-muted", "{summary}" } }
                         p { class: "ml-small ml-muted",
-                            if item.payment_status == "paid" { "Payment verified" }
-                            else if item.payment_status == "deferred" { "Post-consult UPI settlement" }
-                            else if item.payment_status == "pending_verification" { "UPI verification pending" }
-                            else { "Payment: {item.payment_status}" }
+                            if item.payment_status == "paid" { "Paid via patient wallet" }
+                            else if item.payment_status == "refunded" { "Refunded to patient wallet" }
+                            else { "Wallet credit processed" }
                         }
                         if item.status == "offered" {
                             if let Some(deadline) = item.offer_expires_at.as_ref() {
@@ -2016,7 +1946,7 @@ fn App() -> Element {
         },
         DoctorTab::Consultations => rsx! {
             section { class: "ml-care-main is-subtab",
-                SectionHeading { title: "Clinical workspace".to_string(), subtitle: Some("Consultation records, prescriptions, audio-only calling and a separate in-call chat.".to_string()) }
+                SectionHeading { title: "Clinical workspace".to_string(), subtitle: None }
                 if active_request.is_none() {
                     div { class: "ml-card",
                         h2 { class: "ml-section-title", "Choose an active consultation" }
@@ -2709,7 +2639,6 @@ fn App() -> Element {
                     div { class: "ml-card", div { class: "ml-eyebrow", "PENDING WITHDRAWAL" } h2 { class: "ml-heading", "{wallet_pending_display}" } }
                     div { class: "ml-card", div { class: "ml-eyebrow", "TOTAL EARNED" } h2 { class: "ml-heading", "{wallet_earned_display}" } }
                     div { class: "ml-card", div { class: "ml-eyebrow", "PAID OUT" } h2 { class: "ml-heading", "{wallet_paid_display}" } }
-                    div { class: "ml-card", div { class: "ml-eyebrow", "AWAITING PATIENT PAYMENT" } h2 { class: "ml-heading", "{wallet_pending_payment_display}" } }
                 }
                 div { class: "ml-card ml-list",
                     h2 { class: "ml-section-title", "Request a withdrawal" }
@@ -2717,11 +2646,11 @@ fn App() -> Element {
                     input { r#type: "number", min: "100", step: "0.01", value: "{withdrawal_amount}", placeholder: "100.00", oninput: move |e| withdrawal_amount.set(e.value()) }
                     label { "Withdrawal method" }
                     select { value: "{withdrawal_method}", onchange: move |e| withdrawal_method.set(e.value()),
-                        option { value: "online_upi", "UPI transfer" }
-                        option { value: "offline_manual", "Manual bank/offline processing" }
+                        option { value: "online_upi", "Instant VPA payout" }
+                        option { value: "offline_manual", "Bank transfer (NEFT/IMPS)" }
                     }
                     if withdrawal_method() == "online_upi" {
-                        label { "UPI ID" }
+                        label { "Payout VPA ID" }
                         input { value: "{withdrawal_upi}", placeholder: "name@bank", oninput: move |e| withdrawal_upi.set(e.value()) }
                     } else {
                         label { "Account holder name" }
@@ -2811,9 +2740,9 @@ fn App() -> Element {
                 })}
                 if withdrawals().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } } }
                 h2 { class: "ml-section-title", "Ledger" }
-                {ledger_rows.iter().map(|entry| {
-                    let entry_label = if entry.entry_type == "consultation_pending_payment" {
-                        "AWAITING PATIENT PAYMENT".to_string()
+                {ledger_rows.iter().filter(|entry| entry.entry_type != "consultation_pending_payment").map(|entry| {
+                    let entry_label = if entry.entry_type == "consultation_credit" {
+                        "CONSULTATION EARNING".to_string()
                     } else {
                         entry.entry_type.replace('_', " ").to_uppercase()
                     };
@@ -3502,10 +3431,37 @@ fn App() -> Element {
                             span { if detecting_location() { "Locating…" } else { "{clinic_locality}" } }
                             span { style: "font-size:12px; color:var(--color-text-tertiary);", "▾" }
                         }
-                        if current_profile.verification_status != "verified" {
-                            StatusPill {
-                                label: "PENDING".to_string(),
-                                tone: Some("warning".to_string()),
+                        div { style: "display:flex;align-items:center;gap:8px;",
+                            if current_profile.verification_status != "verified" {
+                                StatusPill {
+                                    label: "PENDING".to_string(),
+                                    tone: Some("warning".to_string()),
+                                }
+                            }
+                            button {
+                                class: if is_online { "ml-duty-switch is-online" } else { "ml-duty-switch" },
+                                disabled: current_profile.verification_status != "verified" || loading(),
+                                aria_label: if is_online { "Go offline" } else { "Go online" },
+                                onclick: move |_| {
+                                    let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
+                                    loading.set(true); error.set(String::new());
+                                    spawn(async move {
+                                        if let (Some(c), Some(s)) = (c, s) {
+                                            match c.set_doctor_online(&s, next).await {
+                                                Ok(s) => {
+                                                    session.set(Some(s));
+                                                    if let Some(mut p) = profile() { p.is_accepting_requests = next; profile.set(Some(p)); }
+                                                }
+                                                Err(err) => error.set(err.to_string()),
+                                            }
+                                        }
+                                        loading.set(false);
+                                    });
+                                },
+                                div { class: "ml-duty-switch-track",
+                                    div { class: "ml-duty-switch-thumb" }
+                                }
+                                span { class: "ml-duty-switch-label", if is_online { "Online" } else { "Offline" } }
                             }
                         }
                     }
@@ -3549,31 +3505,6 @@ fn App() -> Element {
                                     "×"
                                 }
                             }
-                        }
-                        button {
-                            class: if is_online { "ml-duty-switch is-online" } else { "ml-duty-switch" },
-                            disabled: current_profile.verification_status != "verified" || loading(),
-                            aria_label: if is_online { "Go offline" } else { "Go online" },
-                            onclick: move |_| {
-                                let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
-                                loading.set(true); error.set(String::new());
-                                spawn(async move {
-                                    if let (Some(c), Some(s)) = (c, s) {
-                                        match c.set_doctor_online(&s, next).await {
-                                            Ok(s) => {
-                                                session.set(Some(s));
-                                                if let Some(mut p) = profile() { p.is_accepting_requests = next; profile.set(Some(p)); }
-                                            }
-                                            Err(err) => error.set(err.to_string()),
-                                        }
-                                    }
-                                    loading.set(false);
-                                });
-                            },
-                            div { class: "ml-duty-switch-track",
-                                div { class: "ml-duty-switch-thumb" }
-                            }
-                            span { class: "ml-duty-switch-label", if is_online { "Online" } else { "Offline" } }
                         }
                     }
                 }
@@ -3665,7 +3596,7 @@ fn App() -> Element {
                     on_click: move |_| selected.set(DoctorTab::Profile),
                 }
             }
-            if let Some((pop_patient, pop_paise, pop_pay)) = completed_celebration() {
+            if let Some((pop_patient, pop_paise, _pop_pay)) = completed_celebration() {
                 div { class: "ml-celebrate-overlay", role: "dialog", "aria-modal": "true",
                     div { class: "ml-celebrate-card",
                         span { class: "ml-confetti-dot", style: "top:18px;left:28px;background:#22C55E;" }
@@ -3692,8 +3623,7 @@ fn App() -> Element {
                             span { style: "font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;opacity:0.86;", "Your Earning" }
                             div { class: "ml-celebrate-amount", {format!("+₹{:.2}", pop_paise as f64 / 100.0)} }
                             span { style: "font-size:12px;opacity:0.9;",
-                                if pop_pay == "paid" { "Credited to available wallet ({wallet_available_display})" }
-                                else { "Added for post-consult settlement ({wallet_available_display} available)" }
+                                {format!("Credited directly from patient wallet ({wallet_available_display} available)")}
                             }
                         }
                         div { class: "ml-grid ml-grid--2", style: "width:100%;",

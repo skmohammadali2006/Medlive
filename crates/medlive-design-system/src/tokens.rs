@@ -1076,8 +1076,8 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  min-height: 44px;
-  padding: 4px 10px 4px 6px;
+  min-height: 36px;
+  padding: 3px 10px 3px 5px;
   border-radius: var(--radius-full);
   border: 1px solid var(--color-border-emphasized);
   background: var(--color-background-surface);
@@ -1125,83 +1125,6 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 }}
 .ml-duty-switch.is-online .ml-duty-switch-label {{
   color: #FFFFFF;
-}}
-.ml-duty-hero-card {{
-  width: 100%;
-  border-radius: 20px;
-  padding: 14px 16px;
-  background: var(--color-background-surface);
-  border: 1px solid var(--color-border);
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition: all 220ms ease;
-}}
-.ml-duty-hero-card.is-online {{
-  background: linear-gradient(135deg, #ECFDF5 0%, var(--color-background-surface) 70%);
-  border-color: color-mix(in srgb, var(--color-success) 38%, var(--color-border));
-  box-shadow: 0 8px 24px rgba(16, 185, 129, 0.14);
-}}
-.ml-duty-hero-left {{
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1;
-}}
-.ml-duty-beacon {{
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: var(--color-background-muted);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  position: relative;
-}}
-.ml-duty-beacon.is-online {{
-  background: rgba(16, 185, 129, 0.16);
-}}
-.ml-duty-beacon-core {{
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--color-text-disabled);
-}}
-.ml-duty-beacon.is-online .ml-duty-beacon-core {{
-  background: #10B981;
-  box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.25);
-  animation: mlLiveDot 1.6s ease-in-out infinite;
-}}
-.ml-duty-big-track {{
-  position: relative;
-  width: 54px;
-  height: 30px;
-  border-radius: var(--radius-full);
-  background: #CBD5E1;
-  flex-shrink: 0;
-  transition: background 220ms ease;
-}}
-.ml-duty-hero-card.is-online .ml-duty-big-track {{
-  background: #10B981;
-}}
-.ml-duty-big-thumb {{
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: #FFFFFF;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
-  transition: transform 240ms cubic-bezier(.22, 1, .36, 1);
-}}
-.ml-duty-hero-card.is-online .ml-duty-big-thumb {{
-  transform: translateX(24px);
 }}
 
 /* Live Interactive Search Results Panel */
@@ -2498,17 +2421,80 @@ input[type="file"] {{
 .ml-chat-composer input {{ flex: 1; }}
 .ml-chat-composer button {{ width: auto; min-width: 82px; }}
 
-/* UPI QR */
-.ml-upi-qr {{
-  display: block;
-  width: 220px;
-  height: 220px;
-  max-width: 100%;
-  margin: 6px auto;
+/* Patient Wallet */
+.ml-wallet-hero {{
+  border-radius: 20px;
+  padding: 18px;
+  background: linear-gradient(135deg, #101E5A 0%, #23338E 100%);
+  color: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 10px 26px rgba(24, 38, 99, 0.22);
+}}
+.ml-wallet-eyebrow {{
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.82;
+}}
+.ml-wallet-balance {{
+  margin: 0;
+  font-size: 32px;
+  font-weight: 850;
+  letter-spacing: -0.025em;
+  line-height: 1.08;
+  font-variant-numeric: tabular-nums;
+}}
+.ml-wallet-meta {{
+  font-size: 12.5px;
+  font-weight: 600;
+  opacity: 0.88;
+}}
+.ml-wallet-presets {{
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}}
+.ml-wallet-preset-chip {{
+  min-height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border-emphasized);
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+}}
+.ml-wallet-preset-chip.is-active {{
+  border-color: var(--color-clinical-indigo);
+  background: #EEF0FA;
+  color: var(--color-clinical-indigo);
+}}
+.ml-wallet-bar {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
   border-radius: 14px;
+  background: #F8FAFC;
   border: 1px solid var(--color-border);
-  background: #FFFFFF;
-  padding: 8px;
+}}
+.ml-wallet-bar.is-low {{
+  background: #FFF7ED;
+  border-color: #FED7AA;
+}}
+.ml-wallet-tx-credit {{
+  color: #15803D;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}}
+.ml-wallet-tx-debit {{
+  color: var(--color-text-primary);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
 }}
 
 /* Doctor Availability & Switch */
