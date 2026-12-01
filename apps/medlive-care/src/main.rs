@@ -3048,7 +3048,7 @@ fn App() -> Element {
                             icon: ClinicalIcon::Wallet,
                             title: "Wallet".to_string(),
                             subtitle: Some("Earnings, ledger & withdrawal requests".to_string()),
-                            trailing_badge: Some(wallet_available_display),
+                            trailing_badge: Some(wallet_available_display.clone()),
                             on_click: move |_| selected.set(DoctorTab::Earnings),
                         }
                     }
