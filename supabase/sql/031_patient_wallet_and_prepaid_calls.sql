@@ -410,7 +410,7 @@ begin
     null,
     nullif(btrim(p_specialty), ''),
     nullif(btrim(p_patient_locality), ''),
-    'standard',
+    p_request_type,
     'pending',
     nullif(btrim(p_symptoms_summary), ''),
     v_fee_paise,
@@ -508,7 +508,10 @@ as $function$
       coalesce(sum(case
         when entry_type <> 'consultation_pending_payment' and amount_paise > 0
         then amount_paise else 0 end), 0)::bigint as earned,
-      coalesce(sum(case when entry_type = 'payout' then abs(amount_paise) else 0 end), 0)::bigint as paid
+      coalesce(sum(case when entry_type = 'payout' then abs(amount_paise) else 0 end), 0)::bigint as paid,
+      coalesce(sum(case
+        when entry_type = 'consultation_pending_payment' and amount_paise > 0
+        then amount_paise else 0 end), 0)::bigint as pending_payment
     from public.doctor_ledger_entries
     where doctor_id = (select auth.uid())
   ),
@@ -523,7 +526,7 @@ as $function$
     ledger.paid,
     withdrawals.pending,
     greatest(0, ledger.earned - ledger.paid - withdrawals.pending),
-    0::bigint as pending_payment_paise
+    ledger.pending_payment as pending_payment_paise
   from ledger, withdrawals;
 $function$;
 
