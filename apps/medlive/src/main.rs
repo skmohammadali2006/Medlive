@@ -1577,6 +1577,7 @@ fn App() -> Element {
                             })
                             .take(3)
                             .collect();
+                        let trimmed_q_ai = trimmed_q.clone();
                         rsx! {
                             div { class: "ml-search-panel",
                                 div { class: "ml-search-panel-head",
@@ -1597,7 +1598,7 @@ fn App() -> Element {
                                 button {
                                     class: "ml-search-result",
                                     onclick: move |_| {
-                                        let q_ask = trimmed_q.clone();
+                                        let q_ask = trimmed_q_ai.clone();
                                         symptom_query.set(String::new());
                                         doctor_search_results.set(Vec::new());
                                         carecore_input.set(q_ask.clone());
@@ -1635,6 +1636,7 @@ fn App() -> Element {
                                         {
                                             let doc_spec = doc.specialty.clone();
                                             let doc_name = doc.full_name.clone();
+                                            let doc_sym_q = trimmed_q.clone();
                                             let doc_initials: String = doc_name.split_whitespace().take(2).filter_map(|w| w.chars().next()).collect();
                                             let doc_loc = doc.locality.clone().or(doc.city.clone()).unwrap_or_else(|| "Verified Clinician".to_string());
                                             let online_now = doc.is_online.unwrap_or(true);
@@ -1644,7 +1646,7 @@ fn App() -> Element {
                                                     class: "ml-search-result",
                                                     onclick: move |_| {
                                                         let spec = Some(doc_spec.clone());
-                                                        let sym = Some(trimmed_q.clone());
+                                                        let sym = Some(doc_sym_q.clone());
                                                         symptom_query.set(String::new());
                                                         doctor_search_results.set(Vec::new());
                                                         request_direct_doctor_call(
