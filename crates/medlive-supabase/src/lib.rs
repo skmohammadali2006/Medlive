@@ -160,7 +160,7 @@ struct DoctorConsentInsert<'a> {
 }
 
 
-const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,preferred_language,signature_storage_path,created_at";
+const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,signature_storage_path,created_at";
 const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,payment_status,offer_attempt_count,offer_expires_at,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
 
 
@@ -233,8 +233,6 @@ pub struct DoctorProfile {
     pub verification_status: String,
     pub is_accepting_requests: bool,
     pub max_concurrent_consultations: i16,
-    #[serde(default)]
-    pub preferred_language: Option<String>,
     #[serde(default)]
     pub signature_storage_path: Option<String>,
     pub created_at: Option<String>,
@@ -471,6 +469,148 @@ pub struct VerifiedDoctor {
     pub country_code: Option<String>,
     #[serde(default)]
     pub distance_km: Option<f64>,
+    #[serde(default)]
+    pub is_online: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CareCoreAiLog {
+    #[serde(default)]
+    pub id: String,
+    pub patient_id: String,
+    pub user_prompt: String,
+    pub ai_response: String,
+    #[serde(default)]
+    pub detected_specialty: Option<String>,
+    #[serde(default = "default_ai_urgency")]
+    pub urgency_level: String,
+    #[serde(default = "default_ai_model")]
+    pub model_name: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+fn default_ai_urgency() -> String {
+    "routine".to_string()
+}
+
+fn default_ai_model() -> String {
+    "carecore-ai-triage-v1".to_string()
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityQaAnswer {
+    pub id: String,
+    pub question_id: String,
+    #[serde(default)]
+    pub doctor_id: Option<String>,
+    pub doctor_name: String,
+    pub doctor_specialty: String,
+    pub answer: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityQaQuestion {
+    pub id: String,
+    #[serde(default)]
+    pub patient_id: Option<String>,
+    pub author_label: String,
+    pub specialty: String,
+    pub question: String,
+    pub status: String,
+    #[serde(default)]
+    pub views_count: i32,
+    #[serde(default)]
+    pub helpful_count: i32,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub answers: Vec<CommunityQaAnswer>,
+}
+
+/// Deterministic clinical triage + specialty suggestion for CareCore AI before/alongside open-source LLM integration.
+pub fn build_carecore_ai_triage(prompt: &str) -> (String, String, &'static str) {
+    let q = prompt.trim().to_ascii_lowercase();
+    let is_emergency = q.contains("chest pain")
+        || q.contains("heart attack")
+        || q.contains("difficulty breathing")
+        || q.contains("shortness of breath")
+        || q.contains("severe bleeding")
+        || q.contains("unconscious")
+        || q.contains("seizure")
+        || q.contains("stroke");
+    if is_emergency {
+        return (
+            "Urgent warning: These symptoms can indicate a serious emergency. Please dial 112 or visit the nearest emergency department immediately. If you are stable and need immediate medical guidance while getting help, connect with a doctor right away."
+                .to_string(),
+            "Cardiology".to_string(),
+            "urgent",
+        );
+    }
+    if q.contains("bp") || q.contains("blood pressure") || q.contains("palpit") || q.contains("heart") {
+        return (
+            "For elevated blood pressure, racing heartbeat, or mild chest discomfort without severe breathlessness: sit and rest quietly, check your BP cuff reading twice after 5 minutes, avoid excess salt or caffeine today, and consult a Cardiologist or General Physician to review readings safely."
+                .to_string(),
+            "Cardiology".to_string(),
+            "soon",
+        );
+    }
+    if q.contains("rash") || q.contains("itch") || q.contains("skin") || q.contains("acne") || q.contains("hair") || q.contains("allergy") {
+        return (
+            "Skin rashes, itching, or flare-ups are best evaluated by a Dermatologist. Keep the area clean and dry, avoid harsh perfumed soaps or unprescribed steroid creams, and share a clear photo inside consultation chat after connecting."
+                .to_string(),
+            "Dermatology".to_string(),
+            "routine",
+        );
+    }
+    if q.contains("child") || q.contains("baby") || q.contains("kid") || q.contains("infant") || q.contains("pediatric") {
+        return (
+            "For children or infants with fever, cough, vomiting, or reduced feeding: monitor temperature, keep oral fluids/ORS going in small sips, avoid adult fever medications without dosing guidance, and speak directly with a Pediatrician."
+                .to_string(),
+            "Pediatrics".to_string(),
+            "soon",
+        );
+    }
+    if q.contains("stomach") || q.contains("acidity") || q.contains("gas") || q.contains("nausea") || q.contains("vomit") || q.contains("diarrhea") || q.contains("gastr") {
+        return (
+            "For stomach pain, acidity, bloating, or loose stools: sip ORS or plain water regularly, stick to light easily digestible meals (khichdi, banana, toast), avoid spicy/oily food and NSAIDs on an empty stomach, and consult a doctor if pain intensifies or persists beyond 24 hours."
+                .to_string(),
+            "Gastroenterology".to_string(),
+            "routine",
+        );
+    }
+    if q.contains("stress") || q.contains("anxiety") || q.contains("sleep") || q.contains("insomnia") || q.contains("depress") || q.contains("panic") {
+        return (
+            "Trouble sleeping, persistent stress, or anxious thoughts are very treatable. Try slow box breathing, limit screens and caffeine 90 minutes before bed, and talk confidentially on audio with a Psychiatry / Wellness specialist for structured support."
+                .to_string(),
+            "Psychiatry".to_string(),
+            "routine",
+        );
+    }
+    if q.contains("headache") || q.contains("migraine") || q.contains("pain") || q.contains("back") || q.contains("body ache") {
+        return (
+            "For headaches or body pain: stay hydrated, rest in a quiet low-light room, check your temperature and blood pressure if available, and consult a General Physician to rule out migraine, sinus strain, or dehydration. Seek urgent help if sudden worst-ever headache or vision changes occur."
+                .to_string(),
+            "General Medicine".to_string(),
+            "routine",
+        );
+    }
+    if q.contains("fever") || q.contains("cold") || q.contains("cough") || q.contains("throat") || q.contains("flu") {
+        return (
+            "Fever, sore throat, and cough commonly reflect seasonal viral or respiratory infections. Track your temperature every 4-6 hours, stay well hydrated with warm fluids, rest, and connect with a verified General Physician for safe tailored treatment and an e-prescription."
+                .to_string(),
+            "General Medicine".to_string(),
+            "routine",
+        );
+    }
+    (
+        "Thank you for sharing how you are feeling. To give you safe, personalised clinical guidance, a verified General Physician can review your symptom duration, vitals, and medicines directly over a private audio call."
+            .to_string(),
+        "General Medicine".to_string(),
+        "routine",
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2551,25 +2691,275 @@ impl SupabaseClient {
         Ok(valid_session)
     }
 
-    pub async fn set_doctor_language(
+    /// Searches verified doctors via `search_verified_doctors` RPC with automatic fallback
+    /// to `verified_doctor_directory` view if the new RPC hasn't been applied yet.
+    pub async fn search_verified_doctors(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<VerifiedDoctor>, SupabaseError> {
+        let trimmed = query.trim();
+        let rpc_res = self
+            .public_headers(self.http.post(self.rpc_url("search_verified_doctors")))
+            .json(&json!({
+                "p_query": if trimmed.is_empty() { Value::Null } else { json!(trimmed) },
+                "p_limit": limit.min(50) as i32,
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+
+        if rpc_res.status().is_success() {
+            return Self::read_json(rpc_res).await;
+        }
+
+        let all = self.list_verified_doctors().await?;
+        if trimmed.is_empty() {
+            return Ok(all.into_iter().take(limit).collect());
+        }
+        let needle = trimmed.to_ascii_lowercase();
+        Ok(all
+            .into_iter()
+            .filter(|doc| {
+                doc.full_name.to_ascii_lowercase().contains(&needle)
+                    || doc.specialty.to_ascii_lowercase().contains(&needle)
+                    || doc.bio.as_deref().unwrap_or("").to_ascii_lowercase().contains(&needle)
+                    || doc.locality.as_deref().unwrap_or("").to_ascii_lowercase().contains(&needle)
+                    || doc.city.as_deref().unwrap_or("").to_ascii_lowercase().contains(&needle)
+            })
+            .take(limit)
+            .collect())
+    }
+
+    /// Queries the doctor's own consultations via `search_doctor_cases` RPC with local fallback.
+    pub async fn search_doctor_cases(
         &self,
         session: &AuthSession,
-        language: &str,
-    ) -> Result<AuthSession, SupabaseError> {
-        if !matches!(language, "en" | "hi" | "bn") {
-            return Err(SupabaseError::Api("Choose English, Hindi or Bengali.".into()));
+        query: &str,
+        limit: usize,
+    ) -> Result<(AuthSession, Vec<DoctorRequest>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let trimmed = query.trim();
+        let rpc_res = self
+            .authenticated_headers(self.http.post(self.rpc_url("search_doctor_cases")), &valid_session)
+            .json(&json!({
+                "p_query": if trimmed.is_empty() { Value::Null } else { json!(trimmed) },
+                "p_limit": limit.min(50) as i32,
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+
+        if rpc_res.status().is_success() {
+            let rows: Vec<DoctorRequest> = Self::read_json(rpc_res).await?;
+            return Ok((valid_session, rows));
+        }
+        self.list_doctor_requests(&valid_session).await
+    }
+
+    /// Loads CareCore AI history from `carecore_ai_logs` on Patient Supabase.
+    pub async fn list_carecore_ai_logs(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, Vec<CareCoreAiLog>), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let patient_filter = format!("eq.{}", valid_session.user.id);
+        let response = self
+            .authenticated_headers(
+                self.http.get(self.rest_url("carecore_ai_logs")).query(&[
+                    ("select", "id,patient_id,user_prompt,ai_response,detected_specialty,urgency_level,model_name,created_at"),
+                    ("patient_id", patient_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "40"),
+                ]),
+                &valid_session,
+            )
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok((valid_session, Vec::new()));
+        }
+        let rows: Vec<CareCoreAiLog> = Self::read_json(response).await?;
+        Ok((valid_session, rows))
+    }
+
+    /// Evaluates prompt via configured open-source LLM endpoint (when set) or CareCore clinical triage,
+    /// and logs every prompt + response into `carecore_ai_logs` in Patient Supabase.
+    pub async fn ask_carecore_ai(
+        &self,
+        session: &AuthSession,
+        user_prompt: &str,
+    ) -> Result<(AuthSession, CareCoreAiLog, bool), SupabaseError> {
+        let cleaned = user_prompt.trim();
+        if cleaned.is_empty() || cleaned.len() > 2000 {
+            return Err(SupabaseError::Api("Enter a health question up to 2000 characters.".into()));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
-        let id_filter = format!("eq.{}", valid_session.user.id);
-        let response = self.authenticated_headers(
-            self.http.patch(self.rest_url("doctor_profiles"))
-                .query(&[("id", id_filter.as_str())])
-                .header("Prefer", "return=minimal"),
-            &valid_session,
-        ).json(&json!({ "preferred_language": language }))
-            .send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(response).await?;
-        Ok(valid_session)
+
+        let (mut ai_response, mut specialty, mut urgency) = build_carecore_ai_triage(cleaned);
+        let mut model_name = default_ai_model();
+
+        if let Some(ai_endpoint) = option_env!("MEDLIVE_CARECORE_AI_URL").filter(|v| !v.trim().is_empty()) {
+            if let Ok(ext_res) = self
+                .http
+                .post(ai_endpoint.trim())
+                .bearer_auth(&valid_session.access_token)
+                .json(&json!({ "prompt": cleaned, "specialty_hint": specialty }))
+                .send()
+                .await
+            {
+                if ext_res.status().is_success() {
+                    if let Ok(ext_json) = ext_res.json::<Value>().await {
+                        if let Some(reply) = ext_json.get("response").or_else(|| ext_json.get("answer")).and_then(Value::as_str) {
+                            if !reply.trim().is_empty() {
+                                ai_response = reply.trim().to_string();
+                            }
+                        }
+                        if let Some(spec) = ext_json.get("specialty").and_then(Value::as_str) {
+                            specialty = spec.to_string();
+                        }
+                        if let Some(urg) = ext_json.get("urgency").and_then(Value::as_str) {
+                            if matches!(urg, "routine" | "soon" | "urgent") {
+                                urgency = match urg {
+                                    "urgent" => "urgent",
+                                    "soon" => "soon",
+                                    _ => "routine",
+                                };
+                            }
+                        }
+                        if let Some(m) = ext_json.get("model").or_else(|| ext_json.get("model_name")).and_then(Value::as_str) {
+                            model_name = m.to_string();
+                        }
+                    }
+                }
+            }
+        }
+
+        let insert_res = self
+            .authenticated_headers(
+                self.http
+                    .post(self.rest_url("carecore_ai_logs"))
+                    .header("Prefer", "return=representation"),
+                &valid_session,
+            )
+            .json(&json!({
+                "patient_id": valid_session.user.id,
+                "user_prompt": cleaned,
+                "ai_response": ai_response,
+                "detected_specialty": specialty,
+                "urgency_level": urgency,
+                "model_name": model_name,
+                "metadata": { "source": "medlive-patient-app" },
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+
+        if insert_res.status().is_success() {
+            let value: Value = Self::read_json(insert_res).await?;
+            let row = if value.is_array() {
+                value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)?
+            } else {
+                value
+            };
+            let saved: CareCoreAiLog = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok((valid_session, saved, true));
+        }
+
+        let fallback = CareCoreAiLog {
+            id: format!("local-{}", valid_session.user.id),
+            patient_id: valid_session.user.id.clone(),
+            user_prompt: cleaned.to_string(),
+            ai_response,
+            detected_specialty: Some(specialty),
+            urgency_level: urgency.to_string(),
+            model_name,
+            created_at: None,
+        };
+        Ok((valid_session, fallback, false))
+    }
+
+    pub async fn list_community_qa(&self, limit: usize) -> Result<Vec<CommunityQaQuestion>, SupabaseError> {
+        let lim = limit.clamp(1, 50).to_string();
+        let response = self
+            .public_headers(
+                self.http.get(self.rest_url("community_qa_questions")).query(&[
+                    ("select", "id,patient_id,author_label,specialty,question,status,views_count,helpful_count,created_at,answers:community_qa_answers(id,question_id,doctor_id,doctor_name,doctor_specialty,answer,created_at)"),
+                    ("order", "created_at.desc"),
+                    ("limit", lim.as_str()),
+                ]),
+            )
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        Self::read_json(response).await
+    }
+
+    pub async fn submit_community_question(
+        &self,
+        patient_id: Option<&str>,
+        author_label: &str,
+        specialty: &str,
+        question: &str,
+    ) -> Result<CommunityQaQuestion, SupabaseError> {
+        let clean_q = question.trim();
+        if clean_q.len() < 10 || clean_q.len() > 600 {
+            return Err(SupabaseError::Api("Question must be between 10 and 600 characters.".into()));
+        }
+        let response = self
+            .public_headers(self.http.post(self.rpc_url("submit_community_question")))
+            .json(&json!({
+                "p_patient_id": patient_id,
+                "p_author_label": author_label.trim(),
+                "p_specialty": specialty.trim(),
+                "p_question": clean_q,
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let value: Value = Self::read_json(response).await?;
+        let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
+        serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)
+    }
+
+    pub async fn answer_community_question(
+        &self,
+        session: &AuthSession,
+        question_id: &str,
+        answer: &str,
+    ) -> Result<(AuthSession, CommunityQaAnswer), SupabaseError> {
+        let clean_a = answer.trim();
+        if clean_a.len() < 10 || clean_a.len() > 2500 {
+            return Err(SupabaseError::Api("Answer must be between 10 and 2500 characters.".into()));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let response = self
+            .authenticated_headers(
+                self.http.post(self.rpc_url("answer_community_question")),
+                &valid_session,
+            )
+            .json(&json!({
+                "p_question_id": question_id,
+                "p_answer": clean_a,
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let value: Value = Self::read_json(response).await?;
+        let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
+        let parsed: CommunityQaAnswer = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
+        Ok((valid_session, parsed))
+    }
+
+    pub async fn increment_community_qa_view(&self, question_id: &str) -> Result<(), SupabaseError> {
+        let response = self
+            .public_headers(self.http.post(self.rpc_url("increment_community_qa_view")))
+            .json(&json!({ "p_question_id": question_id }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await
     }
 
     /// Invokes the `delete_my_account()` PostgreSQL RPC on the authenticated Supabase project
@@ -2800,6 +3190,18 @@ mod tests {
             &serde_json::json!({ "message": "permission denied for table doctor_profiles" }),
         );
         assert!(err.to_string().contains("latest Supabase SQL migration"));
+    }
+
+    #[test]
+    fn carecore_ai_triage_routes_specialties_and_urgencies() {
+        let (reply, spec, urg) = build_carecore_ai_triage("severe chest pain and shortness of breath");
+        assert_eq!(urg, "urgent");
+        assert_eq!(spec, "Cardiology");
+        assert!(reply.contains("112"));
+
+        let (_reply2, spec2, urg2) = build_carecore_ai_triage("itchy skin rash for 3 days");
+        assert_eq!(spec2, "Dermatology");
+        assert_eq!(urg2, "routine");
     }
 }
 

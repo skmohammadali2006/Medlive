@@ -35,6 +35,9 @@ pub enum ClinicalIcon {
     HeartBp,
     MentalCare,
     Pain,
+    Sparkles,
+    Users,
+    Eye,
 }
 
 /// Renders a crisp 24x24 clinical SVG icon in pure Rust RSX.
@@ -190,6 +193,20 @@ pub fn SvgIcon(
                 },
                 ClinicalIcon::Pain => rsx! {
                     path { d: "M13 3 6 13h5l-1 8 8-11h-5l0-7Z" }
+                },
+                ClinicalIcon::Sparkles => rsx! {
+                    path { d: "m12 3 1.7 4.7L18.5 9.5l-4.8 1.8L12 16l-1.7-4.7-4.8-1.8 4.8-1.8L12 3Z" }
+                    path { d: "M19 15l.8 2.1L22 18l-2.2.9L19 21l-.8-2.1L16 18l2.2-.9L19 15Z" }
+                },
+                ClinicalIcon::Users => rsx! {
+                    path { d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" }
+                    circle { cx: "9", cy: "7", r: "4" }
+                    path { d: "M22 21v-2a4 4 0 0 0-3-3.87" }
+                    path { d: "M16 3.13a4 4 0 0 1 0 7.75" }
+                },
+                ClinicalIcon::Eye => rsx! {
+                    path { d: "M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z" }
+                    circle { cx: "12", cy: "12", r: "2.5" }
                 },
             }
         }

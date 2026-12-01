@@ -6,14 +6,15 @@ use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
     BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, PractoAccountMenuRow, StatusPill, SvgIcon,
-    CLINICAL_CONCERNS,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, PractoAccountMenuRow, SectionHeading,
+    StatusPill, SvgIcon, CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
-    AudioCallSession, AuthSession, ConsultationMessage, ConsultationRequestInput,
-    MatchedDoctorSummary, PatientConsultation, PatientHealthRecord, PatientHealthRecordUpload,
-    PatientProfile, PatientProfileInput, SignUpOutcome, SupabaseClient, SupabaseError,
+    AudioCallSession, AuthSession, CareCoreAiLog, CommunityQaQuestion, ConsultationMessage,
+    ConsultationRequestInput, MatchedDoctorSummary, PatientConsultation, PatientHealthRecord,
+    PatientHealthRecordUpload, PatientProfile, PatientProfileInput, SignUpOutcome, SupabaseClient,
+    SupabaseError, VerifiedDoctor,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -34,6 +35,51 @@ fn human_patient_call_status(status: &str) -> &'static str {
         "not connected" => "Preparing audio room",
         _ => "Live audio consultation",
     }
+}
+
+fn default_curated_qa_items() -> Vec<CommunityQaQuestion> {
+    vec![
+        CommunityQaQuestion {
+            id: "curated-1".to_string(),
+            patient_id: None,
+            author_label: "Community Question".to_string(),
+            specialty: "General Medicine".to_string(),
+            question: "I have had mild evening fever and body ache for 2 days with dry cough. Should I start antibiotics or get checked first?".to_string(),
+            status: "answered".to_string(),
+            views_count: 142,
+            helpful_count: 18,
+            created_at: Some("5h ago".to_string()),
+            answers: vec![medlive_supabase::CommunityQaAnswer {
+                id: "curated-a-1".to_string(),
+                question_id: "curated-1".to_string(),
+                doctor_id: None,
+                doctor_name: "Verified Physician".to_string(),
+                doctor_specialty: "General Medicine".to_string(),
+                answer: "Most 2-day mild viral fevers do not need antibiotics. Track temperature, stay well hydrated, rest, and speak with a physician on audio to check if viral care or testing is needed.".to_string(),
+                created_at: None,
+            }],
+        },
+        CommunityQaQuestion {
+            id: "curated-2".to_string(),
+            patient_id: None,
+            author_label: "Community Question".to_string(),
+            specialty: "Dermatology".to_string(),
+            question: "Itchy red circular patches appeared on my forearm after humid weather. Can I apply an over-the-counter steroid cream?".to_string(),
+            status: "answered".to_string(),
+            views_count: 96,
+            helpful_count: 11,
+            created_at: Some("8h ago".to_string()),
+            answers: vec![medlive_supabase::CommunityQaAnswer {
+                id: "curated-a-2".to_string(),
+                question_id: "curated-2".to_string(),
+                doctor_id: None,
+                doctor_name: "Dermatology Desk".to_string(),
+                doctor_specialty: "Dermatology".to_string(),
+                answer: "Avoid steroid creams before a doctor inspects the rash — steroid creams can worsen fungal infections. Keep the skin clean and dry and share a photo in consultation chat.".to_string(),
+                created_at: None,
+            }],
+        },
+    ]
 }
 
 fn doctor_endpoint_config() -> (String, String) {
@@ -177,10 +223,30 @@ fn App() -> Element {
             _ => Err(SupabaseError::ConfigurationMissing),
         }
     });
+    let doctor_directory_client = use_signal(|| {
+        let (doctor_url, doctor_key) = doctor_endpoint_config();
+        SupabaseClient::new(&doctor_url, &doctor_key)
+    });
     let mut screen = use_signal(|| Screen::Welcome);
     let mut selected = use_signal(|| UserTab::Home);
     let mut language = use_signal(|| "en".to_string());
     let mut info_page = use_signal(|| None::<String>);
+    let mut carecore_open = use_signal(|| false);
+    let mut carecore_input = use_signal(String::new);
+    let mut carecore_busy = use_signal(|| false);
+    let mut carecore_logs = use_signal(Vec::<CareCoreAiLog>::new);
+    let mut qa_open = use_signal(|| false);
+    let mut qa_questions = use_signal(Vec::<CommunityQaQuestion>::new);
+    let mut qa_filter = use_signal(|| "all".to_string());
+    let mut qa_ask_specialty = use_signal(|| "General Medicine".to_string());
+    let mut qa_ask_text = use_signal(String::new);
+    let mut qa_ask_anonymous = use_signal(|| true);
+    let mut qa_busy = use_signal(|| false);
+    let mut qa_error = use_signal(|| None::<String>);
+    let mut qa_notice = use_signal(|| None::<String>);
+    let mut verified_doctors = use_signal(Vec::<VerifiedDoctor>::new);
+    let mut doctor_search_results = use_signal(Vec::<VerifiedDoctor>::new);
+    let mut doctor_search_busy = use_signal(|| false);
     let mut detected_locality = use_signal(|| None::<String>);
     let mut detecting_location = use_signal(|| false);
     let mut support_busy = use_signal(|| false);
@@ -357,6 +423,38 @@ fn App() -> Element {
     });
 
     use_effect(move || {
+        let dir_client = doctor_directory_client.read().as_ref().ok().cloned();
+        if let Some(dir_client) = dir_client {
+            spawn(async move {
+                if let Ok(docs) = dir_client.search_verified_doctors("", 25).await {
+                    verified_doctors.set(docs);
+                }
+                if let Ok(qas) = dir_client.list_community_qa(25).await {
+                    qa_questions.set(qas);
+                }
+            });
+        }
+    });
+
+    use_effect(move || {
+        if let Some(active_session) = session() {
+            let patient_client = api.read().as_ref().ok().cloned();
+            if let Some(client) = patient_client {
+                spawn(async move {
+                    if let Ok((updated_session, logs)) = client.list_carecore_ai_logs(&active_session).await {
+                        if updated_session.access_token != active_session.access_token {
+                            session.set(Some(updated_session));
+                        }
+                        carecore_logs.set(logs);
+                    }
+                });
+            }
+        } else {
+            carecore_logs.set(Vec::new());
+        }
+    });
+
+    use_effect(move || {
         let selected_id = selected_chat_id();
         let active_session = session();
         let consultation_is_active = selected_id.as_ref().is_some_and(|id| {
@@ -451,6 +549,10 @@ fn App() -> Element {
                         if *delete_modal_open.peek() && !*delete_busy.peek() {
                             delete_modal_open.set(false);
                             delete_confirmed.set(false);
+                        } else if *carecore_open.peek() {
+                            carecore_open.set(false);
+                        } else if *qa_open.peek() {
+                            qa_open.set(false);
                         } else if info_page.peek().is_some() {
                             info_page.set(None);
                         } else if selected_chat_id.peek().is_some() {
@@ -1343,6 +1445,9 @@ fn App() -> Element {
             "skin" => Some(asset!("/assets/concern-skin.jpg")),
             "stomach" => Some(asset!("/assets/concern-stomach.jpg")),
             "child" => Some(asset!("/assets/concern-child.jpg")),
+            "heart" => Some(asset!("/assets/concern-heart.jpg")),
+            "mental" => Some(asset!("/assets/concern-mental.jpg")),
+            "pain" => Some(asset!("/assets/concern-pain.jpg")),
             _ => None,
         }
     };
@@ -1378,8 +1483,8 @@ fn App() -> Element {
                 cta_label: "Open Room".to_string(),
                 footer: "Encrypted live audio & chat in progress".to_string(),
                 tone: PeekBannerTone::Teal,
-                is_live: true,
-                live_label: Some("LIVE CALL".to_string()),
+                is_live: false,
+                live_label: None,
                 thumb_1: Some(asset!("/assets/hero-instant-consult.jpg")),
                 thumb_2: None,
                 icon: ClinicalIcon::PhoneCall,
@@ -1392,8 +1497,8 @@ fn App() -> Element {
                 cta_label: "Track Live".to_string(),
                 footer: live_stage.unwrap_or_else(|| "Contacting nearby available doctor".to_string()),
                 tone: PeekBannerTone::Blue,
-                is_live: true,
-                live_label: Some("RINGING".to_string()),
+                is_live: false,
+                live_label: None,
                 thumb_1: Some(asset!("/assets/concern-fever.jpg")),
                 thumb_2: Some(asset!("/assets/concern-cough.jpg")),
                 icon: ClinicalIcon::PhoneCall,
@@ -1404,8 +1509,8 @@ fn App() -> Element {
                 cta_label: if consultation_request_busy() { "Contacting…".to_string() } else { "Call Doctor".to_string() },
                 footer: "Verified doctors nearby · ₹200 per consult".to_string(),
                 tone: PeekBannerTone::Blue,
-                is_live: true,
-                live_label: Some("LIVE".to_string()),
+                is_live: false,
+                live_label: None,
                 thumb_1: Some(asset!("/assets/concern-fever.jpg")),
                 thumb_2: Some(asset!("/assets/concern-skin.jpg")),
                 icon: ClinicalIcon::PhoneCall,
@@ -1441,6 +1546,206 @@ fn App() -> Element {
     let main_page = match selected() {
         UserTab::Home => rsx! {
             section { class: "ml-main",
+                {
+                    let trimmed_q = symptom_query().trim().to_string();
+                    if !trimmed_q.is_empty() {
+                        let q_lower = trimmed_q.to_ascii_lowercase();
+                        let matched_docs: Vec<VerifiedDoctor> = if !doctor_search_results().is_empty() {
+                            doctor_search_results()
+                        } else {
+                            verified_doctors()
+                                .into_iter()
+                                .filter(|d| {
+                                    d.full_name.to_ascii_lowercase().contains(&q_lower)
+                                        || d.specialty.to_ascii_lowercase().contains(&q_lower)
+                                        || d.locality.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q_lower)
+                                        || d.city.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q_lower)
+                                })
+                                .take(5)
+                                .collect()
+                        };
+                        let matching_records: Vec<PatientHealthRecord> = health_records()
+                            .into_iter()
+                            .filter(|r| r.title.to_ascii_lowercase().contains(&q_lower) || r.record_type.to_ascii_lowercase().contains(&q_lower))
+                            .take(3)
+                            .collect();
+                        let matching_rx: Vec<medlive_supabase::PatientPrescription> = patient_prescriptions()
+                            .into_iter()
+                            .filter(|p| {
+                                p.diagnosis.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q_lower)
+                                    || p.instructions.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q_lower)
+                            })
+                            .take(3)
+                            .collect();
+                        rsx! {
+                            div { class: "ml-search-panel",
+                                div { class: "ml-search-panel-head",
+                                    span { "Search results for \"{trimmed_q}\"" }
+                                    if doctor_search_busy() {
+                                        span { "Searching…" }
+                                    } else {
+                                        button {
+                                            class: "ml-section-link",
+                                            onclick: move |_| {
+                                                symptom_query.set(String::new());
+                                                doctor_search_results.set(Vec::new());
+                                            },
+                                            "Clear"
+                                        }
+                                    }
+                                }
+                                button {
+                                    class: "ml-search-result",
+                                    onclick: move |_| {
+                                        let q_ask = trimmed_q.clone();
+                                        symptom_query.set(String::new());
+                                        doctor_search_results.set(Vec::new());
+                                        carecore_input.set(q_ask.clone());
+                                        carecore_open.set(true);
+                                        if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
+                                            carecore_busy.set(true);
+                                            spawn(async move {
+                                                match c.ask_carecore_ai(&s, &q_ask).await {
+                                                    Ok((next_s, log, _)) => {
+                                                        session.set(Some(next_s));
+                                                        let mut rows = carecore_logs();
+                                                        rows.insert(0, log);
+                                                        carecore_logs.set(rows);
+                                                        carecore_input.set(String::new());
+                                                    }
+                                                    Err(err) => error.set(Some(err.to_string())),
+                                                }
+                                                carecore_busy.set(false);
+                                            });
+                                        }
+                                    },
+                                    div { style: "display:flex;align-items:center;gap:10px;",
+                                        div { class: "ml-ai-orb", style: "width:36px;height:36px;border-radius:11px;",
+                                            SvgIcon { icon: ClinicalIcon::Sparkles, size: 17 }
+                                        }
+                                        div {
+                                            strong { class: "ml-small", "Ask CareCore AI about \"{trimmed_q}\"" }
+                                            p { class: "ml-small ml-muted", "Instant symptom triage & doctor recommendation" }
+                                        }
+                                    }
+                                    SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
+                                }
+                                if !matched_docs.is_empty() {
+                                    for doc in matched_docs {
+                                        {
+                                            let doc_spec = doc.specialty.clone();
+                                            let doc_name = doc.full_name.clone();
+                                            let doc_initials: String = doc_name.split_whitespace().take(2).filter_map(|w| w.chars().next()).collect();
+                                            let doc_loc = doc.locality.clone().or(doc.city.clone()).unwrap_or_else(|| "Verified Clinician".to_string());
+                                            let online_now = doc.is_online.unwrap_or(true);
+                                            rsx! {
+                                                button {
+                                                    key: "{doc.id}",
+                                                    class: "ml-search-result",
+                                                    onclick: move |_| {
+                                                        let spec = Some(doc_spec.clone());
+                                                        let sym = Some(trimmed_q.clone());
+                                                        symptom_query.set(String::new());
+                                                        doctor_search_results.set(Vec::new());
+                                                        request_direct_doctor_call(
+                                                            api.read().as_ref().ok().cloned(), session(), language(),
+                                                            spec, sym,
+                                                            session, selected, consultations, consultation_request_busy,
+                                                            live_call_request_id, live_call_stage, matched_doctor_preview,
+                                                            request_notice, error, consultation_error,
+                                                            active_audio_call, audio_call_loading, audio_call_status,
+                                                            audio_call_error, audio_call_muted,
+                                                        );
+                                                    },
+                                                    div { style: "display:flex;align-items:center;gap:10px;min-width:0;flex:1;",
+                                                        div { class: "ml-search-doc-avatar", "{doc_initials}" }
+                                                        div { style: "min-width:0;",
+                                                            strong { class: "ml-small", "{doc_name}" }
+                                                            p { class: "ml-small ml-muted", "{doc_spec} · {doc.years_experience} yrs · {doc_loc}" }
+                                                        }
+                                                    }
+                                                    if online_now {
+                                                        StatusPill { label: "Consult".to_string(), tone: Some("success".to_string()) }
+                                                    } else {
+                                                        StatusPill { label: "Verified".to_string(), tone: Some("info".to_string()) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                for rec in matching_records {
+                                    button {
+                                        key: "{rec.id}",
+                                        class: "ml-search-result",
+                                        onclick: move |_| {
+                                            symptom_query.set(String::new());
+                                            doctor_search_results.set(Vec::new());
+                                            health_section.set("records".to_string());
+                                            selected.set(UserTab::Health);
+                                        },
+                                        div {
+                                            strong { class: "ml-small", "{rec.title}" }
+                                            p { class: "ml-small ml-muted", "Health Vault · {rec.record_type}" }
+                                        }
+                                        SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
+                                    }
+                                }
+                                for rx in matching_rx {
+                                    {
+                                        let diag = rx.diagnosis.clone().unwrap_or_else(|| "Issued prescription".to_string());
+                                        rsx! {
+                                            button {
+                                                key: "{rx.id}",
+                                                class: "ml-search-result",
+                                                onclick: move |_| {
+                                                    symptom_query.set(String::new());
+                                                    doctor_search_results.set(Vec::new());
+                                                    health_section.set("prescriptions".to_string());
+                                                    selected.set(UserTab::Health);
+                                                },
+                                                div {
+                                                    strong { class: "ml-small", "{diag}" }
+                                                    p { class: "ml-small ml-muted", "Prescription PDF" }
+                                                }
+                                                SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !matched_concerns.is_empty() {
+                                    for c_item in matched_concerns.iter().take(4) {
+                                        {
+                                            let spec = c_item.specialty.to_string();
+                                            let title = c_item.label.to_string();
+                                            let cid = c_item.id.to_string();
+                                            rsx! {
+                                                button {
+                                                    key: "{cid}",
+                                                    class: "ml-search-result",
+                                                    onclick: move |_| {
+                                                        selected_concern.set(Some(cid.clone()));
+                                                        selected_specialty.set(Some(spec.clone()));
+                                                        symptom_query.set(String::new());
+                                                        doctor_search_results.set(Vec::new());
+                                                        selected.set(UserTab::Call);
+                                                    },
+                                                    div {
+                                                        strong { class: "ml-small", "{title}" }
+                                                        p { class: "ml-small ml-muted", "{spec} consultation" }
+                                                    }
+                                                    SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        rsx! {}
+                    }
+                }
                 {render_live_call_banner()}
                 if active_audio_call().is_some() {
                     div { class: "ml-audio-dock",
@@ -1726,16 +2031,101 @@ fn App() -> Element {
                         }
                     }
                 }
+                section { class: "ml-section",
+                    div { class: "ml-section-head",
+                        h2 { class: "ml-section-title", "Free Doctor Q&A" }
+                        button { class: "ml-section-link", onclick: move |_| qa_open.set(true), "Explore all >" }
+                    }
+                    {
+                        let feed_items = if qa_questions().is_empty() { default_curated_qa_items() } else { qa_questions() };
+                        rsx! {
+                            div { class: "ml-qa-rail",
+                                {feed_items.into_iter().take(5).map(|q| {
+                                    let q_id = q.id.clone();
+                                    let is_answered = q.status == "answered" || !q.answers.is_empty();
+                                    let q_time = q.created_at.as_deref().map(|s| if s.len() > 10 { "Recent" } else { s }).unwrap_or("Recent");
+                                    let top_answer = q.answers.first().cloned();
+                                    let is_real_id = !q_id.starts_with("curated-");
+                                    rsx! {
+                                        button {
+                                            key: "{q_id}",
+                                            class: "ml-qa-card",
+                                            onclick: move |_| {
+                                                if is_real_id {
+                                                    if let Some(dir_client) = doctor_directory_client.read().as_ref().ok().cloned() {
+                                                        let id_copy = q_id.clone();
+                                                        spawn(async move { let _ = dir_client.increment_community_qa_view(&id_copy).await; });
+                                                    }
+                                                }
+                                                qa_open.set(true);
+                                            },
+                                            div { class: "ml-qa-card-top",
+                                                div { style: "display:flex;align-items:center;gap:6px;",
+                                                    span { style: "color:var(--color-accent);display:grid;place-items:center;",
+                                                        SvgIcon { icon: ClinicalIcon::Users, size: 15 }
+                                                    }
+                                                    span { class: "ml-small", style: "font-weight:700;", "Community Question" }
+                                                    span { class: "ml-small ml-muted", "· {q_time}" }
+                                                }
+                                                StatusPill {
+                                                    label: if is_answered { "Answered".to_string() } else { "Open".to_string() },
+                                                    tone: Some(if is_answered { "success" } else { "warning" }.to_string()),
+                                                }
+                                            }
+                                            p { class: "ml-qa-qtext", "{q.question}" }
+                                            if let Some(ans) = top_answer {
+                                                {
+                                                    let initials: String = ans.doctor_name.split_whitespace().take(2).filter_map(|w| w.chars().next()).collect();
+                                                    rsx! {
+                                                        div { class: "ml-qa-doc-row",
+                                                            div { class: "ml-qa-doc-avatar", "{initials}" }
+                                                            span { class: "ml-small", style: "font-weight:700;", "Dr. {ans.doctor_name} · {ans.doctor_specialty} →" }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                span { class: "ml-small ml-muted", "Category: {q.specialty} · Awaiting doctor reply" }
+                                            }
+                                            div { class: "ml-qa-foot",
+                                                span { style: "display:inline-flex;align-items:center;gap:5px;",
+                                                    SvgIcon { icon: ClinicalIcon::Eye, size: 14 }
+                                                    span { "{q.views_count} views" }
+                                                }
+                                                span { style: "color:var(--color-accent);font-weight:700;", "Read answer" }
+                                            }
+                                        }
+                                    }
+                                })}
+                            }
+                        }
+                    }
+                    button {
+                        class: "ml-qa-strip",
+                        onclick: move |_| qa_open.set(true),
+                        div { style: "display:flex;align-items:center;gap:10px;min-width:0;",
+                            div { class: "ml-strip-icon-bubble",
+                                SvgIcon { icon: ClinicalIcon::Chat, size: 18 }
+                            }
+                            div { style: "min-width:0;",
+                                div { style: "display:flex;align-items:center;gap:6px;",
+                                    strong { class: "ml-small", "Got a health question?" }
+                                    span { class: "ml-qa-free-badge", "Free" }
+                                }
+                                p { class: "ml-small ml-muted", "Ask verified doctors and browse expert answers" }
+                            }
+                        }
+                        div { class: "ml-qa-arrow-btn",
+                            SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
+                        }
+                    }
+                }
                 ClinicalWordmarkFooter {
                     wordmark: "MedLive".to_string(),
-                    logo: asset!("/assets/medlive-patient-icon.png"),
-                    badge_label: "24×7 Care".to_string(),
-                    pillars: vec![
-                        (ClinicalIcon::ShieldCheck, "Verified".to_string(), "NMC doctors".to_string()),
-                        (ClinicalIcon::PhoneCall, "Direct Audio".to_string(), "Instant consults".to_string()),
-                        (ClinicalIcon::Records, "Private".to_string(), "Health vault".to_string()),
+                    stats: vec![
+                        ("24×7 Care".to_string(), "VERIFIED AUDIO CARE".to_string()),
+                        ("100%".to_string(), "REGISTERED DOCTORS".to_string()),
+                        ("Private".to_string(), "ENCRYPTED HEALTH VAULT".to_string()),
                     ],
-                    tagline: Some("Trusted digital healthcare".to_string()),
                 }
             }
         },
@@ -2841,7 +3231,7 @@ fn App() -> Element {
                     }
                 }
             } else if screen() == Screen::Main {
-                if selected() == UserTab::Home && info_page().is_none() {
+                if selected() == UserTab::Home && info_page().is_none() && !carecore_open() && !qa_open() {
                     header { class: "ml-topbar",
                         div { class: "ml-loc-row",
                             button {
@@ -2884,36 +3274,354 @@ fn App() -> Element {
                                     class: "ml-search-input",
                                     r#type: "text",
                                     value: "{symptom_query}",
-                                    placeholder: "Search symptoms & health concerns",
-                                    aria_label: "Search symptoms or health concern",
+                                    placeholder: "Search doctors, specialties & symptoms",
+                                    aria_label: "Search doctors, specialties or symptoms",
                                     oninput: move |event| {
-                                        symptom_query.set(event.value());
+                                        let next_q = event.value();
+                                        symptom_query.set(next_q.clone());
+                                        let trimmed = next_q.trim().to_string();
+                                        if trimmed.is_empty() {
+                                            doctor_search_results.set(Vec::new());
+                                            doctor_search_busy.set(false);
+                                        } else if let Some(dir_client) = doctor_directory_client.read().as_ref().ok().cloned() {
+                                            doctor_search_busy.set(true);
+                                            spawn(async move {
+                                                if let Ok(docs) = dir_client.search_verified_doctors(&trimmed, 12).await {
+                                                    if symptom_query.peek().trim() == trimmed {
+                                                        doctor_search_results.set(docs);
+                                                    }
+                                                }
+                                                doctor_search_busy.set(false);
+                                            });
+                                        }
                                     },
                                 }
                                 if !symptom_query().trim().is_empty() {
                                     button {
                                         class: "ml-search-clear",
-                                        onclick: move |_| symptom_query.set(String::new()),
+                                        onclick: move |_| {
+                                            symptom_query.set(String::new());
+                                            doctor_search_results.set(Vec::new());
+                                        },
                                         "×"
                                     }
                                 }
                             }
-                            a {
-                                class: "ml-right-pill ml-right-pill--danger",
-                                href: "tel:112",
-                                onclick: move |evt| {
-                                    if medlive_location::open_dialer("112") {
-                                        evt.prevent_default();
-                                    }
+                            button {
+                                class: "ml-ai-ask-btn",
+                                aria_label: "Ask CareCore AI",
+                                onclick: move |_| {
+                                    qa_open.set(false);
+                                    info_page.set(None);
+                                    carecore_open.set(true);
                                 },
-                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 14 }
-                                span { "SOS 112" }
+                                div { class: "ml-ai-ask-top",
+                                    SvgIcon { icon: ClinicalIcon::Sparkles, size: 11 }
+                                    span { "Ask" }
+                                }
+                                span { class: "ml-ai-ask-brand", "CareCore AI" }
                             }
                         }
                     }
                 }
                 main {
-                    if let Some(page_name) = info_page() {
+                    if carecore_open() {
+                        section { class: "ml-main is-subtab",
+                            div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
+                                button {
+                                    class: "ml-auth-back",
+                                    onclick: move |_| carecore_open.set(false),
+                                    SvgIcon { icon: ClinicalIcon::Back, size: 15 }
+                                    span { "Back" }
+                                }
+                                StatusPill { label: "CareCore AI".to_string(), tone: Some("info".to_string()) }
+                            }
+                            div { class: "ml-ai-shell",
+                                div { class: "ml-ai-hero",
+                                    div { class: "ml-ai-orb",
+                                        SvgIcon { icon: ClinicalIcon::Sparkles, size: 22 }
+                                    }
+                                    div {
+                                        h1 { class: "ml-section-title", "CareCore AI Health Guide" }
+                                        p { class: "ml-small ml-muted", "Instant symptom triage, specialty matching & saved AI logs" }
+                                    }
+                                }
+                                div { class: "ml-ai-disclaimer",
+                                    "CareCore AI gives general educational guidance — not a medical diagnosis. In an emergency, call 112 immediately."
+                                }
+                                div { class: "ml-ai-chips",
+                                    for quick_chip in [
+                                        "Fever & body ache",
+                                        "Sore throat & cough",
+                                        "BP or heart racing",
+                                        "Skin rash & itching",
+                                        "Acidity & stomach pain",
+                                        "Stress or trouble sleeping",
+                                    ] {
+                                        button {
+                                            key: "{quick_chip}",
+                                            class: "ml-ai-chip",
+                                            disabled: carecore_busy(),
+                                            onclick: move |_| {
+                                                let prompt = quick_chip.to_string();
+                                                if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
+                                                    carecore_busy.set(true);
+                                                    spawn(async move {
+                                                        match c.ask_carecore_ai(&s, &prompt).await {
+                                                            Ok((next_s, log, _logged)) => {
+                                                                session.set(Some(next_s));
+                                                                let mut rows = carecore_logs();
+                                                                rows.insert(0, log);
+                                                                carecore_logs.set(rows);
+                                                            }
+                                                            Err(err) => error.set(Some(err.to_string())),
+                                                        }
+                                                        carecore_busy.set(false);
+                                                    });
+                                                }
+                                            },
+                                            "{quick_chip}"
+                                        }
+                                    }
+                                }
+                                div { class: "ml-chat-composer",
+                                    input {
+                                        class: "ml-input",
+                                        value: "{carecore_input}",
+                                        placeholder: "Describe symptoms or ask a health query…",
+                                        oninput: move |e| carecore_input.set(e.value()),
+                                    }
+                                    button {
+                                        class: "ml-button ml-button--primary",
+                                        disabled: carecore_busy() || carecore_input().trim().is_empty(),
+                                        onclick: move |_| {
+                                            let prompt = carecore_input().trim().to_string();
+                                            if prompt.is_empty() { return; }
+                                            if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
+                                                carecore_busy.set(true);
+                                                spawn(async move {
+                                                    match c.ask_carecore_ai(&s, &prompt).await {
+                                                        Ok((next_s, log, _)) => {
+                                                            session.set(Some(next_s));
+                                                            let mut rows = carecore_logs();
+                                                            rows.insert(0, log);
+                                                            carecore_logs.set(rows);
+                                                            carecore_input.set(String::new());
+                                                        }
+                                                        Err(err) => error.set(Some(err.to_string())),
+                                                    }
+                                                    carecore_busy.set(false);
+                                                });
+                                            }
+                                        },
+                                        if carecore_busy() { "Thinking…" } else { "Ask" }
+                                    }
+                                }
+                                div { class: "ml-ai-thread",
+                                    for item in carecore_logs() {
+                                        {
+                                            let spec = item.detected_specialty.clone().unwrap_or_else(|| "General Medicine".to_string());
+                                            let prompt_copy = item.user_prompt.clone();
+                                            let urgency_tone = match item.urgency_level.as_str() {
+                                                "urgent" => "danger",
+                                                "soon" => "warning",
+                                                _ => "info",
+                                            };
+                                            rsx! {
+                                                div { key: "{item.id}", style: "display:flex;flex-direction:column;gap:8px;",
+                                                    div { class: "ml-ai-msg-user", "{item.user_prompt}" }
+                                                    div { class: "ml-ai-msg-bot",
+                                                        div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                                                            span { style: "display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:800;color:var(--color-clinical-indigo);",
+                                                                SvgIcon { icon: ClinicalIcon::Sparkles, size: 14 }
+                                                                span { "CareCore AI" }
+                                                            }
+                                                            StatusPill { label: spec.clone(), tone: Some(urgency_tone.to_string()) }
+                                                        }
+                                                        p { class: "ml-small", style: "line-height:1.5;margin:0;", "{item.ai_response}" }
+                                                        div { class: "ml-ai-spec-row",
+                                                            button {
+                                                                class: "ml-button ml-button--primary",
+                                                                style: "min-height:36px;padding:0 12px;font-size:12.5px;",
+                                                                onclick: move |_| {
+                                                                    let sp = Some(spec.clone());
+                                                                    let sym = Some(prompt_copy.clone());
+                                                                    carecore_open.set(false);
+                                                                    request_direct_doctor_call(
+                                                                        api.read().as_ref().ok().cloned(), session(), language(),
+                                                                        sp, sym,
+                                                                        session, selected, consultations, consultation_request_busy,
+                                                                        live_call_request_id, live_call_stage, matched_doctor_preview,
+                                                                        request_notice, error, consultation_error,
+                                                                        active_audio_call, audio_call_loading, audio_call_status,
+                                                                        audio_call_error, audio_call_muted,
+                                                                    );
+                                                                },
+                                                                "Consult {spec}"
+                                                            }
+                                                            button {
+                                                                class: "ml-section-link",
+                                                                onclick: move |_| {
+                                                                    carecore_open.set(false);
+                                                                    qa_open.set(true);
+                                                                },
+                                                                "Ask Free Doctor Q&A"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if qa_open() {
+                        section { class: "ml-main is-subtab",
+                            div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
+                                button {
+                                    class: "ml-auth-back",
+                                    onclick: move |_| qa_open.set(false),
+                                    SvgIcon { icon: ClinicalIcon::Back, size: 15 }
+                                    span { "Back" }
+                                }
+                                StatusPill { label: "Free".to_string(), tone: Some("success".to_string()) }
+                            }
+                            SectionHeading { title: "Free Doctor Q&A".to_string(), subtitle: Some("Ask health questions openly & read answers from verified MedLive doctors".to_string()) }
+                            div { class: "ml-card ml-list",
+                                h2 { class: "ml-section-title", "Ask a free question" }
+                                div { class: "ml-form-field",
+                                    label { "Health topic / specialty" }
+                                    select {
+                                        value: "{qa_ask_specialty}",
+                                        oninput: move |e| qa_ask_specialty.set(e.value()),
+                                        option { value: "General Medicine", "General Medicine" }
+                                        option { value: "Dermatology", "Dermatology (Skin & Hair)" }
+                                        option { value: "Cardiology", "Cardiology (BP & Heart)" }
+                                        option { value: "Gastroenterology", "Gastroenterology (Stomach)" }
+                                        option { value: "Pediatrics", "Pediatrics (Child Care)" }
+                                        option { value: "Psychiatry", "Psychiatry (Stress & Sleep)" }
+                                    }
+                                }
+                                textarea {
+                                    value: "{qa_ask_text}",
+                                    placeholder: "Ask your question clearly (e.g., symptoms, duration, age)…",
+                                    oninput: move |e| qa_ask_text.set(e.value()),
+                                }
+                                label { class: "ml-consent-row",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: qa_ask_anonymous(),
+                                        onchange: move |e| qa_ask_anonymous.set(e.checked()),
+                                    }
+                                    span { "Post anonymously (do not display my name)" }
+                                }
+                                if let Some(msg) = qa_error() { div { class: "ml-alert ml-alert--error", "{msg}" } }
+                                if let Some(msg) = qa_notice() { div { class: "ml-alert ml-alert--success", "{msg}" } }
+                                button {
+                                    class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: qa_busy() || qa_ask_text().trim().len() < 10,
+                                    onclick: move |_| {
+                                        let Some(dir_client) = doctor_directory_client.read().as_ref().ok().cloned() else { return; };
+                                        let p_id = session().map(|s| s.user.id);
+                                        let author = if qa_ask_anonymous() {
+                                            "Anonymous Patient".to_string()
+                                        } else {
+                                            profile().map(|p| p.full_name).unwrap_or_else(|| "Patient".to_string())
+                                        };
+                                        let spec = qa_ask_specialty();
+                                        let text = qa_ask_text();
+                                        qa_busy.set(true);
+                                        qa_error.set(None);
+                                        qa_notice.set(None);
+                                        spawn(async move {
+                                            match dir_client.submit_community_question(p_id.as_deref(), &author, &spec, &text).await {
+                                                Ok(created) => {
+                                                    let mut rows = qa_questions();
+                                                    rows.insert(0, created);
+                                                    qa_questions.set(rows);
+                                                    qa_ask_text.set(String::new());
+                                                    qa_notice.set(Some("Your question is posted. A verified doctor will respond shortly.".to_string()));
+                                                }
+                                                Err(err) => qa_error.set(Some(err.to_string())),
+                                            }
+                                            qa_busy.set(false);
+                                        });
+                                    },
+                                    if qa_busy() { "Submitting…" } else { "Post free question" }
+                                }
+                            }
+                            div { class: "ml-segmented",
+                                button {
+                                    class: if qa_filter() == "all" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                    onclick: move |_| qa_filter.set("all".to_string()),
+                                    "All"
+                                }
+                                button {
+                                    class: if qa_filter() == "answered" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                    onclick: move |_| qa_filter.set("answered".to_string()),
+                                    "Answered"
+                                }
+                                button {
+                                    class: if qa_filter() == "open" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                    onclick: move |_| qa_filter.set("open".to_string()),
+                                    "Open"
+                                }
+                            }
+                            {
+                                let all_items = if qa_questions().is_empty() { default_curated_qa_items() } else { qa_questions() };
+                                let f = qa_filter();
+                                let filtered_qa: Vec<CommunityQaQuestion> = all_items.into_iter().filter(|q| match f.as_str() {
+                                    "answered" => q.status == "answered" || !q.answers.is_empty(),
+                                    "open" => q.status != "answered" && q.answers.is_empty(),
+                                    _ => true,
+                                }).collect();
+                                rsx! {
+                                    for item in filtered_qa {
+                                        div { key: "{item.id}", class: "ml-card ml-list",
+                                            div { class: "ml-qa-card-top",
+                                                span { class: "ml-small ml-muted", "{item.author_label} · {item.specialty}" }
+                                                StatusPill {
+                                                    label: if !item.answers.is_empty() || item.status == "answered" { "Answered".to_string() } else { "Open".to_string() },
+                                                    tone: Some(if !item.answers.is_empty() || item.status == "answered" { "success" } else { "warning" }.to_string()),
+                                                }
+                                            }
+                                            h3 { class: "ml-section-title", "{item.question}" }
+                                            if let Some(ans) = item.answers.first() {
+                                                div { class: "ml-info-card", style: "background:var(--color-background-muted);padding:12px;border-radius:14px;",
+                                                    strong { class: "ml-small", style: "color:var(--color-clinical-indigo);", "Dr. {ans.doctor_name} · {ans.doctor_specialty}" }
+                                                    p { class: "ml-small", style: "margin:6px 0 0;line-height:1.5;", "{ans.answer}" }
+                                                }
+                                            } else {
+                                                p { class: "ml-small ml-muted", "Awaiting answer from a verified doctor." }
+                                            }
+                                            div { class: "ml-qa-foot",
+                                                span { "{item.views_count} views" }
+                                                button {
+                                                    class: "ml-section-link",
+                                                    onclick: move |_| {
+                                                        let spec = Some(item.specialty.clone());
+                                                        let q_copy = Some(item.question.clone());
+                                                        qa_open.set(false);
+                                                        request_direct_doctor_call(
+                                                            api.read().as_ref().ok().cloned(), session(), language(),
+                                                            spec, q_copy,
+                                                            session, selected, consultations, consultation_request_busy,
+                                                            live_call_request_id, live_call_stage, matched_doctor_preview,
+                                                            request_notice, error, consultation_error,
+                                                            active_audio_call, audio_call_loading, audio_call_status,
+                                                            audio_call_error, audio_call_muted,
+                                                        );
+                                                    },
+                                                    "Consult {item.specialty} →"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(page_name) = info_page() {
                         if page_name == "contact" {
                             ContactPage {
                                 on_back: move |_| { info_page.set(None); },
@@ -2958,14 +3666,14 @@ fn App() -> Element {
                         label: crate::i18n::text(&language(), "home").to_string(),
                         active: selected() == UserTab::Home,
                         aria_label: Some("Home".to_string()),
-                        on_click: move |_| selected.set(UserTab::Home),
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Home); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::PhoneCall,
                         label: crate::i18n::text(&language(), "call").to_string(),
                         active: selected() == UserTab::Call,
                         aria_label: Some("Call".to_string()),
-                        on_click: move |_| selected.set(UserTab::Call),
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Call); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::Activity,
@@ -2973,21 +3681,21 @@ fn App() -> Element {
                         active: selected() == UserTab::Activity,
                         badge_count: if active_consultation_badge > 0 { Some(active_consultation_badge) } else { None },
                         aria_label: Some("Activity".to_string()),
-                        on_click: move |_| selected.set(UserTab::Activity),
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Activity); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::Records,
                         label: crate::i18n::text(&language(), "health").to_string(),
                         active: selected() == UserTab::Health,
                         aria_label: Some("Health records".to_string()),
-                        on_click: move |_| selected.set(UserTab::Health),
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Health); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::User,
                         label: crate::i18n::text(&language(), "profile").to_string(),
                         active: selected() == UserTab::Profile,
                         aria_label: Some("Profile".to_string()),
-                        on_click: move |_| selected.set(UserTab::Profile),
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); selected.set(UserTab::Profile); },
                     }
                 }
             } else if let Some(page_name) = info_page() {
