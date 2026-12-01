@@ -3999,7 +3999,8 @@ fn request_direct_doctor_call(
     spawn(async move {
         if let (Some(client), Some(mut active_session)) = (patient_client, active_session) {
             let (doctor_url, doctor_key) = doctor_endpoint_config();
-            let wallet_summary = match patient_wallet_signal.peek().clone() {
+            let existing_wallet = { patient_wallet_signal.peek().clone() };
+            let wallet_summary = match existing_wallet {
                 Some(existing) => existing,
                 None => match client.get_patient_wallet_summary(&active_session, &doctor_url, &doctor_key).await {
                     Ok((next_s, summary)) => {
