@@ -559,6 +559,129 @@ mod android_bridge {
     ) -> std::result::Result<i32, String> {
         call_i32_method(plugin, "moveTaskToBack", None)
     }
+
+    #[allow(non_snake_case)]
+    pub(super) fn pickFileJson(
+        plugin: &GeolocationPlugin,
+        options_json: String,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "pickFileJson", Some(&options_json))
+    }
+}
+
+/// Result returned from the native Android document picker bridge.
+#[derive(Debug, Clone)]
+pub struct PickedFile {
+    pub name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Returns true on Android where native SAF document picking bypasses broken WebView `<input type="file">`.
+pub fn is_native_file_picker_available() -> bool {
+    cfg!(target_os = "android")
+}
+
+#[cfg(any(target_os = "android", test))]
+fn decode_base64_clean(input: &str) -> std::result::Result<Vec<u8>, LocationError> {
+    fn decode_char(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() % 4 != 0 {
+        return Err(LocationError::Bridge("Invalid base64 payload from file picker.".into()));
+    }
+
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks_exact(4) {
+        let a = decode_char(chunk[0]).ok_or_else(|| LocationError::Bridge("Corrupt base64 data.".into()))?;
+        let b = decode_char(chunk[1]).ok_or_else(|| LocationError::Bridge("Corrupt base64 data.".into()))?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = decode_char(chunk[2]).ok_or_else(|| LocationError::Bridge("Corrupt base64 data.".into()))?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = decode_char(chunk[3]).ok_or_else(|| LocationError::Bridge("Corrupt base64 data.".into()))?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Launches the native Android document picker (`ACTION_OPEN_DOCUMENT`) off the UI thread.
+/// Returns `Ok(None)` when the user cancels selection.
+pub async fn pick_file_async(accept_mime_types: &[&str], max_bytes: usize) -> Result<Option<PickedFile>> {
+    #[cfg(target_os = "android")]
+    {
+        let accept_csv = accept_mime_types.join(",");
+        let payload = serde_json::json!({
+            "acceptCsv": accept_csv,
+            "maxBytes": max_bytes,
+        })
+        .to_string();
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("medlive-file-picker".to_string())
+            .spawn(move || {
+                let res = (|| -> Result<Option<PickedFile>> {
+                    let plugin = GeolocationPlugin::new()?;
+                    let raw = android_bridge::pickFileJson(&plugin, payload)?;
+                    let val: serde_json::Value = serde_json::from_str(&raw)?;
+                    if val.get("cancelled").and_then(serde_json::Value::as_bool) == Some(true) {
+                        return Ok(None);
+                    }
+                    if let Some(msg) = val.get("error").and_then(serde_json::Value::as_str) {
+                        return Err(LocationError::Bridge(msg.to_string()));
+                    }
+                    let name = val
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("document")
+                        .to_string();
+                    let mime_type = val
+                        .get("mimeType")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("application/octet-stream")
+                        .to_string();
+                    let b64 = val
+                        .get("base64")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let bytes = decode_base64_clean(b64)?;
+                    if bytes.is_empty() || bytes.len() > max_bytes {
+                        let mb = max_bytes / (1024 * 1024);
+                        return Err(LocationError::Bridge(format!("Files must be smaller than {mb} MB.")));
+                    }
+                    Ok(Some(PickedFile { name, mime_type, bytes }))
+                })();
+                let _ = sender.send(res);
+            })
+            .map_err(|err| LocationError::Bridge(format!("Unable to open file picker: {err}")))?;
+
+        receiver
+            .await
+            .map_err(|_| LocationError::Bridge("File selection interrupted.".to_string()))?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (accept_mime_types, max_bytes);
+        Err(LocationError::UnsupportedPlatform)
+    }
 }
 
 /// Launches the native Android phone dialer pre-filled with `phone`.
@@ -688,5 +811,12 @@ mod tests {
             }
             other => panic!("unexpected location error variant: {other:?}"),
         }
+    }
+
+    #[test]
+    fn decodes_base64_file_payload() {
+        assert_eq!(decode_base64_clean("SGVsbG8=").unwrap(), b"Hello");
+        assert_eq!(decode_base64_clean("TWVkbGl2ZQ==").unwrap(), b"Medlive");
+        assert!(decode_base64_clean("bad").is_err());
     }
 }

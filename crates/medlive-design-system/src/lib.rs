@@ -137,9 +137,12 @@ mod tests {
         let css = clinical_stylesheet();
         assert!(css.contains("#23338E"));
         assert!(css.contains("#1976D2"));
+        assert!(css.contains("Camphor"));
         assert!(css.contains(".ml-bento-sheet"));
         assert!(css.contains(".ml-peek-rail"));
         assert!(css.contains(".ml-concern-rail"));
+        assert!(css.contains(".ml-splash"));
+        assert!(css.contains(".ml-celebrate-card"));
         assert!(css.contains(".ml-ptr-indicator"));
         assert!(css.contains("prefers-color-scheme: dark"));
     }

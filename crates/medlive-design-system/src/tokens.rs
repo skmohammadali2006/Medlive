@@ -332,6 +332,7 @@ pub fn clinical_stylesheet() -> String {
 
     format!(
         r#"/* Medlive Clinical Design System — generated directly in Rust */
+@import url('https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 :root {{
   color-scheme: light;
 {light_vars}
@@ -350,7 +351,7 @@ pub fn clinical_stylesheet() -> String {
   --radius-card: {r_card}px;
   --radius-page: {r_page}px;
   --radius-full: 999px;
-  --font-family-body: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-family-body: 'Camphor', 'Plus Jakarta Sans', 'Lato', 'Roboto', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --text-xs: 12px;
   --text-sm: 14px;
   --text-base: 15px;
@@ -378,7 +379,9 @@ body {{
   background: var(--color-background-body);
   font-family: var(--font-family-body);
   font-size: var(--text-base);
-  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.48;
+  letter-spacing: -0.005em;
   -webkit-font-smoothing: antialiased;
 }}
 button, input, textarea, select {{ font: inherit; }}
@@ -1752,25 +1755,75 @@ input[type="file"] {{
 
 /* Live Audio Call Dock & Doctor Offer Ring Card */
 .ml-call-panel, .ml-audio-dock {{
-  border-radius: 20px;
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
   padding: 16px;
-  background: linear-gradient(135deg, #132145 0%, #0E172E 100%);
+  background: linear-gradient(145deg, #21328F 0%, #16236B 58%, #0E1747 100%);
+  border: 1px solid rgba(125, 211, 252, 0.24);
   color: #FFFFFF;
-  box-shadow: var(--shadow-high);
+  box-shadow: 0 16px 38px rgba(21, 34, 99, 0.28);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }}
-.ml-call-panel .ml-eyebrow, .ml-audio-dock .ml-eyebrow {{ color: #7DD3FC; }}
-.ml-call-panel .ml-section-title, .ml-audio-dock .ml-section-title {{ color: #FFFFFF; }}
-.ml-call-panel .ml-muted, .ml-audio-dock .ml-muted {{ color: rgba(255, 255, 255, 0.78); }}
+.ml-call-panel .ml-eyebrow, .ml-audio-dock .ml-eyebrow {{ color: #7DD3FC; letter-spacing: 0.08em; }}
+.ml-call-panel .ml-section-title, .ml-audio-dock .ml-section-title {{ color: #FFFFFF; font-size: 18px; font-weight: 800; }}
+.ml-call-panel .ml-muted, .ml-audio-dock .ml-muted {{ color: rgba(255, 255, 255, 0.80); }}
 .ml-call-panel--ringing {{
-  border: 2px solid #22C55E;
-  animation: mlRingPulse 1.3s ease-in-out infinite;
+  border: 1.5px solid rgba(74, 222, 128, 0.65);
+  animation: mlRingPulse 1.35s ease-in-out infinite;
 }}
 @keyframes mlRingPulse {{
-  0%, 100% {{ box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.45), var(--shadow-high); }}
-  50% {{ box-shadow: 0 0 0 10px rgba(34, 197, 94, 0.0), var(--shadow-high); }}
+  0%, 100% {{ box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.42), 0 16px 38px rgba(21, 34, 99, 0.28); }}
+  50% {{ box-shadow: 0 0 0 10px rgba(74, 222, 128, 0.0), 0 16px 38px rgba(21, 34, 99, 0.28); }}
+}}
+.ml-call-top {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.ml-call-pill-live {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #FFFFFF;
+  text-transform: uppercase;
+}}
+.ml-call-hero-row {{
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}}
+.ml-call-icon-orb {{
+  width: 46px;
+  height: 46px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #FFFFFF;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+.ml-call-meta-chip {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.92);
 }}
 .ml-call-controls {{
   display: grid;
@@ -1784,17 +1837,224 @@ input[type="file"] {{
   gap: 7px;
   min-height: 44px;
   padding: 10px 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.12);
+  border-radius: var(--radius-full);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.14);
   color: #FFFFFF;
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
 }}
+.ml-call-control--accept {{
+  background: #16A34A;
+  border-color: #16A34A;
+  color: #FFFFFF;
+}}
 .ml-call-control--danger {{
   background: #DC2626;
   border-color: #DC2626;
+}}
+
+/* Native-Ready Styled File Picker Trigger */
+.ml-file-trigger {{
+  width: 100%;
+  min-height: 48px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1.5px dashed color-mix(in srgb, var(--color-clinical-indigo) 38%, var(--color-border));
+  background: color-mix(in srgb, var(--color-info-muted) 65%, var(--color-background-surface));
+  color: var(--color-clinical-indigo);
+  font-size: 13.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: center;
+}}
+.ml-file-input-hidden {{
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}}
+
+/* Practo Clinical EMR Workspace & Structured Rx Pad */
+.ml-emr-header {{
+  border-radius: 18px;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, #F0F6FF 0%, var(--color-background-surface) 100%);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-low);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}}
+.ml-soap-card {{
+  border-radius: 18px;
+  padding: 14px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-low);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}}
+.ml-soap-row {{
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}}
+.ml-soap-label-row {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}}
+.ml-soap-badge {{
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--color-accent-muted);
+  color: var(--color-clinical-indigo);
+  font-size: 12px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+.ml-rx-chip-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+.ml-rx-chip {{
+  border: 1px solid var(--color-border);
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  border-radius: var(--radius-full);
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}}
+.ml-rx-chip.is-active {{
+  border-color: var(--color-clinical-indigo);
+  background: var(--color-clinical-indigo);
+  color: #FFFFFF;
+}}
+.ml-rx-med-card {{
+  border-radius: 14px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--color-info-muted) 45%, var(--color-background-surface));
+  border: 1px solid var(--color-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.ml-rx-remove {{
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--color-error-muted);
+  color: var(--color-error);
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+
+/* Animated Consultation Completed & Earnings Popup */
+.ml-celebrate-overlay {{
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  animation: mlFadeOverlay 220ms ease both;
+}}
+@keyframes mlFadeOverlay {{
+  from {{ opacity: 0; }}
+  to {{ opacity: 1; }}
+}}
+.ml-celebrate-card {{
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  max-width: 390px;
+  border-radius: 26px;
+  padding: 26px 20px 22px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.34);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  animation: mlCelebratePop 420ms cubic-bezier(.16, 1.15, .3, 1) both;
+}}
+@keyframes mlCelebratePop {{
+  0% {{ opacity: 0; transform: scale(0.84) translateY(18px); }}
+  100% {{ opacity: 1; transform: scale(1) translateY(0); }}
+}}
+.ml-celebrate-badge {{
+  position: relative;
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #16A34A 0%, #0F8A4B 100%);
+  color: #FFFFFF;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 12px 28px rgba(15, 138, 75, 0.32);
+  animation: mlRingPulse 1.6s ease-in-out infinite;
+}}
+.ml-celebrate-check {{
+  stroke-dasharray: 48;
+  stroke-dashoffset: 48;
+  animation: mlCheckDraw 520ms 180ms cubic-bezier(.2, .8, .2, 1) forwards;
+}}
+@keyframes mlCheckDraw {{
+  to {{ stroke-dashoffset: 0; }}
+}}
+.ml-confetti-dot {{
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  animation: mlConfettiFloat 2.4s ease-in-out infinite alternate;
+}}
+@keyframes mlConfettiFloat {{
+  from {{ transform: translateY(0) scale(1); opacity: 0.85; }}
+  to {{ transform: translateY(-9px) scale(1.2); opacity: 0.4; }}
+}}
+.ml-celebrate-earn-card {{
+  width: 100%;
+  border-radius: 18px;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, #23338E 0%, #1976D2 100%);
+  color: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow: 0 10px 24px rgba(35, 51, 142, 0.22);
+}}
+.ml-celebrate-amount {{
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: #FFFFFF;
 }}
 
 /* Chat */
@@ -1972,26 +2232,32 @@ input[type="file"] {{
   cursor: pointer;
 }}
 
-/* Restore Splash */
-.ml-session-restore {{
-  flex: 1;
-  min-height: 75vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  text-align: center;
-  padding: 24px;
+/* Full-Screen Brand Splash Screens */
+.ml-splash {{
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: 32px;
 }}
-.ml-session-logo {{
-  width: 72px;
-  height: 72px;
-  border-radius: 20px;
+.ml-splash--patient {{
+  background: radial-gradient(circle at 50% 42%, #FFFFFF 0%, #FFF7F7 70%, #FEE2E2 100%);
+}}
+.ml-splash--doctor {{
+  background: radial-gradient(circle at 50% 42%, #DC2626 0%, #B91C1C 62%, #881313 100%);
+}}
+.ml-splash-logo {{
+  width: 112px;
+  height: 112px;
+  border-radius: 28px;
   object-fit: cover;
-  background: #FFFFFF;
-  border: 1px solid var(--color-border);
-  box-shadow: var(--shadow-medium);
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.22);
+  animation: mlSplashReveal 420ms var(--ease-standard) both;
+}}
+@keyframes mlSplashReveal {{
+  0% {{ opacity: 0; transform: scale(0.86); }}
+  100% {{ opacity: 1; transform: scale(1); }}
 }}
 
 /* Floating White Capsule Bottom Navigation Bar with Solid Indigo Active Pill */

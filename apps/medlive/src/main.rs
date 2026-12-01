@@ -41,7 +41,7 @@ fn format_doctor_ringing_label(doctor: Option<&MatchedDoctorSummary>) -> String 
                 doc.full_name
             ),
         },
-        None => "Checking nearest online verified doctors…".to_string(),
+        None => "Matching with a nearby doctor…".to_string(),
     }
 }
 
@@ -64,12 +64,8 @@ async fn connect_consultation_audio_call(
     audio_call_loading.set(true);
     audio_call_error.set(String::new());
     let (mut current_session, call_result) =
-        match client.get_active_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
-            Ok((updated_session, Some(call))) => (updated_session, Ok(call)),
-            Ok((updated_session, None)) => match client.start_audio_call(&updated_session, &doctor_url, &doctor_key, &consultation_id).await {
-                Ok((next_session, call)) => (next_session, Ok(call)),
-                Err(err) => (updated_session, Err(err)),
-            },
+        match client.start_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+            Ok((next_session, call)) => (next_session, Ok(call)),
             Err(err) => (active_session.clone(), Err(err)),
         };
 
@@ -498,7 +494,7 @@ fn App() -> Element {
         spawn(async move {
             let mut consecutive_errors = 0u8;
             loop {
-                futures_timer::Delay::new(std::time::Duration::from_secs(2)).await;
+                futures_timer::Delay::new(std::time::Duration::from_millis(800)).await;
                 if live_call_request_id.peek().as_deref() != Some(tracked_id.as_str()) {
                     break;
                 }
@@ -555,7 +551,7 @@ fn App() -> Element {
                                 live_call_stage.set(Some(format_doctor_ringing_label(status.matched_doctor.as_ref())));
                             }
                             "pending" | "declined" => {
-                                live_call_stage.set(Some("Checking the next nearest online verified doctor…".to_string()));
+                                live_call_stage.set(Some("Finding the next nearest available doctor…".to_string()));
                             }
                             "expired" => {
                                 live_call_request_id.set(None);
@@ -1180,25 +1176,42 @@ fn App() -> Element {
         }
         rsx! {
             div { class: "ml-call-panel ml-call-panel--ringing", role: "status",
-                div { class: "ml-request-head",
-                    div { class: "ml-eyebrow", "LIVE DOCTOR CALL" }
-                    SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
+                div { class: "ml-call-top",
+                    span { class: "ml-call-pill-live",
+                        span { class: "ml-live-dot" }
+                        span { "INSTANT CONSULTATION" }
+                    }
+                    SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 }
                 }
-                if let Some(status_text) = stage {
-                    p { class: "ml-small", strong { "{status_text}" } }
+                div { class: "ml-call-hero-row",
+                    div { class: "ml-call-icon-orb",
+                        SvgIcon { icon: ClinicalIcon::Stethoscope, size: 22 }
+                    }
+                    div { style: "min-width:0;flex:1;",
+                        h2 { class: "ml-section-title",
+                            {matched.as_ref().map(|d| d.full_name.clone()).unwrap_or_else(|| "Connecting Your Doctor".to_string())}
+                        }
+                        if let Some(status_text) = stage {
+                            p { class: "ml-small ml-muted", "{status_text}" }
+                        }
+                    }
                 }
                 if let Some(doc) = matched {
-                    p { class: "ml-small ml-muted",
-                        if let Some(km) = doc.distance_km {
-                            "Nearest online doctor: {doc.full_name} · {km:.1} km away"
-                        } else {
-                            "Nearest online doctor: {doc.full_name}"
+                    div { class: "ml-call-meta-chip",
+                        SvgIcon { icon: ClinicalIcon::Location, size: 14 }
+                        span {
+                            if let Some(km) = doc.distance_km {
+                                "{km:.1} km away · Auto-matched"
+                            } else {
+                                "Nearest available doctor · Auto-matched"
+                            }
                         }
                     }
                 }
                 if let Some(active_req_id) = req_id {
                     button {
-                        class: "ml-button ml-button--secondary ml-button--block",
+                        class: "ml-call-control",
+                        style: "width:100%;",
                         onclick: move |_| {
                             let client = api.peek().as_ref().ok().cloned();
                             let active_session = session.peek().clone();
@@ -1221,7 +1234,8 @@ fn App() -> Element {
                                 request_notice.set(Some("Live call request cancelled.".to_string()));
                             });
                         },
-                        "Cancel call"
+                        SvgIcon { icon: ClinicalIcon::PhoneOff, size: 15 }
+                        span { "Cancel request" }
                     }
                 }
             }
@@ -1352,16 +1366,25 @@ fn App() -> Element {
                 {render_live_call_banner()}
                 if active_audio_call().is_some() {
                     div { class: "ml-audio-dock",
-                        div { class: "ml-request-head",
-                            div {
-                                div { class: "ml-eyebrow", "AUDIO CALL LIVE" }
-                                h2 { class: "ml-section-title", "Status: {audio_call_status()}" }
+                        div { class: "ml-call-top",
+                            span { class: "ml-call-pill-live",
+                                span { class: "ml-live-dot" }
+                                span { "AUDIO CALL LIVE" }
                             }
                             button {
                                 class: "ml-button ml-button--on-blue",
-                                style: "width:auto; min-height:38px; padding:0 14px;",
+                                style: "width:auto; min-height:36px; padding:0 14px;",
                                 onclick: move |_| selected.set(UserTab::Activity),
-                                "Open room"
+                                "Open Room"
+                            }
+                        }
+                        div { class: "ml-call-hero-row",
+                            div { class: "ml-call-icon-orb",
+                                SvgIcon { icon: ClinicalIcon::Mic, size: 22 }
+                            }
+                            div { style: "min-width:0;flex:1;",
+                                h2 { class: "ml-section-title", "Audio Consultation" }
+                                p { class: "ml-small ml-muted", "Status: {audio_call_status()}" }
                             }
                         }
                     }
@@ -1798,7 +1821,7 @@ fn App() -> Element {
                                                         Ok(updated_session) => {
                                                             session.set(Some(updated_session.clone()));
                                                             live_call_request_id.set(Some(request_id.clone()));
-                                                            live_call_stage.set(Some("Searching for the nearest online verified doctor…".to_string()));
+                                                            live_call_stage.set(Some("Finding an available doctor…".to_string()));
                                                             request_notice.set(Some("Doctor matching has been restarted. Connecting automatically once accepted.".to_string()));
                                                             match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
                                                                 Ok((next_session, rows)) => {
@@ -2001,45 +2024,91 @@ fn App() -> Element {
                                 }
                             })}
                         }
-                        input {
-                            r#type: "file",
-                            accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
-                            aria_label: {crate::i18n::tr(&language(), "Attach a report or image")},
-                            disabled: chat_attachment_sending(),
-                            onchange: move |event| {
-                                let Some(file) = event.files().into_iter().next() else { return; };
-                                let patient_client = api.read().as_ref().ok().cloned();
-                                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                let active_session = session();
-                                let consultation_id = chat_id_for_attachment.clone();
-                                chat_attachment_sending.set(true); consultation_error.set(None);
-                                spawn(async move {
-                                    if file.size() == 0 || file.size() > 15 * 1024 * 1024 {
-                                        consultation_error.set(Some("Attachments must be smaller than 15 MB.".to_string()));
-                                    } else if let (Some(client), Some(active_session)) = (patient_client, active_session) {
-                                        let file_name = file.name();
-                                        let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-                                            "pdf" => "application/pdf".to_string(),
-                                            "jpg" | "jpeg" => "image/jpeg".to_string(),
-                                            "png" => "image/png".to_string(),
-                                            _ => "application/octet-stream".to_string(),
-                                        });
-                                        match file.read_bytes().await {
-                                            Ok(bytes) => match client.send_consultation_attachment(&active_session, &doctor_url, &doctor_key, &consultation_id, &file_name, &mime_type, bytes.to_vec()).await {
-                                                Ok((updated_session, message)) => {
-                                                    session.set(Some(updated_session));
-                                                    let mut rows = chat_messages(); rows.push(message); chat_messages.set(rows);
+                        if medlive_location::is_native_file_picker_available() {
+                            button {
+                                class: "ml-file-trigger",
+                                disabled: chat_attachment_sending(),
+                                onclick: move |_| {
+                                    let patient_client = api.read().as_ref().ok().cloned();
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let active_session = session();
+                                    let consultation_id = chat_id_for_attachment.clone();
+                                    chat_attachment_sending.set(true);
+                                    consultation_error.set(None);
+                                    spawn(async move {
+                                        match medlive_location::pick_file_async(
+                                            &["application/pdf", "image/jpeg", "image/png"],
+                                            15 * 1024 * 1024,
+                                        ).await {
+                                            Ok(Some(picked)) => {
+                                                if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                                    match client.send_consultation_attachment(&active_session, &doctor_url, &doctor_key, &consultation_id, &picked.name, &picked.mime_type, picked.bytes).await {
+                                                        Ok((updated_session, message)) => {
+                                                            session.set(Some(updated_session));
+                                                            let mut rows = chat_messages(); rows.push(message); chat_messages.set(rows);
+                                                        }
+                                                        Err(err) => consultation_error.set(Some(err.to_string())),
+                                                    }
+                                                } else {
+                                                    consultation_error.set(Some("Sign in again to send an attachment.".to_string()));
                                                 }
-                                                Err(err) => consultation_error.set(Some(err.to_string())),
-                                            },
-                                            Err(_) => consultation_error.set(Some("The selected attachment could not be read.".to_string())),
+                                            }
+                                            Ok(None) => {}
+                                            Err(err) => consultation_error.set(Some(err.to_string())),
                                         }
-                                    } else {
-                                        consultation_error.set(Some("Sign in again to send an attachment.".to_string()));
+                                        chat_attachment_sending.set(false);
+                                    });
+                                },
+                                SvgIcon { icon: ClinicalIcon::Paperclip, size: 17 }
+                                span { if chat_attachment_sending() { "Uploading attachment…" } else { "Attach PDF or image" } }
+                            }
+                        } else {
+                            label { class: "ml-file-trigger",
+                                SvgIcon { icon: ClinicalIcon::Paperclip, size: 17 }
+                                span { if chat_attachment_sending() { "Uploading attachment…" } else { "Attach PDF or image" } }
+                                input {
+                                    class: "ml-file-input-hidden",
+                                    r#type: "file",
+                                    accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
+                                    aria_label: {crate::i18n::tr(&language(), "Attach a report or image")},
+                                    disabled: chat_attachment_sending(),
+                                    onchange: move |event| {
+                                        let Some(file) = event.files().into_iter().next() else { return; };
+                                        let patient_client = api.read().as_ref().ok().cloned();
+                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let active_session = session();
+                                        let consultation_id = chat_id_for_attachment.clone();
+                                        chat_attachment_sending.set(true); consultation_error.set(None);
+                                        spawn(async move {
+                                            if file.size() == 0 || file.size() > 15 * 1024 * 1024 {
+                                                consultation_error.set(Some("Attachments must be smaller than 15 MB.".to_string()));
+                                            } else if let (Some(client), Some(active_session)) = (patient_client, active_session) {
+                                                let file_name = file.name();
+                                                let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                                    "pdf" => "application/pdf".to_string(),
+                                                    "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                                    "png" => "image/png".to_string(),
+                                                    _ => "application/octet-stream".to_string(),
+                                                });
+                                                match file.read_bytes().await {
+                                                    Ok(bytes) => match client.send_consultation_attachment(&active_session, &doctor_url, &doctor_key, &consultation_id, &file_name, &mime_type, bytes.to_vec()).await {
+                                                        Ok((updated_session, message)) => {
+                                                            session.set(Some(updated_session));
+                                                            let mut rows = chat_messages(); rows.push(message); chat_messages.set(rows);
+                                                        }
+                                                        Err(err) => consultation_error.set(Some(err.to_string())),
+                                                    },
+                                                    Err(_) => consultation_error.set(Some("The selected attachment could not be read.".to_string())),
+                                                }
+                                            } else {
+                                                consultation_error.set(Some("Sign in again to send an attachment.".to_string()));
+                                            }
+                                            chat_attachment_sending.set(false);
+                                        });
                                     }
-                                    chat_attachment_sending.set(false);
-                                });
+                                }
                             }
                         }
                         if chat_attachment_sending() { p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Uploading attachment…")} } }
@@ -2078,11 +2147,24 @@ fn App() -> Element {
                     }
                     }
                 })}
-                if let Some(call) = active_audio_call() {
+                if let Some(_call) = active_audio_call() {
                     div { class: "ml-audio-dock",
-                        div { class: "ml-eyebrow", "SECURE AUDIO CONSULTATION" }
-                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Audio call")} }
-                        p { class: "ml-small ml-muted", "Call status: {audio_call_status()}" }
+                        div { class: "ml-call-top",
+                            span { class: "ml-call-pill-live",
+                                span { class: "ml-live-dot" }
+                                span { "LIVE CONSULTATION" }
+                            }
+                            SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 }
+                        }
+                        div { class: "ml-call-hero-row",
+                            div { class: "ml-call-icon-orb",
+                                SvgIcon { icon: ClinicalIcon::Mic, size: 22 }
+                            }
+                            div { style: "min-width:0;flex:1;",
+                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Audio call")} }
+                                p { class: "ml-small ml-muted", "Status: {audio_call_status()}" }
+                            }
+                        }
                         div { class: "ml-call-controls",
                             button {
                                 class: "ml-call-control",
@@ -2145,71 +2227,135 @@ fn App() -> Element {
                         option { value: "discharge_summary", {crate::i18n::tr(&language(), "Discharge summary")} }
                         option { value: "other", {crate::i18n::tr(&language(), "Other")} }
                     }
-                    input {
-                        r#type: "file",
-                        accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
-                        disabled: health_uploading(),
-                        onchange: move |event| {
-                            let files = event.files();
-                            let active_session = session();
-                            let client = api.read().as_ref().ok().cloned();
-                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                            let title = health_record_title().trim().to_string();
-                            let record_type = health_record_type();
-                            health_error.set(None);
-                            health_notice.set(None);
-                            if title.is_empty() {
-                                health_error.set(Some("Enter a document title before choosing a file.".to_string()));
-                                return;
-                            }
-                            health_uploading.set(true);
-                            spawn(async move {
-                                if let (Some(client), Some(active_session)) = (client, active_session) {
-                                    for file in files {
-                                        if file.size() == 0 || file.size() > 20 * 1024 * 1024 {
-                                            health_error.set(Some("Files must be smaller than 20 MB.".to_string()));
-                                            continue;
-                                        }
-                                        let file_name = file.name();
-                                        let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-                                            "pdf" => "application/pdf".to_string(),
-                                            "jpg" | "jpeg" => "image/jpeg".to_string(),
-                                            "png" => "image/png".to_string(),
-                                            _ => "application/octet-stream".to_string(),
-                                        });
-                                        let bytes = match file.read_bytes().await {
-                                            Ok(bytes) => bytes,
-                                            Err(_) => {
-                                                health_error.set(Some("The selected file could not be read.".to_string()));
-                                                continue;
-                                            }
-                                        };
-                                        let input = PatientHealthRecordUpload {
-                                            title: title.clone(),
-                                            record_type: record_type.clone(),
-                                            file_name,
-                                            mime_type,
-                                            bytes: bytes.to_vec(),
-                                            recorded_on: None,
-                                        };
-                                        match client.upload_patient_health_record(&active_session, &doctor_url, &doctor_key, &input).await {
-                                            Ok((updated_session, saved)) => {
-                                                session.set(Some(updated_session));
-                                                let mut records = health_records();
-                                                records.insert(0, saved);
-                                                health_records.set(records);
-                                                health_record_title.set(String::new());
-                                                health_notice.set(Some("Your medical document was uploaded privately.".to_string()));
-                                            }
-                                            Err(err) => health_error.set(Some(err.to_string())),
-                                        }
-                                    }
-                                } else {
-                                    health_error.set(Some("Sign in again to upload medical documents.".to_string()));
+                    if medlive_location::is_native_file_picker_available() {
+                        button {
+                            class: "ml-file-trigger",
+                            disabled: health_uploading(),
+                            onclick: move |_| {
+                                let active_session = session();
+                                let client = api.read().as_ref().ok().cloned();
+                                let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                let title = health_record_title().trim().to_string();
+                                let record_type = health_record_type();
+                                health_error.set(None);
+                                health_notice.set(None);
+                                if title.is_empty() {
+                                    health_error.set(Some("Enter a document title before choosing a file.".to_string()));
+                                    return;
                                 }
-                                health_uploading.set(false);
-                            });
+                                health_uploading.set(true);
+                                spawn(async move {
+                                    match medlive_location::pick_file_async(
+                                        &["application/pdf", "image/jpeg", "image/png"],
+                                        20 * 1024 * 1024,
+                                    ).await {
+                                        Ok(Some(picked)) => {
+                                            if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                let input = PatientHealthRecordUpload {
+                                                    title: title.clone(),
+                                                    record_type: record_type.clone(),
+                                                    file_name: picked.name,
+                                                    mime_type: picked.mime_type,
+                                                    bytes: picked.bytes,
+                                                    recorded_on: None,
+                                                };
+                                                match client.upload_patient_health_record(&active_session, &doctor_url, &doctor_key, &input).await {
+                                                    Ok((updated_session, saved)) => {
+                                                        session.set(Some(updated_session));
+                                                        let mut records = health_records();
+                                                        records.insert(0, saved);
+                                                        health_records.set(records);
+                                                        health_record_title.set(String::new());
+                                                        health_notice.set(Some("Your medical document was uploaded privately.".to_string()));
+                                                    }
+                                                    Err(err) => health_error.set(Some(err.to_string())),
+                                                }
+                                            } else {
+                                                health_error.set(Some("Sign in again to upload medical documents.".to_string()));
+                                            }
+                                        }
+                                        Ok(None) => {}
+                                        Err(err) => health_error.set(Some(err.to_string())),
+                                    }
+                                    health_uploading.set(false);
+                                });
+                            },
+                            SvgIcon { icon: ClinicalIcon::Paperclip, size: 17 }
+                            span { if health_uploading() { "Uploading document…" } else { "Choose PDF or image" } }
+                        }
+                    } else {
+                        label { class: "ml-file-trigger",
+                            SvgIcon { icon: ClinicalIcon::Paperclip, size: 17 }
+                            span { if health_uploading() { "Uploading document…" } else { "Choose PDF or image" } }
+                            input {
+                                class: "ml-file-input-hidden",
+                                r#type: "file",
+                                accept: ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png",
+                                disabled: health_uploading(),
+                                onchange: move |event| {
+                                    let files = event.files();
+                                    let active_session = session();
+                                    let client = api.read().as_ref().ok().cloned();
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let title = health_record_title().trim().to_string();
+                                    let record_type = health_record_type();
+                                    health_error.set(None);
+                                    health_notice.set(None);
+                                    if title.is_empty() {
+                                        health_error.set(Some("Enter a document title before choosing a file.".to_string()));
+                                        return;
+                                    }
+                                    health_uploading.set(true);
+                                    spawn(async move {
+                                        if let (Some(client), Some(active_session)) = (client, active_session) {
+                                            for file in files {
+                                                if file.size() == 0 || file.size() > 20 * 1024 * 1024 {
+                                                    health_error.set(Some("Files must be smaller than 20 MB.".to_string()));
+                                                    continue;
+                                                }
+                                                let file_name = file.name();
+                                                let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                                    "pdf" => "application/pdf".to_string(),
+                                                    "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                                    "png" => "image/png".to_string(),
+                                                    _ => "application/octet-stream".to_string(),
+                                                });
+                                                let bytes = match file.read_bytes().await {
+                                                    Ok(bytes) => bytes,
+                                                    Err(_) => {
+                                                        health_error.set(Some("The selected file could not be read.".to_string()));
+                                                        continue;
+                                                    }
+                                                };
+                                                let input = PatientHealthRecordUpload {
+                                                    title: title.clone(),
+                                                    record_type: record_type.clone(),
+                                                    file_name,
+                                                    mime_type,
+                                                    bytes: bytes.to_vec(),
+                                                    recorded_on: None,
+                                                };
+                                                match client.upload_patient_health_record(&active_session, &doctor_url, &doctor_key, &input).await {
+                                                    Ok((updated_session, saved)) => {
+                                                        session.set(Some(updated_session));
+                                                        let mut records = health_records();
+                                                        records.insert(0, saved);
+                                                        health_records.set(records);
+                                                        health_record_title.set(String::new());
+                                                        health_notice.set(Some("Your medical document was uploaded privately.".to_string()));
+                                                    }
+                                                    Err(err) => health_error.set(Some(err.to_string())),
+                                                }
+                                            }
+                                        } else {
+                                            health_error.set(Some("Sign in again to upload medical documents.".to_string()));
+                                        }
+                                        health_uploading.set(false);
+                                    });
+                                }
+                            }
                         }
                     }
                     if health_uploading() { p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Uploading and saving your document…")} } }
@@ -2459,13 +2605,6 @@ fn App() -> Element {
                     p { class: "ml-acct-group-title", "Account & Preferences" }
                     div { class: "ml-acct-menu",
                         PractoAccountMenuRow {
-                            icon: ClinicalIcon::User,
-                            icon_tone: "is-blue".to_string(),
-                            title: crate::i18n::tr(&language(), "Personal details").to_string(),
-                            subtitle: Some("Name, mobile number & date of birth".to_string()),
-                            on_click: move |_| open_patient_profile_editor(profile, full_name, phone, date_of_birth, locality, is_new_profile, error, screen),
-                        }
-                        PractoAccountMenuRow {
                             icon: ClinicalIcon::Location,
                             icon_tone: "is-indigo".to_string(),
                             title: "Saved location".to_string(),
@@ -2601,10 +2740,8 @@ fn App() -> Element {
         style { "{styles()}" }
         div { class: "ml-app",
             if auth_restoring() {
-                section { class: "ml-session-restore",
-                    img { class: "ml-session-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
-                    strong { "Medlive" }
-                    p { class: "ml-small ml-muted", "Restoring your secure session…" }
+                section { class: "ml-splash ml-splash--patient",
+                    img { class: "ml-splash-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "Medlive" }
                 }
             } else if screen() == Screen::Main {
                 if selected() == UserTab::Home && info_page().is_none() {
@@ -2795,7 +2932,7 @@ fn request_direct_doctor_call(
             };
 
             let coords = position.coords;
-            live_call_stage.set(Some("Checking nearest online verified doctors in Supabase…".to_string()));
+            live_call_stage.set(Some("Finding the nearest available doctor…".to_string()));
             let input = ConsultationRequestInput {
                 request_type: "emergency".to_string(),
                 specialty: specialty_hint,

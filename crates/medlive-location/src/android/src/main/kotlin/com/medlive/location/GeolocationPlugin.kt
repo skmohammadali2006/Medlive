@@ -357,6 +357,17 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
+  fun pickFileJson(optionsJson: String?): String {
+    val options = try {
+      if (optionsJson.isNullOrBlank()) JSONObject() else JSONObject(optionsJson)
+    } catch (_: Exception) {
+      JSONObject()
+    }
+    val acceptCsv = options.optString("acceptCsv", "application/pdf,image/jpeg,image/png")
+    val maxBytes = options.optInt("maxBytes", MedliveFilePickerActivity.DEFAULT_MAX_BYTES)
+    return MedliveFilePickerActivity.launchAndAwait(activity, acceptCsv, maxBytes)
+  }
+
   private fun findWebView(view: android.view.View?): WebView? {
     if (view == null) return null
     if (view is WebView) return view
