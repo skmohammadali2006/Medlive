@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { AdminIdentity, AdminModuleKey } from "@medlive/admin-shared";
 import { ShieldAlert } from "lucide-react";
-import { ApiError, apiRequest } from "./api/client";
+import { ApiError, apiRequest, getAccessToken, signInWithPassword, signOut } from "./api/client";
 import { ADMIN_NAV_ITEMS, AdminShell } from "./components/AdminShell";
 import {
   ConsultationDetailDrawer,
@@ -34,6 +34,9 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [invitationPending, setInvitationPending] = useState(false);
   const [inviteTokenInput, setInviteTokenInput] = useState("");
+  const [email, setEmail] = useState("connect@skmohammadali.in");
+  const [password, setPassword] = useState("");
+  const [loggingIn, setLoggingIn] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeModule, setActiveModule] = useState<AdminModuleKey>("overview");
 
@@ -47,6 +50,8 @@ export default function App() {
     setAuthError(null);
     setInvitationPending(false);
     try {
+      const token = await getAccessToken();
+      if (!token) { setIdentity(null); setLoading(false); return; }
       const me = await apiRequest<AdminIdentity>("/api/me");
       setIdentity(me);
       const currentNav = ADMIN_NAV_ITEMS.find((i) => i.key === activeModule);
@@ -59,10 +64,29 @@ export default function App() {
     } catch (err) {
       setIdentity(null);
       setInvitationPending(err instanceof ApiError && err.invitationPending);
-      setAuthError(err instanceof Error ? err.message : "Cloudflare Access verification failed.");
+      setAuthError(err instanceof Error ? err.message : "Unable to verify your Medlive admin session.");
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoggingIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPassword(email, password);
+      setPassword("");
+      await loadIdentity();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Login failed. Check your email and password.");
+    } finally { setLoggingIn(false); }
+  };
+
+  const handleLogout = async () => {
+    await signOut();
+    setIdentity(null);
+    setAuthError(null);
   };
 
   const acceptInvite = async (e: React.FormEvent) => {
@@ -106,7 +130,7 @@ export default function App() {
             </h2>
           </div>
           <p className="kpi-meta" style={{ lineHeight: 1.5 }}>
-            {authError || "Only invited Medlive team members authenticated via Cloudflare Access passkeys may enter."}
+            {authError || "Sign in with your Medlive administrator email and password."}
           </p>
           {invitationPending ? (
             <form onSubmit={acceptInvite} style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 12 }}>
@@ -120,9 +144,21 @@ export default function App() {
               <button type="submit" className="btn btn-primary">Activate Admin Account</button>
             </form>
           ) : (
-            <button type="button" className="btn btn-primary" style={{ marginTop: 12 }} onClick={loadIdentity}>
-              Retry Verification
-            </button>
+            <form onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 18 }}>
+              <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600 }}>
+                Email address
+                <input className="input" type="email" autoComplete="username" value={email}
+                  onChange={(e) => setEmail(e.target.value)} required />
+              </label>
+              <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600 }}>
+                Password
+                <input className="input" type="password" autoComplete="current-password" value={password}
+                  onChange={(e) => setPassword(e.target.value)} required />
+              </label>
+              <button type="submit" className="btn btn-primary" disabled={loggingIn}>
+                {loggingIn ? "Signing in..." : "Sign in"}
+              </button>
+            </form>
           )}
         </div>
       </div>
@@ -138,6 +174,7 @@ export default function App() {
       onOpenDoctor={setSelectedDoctorId}
       onOpenConsultation={setSelectedConsultationId}
       onRefreshIdentity={loadIdentity}
+      onLogout={handleLogout}
     >
       {activeModule === "overview" && <OverviewPage key={refreshTick} onOpenConsultation={setSelectedConsultationId} onSelectModule={setActiveModule} />}
       {activeModule === "patients" && <PatientsPage key={refreshTick} identity={identity} onOpenPatient={setSelectedPatientId} />}
