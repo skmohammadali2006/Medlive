@@ -13,6 +13,13 @@ function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: cors });
 }
 
+function adminHeaders(serviceRoleKey: string) {
+  return {
+    apikey: serviceRoleKey,
+    Authorization: `Bearer ${serviceRoleKey}`,
+  };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "GET") return reply(405, { error: "Method not allowed" });
@@ -31,20 +38,74 @@ Deno.serve(async (req: Request) => {
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!doctorUrl || !serviceRoleKey) return reply(503, { error: "Consultation service is not configured." });
 
+  const reqUrl = new URL(req.url);
+  const consultationId = (reqUrl.searchParams.get("consultation_id") ?? "").trim();
+
+  if (consultationId) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(consultationId)) {
+      return reply(400, { error: "Valid consultation_id is required." });
+    }
+    const headers = adminHeaders(serviceRoleKey);
+    const reqLookup = await fetch(
+      `${doctorUrl}/rest/v1/consultation_requests?id=eq.${encodeURIComponent(consultationId)}&patient_id=eq.${encodeURIComponent(String(user.id))}&select=id,doctor_id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at&limit=1`,
+      { headers },
+    );
+    if (!reqLookup.ok) return reply(502, { error: "Consultation details are temporarily unavailable." });
+    const reqRows = await reqLookup.json();
+    const consultation = Array.isArray(reqRows) ? reqRows[0] : null;
+    if (!consultation) return reply(404, { error: "Consultation not found for this account." });
+
+    const doctorId = consultation.doctor_id ? String(consultation.doctor_id) : "";
+    const cid = encodeURIComponent(consultationId);
+
+    const [docRes, noteRes, rxRes, msgRes] = await Promise.all([
+      doctorId
+        ? fetch(
+            `${doctorUrl}/rest/v1/doctor_profiles?id=eq.${encodeURIComponent(doctorId)}&select=id,full_name,years_experience,registration_number,registration_council&limit=1`,
+            { headers },
+          ).catch(() => null)
+        : Promise.resolve(null),
+      fetch(
+        `${doctorUrl}/rest/v1/clinical_notes?consultation_id=eq.${cid}&select=id,subjective,objective,assessment,plan,approved_at,created_at,updated_at&order=created_at.desc&limit=1`,
+        { headers },
+      ).catch(() => null),
+      fetch(
+        `${doctorUrl}/rest/v1/prescriptions?consultation_id=eq.${cid}&select=id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_storage_path&order=created_at.desc&limit=10`,
+        { headers },
+      ).catch(() => null),
+      fetch(
+        `${doctorUrl}/rest/v1/consultation_messages?consultation_id=eq.${cid}&select=id,consultation_id,sender_id,message_type,body,storage_path,created_at&order=created_at.asc&limit=100`,
+        { headers },
+      ).catch(() => null),
+    ]);
+
+    const docRows = docRes && docRes.ok ? await docRes.json() : [];
+    const noteRows = noteRes && noteRes.ok ? await noteRes.json() : [];
+    const prescriptions = rxRes && rxRes.ok ? await rxRes.json() : [];
+    const messages = msgRes && msgRes.ok ? await msgRes.json() : [];
+
+    return reply(200, {
+      consultation,
+      doctor: Array.isArray(docRows) ? (docRows[0] ?? null) : null,
+      clinical_note: Array.isArray(noteRows) ? (noteRows[0] ?? null) : null,
+      prescriptions: Array.isArray(prescriptions) ? prescriptions : [],
+      messages: Array.isArray(messages) ? messages : [],
+    });
+  }
+
   const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
-  url.searchParams.set("select", "id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at");
+  url.searchParams.set("select", "id,doctor_id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at");
   url.searchParams.set("patient_id", `eq.${user.id}`);
   url.searchParams.set("order", "created_at.desc");
   url.searchParams.set("limit", "50");
   const [response, walletRes] = await Promise.all([
     fetch(url, {
-      headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` },
+      headers: adminHeaders(serviceRoleKey),
     }),
     fetch(`${doctorUrl}/rest/v1/rpc/get_patient_wallet_summary`, {
       method: "POST",
       headers: {
-        apikey: serviceRoleKey,
-        Authorization: `Bearer ${serviceRoleKey}`,
+        ...adminHeaders(serviceRoleKey),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ p_patient_id: String(user.id) }),

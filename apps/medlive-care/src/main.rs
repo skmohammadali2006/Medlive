@@ -1602,7 +1602,7 @@ fn App() -> Element {
                         BentoSubTile {
                             icon: ClinicalIcon::Wallet,
                             label: "Wallet\nPayouts".to_string(),
-                            highlight_navy: true,
+                            highlight_navy: false,
                             tag: Some(wallet_available_display.clone()),
                             on_click: move |_| selected.set(DoctorTab::Earnings),
                         }
@@ -3373,7 +3373,6 @@ fn App() -> Element {
                                 loading.set(false);
                             });
                         },
-                        SvgIcon { icon: ClinicalIcon::Back, size: 16 }
                         span { "Sign out" }
                     }
                     button {

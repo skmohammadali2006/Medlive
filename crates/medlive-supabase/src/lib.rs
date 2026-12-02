@@ -790,6 +790,8 @@ struct ConsultationMessageEnvelope {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PatientConsultation {
     pub id: String,
+    #[serde(default)]
+    pub doctor_id: Option<String>,
     pub specialty: Option<String>,
     pub request_type: String,
     pub status: String,
@@ -805,6 +807,50 @@ pub struct PatientConsultation {
     pub created_at: Option<String>,
     pub accepted_at: Option<String>,
     pub completed_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ConsultationDoctorSummary {
+    pub id: String,
+    pub full_name: String,
+    #[serde(default)]
+    pub years_experience: Option<i32>,
+    #[serde(default)]
+    pub registration_number: Option<String>,
+    #[serde(default)]
+    pub registration_council: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PatientClinicalNote {
+    pub id: String,
+    #[serde(default)]
+    pub subjective: Option<String>,
+    #[serde(default)]
+    pub objective: Option<String>,
+    #[serde(default)]
+    pub assessment: Option<String>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub approved_at: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct PatientConsultationDetail {
+    pub consultation: PatientConsultation,
+    #[serde(default)]
+    pub doctor: Option<ConsultationDoctorSummary>,
+    #[serde(default)]
+    pub clinical_note: Option<PatientClinicalNote>,
+    #[serde(default)]
+    pub prescriptions: Vec<PatientPrescription>,
+    #[serde(default)]
+    pub messages: Vec<ConsultationMessage>,
 }
 
 #[derive(Deserialize)]
@@ -1937,6 +1983,24 @@ impl SupabaseClient {
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: PatientConsultationsEnvelope = Self::read_json(response).await?;
         Ok((valid_session, envelope.consultations))
+    }
+
+    pub async fn get_patient_consultation_detail(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, PatientConsultationDetail), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "my-consultations")?;
+        let response = self.http.get(url)
+            .query(&[("consultation_id", consultation_id.trim())])
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let detail: PatientConsultationDetail = Self::read_json(response).await?;
+        Ok((valid_session, detail))
     }
 
     fn doctor_function_url(
@@ -3608,6 +3672,50 @@ mod tests {
         assert_eq!(summary.daily_logs.len(), 1);
         assert_eq!(summary.daily_logs[0].coins_awarded, 90);
         assert_eq!(summary.withdrawals[0].amount_paise, 2000);
+    }
+
+    #[test]
+    fn patient_consultation_detail_deserializes_with_doctor_note_rx_and_chat() {
+        let raw = r#"{
+            "consultation": {
+                "id": "c1",
+                "doctor_id": "d1",
+                "specialty": "General Medicine",
+                "request_type": "standard",
+                "status": "completed",
+                "payment_status": "paid",
+                "symptoms_summary": "Fever for 2 days",
+                "patient_price_paise": 20000,
+                "doctor_entitlement_paise": 19000,
+                "platform_fee_paise": 1000,
+                "created_at": "2026-12-01T10:00:00Z",
+                "accepted_at": "2026-12-01T10:01:00Z",
+                "completed_at": "2026-12-01T10:15:00Z"
+            },
+            "doctor": {
+                "id": "d1",
+                "full_name": "Dr. Ananya Sen",
+                "years_experience": 8,
+                "registration_number": "WBMC-44210",
+                "registration_council": "West Bengal Medical Council"
+            },
+            "clinical_note": {
+                "id": "n1",
+                "subjective": "Low grade fever and body ache",
+                "objective": "Afebrile on check, hydrated",
+                "assessment": "Viral upper respiratory tract illness",
+                "plan": "Rest, fluids and paracetamol SOS"
+            },
+            "prescriptions": [],
+            "messages": []
+        }"#;
+        let detail: PatientConsultationDetail = serde_json::from_str(raw).unwrap();
+        assert_eq!(detail.consultation.status, "completed");
+        assert_eq!(detail.doctor.as_ref().unwrap().full_name, "Dr. Ananya Sen");
+        assert_eq!(
+            detail.clinical_note.as_ref().unwrap().assessment.as_deref(),
+            Some("Viral upper respiratory tract illness")
+        );
     }
 }
 
