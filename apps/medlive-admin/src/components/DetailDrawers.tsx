@@ -219,8 +219,34 @@ export function PatientDetailDrawer({
 
               {tab === "Prescriptions" && (
                 <div className="card">
-                  <div className="kpi-label" style={{ marginBottom: 10 }}>Issued Prescriptions</div>
-                  <DataTable rows={(data.prescriptions as Array<Record<string, unknown>>) ?? []} empty="No prescriptions issued for this patient." />
+                  {data.recordsLocked ? (
+                    <div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                        <Lock size={16} />
+                        <strong>Protected Patient Prescriptions</strong>
+                      </div>
+                      <p className="kpi-meta" style={{ marginTop: 0 }}>
+                        Viewing prescription medications requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a logged justification.
+                      </p>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <input
+                          className="input"
+                          style={{ flex: 1 }}
+                          placeholder="Reason for unlocking prescriptions (min 5 chars)..."
+                          value={unlockReason}
+                          onChange={(e) => setUnlockReason(e.target.value)}
+                        />
+                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>
+                          Unlock &amp; Audit Access
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="kpi-label" style={{ marginBottom: 10 }}>Issued Prescriptions</div>
+                      <DataTable rows={(data.prescriptions as Array<Record<string, unknown>>) ?? []} empty="No prescriptions issued for this patient." />
+                    </>
+                  )}
                 </div>
               )}
 
@@ -359,6 +385,7 @@ export function DoctorDetailDrawer({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [verifyModal, setVerifyModal] = useState<"verified" | "rejected" | "under_review" | "suspended" | null>(null);
+  const [unlockReason, setUnlockReason] = useState("");
 
   // Edit operations state
   const [editName, setEditName] = useState("");
@@ -368,10 +395,11 @@ export function DoctorDetailDrawer({
   const [editOnline, setEditOnline] = useState(false);
   const [editReason, setEditReason] = useState("");
 
-  const load = async () => {
+  const load = async (unlock = false) => {
     setError(null);
     try {
-      const res = await apiRequest<Record<string, unknown>>(`/api/doctors/${doctorId}`);
+      const qs = unlock ? `?unlock_records=true&reason=${encodeURIComponent(unlockReason)}` : "";
+      const res = await apiRequest<Record<string, unknown>>(`/api/doctors/${doctorId}${qs}`);
       setData(res);
       const p = (res.profile ?? {}) as Record<string, unknown>;
       const avail = (res.availability ?? {}) as Record<string, unknown>;
@@ -386,7 +414,7 @@ export function DoctorDetailDrawer({
   };
 
   useEffect(() => {
-    load();
+    load(false);
   }, [doctorId]);
 
   const executeVerify = async (reason: string) => {
@@ -430,6 +458,7 @@ export function DoctorDetailDrawer({
   const perf = (data?.performance ?? {}) as Record<string, unknown>;
   const canVerify = identity.effectivePermissions.includes("doctors.verify");
   const canSuspend = identity.effectivePermissions.includes("doctors.suspend");
+  const canUnlockRecords = identity.effectivePermissions.includes("records.view_restricted");
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
@@ -556,10 +585,46 @@ export function DoctorDetailDrawer({
                 <div className="card"><DataTable rows={(data.consultations as Array<Record<string, unknown>>) ?? []} empty="No consultations assigned." /></div>
               )}
               {tab === "Clinical Notes" && (
-                <div className="card"><DataTable rows={(data.clinicalNotes as Array<Record<string, unknown>>) ?? []} empty="No clinical notes filed." /></div>
+                <div className="card">
+                  {data.recordsLocked ? (
+                    <div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                        <Lock size={16} />
+                        <strong>Protected Clinical Notes</strong>
+                      </div>
+                      <p className="kpi-meta" style={{ marginTop: 0 }}>
+                        Viewing clinical notes requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
+                      </p>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <input className="input" style={{ flex: 1 }} placeholder="Reason for unlocking clinical records..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
+                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>Unlock &amp; Audit</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <DataTable rows={(data.clinicalNotes as Array<Record<string, unknown>>) ?? []} empty="No clinical notes filed." />
+                  )}
+                </div>
               )}
               {tab === "Prescriptions" && (
-                <div className="card"><DataTable rows={(data.prescriptions as Array<Record<string, unknown>>) ?? []} empty="No prescriptions signed." /></div>
+                <div className="card">
+                  {data.recordsLocked ? (
+                    <div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                        <Lock size={16} />
+                        <strong>Protected Doctor Prescriptions</strong>
+                      </div>
+                      <p className="kpi-meta" style={{ marginTop: 0 }}>
+                        Viewing signed prescriptions requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
+                      </p>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <input className="input" style={{ flex: 1 }} placeholder="Reason for unlocking prescriptions..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
+                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>Unlock &amp; Audit</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <DataTable rows={(data.prescriptions as Array<Record<string, unknown>>) ?? []} empty="No prescriptions signed." />
+                  )}
+                </div>
               )}
               {tab === "Earnings" && (
                 <div className="card"><DataTable rows={(data.ledger as Array<Record<string, unknown>>) ?? []} empty="No earnings ledger entries." /></div>
@@ -633,18 +698,20 @@ export function ConsultationDetailDrawer({
   onUpdated: () => void;
 }) {
   const [tab, setTab] = useState<(typeof CONSULT_TABS)[number]>("Request");
-  const [payload, setPayload] = useState<{ consultation?: Record<string, unknown>; tabs?: Record<string, unknown> } | null>(null);
+  const [payload, setPayload] = useState<{ consultation?: Record<string, unknown>; records_locked?: boolean; tabs?: Record<string, unknown> } | null>(null);
   const [verifiedDoctors, setVerifiedDoctors] = useState<Array<{ id: string; full_name: string }>>([]);
   const [targetDoctorId, setTargetDoctorId] = useState("");
+  const [unlockReason, setUnlockReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<"retry_match" | "reassign" | "escalate" | "cancel" | null>(null);
 
-  const load = async () => {
+  const load = async (unlock = false) => {
     setError(null);
     try {
+      const qs = unlock ? `?unlock_records=true&reason=${encodeURIComponent(unlockReason)}` : "";
       const [res, docsRes] = await Promise.all([
-        apiRequest<{ consultation?: Record<string, unknown>; tabs?: Record<string, unknown> }>(`/api/consultations/${consultationId}`),
+        apiRequest<{ consultation?: Record<string, unknown>; records_locked?: boolean; tabs?: Record<string, unknown> }>(`/api/consultations/${consultationId}${qs}`),
         apiRequest<{ doctors: Array<{ id: string; full_name: string }> }>("/api/doctors?status=verified").catch(() => ({ doctors: [] })),
       ]);
       setPayload(res);
@@ -656,7 +723,7 @@ export function ConsultationDetailDrawer({
   };
 
   useEffect(() => {
-    load();
+    load(false);
   }, [consultationId]);
 
   const executeIntervention = async (reason: string) => {
@@ -776,14 +843,64 @@ export function ConsultationDetailDrawer({
               )}
               {tab === "Clinical Notes" && (
                 <div className="card">
-                  <div className="kpi-label" style={{ marginBottom: 8 }}>Clinical Notes (SOAP)</div>
-                  <DataTable rows={(tabs.clinical_notes as Array<Record<string, unknown>>) ?? []} empty="No clinical notes." />
+                  {payload.records_locked ? (
+                    <div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                        <Lock size={16} />
+                        <strong>Protected Consultation Clinical Notes</strong>
+                      </div>
+                      <p className="kpi-meta" style={{ marginTop: 0 }}>
+                        Diagnoses, assessments, and plans require <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
+                      </p>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <input className="input" style={{ flex: 1 }} placeholder="Clinical reason for unlocking (min 5 chars)..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={!identity.effectivePermissions.includes("records.view_restricted")}
+                          onClick={() => load(true)}
+                        >
+                          Unlock &amp; Audit
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="kpi-label" style={{ marginBottom: 8 }}>Clinical Notes (SOAP)</div>
+                      <DataTable rows={(tabs.clinical_notes as Array<Record<string, unknown>>) ?? []} empty="No clinical notes." />
+                    </>
+                  )}
                 </div>
               )}
               {tab === "Prescription" && (
                 <div className="card">
-                  <div className="kpi-label" style={{ marginBottom: 8 }}>Prescriptions</div>
-                  <DataTable rows={(tabs.prescriptions as Array<Record<string, unknown>>) ?? []} empty="No prescriptions generated." />
+                  {payload.records_locked ? (
+                    <div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                        <Lock size={16} />
+                        <strong>Protected Consultation Prescription</strong>
+                      </div>
+                      <p className="kpi-meta" style={{ marginTop: 0 }}>
+                        Viewing prescribed medications requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
+                      </p>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <input className="input" style={{ flex: 1 }} placeholder="Clinical reason for unlocking (min 5 chars)..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={!identity.effectivePermissions.includes("records.view_restricted")}
+                          onClick={() => load(true)}
+                        >
+                          Unlock &amp; Audit
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="kpi-label" style={{ marginBottom: 8 }}>Prescriptions</div>
+                      <DataTable rows={(tabs.prescriptions as Array<Record<string, unknown>>) ?? []} empty="No prescriptions generated." />
+                    </>
+                  )}
                 </div>
               )}
               {tab === "Timeline" && (

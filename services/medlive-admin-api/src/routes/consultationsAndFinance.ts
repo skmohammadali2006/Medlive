@@ -57,6 +57,36 @@ consultationRoutes.get("/:id", async (c) => {
 
   const { doctor, patient, admin } = ctx.clients;
   const cidEq = `eq.${consultationId}`;
+  const includeClinicalRecords = c.req.query("unlock_records") === "true";
+  const reason = (c.req.query("reason") ?? "").trim();
+
+  let clinicalNotes: unknown[] = [];
+  let prescriptions: Record<string, unknown>[] = [];
+  if (includeClinicalRecords) {
+    await enforcePermission(ctx, "records.view_restricted", {
+      action: "consultations.clinical_records_unlock",
+      moduleKey: "medical_records",
+      targetProject: "doctor",
+      targetId: consultationId,
+    });
+    if (reason.length < 5) {
+      return c.json({ error: "A documented clinical reason (>= 5 chars) is required to unlock clinical notes and prescriptions." }, 400);
+    }
+    [clinicalNotes, prescriptions] = await Promise.all([
+      doctor.select("clinical_notes", { consultation_id: cidEq, select: "id,diagnosis,assessment,plan,follow_up,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
+      doctor.select<Record<string, unknown>>("prescriptions", { consultation_id: cidEq, select: "id,medications,instructions,pdf_storage_path,signed_at,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
+    ]);
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "consultations.clinical_records_viewed",
+      moduleKey: "medical_records",
+      targetProject: "doctor",
+      targetId: consultationId,
+      reason,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+  }
 
   const rows = await doctor
     .select<{
@@ -82,8 +112,6 @@ consultationRoutes.get("/:id", async (c) => {
     callSessions,
     callSignals,
     messages,
-    clinicalNotes,
-    prescriptions,
     auditTrail,
   ] = await Promise.all([
     request.patient_id
@@ -102,8 +130,6 @@ consultationRoutes.get("/:id", async (c) => {
     doctor.select<Record<string, unknown>>("audio_call_sessions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "10" }).catch(() => []),
     doctor.select("audio_call_signals", { consultation_id: cidEq, select: "id,sender_role,signal_type,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
     doctor.select("consultation_messages", { consultation_id: cidEq, select: "id,sender_role,message_type,body,attachment_path,created_at", order: "created_at.asc", limit: "100" }).catch(() => []),
-    doctor.select("clinical_notes", { consultation_id: cidEq, select: "id,diagnosis,assessment,plan,follow_up,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
-    doctor.select<Record<string, unknown>>("prescriptions", { consultation_id: cidEq, select: "id,medications,instructions,pdf_storage_path,signed_at,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
     admin.select("admin_audit_logs", { target_id: cidEq, select: "id,admin_email,admin_role,action,reason,result,created_at", order: "created_at.desc", limit: "30" }).catch(() => []),
   ]);
 
@@ -123,6 +149,7 @@ consultationRoutes.get("/:id", async (c) => {
 
   return c.json({
     consultation: request,
+    records_locked: !includeClinicalRecords,
     tabs: {
       request,
       patient: patientRows[0] ?? null,

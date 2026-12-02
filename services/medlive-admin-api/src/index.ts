@@ -105,7 +105,9 @@ app.get("/health", (c) => {
 
 app.use("/api/*", async (c, next) => {
   const clients = createProjectClients(c.env);
-  const adminCtx = await authenticateAdminRequest(c.req.raw, c.env, clients);
+  const adminCtx = await authenticateAdminRequest(c.req.raw, c.env, clients, {
+    allowInvitedUser: c.req.path === "/api/security/invitations/accept",
+  });
   c.set("adminCtx", adminCtx);
   await next();
 });
@@ -132,6 +134,7 @@ app.onError((err, c) => {
       {
         error: err.message,
         requires_fresh_mfa: err.status === 428,
+        invitation_pending: err.code === "INVITATION_PENDING",
       },
       err.status as 400 | 401 | 403 | 409 | 428 | 503,
     );

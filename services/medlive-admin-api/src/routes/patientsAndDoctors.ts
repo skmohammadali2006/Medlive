@@ -86,6 +86,9 @@ patientRoutes.post("/bulk-action", async (c) => {
 
   await Promise.all(
     ids.map(async (pid) => {
+      if (nextStatus === "suspended" || nextStatus === "active") {
+        await ctx.clients.patient.setAuthUserBan(pid, nextStatus === "suspended" ? "876000h" : "none");
+      }
       await ctx.clients.admin.upsert(
         "admin_account_restrictions",
         {
@@ -131,6 +134,7 @@ patientRoutes.get("/:id", async (c) => {
   const reason = (c.req.query("reason") ?? "").trim();
 
   let records: unknown[] = [];
+  let prescriptions: unknown[] = [];
   if (includeRecords) {
     await enforcePermission(ctx, "records.view_restricted", {
       action: "patients.records_unlock",
@@ -139,16 +143,25 @@ patientRoutes.get("/:id", async (c) => {
       targetId: patientId,
     });
     if (reason.length < 5) {
-      return c.json({ error: "A documented clinical/support reason (>= 5 chars) is required to unlock medical records." }, 400);
+      return c.json({ error: "A documented clinical/support reason (>= 5 chars) is required to unlock medical records and prescriptions." }, 400);
     }
-    records = await patient
-      .select("patient_health_records", {
-        patient_id: pidEq,
-        select: "id,title,record_type,file_name,mime_type,storage_path,created_at",
-        order: "created_at.desc",
-        limit: "50",
-      })
-      .catch(() => []);
+    [records, prescriptions] = await Promise.all([
+      patient
+        .select("patient_health_records", {
+          patient_id: pidEq,
+          select: "id,title,record_type,file_name,mime_type,storage_path,created_at",
+          order: "created_at.desc",
+          limit: "50",
+        })
+        .catch(() => []),
+      doctor
+        .select("prescriptions", {
+          patient_id: pidEq,
+          order: "created_at.desc",
+          limit: "30",
+        })
+        .catch(() => []),
+    ]);
     await recordAuditLog(ctx.clients, {
       admin: ctx.identity.admin,
       action: "patients.medical_records_viewed",
@@ -164,7 +177,6 @@ patientRoutes.get("/:id", async (c) => {
   const [
     profiles,
     consultations,
-    prescriptions,
     walletRows,
     walletTxs,
     walkBalance,
@@ -179,7 +191,6 @@ patientRoutes.get("/:id", async (c) => {
   ] = await Promise.all([
     patient.select("patient_profiles", { id: pidEq, limit: "1" }),
     doctor.select("consultation_requests", { patient_id: pidEq, order: "created_at.desc", limit: "30" }).catch(() => []),
-    doctor.select("prescriptions", { patient_id: pidEq, order: "created_at.desc", limit: "30" }).catch(() => []),
     doctor.select("patient_wallets", { patient_id: pidEq, limit: "1" }).catch(() => []),
     doctor.select("patient_wallet_transactions", { patient_id: pidEq, order: "created_at.desc", limit: "40" }).catch(() => []),
     patient.select("patient_walk_balances", { patient_id: pidEq, limit: "1" }).catch(() => []),
@@ -250,6 +261,9 @@ patientRoutes.post("/:id/status", async (c) => {
   });
 
   const nextStatus = body.action === "suspend" ? "suspended" : body.action === "restrict" ? "restricted" : "active";
+  if (nextStatus === "suspended" || nextStatus === "active") {
+    await ctx.clients.patient.setAuthUserBan(patientId, nextStatus === "suspended" ? "876000h" : "none");
+  }
   await ctx.clients.admin.upsert(
     "admin_account_restrictions",
     {
@@ -368,6 +382,37 @@ doctorRoutes.get("/:id", async (c) => {
 
   const { doctor, admin } = ctx.clients;
   const didEq = `eq.${doctorId}`;
+  const includeRecords = c.req.query("unlock_records") === "true";
+  const reason = (c.req.query("reason") ?? "").trim();
+
+  let clinicalNotes: unknown[] = [];
+  let prescriptions: unknown[] = [];
+  if (includeRecords) {
+    await enforcePermission(ctx, "records.view_restricted", {
+      action: "doctors.clinical_records_unlock",
+      moduleKey: "medical_records",
+      targetProject: "doctor",
+      targetId: doctorId,
+    });
+    if (reason.length < 5) {
+      return c.json({ error: "A documented clinical reason (>= 5 chars) is required to unlock clinical notes and prescriptions." }, 400);
+    }
+    [clinicalNotes, prescriptions] = await Promise.all([
+      doctor.select("clinical_notes", { doctor_id: didEq, order: "created_at.desc", limit: "25" }).catch(() => []),
+      doctor.select("prescriptions", { doctor_id: didEq, order: "created_at.desc", limit: "25" }).catch(() => []),
+    ]);
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "doctors.clinical_records_viewed",
+      moduleKey: "medical_records",
+      targetProject: "doctor",
+      targetId: doctorId,
+      reason,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+  }
+
   const [
     profiles,
     specialties,
@@ -375,8 +420,6 @@ doctorRoutes.get("/:id", async (c) => {
     availability,
     credentials,
     consultations,
-    clinicalNotes,
-    prescriptions,
     ledger,
     withdrawals,
     supportTickets,
@@ -390,8 +433,6 @@ doctorRoutes.get("/:id", async (c) => {
     doctor.select("doctor_availability", { doctor_id: didEq, limit: "1" }).catch(() => []),
     doctor.select("doctor_credentials", { doctor_id: didEq, order: "created_at.desc" }).catch(() => []),
     doctor.select<{ id: string; status: string }>("consultation_requests", { doctor_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
-    doctor.select("clinical_notes", { doctor_id: didEq, order: "created_at.desc", limit: "25" }).catch(() => []),
-    doctor.select("prescriptions", { doctor_id: didEq, order: "created_at.desc", limit: "25" }).catch(() => []),
     doctor.select("doctor_ledger_entries", { doctor_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
     doctor.select("doctor_withdrawal_requests", { doctor_id: didEq, order: "requested_at.desc", limit: "25" }).catch(() => []),
     doctor.select("support_requests", { user_id: didEq, order: "created_at.desc", limit: "20" }).catch(() => []),
@@ -407,6 +448,7 @@ doctorRoutes.get("/:id", async (c) => {
   return c.json({
     profile: profiles[0] ?? null,
     restriction: restrictions[0] ?? { status: "active", reason: null },
+    recordsLocked: !includeRecords,
     specialties,
     serviceAreas,
     availability: availability[0] ?? null,
@@ -508,6 +550,12 @@ doctorRoutes.post("/:id/verify", async (c) => {
     select: "verification_status",
     limit: "1",
   });
+  if (body.status === "suspended") {
+    await ctx.clients.doctor.setAuthUserBan(doctorId, "876000h");
+    await ctx.clients.doctor.update("doctor_availability", { doctor_id: `eq.${doctorId}` }, { is_online: false }).catch(() => undefined);
+  } else if (body.status === "verified") {
+    await ctx.clients.doctor.setAuthUserBan(doctorId, "none");
+  }
   const updated = await ctx.clients.doctor.update("doctor_profiles", { id: `eq.${doctorId}` }, {
     verification_status: body.status,
     is_accepting_requests: body.status === "verified",

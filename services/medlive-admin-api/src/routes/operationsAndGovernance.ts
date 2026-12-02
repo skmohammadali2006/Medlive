@@ -998,6 +998,30 @@ securityRoutes.post("/invite", async (c) => {
     status: "pending",
   });
 
+  // Ensure an authenticatable row exists in admin_users with 'invited' state so CF Access + token acceptance succeeds cleanly
+  const existingUsers = await ctx.clients.admin.select<{ id: string; status: string }>("admin_users", {
+    email: `eq.${email}`,
+    limit: "1",
+  });
+  let adminUser = existingUsers[0] ?? null;
+  if (!adminUser) {
+    const insertedUsers = await ctx.clients.admin.insert<{ id: string; status: string }>("admin_users", {
+      email,
+      full_name: fullName,
+      role_key: roleKey,
+      status: "invited",
+      passkey_enrolled: false,
+      mfa_enforced: true,
+    });
+    adminUser = insertedUsers[0] ?? null;
+  } else if (adminUser.status !== "active") {
+    await ctx.clients.admin.update("admin_users", { id: `eq.${adminUser.id}` }, {
+      full_name: fullName,
+      role_key: roleKey,
+      status: "invited",
+    });
+  }
+
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
     action: "security.admin_invited",
@@ -1009,7 +1033,80 @@ securityRoutes.post("/invite", async (c) => {
     result: "success",
   });
 
-  return c.json({ ok: true, invitation: invite, notice: "User must sign in with Cloudflare Access passkey using this invited email." }, 201);
+  return c.json(
+    {
+      ok: true,
+      invitation: invite,
+      admin_user: adminUser,
+      invite_token: rawToken,
+      notice: "Deliver this one-time token securely to the invited admin; they must sign in with Cloudflare Access passkey and accept the invite.",
+    },
+    201,
+  );
+});
+
+securityRoutes.post("/invitations/accept", async (c) => {
+  const ctx = c.get("adminCtx");
+  const body = (await c.req.json().catch(() => ({}))) as { token?: string };
+  const rawToken = (body.token ?? "").trim();
+  if (rawToken.length < 16) {
+    return c.json({ error: "A valid invitation token is required." }, 400);
+  }
+
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawToken));
+  const tokenHash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const nowIso = new Date().toISOString();
+
+  // Atomically claim the pending invitation matching the authenticated CF Access identity
+  const claimedInvites = await ctx.clients.admin.update<{ id: string; role_key: AdminRoleKey; full_name: string; expires_at: string }>(
+    "admin_invitations",
+    {
+      email: `eq.${ctx.claims.email}`,
+      token_hash: `eq.${tokenHash}`,
+      status: "eq.pending",
+      expires_at: `gt.${nowIso}`,
+    },
+    {
+      status: "accepted",
+      accepted_at: nowIso,
+    },
+  );
+  const invite = claimedInvites[0];
+  if (!invite) {
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "security.invitation_accept_denied",
+      moduleKey: "security",
+      targetProject: "admin",
+      targetId: ctx.claims.email,
+      ipAddress: ctx.ipAddress,
+      result: "denied",
+      errorDetail: "Invalid, expired, or mismatched invitation token",
+    });
+    return c.json({ error: "Invalid, expired, or mismatched invitation token." }, 403);
+  }
+
+  const activated = await ctx.clients.admin.update("admin_users", { email: `eq.${ctx.claims.email}` }, {
+    role_key: invite.role_key,
+    full_name: invite.full_name,
+    status: "active",
+    passkey_enrolled: ctx.claims.mfaVerified,
+    last_login_at: nowIso,
+    last_mfa_at: ctx.claims.mfaVerified ? nowIso : null,
+  });
+
+  await recordAuditLog(ctx.clients, {
+    admin: { ...ctx.identity.admin, role_key: invite.role_key },
+    action: "security.invitation_accepted",
+    moduleKey: "security",
+    targetProject: "admin",
+    targetId: ctx.claims.email,
+    newValue: { status: "active", role_key: invite.role_key },
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+
+  return c.json({ ok: true, admin_user: activated[0] ?? null });
 });
 
 securityRoutes.post("/users/:id/role-propose", async (c) => {
@@ -1128,13 +1225,35 @@ async function executeApprovedAction(
   switch (approval.action_key) {
     case "patients.delete": {
       const pid = String(p.patient_id ?? approval.target_id);
-      await ctx.clients.patient.update("patient_profiles", { id: `eq.${pid}` }, {
-        full_name: "Deleted Patient",
-        phone: null,
-        locality: null,
-        updated_at: new Date().toISOString(),
-      });
-      return { anonymized_patient_id: pid };
+      const pidEq = `eq.${pid}`;
+
+      // Permanently erase all Patient Supabase linked records & profile, then delete the Supabase Auth credentials
+      await ctx.clients.patient.delete("support_requests", { user_id: pidEq }).catch(() => undefined);
+      await ctx.clients.patient.delete("carecore_ai_logs", { patient_id: pidEq }).catch(() => undefined);
+      await ctx.clients.patient.delete("patient_walk_daily_logs", { patient_id: pidEq }).catch(() => undefined);
+      await ctx.clients.patient.delete("patient_walk_transactions", { patient_id: pidEq }).catch(() => undefined);
+      await ctx.clients.patient.delete("patient_walk_withdrawals", { patient_id: pidEq }).catch(() => undefined);
+      await ctx.clients.patient.delete("patient_walk_balances", { patient_id: pidEq }).catch(() => undefined);
+      await ctx.clients.patient.delete("patient_favorite_doctors", { patient_id: pidEq }).catch(() => undefined);
+      await ctx.clients.patient.delete("patient_health_records", { patient_id: pidEq }).catch(() => undefined);
+      await ctx.clients.patient.delete("patient_consent_events", { patient_id: pidEq }).catch(() => undefined);
+      await ctx.clients.patient.delete("patient_profiles", { id: pidEq });
+      await ctx.clients.patient.deleteAuthUser(pid);
+
+      await ctx.clients.admin.upsert(
+        "admin_account_restrictions",
+        {
+          target_project: "patient",
+          user_id: pid,
+          status: "suspended",
+          reason: `Permanent account erasure (${approval.id})`,
+          updated_by: ctx.identity.admin.id,
+          updated_at: new Date().toISOString(),
+        },
+        "target_project,user_id",
+      );
+
+      return { erased_patient_id: pid, auth_deleted: true };
     }
 
     case "finance.ledger_adjust": {
@@ -1347,48 +1466,64 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  if (body.decision === "reject") {
-    await ctx.clients.admin.update("admin_approval_requests", { id: `eq.${approvalId}` }, {
-      status: "rejected",
+  const noteClean = (body.note ?? "").trim() || null;
+
+  // Atomically claim the pending request in Postgres BEFORE running any privileged side effect
+  const claimedRows = await ctx.clients.admin.update<ApprovalRequestRecord>(
+    "admin_approval_requests",
+    {
+      id: `eq.${approvalId}`,
+      status: "eq.pending",
+      requested_by: `neq.${ctx.identity.admin.id}`,
+    },
+    {
+      status: body.decision === "approve" ? "approved" : "rejected",
       approved_by: ctx.identity.admin.id,
-      decision_note: (body.note ?? "").trim() || null,
+      decision_note: noteClean,
       decided_at: nowIso,
-    });
+    },
+  );
+  const claimed = claimedRows[0];
+  if (!claimed) {
+    return c.json(
+      { error: "Approval request could not be claimed: it may have already been decided concurrently or was requested by you." },
+      409,
+    );
+  }
+
+  if (body.decision === "reject") {
     await recordAuditLog(ctx.clients, {
       admin: ctx.identity.admin,
-      action: `${approval.action_key}.rejected`,
+      action: `${claimed.action_key}.rejected`,
       moduleKey: "security",
-      targetProject: approval.target_project,
-      targetId: approval.target_id,
-      reason: body.note ?? null,
-      approvalId: approval.id,
+      targetProject: claimed.target_project,
+      targetId: claimed.target_id,
+      reason: noteClean,
+      approvalId: claimed.id,
       ipAddress: ctx.ipAddress,
       result: "success",
     });
     return c.json({ ok: true, status: "rejected" });
   }
 
-  // Execute approved action & mark executed
+  // Only the single winner of the atomic pending -> approved transition executes the action
   try {
-    const executionResult = await executeApprovedAction(ctx, approval);
-    await ctx.clients.admin.update("admin_approval_requests", { id: `eq.${approvalId}` }, {
+    const executionResult = await executeApprovedAction(ctx, claimed);
+    await ctx.clients.admin.update("admin_approval_requests", { id: `eq.${approvalId}`, status: "eq.approved" }, {
       status: "executed",
-      approved_by: ctx.identity.admin.id,
-      decision_note: (body.note ?? "").trim() || null,
       execution_result: executionResult,
-      decided_at: nowIso,
       executed_at: new Date().toISOString(),
     });
     await recordAuditLog(ctx.clients, {
       admin: ctx.identity.admin,
-      action: `${approval.action_key}.executed`,
+      action: `${claimed.action_key}.executed`,
       moduleKey: "security",
-      targetProject: approval.target_project,
-      targetId: approval.target_id,
-      previousValue: approval.previous_state,
+      targetProject: claimed.target_project,
+      targetId: claimed.target_id,
+      previousValue: claimed.previous_state,
       newValue: executionResult,
-      reason: body.note ?? approval.reason,
-      approvalId: approval.id,
+      reason: body.note ?? claimed.reason,
+      approvalId: claimed.id,
       ipAddress: ctx.ipAddress,
       result: "success",
     });
@@ -1397,17 +1532,15 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
     const msg = err instanceof Error ? err.message : "Execution error";
     await ctx.clients.admin.update("admin_approval_requests", { id: `eq.${approvalId}` }, {
       status: "failed",
-      approved_by: ctx.identity.admin.id,
       decision_note: msg,
-      decided_at: nowIso,
     });
     await recordAuditLog(ctx.clients, {
       admin: ctx.identity.admin,
-      action: `${approval.action_key}.execution_failed`,
+      action: `${claimed.action_key}.execution_failed`,
       moduleKey: "security",
-      targetProject: approval.target_project,
-      targetId: approval.target_id,
-      approvalId: approval.id,
+      targetProject: claimed.target_project,
+      targetId: claimed.target_id,
+      approvalId: claimed.id,
       ipAddress: ctx.ipAddress,
       result: "failed",
       errorDetail: msg,

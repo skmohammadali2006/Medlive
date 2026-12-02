@@ -118,6 +118,60 @@ export class SupabaseProjectClient {
     return (await res.json()) as T[];
   }
 
+  async delete(table: string, filters: Record<string, string>): Promise<void> {
+    if (!this.url || !this.key) {
+      throw new Error(`${this.name} Supabase is not configured.`);
+    }
+    const target = new URL(`${this.url}/rest/v1/${table}`);
+    for (const [k, v] of Object.entries(filters)) {
+      target.searchParams.set(k, v);
+    }
+    const res = await fetch(target.toString(), {
+      method: "DELETE",
+      headers: this.headers(),
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`${this.name} delete ${table} failed (${res.status}): ${text.slice(0, 200)}`);
+    }
+  }
+
+  async setAuthUserBan(userId: string, banDuration: "876000h" | "none"): Promise<void> {
+    if (!this.url || !this.key) {
+      throw new Error(`${this.name} Supabase is not configured.`);
+    }
+    const res = await fetch(`${this.url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+      method: "PUT",
+      headers: this.headers(),
+      body: JSON.stringify({ ban_duration: banDuration }),
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`${this.name} auth ban update failed (${res.status}): ${text.slice(0, 200)}`);
+    }
+    if (banDuration !== "none") {
+      // Best-effort session revocation on GoTrue alongside the active ban
+      await fetch(`${this.url}/auth/v1/admin/users/${encodeURIComponent(userId)}/logout`, {
+        method: "POST",
+        headers: this.headers(),
+      }).catch(() => undefined);
+    }
+  }
+
+  async deleteAuthUser(userId: string): Promise<void> {
+    if (!this.url || !this.key) {
+      throw new Error(`${this.name} Supabase is not configured.`);
+    }
+    const res = await fetch(`${this.url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+      method: "DELETE",
+      headers: this.headers(),
+    });
+    if (!res.ok && res.status !== 404) {
+      const text = await res.text();
+      throw new Error(`${this.name} auth user deletion failed (${res.status}): ${text.slice(0, 200)}`);
+    }
+  }
+
   async rpc<T>(fnName: string, args: Record<string, unknown> = {}): Promise<T> {
     if (!this.url || !this.key) {
       throw new Error(`${this.name} Supabase is not configured.`);

@@ -1378,6 +1378,7 @@ export function SecurityPage({
   const [ovReason, setOvReason] = useState("");
 
   const [approvalModal, setApprovalModal] = useState<{ id: string; decision: "approve" | "reject" } | null>(null);
+  const [issuedInviteToken, setIssuedInviteToken] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -1402,11 +1403,13 @@ export function SecurityPage({
     e.preventDefault();
     setError(null);
     setNotice(null);
+    setIssuedInviteToken(null);
     try {
-      await apiRequest("/api/security/invite", {
+      const res = await apiRequest<{ invite_token?: string }>("/api/security/invite", {
         method: "POST",
         body: JSON.stringify({ email: inviteEmail, full_name: inviteName, role_key: inviteRole }),
       });
+      if (res.invite_token) setIssuedInviteToken(res.invite_token);
       setNotice(`Invited ${inviteEmail} cleanly as ${inviteRole}.`);
       setInviteEmail("");
       setInviteName("");
@@ -1487,6 +1490,21 @@ export function SecurityPage({
       </div>
       {error ? <div className="banner danger">{error}</div> : null}
       {notice ? <div className="banner success">{notice}</div> : null}
+      {issuedInviteToken ? (
+        <div className="banner warning">
+          <div>
+            <strong>One-Time Invite Token (shown once):</strong>{" "}
+            <span className="mono">{issuedInviteToken}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => navigator.clipboard?.writeText(issuedInviteToken)}
+          >
+            Copy Token
+          </button>
+        </div>
+      ) : null}
 
       <div className="tabs">
         <button type="button" className={`tab-btn ${tab === "approvals" ? "active" : ""}`} onClick={() => setTab("approvals")}>Two-Person Approvals ({data.approvals.filter((a) => a.status === "pending").length} Pending)</button>

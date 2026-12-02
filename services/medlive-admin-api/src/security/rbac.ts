@@ -28,9 +28,11 @@ interface OverrideRow {
 
 export class AuthorizationError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -97,6 +99,7 @@ export async function authenticateAdminRequest(
   req: Request,
   env: Env,
   clients: ProjectClients,
+  opts: { allowInvitedUser?: boolean } = {},
 ): Promise<AdminRequestContext> {
   const ipAddress =
     req.headers.get("CF-Connecting-IP") ??
@@ -169,6 +172,34 @@ export async function authenticateAdminRequest(
   }
 
   if (admin.status !== "active") {
+    if (admin.status === "invited" && opts.allowInvitedUser) {
+      return {
+        env,
+        clients,
+        claims,
+        ipAddress,
+        identity: {
+          admin,
+          effectivePermissions: [],
+          cfAccess: {
+            authenticated: true,
+            email: claims.email,
+            authMethod: claims.authMethod,
+            mfaVerified: claims.mfaVerified,
+            mfaAgeSeconds: claims.mfaAgeSeconds,
+            country: claims.country,
+          },
+          pendingApprovalsCount: 0,
+        },
+      };
+    }
+    if (admin.status === "invited") {
+      throw new AuthorizationError(
+        403,
+        "Your administrator account is pending invitation acceptance. Enter your one-time invite token to activate.",
+        "INVITATION_PENDING",
+      );
+    }
     throw new AuthorizationError(403, `Administrator account status is '${admin.status}'.`);
   }
 

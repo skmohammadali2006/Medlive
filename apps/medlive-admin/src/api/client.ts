@@ -16,11 +16,13 @@ export function setDevAdminEmail(email: string): void {
 export class ApiError extends Error {
   readonly status: number;
   readonly requiresFreshMfa: boolean;
+  readonly invitationPending: boolean;
 
-  constructor(status: number, message: string, requiresFreshMfa = false) {
+  constructor(status: number, message: string, requiresFreshMfa = false, invitationPending = false) {
     super(message);
     this.status = status;
     this.requiresFreshMfa = requiresFreshMfa;
+    this.invitationPending = invitationPending;
   }
 }
 
@@ -43,11 +45,13 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     const errBody = (await res.json().catch(() => ({}))) as {
       error?: string;
       requires_fresh_mfa?: boolean;
+      invitation_pending?: boolean;
     };
     throw new ApiError(
       res.status,
       errBody.error ?? `Request failed (${res.status})`,
       Boolean(errBody.requires_fresh_mfa),
+      Boolean(errBody.invitation_pending),
     );
   }
 
