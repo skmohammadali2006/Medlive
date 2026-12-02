@@ -52,7 +52,7 @@ app.use("*", async (c, next) => {
   if (c.req.method === "OPTIONS") {
     const headers: Record<string, string> = {
       "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Cf-Access-Jwt-Assertion, X-Medlive-Dev-Admin-Email",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Medlive-Dev-Admin-Email",
       "Access-Control-Max-Age": "600",
       Vary: "Origin",
     };
