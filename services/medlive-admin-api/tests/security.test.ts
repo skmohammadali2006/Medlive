@@ -29,6 +29,12 @@ const devEnv: Env = {
   ALLOW_DEV_ACCESS_BYPASS: "true",
 };
 
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -116,7 +122,7 @@ describe("Medlive Admin Security & RBAC", () => {
 describe("Medlive Admin Route Security & Operational Enforcement", () => {
   it("gates consultation clinical notes & prescriptions on records.view_restricted", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input.url;
+      const url = requestUrl(input);
       if (url.includes("/rest/v1/admin_users")) {
         return Response.json([
           {
@@ -173,7 +179,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
     let doctorLedgerInsertCount = 0;
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input.url;
+      const url = requestUrl(input);
       const method = init?.method ?? "GET";
 
       if (url.includes("/rest/v1/admin_users")) {
@@ -279,7 +285,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
     const deletedTables: string[] = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input.url;
+      const url = requestUrl(input);
       const method = init?.method ?? "GET";
 
       if (url.includes("/rest/v1/admin_users")) {
@@ -415,7 +421,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
     const invitations: Array<Record<string, unknown>> = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = new URL(typeof input === "string" ? input : input.url);
+      const url = new URL(requestUrl(input));
       const method = init?.method ?? "GET";
       const bodyObj = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
 
