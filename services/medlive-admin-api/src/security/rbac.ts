@@ -10,7 +10,7 @@ import {
 } from "@medlive/admin-shared";
 import type { ProjectClients } from "../clients/supabase";
 import type { Env } from "../env";
-import { verifyCloudflareAccessAssertion, type VerifiedAccessClaims } from "./cloudflareAccess";
+import type { VerifiedAccessClaims } from "./cloudflareAccess";
 
 export interface AdminRequestContext {
   env: Env;
@@ -106,13 +106,57 @@ export async function authenticateAdminRequest(
     req.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ??
     null;
 
-  const claims = await verifyCloudflareAccessAssertion(req, env).catch((err) => {
-    throw new AuthorizationError(401, err instanceof Error ? err.message : "Unauthorized");
-  });
+  const isProd = (env.ENVIRONMENT ?? "production").toLowerCase() === "production";
+  const bearer = req.headers.get("Authorization")?.match(/^Bearer\\s+(.+)$/i)?.[1]?.trim() ?? "";
+
+  let claims: VerifiedAccessClaims;
+  if (!bearer && !isProd && env.ALLOW_DEV_ACCESS_BYPASS === "true") {
+    const devEmail = req.headers.get("X-Medlive-Dev-Admin-Email")?.trim().toLowerCase() ?? "";
+    if (!devEmail || !devEmail.includes("@")) {
+      throw new AuthorizationError(401, "Sign in with your Medlive admin account.");
+    }
+    claims = {
+      email: devEmail,
+      sub: `dev-${devEmail}`,
+      authMethod: "local_dev",
+      mfaVerified: false,
+      mfaAgeSeconds: null,
+      country: "IN",
+      jwtId: "local-dev-session",
+    };
+  } else {
+    if (!bearer) throw new AuthorizationError(401, "Sign in with your Medlive admin email and password.");
+    if (!env.ADMIN_SUPABASE_URL || !env.ADMIN_SUPABASE_SERVICE_ROLE_KEY) {
+      throw new AuthorizationError(503, "Medlive Admin authentication is not configured.");
+    }
+
+    const userResponse = await fetch(`${env.ADMIN_SUPABASE_URL.replace(/\\/+$/, "")}/auth/v1/user`, {
+      headers: {
+        apikey: env.ADMIN_SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${bearer}`,
+        Accept: "application/json",
+      },
+    });
+    if (!userResponse.ok) {
+      throw new AuthorizationError(401, "Your Medlive session is invalid or expired. Sign in again.");
+    }
+    const authUser = (await userResponse.json()) as { id?: string; email?: string };
+    const email = (authUser.email ?? "").trim().toLowerCase();
+    if (!authUser.id || !email) {
+      throw new AuthorizationError(401, "The authenticated account does not have a verified email.");
+    }
+    claims = {
+      email,
+      sub: authUser.id,
+      authMethod: "email_password",
+      mfaVerified: false,
+      mfaAgeSeconds: null,
+      country: req.headers.get("CF-IPCountry") ?? null,
+      jwtId: null,
+    };
+  }
 
   if (!clients.admin.isConfigured) {
-    // Allow explicit non-production preview ONLY when dev bypass is active cleanly.
-    const isProd = (env.ENVIRONMENT ?? "production").toLowerCase() === "production";
     if (!isProd && env.ALLOW_DEV_ACCESS_BYPASS === "true") {
       const roleKey: AdminRoleKey = "owner_root";
       const demoAdmin: AdminUserRecord = {
@@ -121,19 +165,16 @@ export async function authenticateAdminRequest(
         full_name: "Medlive Owner (Local Dev)",
         role_key: roleKey,
         status: "active",
-        passkey_enrolled: true,
-        mfa_enforced: true,
+        passkey_enrolled: false,
+        mfa_enforced: false,
         access_expires_at: null,
         session_revoked_at: null,
         last_login_at: new Date().toISOString(),
-        last_mfa_at: new Date().toISOString(),
+        last_mfa_at: null,
         created_at: new Date().toISOString(),
       };
       return {
-        env,
-        clients,
-        claims,
-        ipAddress,
+        env, clients, claims, ipAddress,
         identity: {
           admin: demoAdmin,
           effectivePermissions: [...ROLE_PERMISSION_MATRIX[roleKey]],
@@ -141,8 +182,8 @@ export async function authenticateAdminRequest(
             authenticated: true,
             email: claims.email,
             authMethod: claims.authMethod,
-            mfaVerified: claims.mfaVerified,
-            mfaAgeSeconds: claims.mfaAgeSeconds,
+            mfaVerified: false,
+            mfaAgeSeconds: null,
             country: claims.country,
           },
           pendingApprovalsCount: 0,
@@ -168,16 +209,13 @@ export async function authenticateAdminRequest(
       result: "denied",
       errorDetail: "Email is not present in invited admin_users directory",
     });
-    throw new AuthorizationError(403, "This account is not an invited Medlive administrator.");
+    throw new AuthorizationError(403, "This email is not registered as a Medlive administrator.");
   }
 
   if (admin.status !== "active") {
     if (admin.status === "invited" && opts.allowInvitedUser) {
       return {
-        env,
-        clients,
-        claims,
-        ipAddress,
+        env, clients, claims, ipAddress,
         identity: {
           admin,
           effectivePermissions: [],
@@ -185,20 +223,13 @@ export async function authenticateAdminRequest(
             authenticated: true,
             email: claims.email,
             authMethod: claims.authMethod,
-            mfaVerified: claims.mfaVerified,
-            mfaAgeSeconds: claims.mfaAgeSeconds,
+            mfaVerified: false,
+            mfaAgeSeconds: null,
             country: claims.country,
           },
           pendingApprovalsCount: 0,
         },
       };
-    }
-    if (admin.status === "invited") {
-      throw new AuthorizationError(
-        403,
-        "Your administrator account is pending invitation acceptance. Enter your one-time invite token to activate.",
-        "INVITATION_PENDING",
-      );
     }
     throw new AuthorizationError(403, `Administrator account status is '${admin.status}'.`);
   }
@@ -206,12 +237,6 @@ export async function authenticateAdminRequest(
   const nowMs = Date.now();
   if (admin.access_expires_at && new Date(admin.access_expires_at).getTime() <= nowMs) {
     throw new AuthorizationError(403, "Temporary administrator access has expired.");
-  }
-  if (admin.session_revoked_at && claims.mfaAgeSeconds !== null) {
-    const tokenIssuedAtMs = nowMs - claims.mfaAgeSeconds * 1000;
-    if (tokenIssuedAtMs <= new Date(admin.session_revoked_at).getTime()) {
-      throw new AuthorizationError(401, "Your session was revoked by Security Admin. Sign in again with your passkey.");
-    }
   }
 
   const [overrides, pendingApprovals] = await Promise.all([
@@ -227,12 +252,8 @@ export async function authenticateAdminRequest(
   ]);
 
   const effectivePermissions = resolveEffectivePermissions(admin.role_key, overrides, nowMs);
-
   return {
-    env,
-    clients,
-    claims,
-    ipAddress,
+    env, clients, claims, ipAddress,
     identity: {
       admin,
       effectivePermissions,
@@ -240,8 +261,8 @@ export async function authenticateAdminRequest(
         authenticated: true,
         email: claims.email,
         authMethod: claims.authMethod,
-        mfaVerified: claims.mfaVerified,
-        mfaAgeSeconds: claims.mfaAgeSeconds,
+        mfaVerified: false,
+        mfaAgeSeconds: null,
         country: claims.country,
       },
       pendingApprovalsCount: pendingApprovals.length,
