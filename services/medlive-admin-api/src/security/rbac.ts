@@ -130,7 +130,7 @@ export async function authenticateAdminRequest(
       throw new AuthorizationError(503, "Medlive Admin authentication is not configured.");
     }
 
-    const userResponse = await fetch(`${env.ADMIN_SUPABASE_URL.replace(/\\/+$/, "")}/auth/v1/user`, {
+    const userResponse = await fetch(`${env.ADMIN_SUPABASE_URL.replace(/\/+$/, "")}/auth/v1/user`, {
       headers: {
         apikey: env.ADMIN_SUPABASE_SERVICE_ROLE_KEY,
         Authorization: `Bearer ${bearer}`,
