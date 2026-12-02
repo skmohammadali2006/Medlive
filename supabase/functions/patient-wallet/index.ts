@@ -117,8 +117,70 @@ Deno.serve(async (req: Request) => {
         console.error("top_up_patient_wallet failed", detail.slice(0, 300));
         return reply(400, { error: "Could not add money to your wallet. Please try again." });
       }
-      const payload = await fetchWalletPayload(doctorUrl, serviceRoleKey, String(user.id));
-      return reply(200, payload);
+      return reply(200, await fetchWalletPayload(doctorUrl, serviceRoleKey, String(user.id)));
+    }
+
+    if (action === "walk_redeem_wallet") {
+      const withdrawalId = typeof input.withdrawal_id === "string" ? input.withdrawal_id.trim() : "";
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(withdrawalId)) {
+        return reply(400, { error: "Valid Walk&Earn redemption ID is required." });
+      }
+
+      // Verify redemption row directly from the Patient Supabase project using the authenticated patient JWT.
+      const lookupRes = await fetch(
+        `${MEDLIVE_URL}/rest/v1/patient_walk_withdrawals?id=eq.${encodeURIComponent(withdrawalId)}&select=id,patient_id,coins_spent,amount_paise,channel,status`,
+        {
+          headers: {
+            apikey: MEDLIVE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${accessToken}`,
+          },
+        },
+      );
+      if (!lookupRes.ok) {
+        return reply(400, { error: "Could not verify Walk&Earn redemption from Patient Supabase." });
+      }
+      const rows = await lookupRes.json();
+      const row = Array.isArray(rows) ? rows[0] : null;
+      if (!row || String(row.patient_id) !== String(user.id) || row.channel !== "medlive_wallet") {
+        return reply(404, { error: "Walk&Earn wallet transfer record not found." });
+      }
+      const coinsSpent = Number(row.coins_spent ?? 0);
+      const amountPaise = Number(row.amount_paise ?? 0);
+      if (!Number.isInteger(coinsSpent) || coinsSpent < 50 || amountPaise !== coinsSpent * 10) {
+        return reply(400, { error: "Walk&Earn transfer amount is invalid." });
+      }
+
+      const creditRes = await fetch(`${doctorUrl}/rest/v1/rpc/credit_wallet_from_walk_redemption`, {
+        method: "POST",
+        headers: adminHeaders(serviceRoleKey),
+        body: JSON.stringify({
+          p_patient_id: String(user.id),
+          p_withdrawal_id: withdrawalId,
+          p_amount_paise: amountPaise,
+          p_coins: coinsSpent,
+        }),
+      });
+      if (!creditRes.ok) {
+        const detail = await creditRes.text();
+        console.error("credit_wallet_from_walk_redemption failed", detail.slice(0, 300));
+        return reply(400, { error: "Could not credit Walk&Earn rewards to MedLive Wallet." });
+      }
+
+      await fetch(`${MEDLIVE_URL}/rest/v1/rpc/complete_my_walk_wallet_redemption`, {
+        method: "POST",
+        headers: {
+          apikey: MEDLIVE_PUBLISHABLE_KEY,
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ p_withdrawal_id: withdrawalId }),
+      });
+
+      const wallet = await fetchWalletPayload(doctorUrl, serviceRoleKey, String(user.id));
+      return reply(200, {
+        wallet,
+        credited_paise: amountPaise,
+      });
     }
 
     return reply(400, { error: "Unsupported wallet action." });

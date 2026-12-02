@@ -9,7 +9,7 @@ pub use components::{
     BentoHeroTile, BentoSubTile, BottomTabButton, CareShortcutTile, ChatBubble,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, DocumentRow, Emergency112Banner,
     EmptyState, InformationPage, InlineAlert, MetricCard, PeekBannerItem, PeekBannerTone,
-    PeekLiveBannerRail, PractoAccountMenuRow, SectionHeading, StatusPill, SymptomTriageChip,
+    PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill, SymptomTriageChip,
     TrustStrip,
 };
 pub use icons::{ClinicalIcon, ConcernArtwork, SvgIcon};
@@ -115,6 +115,24 @@ pub const MOBILE_NAVIGATION_AND_PTR_JS: &str = r#"
     };
     window.addEventListener('touchend', finishPull, { passive: true });
     window.addEventListener('touchcancel', finishPull, { passive: true });
+
+    let lastScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const onAnyScroll = (ev) => {
+      const target = ev && ev.target;
+      const y = (target === document || target === document.documentElement || target === document.body)
+        ? (window.scrollY || document.documentElement.scrollTop || 0)
+        : (target && typeof target.scrollTop === 'number' ? target.scrollTop : (window.scrollY || 0));
+      const fab = document.getElementById('ml-walk-fab');
+      if (fab) {
+        if (y > lastScrollY + 7 && y > 32) {
+          fab.classList.add('is-hidden');
+        } else if (y < lastScrollY - 5 || y <= 20) {
+          fab.classList.remove('is-hidden');
+        }
+      }
+      lastScrollY = Math.max(0, y);
+    };
+    document.addEventListener('scroll', onAnyScroll, { passive: true, capture: true });
   }
 
   (async () => {
@@ -168,7 +186,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stylesheet_includes_practo_inspired_clinical_tokens_and_ptr() {
+    fn stylesheet_includes_medlive_clinical_tokens_and_ptr() {
         let css = clinical_stylesheet();
         assert!(css.contains("#23338E"));
         assert!(css.contains("#1976D2"));
@@ -177,10 +195,16 @@ mod tests {
         assert!(css.contains(".ml-peek-rail"));
         assert!(css.contains(".ml-concern-rail"));
         assert!(css.contains(".ml-splash"));
-        assert!(css.contains(".ml-footer-card"));
+        assert!(css.contains(".ml-brand-footer-canvas"));
+        assert!(css.contains(".ml-walk-fab"));
+        assert!(css.contains(".ml-walk-hero"));
+        assert!(css.contains(".ml-walk-svg-chart"));
+        assert!(css.contains(".ml-seg-control"));
+        assert!(css.contains(".ml-faq-item"));
         assert!(css.contains(".ml-celebrate-card"));
         assert!(css.contains(".ml-modal-sheet"));
         assert!(css.contains(".ml-ptr-indicator"));
+        assert!(MOBILE_NAVIGATION_AND_PTR_JS.contains("ml-walk-fab"));
         assert!(css.contains("prefers-color-scheme: dark"));
     }
 

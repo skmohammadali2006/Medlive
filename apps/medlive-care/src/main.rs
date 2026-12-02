@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use medlive_design_system::{
     clinical_stylesheet, BentoHeroTile, BentoSubTile, BottomTabButton, ChatBubble, ClinicalIcon,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, InformationPage, MetricCard,
-    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, PractoAccountMenuRow, SectionHeading,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading,
     StatusPill, SvgIcon,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
@@ -1817,12 +1817,7 @@ fn App() -> Element {
                     }
                 }
                 ClinicalWordmarkFooter {
-                    wordmark: "MedLive Care".to_string(),
-                    stats: vec![
-                        ("Direct Audio".to_string(), "PATIENT CONSULTATIONS".to_string()),
-                        ("Digital Rx".to_string(), "VERIFIED PRESCRIPTIONS".to_string()),
-                        ("Verified Desk".to_string(), "PROTECTED DOCTOR WORKSPACE".to_string()),
-                    ],
+                    wordmark: "MedLiveCare".to_string(),
                 }
             }
         },
@@ -2866,14 +2861,14 @@ fn App() -> Element {
                     if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
                     p { class: "ml-acct-group-title", "Practice & Earnings" }
                     div { class: "ml-acct-menu",
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::PhoneCall,
                             title: "Calls".to_string(),
                             subtitle: Some("Active & assigned patient consultations".to_string()),
                             trailing_badge: Some(format!("{active_cases_count} active")),
                             on_click: move |_| selected.set(DoctorTab::Consultations),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Location,
                             title: "Clinic GPS".to_string(),
                             subtitle: Some(gps_subtitle),
@@ -2973,7 +2968,7 @@ fn App() -> Element {
                                 }
                             }
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Wallet,
                             title: "Wallet".to_string(),
                             subtitle: Some("Earnings, ledger & withdrawal requests".to_string()),
@@ -2983,7 +2978,7 @@ fn App() -> Element {
                     }
                     p { class: "ml-acct-group-title", "Verification & Credentials" }
                     div { class: "ml-acct-menu",
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Prescription,
                             title: "Prescription Signature".to_string(),
                             subtitle: Some(if has_signature { "Signature image saved for issued prescriptions".to_string() } else { "Upload PNG or JPG signature image".to_string() }),
@@ -3103,7 +3098,7 @@ fn App() -> Element {
                                 if !signature_upload_notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{signature_upload_notice}" } }
                             }
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::ShieldCheck,
                             title: "Professional Credentials".to_string(),
                             subtitle: Some("Registration proof, degrees & certificates".to_string()),
@@ -3305,25 +3300,25 @@ fn App() -> Element {
                     }
                     p { class: "ml-acct-group-title", "Help & Legal" }
                     div { class: "ml-acct-menu",
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::HelpCircle,
                             title: "Help & Support".to_string(),
                             subtitle: Some("Raise a practitioner support request".to_string()),
                             on_click: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); },
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Info,
                             title: "About Medlive Care".to_string(),
                             subtitle: Some("Practitioner platform & clinical model".to_string()),
                             on_click: move |_| info_page.set(Some("about".to_string())),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Lock,
                             title: "Privacy policy".to_string(),
                             subtitle: Some("Data security & confidentiality".to_string()),
                             on_click: move |_| info_page.set(Some("privacy".to_string())),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Records,
                             title: "Terms and conditions".to_string(),
                             subtitle: Some("Practitioner & consultation terms".to_string()),
@@ -3466,7 +3461,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "ml-search-action-row",
-                        div { class: "ml-practo-search",
+                        div { class: "ml-search-bar",
                             SvgIcon { icon: ClinicalIcon::Search, size: 17 }
                             input {
                                 class: "ml-search-input",
@@ -3513,6 +3508,7 @@ fn App() -> Element {
                 if let Some(page_name) = info_page() {
                     if page_name == "contact" {
                         ContactPage {
+                            app_role: "doctor".to_string(),
                             on_back: move |_| { info_page.set(None); },
                             on_submit: move |data: ContactRequestData| {
                                 let c = client.read().as_ref().cloned();

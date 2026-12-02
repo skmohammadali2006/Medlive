@@ -6,7 +6,7 @@ use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
     BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, PractoAccountMenuRow, SectionHeading,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading,
     StatusPill, SvgIcon, CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
@@ -87,6 +87,59 @@ fn doctor_endpoint_config() -> (String, String) {
         option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string(),
         option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string(),
     )
+}
+
+fn today_ist_epoch_days() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(1_764_633_600);
+    // Offset +05:30 IST so daily step resets happen at local midnight in India.
+    (secs + 19_800).div_euclid(86_400)
+}
+
+fn civil_from_epoch_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+fn ist_date_iso_days_ago(days_ago: i64) -> String {
+    let (y, m, d) = civil_from_epoch_days(today_ist_epoch_days() - days_ago);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn short_date_label(iso: &str) -> String {
+    let parts: Vec<&str> = iso.split('-').collect();
+    if parts.len() == 3 {
+        let month = match parts[1] {
+            "01" => "Jan",
+            "02" => "Feb",
+            "03" => "Mar",
+            "04" => "Apr",
+            "05" => "May",
+            "06" => "Jun",
+            "07" => "Jul",
+            "08" => "Aug",
+            "09" => "Sep",
+            "10" => "Oct",
+            "11" => "Nov",
+            "12" => "Dec",
+            _ => "",
+        };
+        let day = parts[2].trim_start_matches('0');
+        format!("{day} {month}")
+    } else {
+        iso.to_string()
+    }
 }
 
 fn format_doctor_ringing_label(doctor: Option<&MatchedDoctorSummary>) -> String {
@@ -264,6 +317,18 @@ fn App() -> Element {
     let mut wallet_busy = use_signal(|| false);
     let mut wallet_error = use_signal(|| None::<String>);
     let mut wallet_notice = use_signal(|| None::<String>);
+    let mut walk_open = use_signal(|| false);
+    let mut walk_summary = use_signal(|| None::<medlive_supabase::WalkSummary>);
+    let mut walk_device = use_signal(medlive_location::DeviceStepSnapshot::default);
+    let mut walk_busy = use_signal(|| false);
+    let mut walk_error = use_signal(|| None::<String>);
+    let mut walk_notice = use_signal(|| None::<String>);
+    let mut walk_chart_days = use_signal(|| 7usize);
+    let mut walk_selected_date = use_signal(|| None::<String>);
+    let mut walk_manual_steps_input = use_signal(|| "1000".to_string());
+    let mut walk_withdraw_tab = use_signal(|| "wallet".to_string());
+    let mut walk_coins_input = use_signal(|| "100".to_string());
+    let mut walk_withdraw_dest = use_signal(String::new);
     let mut matching_resume_busy = use_signal(|| false);
     let mut consultation_request_busy = use_signal(|| false);
     let mut symptom_query = use_signal(String::new);
@@ -555,6 +620,8 @@ fn App() -> Element {
                             delete_confirmed.set(false);
                         } else if *wallet_open.peek() {
                             wallet_open.set(false);
+                        } else if *walk_open.peek() {
+                            walk_open.set(false);
                         } else if *carecore_open.peek() {
                             carecore_open.set(false);
                         } else if *qa_open.peek() {
@@ -1175,9 +1242,10 @@ fn App() -> Element {
                     else { error.set(None); screen.set(Screen::Main); }
                 } }
                 div { class: "ml-auth-heading",
-                    div { class: "ml-eyebrow", if is_new_profile() { "PROFILE SETUP" } else { "EDIT PROFILE" } }
+                    if is_new_profile() {
+                        div { class: "ml-eyebrow", "PROFILE SETUP" }
+                    }
                     h1 { class: "ml-page-heading", {if is_new_profile() { crate::i18n::tr(&language(), "A little about you") } else { crate::i18n::tr(&language(), "Edit your profile") }} }
-                    p { class: "ml-page-description", {crate::i18n::tr(&language(), "Keep your patient details accurate so the care team can identify your account.")} }
                 }
                 AuthMessages { error: error(), notice: notice() }
                 div { class: "ml-form-card",
@@ -1204,7 +1272,6 @@ fn App() -> Element {
                             aria_label: {crate::i18n::tr(&language(), "Mobile number")},
                             oninput: move |event| phone.set(event.value()),
                         }
-                        p { class: "ml-field-help", {crate::i18n::tr(&language(), "Contact number. Phone verification is a separate step and is not claimed as complete here.")} }
                     }
                     div { class: "ml-form-field",
                         label { class: "ml-field-label", {crate::i18n::tr(&language(), "Date of birth (optional)")} }
@@ -1350,7 +1417,6 @@ fn App() -> Element {
                         }
                     }
                 }
-                p { class: "ml-auth-footnote", {crate::i18n::tr(&language(), "Only the details above are required for this profile. You can add more health information when you use the relevant features.")} }
             }
         },
         _ => rsx! {},
@@ -2151,11 +2217,6 @@ fn App() -> Element {
                 }
                 ClinicalWordmarkFooter {
                     wordmark: "MedLive".to_string(),
-                    stats: vec![
-                        ("24×7 Care".to_string(), "VERIFIED AUDIO CARE".to_string()),
-                        ("100%".to_string(), "REGISTERED DOCTORS".to_string()),
-                        ("Private".to_string(), "ENCRYPTED HEALTH VAULT".to_string()),
-                    ],
                 }
             }
         },
@@ -3011,28 +3072,28 @@ fn App() -> Element {
                     }
                     p { class: "ml-acct-group-title", "Care & Health Records" }
                     div { class: "ml-acct-menu",
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Activity,
                             title: "My Visits".to_string(),
                             subtitle: Some("Consultation history & live call updates".to_string()),
                             trailing_badge: Some(format!("{total_consultations} visits")),
                             on_click: move |_| selected.set(UserTab::Activity),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Records,
                             title: "Medical Vault".to_string(),
                             subtitle: Some("Lab reports, scans & prescriptions".to_string()),
                             trailing_badge: Some(format!("{total_records} records")),
                             on_click: move |_| selected.set(UserTab::Health),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::PhoneCall,
                             title: "Call Doctor".to_string(),
                             subtitle: Some("Instant audio doctor consultation".to_string()),
                             trailing_badge: Some("Instant care".to_string()),
                             on_click: move |_| selected.set(UserTab::Call),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Wallet,
                             title: "Wallet".to_string(),
                             subtitle: Some("Add money & view wallet transactions".to_string()),
@@ -3042,13 +3103,14 @@ fn App() -> Element {
                                 wallet_notice.set(None);
                                 carecore_open.set(false);
                                 qa_open.set(false);
+                                walk_open.set(false);
                                 wallet_open.set(true);
                             },
                         }
                     }
                     p { class: "ml-acct-group-title", "Account & Preferences" }
                     div { class: "ml-acct-menu",
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Location,
                             title: "Saved location".to_string(),
                             subtitle: Some(profile_locality.clone()),
@@ -3096,25 +3158,25 @@ fn App() -> Element {
                     }
                     p { class: "ml-acct-group-title", "Help & Legal" }
                     div { class: "ml-acct-menu",
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::HelpCircle,
                             title: crate::i18n::tr(&language(), "Help & Support").to_string(),
                             subtitle: Some("Raise a support ticket".to_string()),
                             on_click: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); },
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Info,
                             title: crate::i18n::tr(&language(), "About Medlive").to_string(),
                             subtitle: Some("Platform overview & care model".to_string()),
                             on_click: move |_| info_page.set(Some("about".to_string())),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Lock,
                             title: crate::i18n::tr(&language(), "Privacy policy").to_string(),
                             subtitle: Some("How your health records stay private".to_string()),
                             on_click: move |_| info_page.set(Some("privacy".to_string())),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Records,
                             title: crate::i18n::tr(&language(), "Terms and conditions").to_string(),
                             subtitle: Some("Patient & consultation terms".to_string()),
@@ -3200,7 +3262,7 @@ fn App() -> Element {
                     }
                 }
             } else if screen() == Screen::Main {
-                if selected() == UserTab::Home && info_page().is_none() && !carecore_open() && !qa_open() && !wallet_open() {
+                if selected() == UserTab::Home && info_page().is_none() && !carecore_open() && !qa_open() && !wallet_open() && !walk_open() {
                     header { class: "ml-topbar",
                         div { class: "ml-loc-row",
                             button {
@@ -3237,7 +3299,7 @@ fn App() -> Element {
                             }
                         }
                         div { class: "ml-search-action-row",
-                            div { class: "ml-practo-search",
+                            div { class: "ml-search-bar",
                                 SvgIcon { icon: ClinicalIcon::Search, size: 17 }
                                 input {
                                     class: "ml-search-input",
@@ -3297,20 +3359,26 @@ fn App() -> Element {
                 main {
                     if wallet_open() {
                         section { class: "ml-main is-subtab",
-                            div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
+                            div { style: "display:flex;align-items:center;justify-content:flex-start;gap:10px;",
                                 button {
                                     class: "ml-auth-back",
                                     onclick: move |_| wallet_open.set(false),
                                     SvgIcon { icon: ClinicalIcon::Back, size: 15 }
                                     span { "Back" }
                                 }
-                                StatusPill { label: "MedLive Wallet".to_string(), tone: Some("info".to_string()) }
                             }
                             div { class: "ml-wallet-hero",
-                                span { class: "ml-wallet-eyebrow", "AVAILABLE WALLET BALANCE" }
+                                div { class: "ml-wallet-card-top",
+                                    span { class: "ml-wallet-brand-lockup",
+                                        span { class: "ml-wallet-chip" }
+                                        span { "MedLive Wallet" }
+                                    }
+                                    SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 18 }
+                                }
                                 h1 { class: "ml-wallet-balance", "{wallet_balance_display}" }
-                                p { class: "ml-wallet-meta",
-                                    "₹200 flat fee per doctor call · Auto-refunded if unanswered or cancelled"
+                                div { class: "ml-wallet-meta-row",
+                                    span { "Instant consultation credits" }
+                                    span { "{patient_wallet().map(|w| w.transactions.len()).unwrap_or(0)} ledger entries" }
                                 }
                             }
                             if let Some(msg) = wallet_error() {
@@ -3321,7 +3389,6 @@ fn App() -> Element {
                             }
                             div { class: "ml-card ml-list",
                                 h2 { class: "ml-section-title", "Add money to Wallet" }
-                                p { class: "ml-small ml-muted", "Add money before placing a paid doctor call (minimum ₹100; ₹200 required per consultation)." }
                                 div { class: "ml-wallet-presets",
                                     for preset in ["200", "500", "1000", "2000"] {
                                         {
@@ -3478,7 +3545,7 @@ fn App() -> Element {
                                     }
                                     div {
                                         h1 { class: "ml-section-title", "CareCore AI Health Guide" }
-                                        p { class: "ml-small ml-muted", "Instant symptom triage, specialty matching & saved AI logs" }
+                                        p { class: "ml-small ml-muted", "Instant symptom triage & smart specialty matching" }
                                     }
                                 }
                                 div { class: "ml-ai-disclaimer",
@@ -3614,16 +3681,15 @@ fn App() -> Element {
                         }
                     } else if qa_open() {
                         section { class: "ml-main is-subtab",
-                            div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
+                            div { style: "display:flex;align-items:center;justify-content:flex-start;gap:10px;",
                                 button {
                                     class: "ml-auth-back",
                                     onclick: move |_| qa_open.set(false),
                                     SvgIcon { icon: ClinicalIcon::Back, size: 15 }
                                     span { "Back" }
                                 }
-                                StatusPill { label: "Free".to_string(), tone: Some("success".to_string()) }
                             }
-                            SectionHeading { title: "Free Doctor Q&A".to_string(), subtitle: Some("Ask health questions openly & read answers from verified MedLive doctors".to_string()) }
+                            SectionHeading { title: "Free Doctor Q&A".to_string(), subtitle: None }
                             div { class: "ml-card ml-list",
                                 h2 { class: "ml-section-title", "Ask a free question" }
                                 div { class: "ml-form-field",
@@ -3758,9 +3824,715 @@ fn App() -> Element {
                                 }
                             }
                         }
+                    } else if walk_open() {
+                        {
+                            let today_iso = ist_date_iso_days_ago(0);
+                            let dev_snap = walk_device();
+                            let w_sum = walk_summary();
+                            let logs = w_sum.as_ref().map(|s| s.daily_logs.clone()).unwrap_or_default();
+                            let server_today_steps = logs.iter()
+                                .find(|l| l.activity_date == today_iso)
+                                .map(|l| l.steps)
+                                .unwrap_or(0);
+                            let display_today_steps = server_today_steps.max(dev_snap.today_steps);
+                            let unsynced_steps = (dev_snap.today_steps - server_today_steps).max(0);
+                            let daily_goal = w_sum.as_ref().map(|s| s.daily_step_goal).filter(|g| *g >= 1000).unwrap_or(6000);
+                            let today_coins = medlive_supabase::compute_walk_coins(display_today_steps);
+                            let coin_balance = w_sum.as_ref().map(|s| s.coin_balance).unwrap_or(0);
+                            let lifetime_coins = w_sum.as_ref().map(|s| s.lifetime_coins_earned).unwrap_or(0);
+                            let lifetime_steps = w_sum.as_ref().map(|s| s.lifetime_steps).unwrap_or(0) + unsynced_steps;
+                            let rupees_str = format!("₹{:.2}", (coin_balance as f64) * 0.10);
+                            let lifetime_rupees_str = format!("₹{:.2}", (lifetime_coins as f64) * 0.10);
+                            let today_km = (display_today_steps as f64) * 0.00076;
+                            let today_kcal = (display_today_steps as f64 * 0.04).round() as i64;
+                            let progress_pct = ((display_today_steps as f64) / (daily_goal.max(1) as f64)).clamp(0.0, 1.0);
+                            let dash_offset = format!("{:.2}", 289.03 * (1.0 - progress_pct));
+                            let next_thousand_left = if display_today_steps % 1000 == 0 && display_today_steps > 0 {
+                                1000
+                            } else {
+                                1000 - (display_today_steps % 1000)
+                            };
+
+                            // Active streak (days with >= 500 steps counting backwards from today or yesterday)
+                            let mut streak_days = 0i64;
+                            for offset in 0..30i64 {
+                                let d_iso = ist_date_iso_days_ago(offset);
+                                let d_steps = if offset == 0 {
+                                    display_today_steps
+                                } else {
+                                    logs.iter().find(|l| l.activity_date == d_iso).map(|l| l.steps).unwrap_or(0)
+                                };
+                                if d_steps >= 500 {
+                                    streak_days += 1;
+                                } else if offset > 0 {
+                                    break;
+                                }
+                            }
+
+                            let chart_span = walk_chart_days();
+                            let chart_series: Vec<(String, String, i64, i64, f64, i64)> = (0..chart_span)
+                                .rev()
+                                .map(|days_ago| {
+                                    let iso = ist_date_iso_days_ago(days_ago as i64);
+                                    let found = logs.iter().find(|l| l.activity_date == iso);
+                                    let steps = if days_ago == 0 {
+                                        display_today_steps
+                                    } else {
+                                        found.map(|l| l.steps).unwrap_or(0)
+                                    };
+                                    let coins = found
+                                        .map(|l| l.coins_awarded)
+                                        .unwrap_or_else(|| medlive_supabase::compute_walk_coins(steps))
+                                        .max(medlive_supabase::compute_walk_coins(steps));
+                                    let km = found
+                                        .map(|l| l.distance_meters as f64 / 1000.0)
+                                        .unwrap_or_else(|| steps as f64 * 0.00076);
+                                    let kcal = found
+                                        .map(|l| l.calories)
+                                        .unwrap_or_else(|| (steps as f64 * 0.04).round() as i64);
+                                    let label = if days_ago == 0 {
+                                        "Today".to_string()
+                                    } else {
+                                        short_date_label(&iso)
+                                    };
+                                    (iso, label, steps, coins, km, kcal)
+                                })
+                                .collect();
+                            let max_chart_steps = chart_series
+                                .iter()
+                                .map(|(_, _, s, _, _, _)| *s)
+                                .max()
+                                .unwrap_or(daily_goal)
+                                .max(daily_goal)
+                                .max(1000);
+                            let active_date_iso = walk_selected_date().unwrap_or_else(|| today_iso.clone());
+                            let selected_day = chart_series
+                                .iter()
+                                .find(|(iso, _, _, _, _, _)| *iso == active_date_iso)
+                                .cloned()
+                                .unwrap_or_else(|| (
+                                    today_iso.clone(),
+                                    "Today".to_string(),
+                                    display_today_steps,
+                                    today_coins,
+                                    today_km,
+                                    today_kcal,
+                                ));
+
+                            // Build high-precision SVG coordinates across the active timeframe
+                            let n_pts = chart_series.len().max(1);
+                            let bar_half_w = if n_pts <= 7 { 5.0 } else if n_pts <= 14 { 3.0 } else { 1.8 };
+                            let points: Vec<(String, String, i64, i64, f64, f64, bool)> = chart_series
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, (iso, lbl, steps, coins, _, _))| {
+                                    let x = if n_pts <= 1 {
+                                        160.0
+                                    } else {
+                                        18.0 + (idx as f64) * 284.0 / ((n_pts - 1) as f64)
+                                    };
+                                    let ratio = (*steps as f64 / max_chart_steps as f64).clamp(0.0, 1.0);
+                                    let y = 128.0 - (ratio * 106.0);
+                                    let show_lbl = n_pts <= 7
+                                        || idx == n_pts - 1
+                                        || idx == 0
+                                        || (n_pts <= 14 && idx % 3 == 0)
+                                        || (n_pts > 14 && idx % 7 == 0);
+                                    (iso.clone(), lbl.clone(), *steps, *coins, x, y, show_lbl)
+                                })
+                                .collect();
+                            let line_path = {
+                                let mut d = String::new();
+                                for (i, (_, _, _, _, x, y, _)) in points.iter().enumerate() {
+                                    if i == 0 {
+                                        d.push_str(&format!("M {x:.1} {y:.1}"));
+                                    } else {
+                                        let (_, _, _, _, px, py, _) = points[i - 1];
+                                        let cx = (px + x) / 2.0;
+                                        d.push_str(&format!(" C {cx:.1} {py:.1}, {cx:.1} {y:.1}, {x:.1} {y:.1}"));
+                                    }
+                                }
+                                d
+                            };
+                            let area_path = if let (Some(first), Some(last)) = (points.first(), points.last()) {
+                                format!("{line_path} L {:.1} 128.0 L {:.1} 128.0 Z", last.4, first.4)
+                            } else {
+                                String::new()
+                            };
+                            let goal_ratio = (daily_goal as f64 / max_chart_steps as f64).clamp(0.0, 1.0);
+                            let y_goal = 128.0 - (goal_ratio * 106.0);
+                            let goal_k_label = format!("{:.1}k goal", daily_goal as f64 / 1000.0);
+
+                            let walk_txs = w_sum.as_ref().map(|s| s.transactions.clone()).unwrap_or_default();
+                            let walk_withdraws = w_sum.as_ref().map(|s| s.withdrawals.clone()).unwrap_or_default();
+                            let redeem_preview_coins = walk_coins_input().trim().parse::<i64>().unwrap_or(0).max(0);
+                            let redeem_preview_rupees = format!("₹{:.2}", (redeem_preview_coins as f64) * 0.10);
+                            let today_sync_iso = today_iso.clone();
+                            let manual_sync_iso = today_iso.clone();
+
+                            rsx! {
+                                section { class: "ml-main is-subtab",
+                                    div { style: "display:flex;align-items:center;justify-content:flex-start;gap:10px;",
+                                        button {
+                                            class: "ml-auth-back",
+                                            onclick: move |_| walk_open.set(false),
+                                            SvgIcon { icon: ClinicalIcon::Back, size: 15 }
+                                            span { "Back" }
+                                        }
+                                    }
+
+                                    // Crisp MedLive Clinical Walk&Earn Hero Card
+                                    div { class: "ml-walk-hero",
+                                        div { class: "ml-walk-hero-row",
+                                            div { class: "ml-walk-ring-wrap",
+                                                svg {
+                                                    class: "ml-walk-ring-svg",
+                                                    view_box: "0 0 112 112",
+                                                    "aria-hidden": "true",
+                                                    defs {
+                                                        linearGradient { id: "ml-walk-ring-grad", x1: "0%", y1: "0%", x2: "100%", y2: "100%",
+                                                            stop { offset: "0%", stop_color: "#101E5A" }
+                                                            stop { offset: "100%", stop_color: "#0AA6D8" }
+                                                        }
+                                                    }
+                                                    circle {
+                                                        cx: "56", cy: "56", r: "46",
+                                                        fill: "none",
+                                                        stroke: "#E2E8F0",
+                                                        stroke_width: "9",
+                                                    }
+                                                    circle {
+                                                        cx: "56", cy: "56", r: "46",
+                                                        fill: "none",
+                                                        stroke: "url(#ml-walk-ring-grad)",
+                                                        stroke_width: "9",
+                                                        stroke_linecap: "round",
+                                                        stroke_dasharray: "289.03",
+                                                        stroke_dashoffset: "{dash_offset}",
+                                                    }
+                                                }
+                                                div { class: "ml-walk-ring-center",
+                                                    span { class: "ml-walk-ring-val", "{display_today_steps}" }
+                                                    span { class: "ml-walk-ring-cap", "/ {daily_goal} steps" }
+                                                }
+                                            }
+                                            div { class: "ml-walk-stats-col",
+                                                div { class: "ml-walk-eyebrow-row",
+                                                    img {
+                                                        src: asset!("/assets/walk-earn-badge.jpg"),
+                                                        alt: "Walk&Earn",
+                                                        style: "width:22px;height:22px;border-radius:999px;object-fit:cover;",
+                                                    }
+                                                    span { "Walk&Earn" }
+                                                }
+                                                h1 { class: "ml-walk-coin-val", "{coin_balance} Coins" }
+                                                span { class: "ml-walk-coin-sub",
+                                                    "Worth {rupees_str} · {next_thousand_left} steps to next +20 coins"
+                                                }
+                                            }
+                                        }
+                                        div { class: "ml-walk-kpi-row",
+                                            div { class: "ml-walk-kpi-cell",
+                                                strong { "+{today_coins}" }
+                                                span { "Today Coins" }
+                                            }
+                                            div { class: "ml-walk-kpi-cell",
+                                                strong { "{streak_days}d" }
+                                                span { "Active Streak" }
+                                            }
+                                            div { class: "ml-walk-kpi-cell",
+                                                strong { "{lifetime_steps}" }
+                                                span { "All-time Steps" }
+                                            }
+                                        }
+                                    }
+
+                                    if let Some(msg) = walk_error() {
+                                        div { class: "ml-alert ml-alert--error", role: "alert", "{msg}" }
+                                    }
+                                    if let Some(msg) = walk_notice() {
+                                        div { class: "ml-alert ml-alert--success", role: "status", "{msg}" }
+                                    }
+
+                                    // Native Activity Permission & Live Step Sync
+                                    div { class: "ml-card ml-list",
+                                        div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                                            div { style: "display:flex;align-items:center;gap:8px;",
+                                                SvgIcon { icon: ClinicalIcon::Footprints, size: 18 }
+                                                h2 { class: "ml-section-title", "Step Counter & Sync" }
+                                            }
+                                            span { class: "ml-small ml-muted", "{today_km:.2} km · {today_kcal} kcal" }
+                                        }
+                                        if dev_snap.permission != medlive_location::PermissionState::Granted && cfg!(target_os = "android") {
+                                            div { class: "ml-wallet-bar is-low",
+                                                div { style: "display:grid;gap:2px;",
+                                                    strong { class: "ml-small", "Physical Activity permission needed" }
+                                                    span { class: "ml-small ml-muted", "Allow step access so MedLive can count daily walking automatically." }
+                                                }
+                                                button {
+                                                    class: "ml-button ml-button--primary",
+                                                    style: "width:auto;min-width:118px;padding:0 12px;",
+                                                    disabled: walk_busy(),
+                                                    onclick: move |_| {
+                                                        walk_error.set(None);
+                                                        walk_notice.set(None);
+                                                        spawn(async move {
+                                                            match medlive_location::request_activity_permission_async().await {
+                                                                Ok(snap) => {
+                                                                    walk_device.set(snap.clone());
+                                                                    if snap.permission == medlive_location::PermissionState::Granted {
+                                                                        if let Ok(read) = medlive_location::read_device_today_steps_async().await {
+                                                                            walk_device.set(read);
+                                                                        }
+                                                                        walk_notice.set(Some("Step permission active. Tap Sync Steps to claim coins.".to_string()));
+                                                                    } else {
+                                                                        walk_notice.set(Some("Approve the Android permission prompt, then tap Sync Device Steps.".to_string()));
+                                                                    }
+                                                                }
+                                                                Err(err) => walk_error.set(Some(err.to_string())),
+                                                            }
+                                                        });
+                                                    },
+                                                    "Grant Access"
+                                                }
+                                            }
+                                        }
+                                        button {
+                                            class: "ml-button ml-button--primary ml-button--block",
+                                            disabled: walk_busy(),
+                                            onclick: move |_| {
+                                                let client = api.read().as_ref().ok().cloned();
+                                                let active_session = session();
+                                                let sync_date = today_sync_iso.clone();
+                                                let base_steps = display_today_steps;
+                                                walk_busy.set(true);
+                                                walk_error.set(None);
+                                                walk_notice.set(None);
+                                                spawn(async move {
+                                                    let mut latest_steps = base_steps;
+                                                    if let Ok(snap) = medlive_location::read_device_today_steps_async().await {
+                                                        walk_device.set(snap.clone());
+                                                        if snap.today_steps > latest_steps {
+                                                            latest_steps = snap.today_steps;
+                                                        }
+                                                    }
+                                                    if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                        match client.sync_walk_steps(
+                                                            &active_session, &sync_date, latest_steps, "device_sensor", None,
+                                                        ).await {
+                                                            Ok((updated_session, updated)) => {
+                                                                let gained = updated.newly_earned_coins;
+                                                                session.set(Some(updated_session));
+                                                                walk_summary.set(Some(updated));
+                                                                if gained > 0 {
+                                                                    walk_notice.set(Some(format!("Synced {latest_steps} steps and credited +{gained} coins!")));
+                                                                } else {
+                                                                    walk_notice.set(Some(format!("Synced {latest_steps} steps for today.")));
+                                                                }
+                                                            }
+                                                            Err(err) => walk_error.set(Some(err.to_string())),
+                                                        }
+                                                    }
+                                                    walk_busy.set(false);
+                                                });
+                                            },
+                                            if walk_busy() {
+                                                "Syncing steps…"
+                                            } else if unsynced_steps > 0 {
+                                                "Sync {unsynced_steps} New Steps & Claim Coins"
+                                            } else {
+                                                "Sync Device Steps & Claim Coins"
+                                            }
+                                        }
+                                        div { style: "display:flex;gap:8px;align-items:center;",
+                                            input {
+                                                r#type: "number",
+                                                min: "100",
+                                                max: "25000",
+                                                step: "100",
+                                                value: "{walk_manual_steps_input}",
+                                                placeholder: "Add steps e.g. 1000",
+                                                style: "flex:1;",
+                                                oninput: move |e| walk_manual_steps_input.set(e.value()),
+                                            }
+                                            button {
+                                                class: "ml-button ml-button--secondary",
+                                                style: "width:auto;min-width:128px;padding:0 12px;",
+                                                disabled: walk_busy(),
+                                                onclick: move |_| {
+                                                    let add = walk_manual_steps_input().trim().parse::<i64>().unwrap_or(0);
+                                                    if !(50..=25_000).contains(&add) {
+                                                        walk_error.set(Some("Enter between 50 and 25,000 steps to log.".to_string()));
+                                                        return;
+                                                    }
+                                                    let new_total = (display_today_steps + add).min(50_000);
+                                                    let client = api.read().as_ref().ok().cloned();
+                                                    let active_session = session();
+                                                    let sync_date = manual_sync_iso.clone();
+                                                    walk_busy.set(true);
+                                                    walk_error.set(None);
+                                                    walk_notice.set(None);
+                                                    spawn(async move {
+                                                        if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                            match client.sync_walk_steps(
+                                                                &active_session, &sync_date, new_total, "manual_sync", None,
+                                                            ).await {
+                                                                Ok((updated_session, updated)) => {
+                                                                    let gained = updated.newly_earned_coins;
+                                                                    session.set(Some(updated_session));
+                                                                    walk_summary.set(Some(updated));
+                                                                    walk_notice.set(Some(if gained > 0 {
+                                                                        format!("Logged {add} steps (+{gained} coins credited).")
+                                                                    } else {
+                                                                        format!("Logged {add} steps (today: {new_total}).")
+                                                                    }));
+                                                                }
+                                                                Err(err) => walk_error.set(Some(err.to_string())),
+                                                            }
+                                                        }
+                                                        walk_busy.set(false);
+                                                    });
+                                                },
+                                                "+ Log Walk"
+                                            }
+                                        }
+                                    }
+
+                                    // High-Precision Interactive SVG Activity Graph + Proper Segmented Control
+                                    div { class: "ml-card ml-walk-chart-card",
+                                        div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                                            h2 { class: "ml-section-title", "Walking Activity Graph" }
+                                            div { class: "ml-seg-control", role: "tablist", aria_label: "Activity timeframe",
+                                                for span_days in [7usize, 14usize, 30usize] {
+                                                    {
+                                                        let active = chart_span == span_days;
+                                                        rsx! {
+                                                            button {
+                                                                key: "{span_days}",
+                                                                r#type: "button",
+                                                                role: "tab",
+                                                                aria_selected: active,
+                                                                class: if active { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                                                onclick: move |_| walk_chart_days.set(span_days),
+                                                                "{span_days}D"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "ml-walk-tooltip",
+                                            div { style: "display:grid;gap:2px;",
+                                                span { class: "ml-small ml-muted", "{selected_day.1} · {selected_day.0}" }
+                                                strong { class: "ml-walk-tooltip-val",
+                                                    "{selected_day.2} steps · {selected_day.4:.2} km · {selected_day.5} kcal"
+                                                }
+                                            }
+                                            span { class: "ml-wallet-tx-credit", "+{selected_day.3} coins" }
+                                        }
+                                        svg {
+                                            class: "ml-walk-svg-chart",
+                                            view_box: "0 0 320 156",
+                                            defs {
+                                                linearGradient { id: "ml-walk-area-grad", x1: "0", y1: "0", x2: "0", y2: "1",
+                                                    stop { offset: "0%", stop_color: "#0AA6D8", stop_opacity: "0.28" }
+                                                    stop { offset: "100%", stop_color: "#101E5A", stop_opacity: "0.0" }
+                                                }
+                                            }
+                                            // Horizontal reference gridlines
+                                            line { x1: "14", y1: "22", x2: "306", y2: "22", stroke: "#EEF2F6", stroke_width: "1" }
+                                            line { x1: "14", y1: "75", x2: "306", y2: "75", stroke: "#EEF2F6", stroke_width: "1" }
+                                            line { x1: "14", y1: "128", x2: "306", y2: "128", stroke: "#E2E8F0", stroke_width: "1.2" }
+                                            // Daily target dashed reference line
+                                            line {
+                                                x1: "14", y1: "{y_goal:.1}", x2: "306", y2: "{y_goal:.1}",
+                                                stroke: "#94A3B8", stroke_width: "1", stroke_dasharray: "4 4",
+                                            }
+                                            text {
+                                                x: "304", y: "{y_goal - 4.0:.1}",
+                                                text_anchor: "end",
+                                                font_size: "9",
+                                                font_weight: "700",
+                                                fill: "#64748B",
+                                                "{goal_k_label}"
+                                            }
+                                            if !area_path.is_empty() {
+                                                path { d: "{area_path}", fill: "url(#ml-walk-area-grad)" }
+                                            }
+                                            // Subtle rounded column bars beneath smooth curve
+                                            for (iso, _lbl, _steps, _coins, x, y, _show) in points.iter() {
+                                                {
+                                                    let bar_h = (128.0 - y).max(2.0);
+                                                    let bx = x - bar_half_w;
+                                                    let is_sel = *iso == selected_day.0;
+                                                    rsx! {
+                                                        rect {
+                                                            key: "bar-{iso}",
+                                                            x: "{bx:.1}",
+                                                            y: "{y:.1}",
+                                                            width: "{bar_half_w * 2.0:.1}",
+                                                            height: "{bar_h:.1}",
+                                                            rx: "{bar_half_w:.1}",
+                                                            fill: if is_sel { "rgba(10, 166, 216, 0.24)" } else { "rgba(16, 30, 90, 0.08)" },
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if !line_path.is_empty() {
+                                                path {
+                                                    d: "{line_path}",
+                                                    fill: "none",
+                                                    stroke: "#101E5A",
+                                                    stroke_width: "2.4",
+                                                    stroke_linecap: "round",
+                                                    stroke_linejoin: "round",
+                                                }
+                                            }
+                                            // Interactive nodes, active crosshair & X-axis labels
+                                            for (iso, lbl, _steps, _coins, x, y, show_lbl) in points.iter() {
+                                                {
+                                                    let is_sel = *iso == selected_day.0;
+                                                    let clicked_iso = iso.clone();
+                                                    let short_tick = lbl.strip_suffix(" ").unwrap_or(lbl).to_string();
+                                                    rsx! {
+                                                        g {
+                                                            key: "pt-{iso}",
+                                                            style: "cursor:pointer;",
+                                                            onclick: move |_| walk_selected_date.set(Some(clicked_iso.clone())),
+                                                            if is_sel {
+                                                                line {
+                                                                    x1: "{x:.1}", y1: "{y:.1}", x2: "{x:.1}", y2: "128",
+                                                                    stroke: "#0AA6D8", stroke_width: "1.4", stroke_dasharray: "3 3",
+                                                                }
+                                                                circle { cx: "{x:.1}", cy: "{y:.1}", r: "8.5", fill: "rgba(10,166,216,0.22)" }
+                                                            }
+                                                            circle {
+                                                                cx: "{x:.1}", cy: "{y:.1}",
+                                                                r: if is_sel { "4.6" } else if n_pts <= 14 { "3.2" } else { "2.2" },
+                                                                fill: if is_sel { "#0AA6D8" } else { "#FFFFFF" },
+                                                                stroke: "#101E5A",
+                                                                stroke_width: if is_sel { "2.2" } else { "1.8" },
+                                                            }
+                                                            circle { cx: "{x:.1}", cy: "{y:.1}", r: "13", fill: "transparent" }
+                                                            if *show_lbl {
+                                                                text {
+                                                                    x: "{x:.1}", y: "147",
+                                                                    text_anchor: "middle",
+                                                                    font_size: "9.5",
+                                                                    font_weight: if is_sel { "800" } else { "600" },
+                                                                    fill: if is_sel { "#101E5A" } else { "#64748B" },
+                                                                    "{short_tick}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "ml-walk-date-strip",
+                                            for (iso, lbl, steps, coins, _km, _kcal) in chart_series.iter().rev() {
+                                                {
+                                                    let is_sel = *iso == selected_day.0;
+                                                    let clicked_iso = iso.clone();
+                                                    rsx! {
+                                                        button {
+                                                            key: "pill-{iso}",
+                                                            r#type: "button",
+                                                            class: if is_sel { "ml-walk-date-pill is-active" } else { "ml-walk-date-pill" },
+                                                            onclick: move |_| walk_selected_date.set(Some(clicked_iso.clone())),
+                                                            strong { "{lbl}" }
+                                                            span { "{steps} · +{coins}c" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Earnings & Withdraw / Redeem Section
+                                    div { class: "ml-card ml-list",
+                                        div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                                            div { style: "display:flex;align-items:center;gap:8px;",
+                                                SvgIcon { icon: ClinicalIcon::Award, size: 18 }
+                                                h2 { class: "ml-section-title", "Earnings & Withdraw" }
+                                            }
+                                            span { class: "ml-small ml-muted", "Lifetime: {lifetime_coins}c ({lifetime_rupees_str})" }
+                                        }
+                                        div { class: "ml-seg-control is-full",
+                                            for (ch_id, ch_label) in [("wallet", "MedLive Wallet"), ("upi", "UPI Payout"), ("bank", "Bank Transfer")] {
+                                                {
+                                                    let active = walk_withdraw_tab() == ch_id;
+                                                    let id_str = ch_id.to_string();
+                                                    rsx! {
+                                                        button {
+                                                            key: "{ch_id}",
+                                                            r#type: "button",
+                                                            class: if active { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                                            onclick: move |_| walk_withdraw_tab.set(id_str.clone()),
+                                                            "{ch_label}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "ml-wallet-presets",
+                                            for preset in ["50", "100", "200", "500"] {
+                                                {
+                                                    let active = walk_coins_input().trim() == preset;
+                                                    let p_str = preset.to_string();
+                                                    rsx! {
+                                                        button {
+                                                            key: "wc-{preset}",
+                                                            class: if active { "ml-wallet-preset-chip is-active" } else { "ml-wallet-preset-chip" },
+                                                            onclick: move |_| walk_coins_input.set(p_str.clone()),
+                                                            "{preset} coins"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        label { "Coins to redeem ({redeem_preview_rupees} · 10 coins = ₹1)" }
+                                        input {
+                                            r#type: "number",
+                                            min: "50",
+                                            max: "100000",
+                                            value: "{walk_coins_input}",
+                                            placeholder: "Enter coins e.g. 100",
+                                            oninput: move |e| walk_coins_input.set(e.value()),
+                                        }
+                                        if walk_withdraw_tab() != "wallet" {
+                                            label {
+                                                if walk_withdraw_tab() == "upi" { "UPI ID" } else { "Bank Account & IFSC" }
+                                            }
+                                            input {
+                                                value: "{walk_withdraw_dest}",
+                                                placeholder: if walk_withdraw_tab() == "upi" { "yourname@upi" } else { "A/C ending 1234 · SBIN0001234" },
+                                                oninput: move |e| walk_withdraw_dest.set(e.value()),
+                                            }
+                                        }
+                                        button {
+                                            class: "ml-button ml-button--primary ml-button--block",
+                                            disabled: walk_busy(),
+                                            onclick: move |_| {
+                                                let coins = walk_coins_input().trim().parse::<i64>().unwrap_or(0);
+                                                let tab = walk_withdraw_tab();
+                                                let dest = walk_withdraw_dest().trim().to_string();
+                                                let client = api.read().as_ref().ok().cloned();
+                                                let active_session = session();
+                                                walk_busy.set(true);
+                                                walk_error.set(None);
+                                                walk_notice.set(None);
+                                                spawn(async move {
+                                                    if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                        let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                        if tab == "wallet" {
+                                                            match client.redeem_walk_coins_to_wallet(&active_session, &doctor_url, &doctor_key, coins).await {
+                                                                Ok((updated_session, updated)) => {
+                                                                    session.set(Some(updated_session));
+                                                                    if let Some(updated_wallet) = updated.wallet.clone() {
+                                                                        patient_wallet.set(Some(updated_wallet));
+                                                                    }
+                                                                    let rs = format!("₹{:.2}", (updated.credited_paise.max(coins * 10) as f64) / 100.0);
+                                                                    walk_summary.set(Some(updated));
+                                                                    walk_notice.set(Some(format!("Transferred {coins} coins ({rs}) to your MedLive Wallet!")));
+                                                                }
+                                                                Err(err) => walk_error.set(Some(err.to_string())),
+                                                            }
+                                                        } else {
+                                                            match client.request_walk_withdrawal(&active_session, coins, &tab, &dest).await {
+                                                                Ok((updated_session, updated)) => {
+                                                                    session.set(Some(updated_session));
+                                                                    walk_summary.set(Some(updated));
+                                                                    walk_withdraw_dest.set(String::new());
+                                                                    let rs = format!("₹{:.2}", (coins as f64) * 0.10);
+                                                                    walk_notice.set(Some(format!("Withdrawal request for {rs} ({coins} coins) submitted.")));
+                                                                }
+                                                                Err(err) => walk_error.set(Some(err.to_string())),
+                                                            }
+                                                        }
+                                                    }
+                                                    walk_busy.set(false);
+                                                });
+                                            },
+                                            if walk_withdraw_tab() == "wallet" {
+                                                "Redeem to MedLive Wallet (Min 50 coins)"
+                                            } else {
+                                                "Request Payout (Min 200 coins)"
+                                            }
+                                        }
+                                    }
+
+                                    // Daily Walking History List
+                                    div { class: "ml-card ml-list",
+                                        h2 { class: "ml-section-title", "Daily Walking History" }
+                                        if logs.is_empty() {
+                                            p { class: "ml-small ml-muted", "Sync your daily steps above to build your verified walking calendar." }
+                                        } else {
+                                            for day in logs.iter().take(15) {
+                                                div { key: "wlog-{day.activity_date}", class: "ml-wallet-bar",
+                                                    div { style: "display:grid;gap:2px;",
+                                                        strong { class: "ml-small", "{short_date_label(&day.activity_date)} · {day.steps} steps" }
+                                                        span { class: "ml-small ml-muted",
+                                                            "{(day.distance_meters as f64) / 1000.0:.2} km · {day.calories} kcal"
+                                                        }
+                                                    }
+                                                    span { class: "ml-wallet-tx-credit", "+{day.coins_awarded} coins" }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Coin Ledger & Withdrawal History
+                                    div { class: "ml-card ml-list",
+                                        h2 { class: "ml-section-title", "Reward & Withdrawal History" }
+                                        if walk_withdraws.is_empty() && walk_txs.is_empty() {
+                                            p { class: "ml-small ml-muted", "Your earned coins, wallet transfers and payouts will appear here." }
+                                        } else {
+                                            for w in walk_withdraws.iter().take(10) {
+                                                div { key: "wwd-{w.id}", class: "ml-wallet-bar",
+                                                    div { style: "display:grid;gap:2px;",
+                                                        strong { class: "ml-small", "{w.destination_label} · ₹{w.amount_paise / 100}.{w.amount_paise % 100:02}" }
+                                                        span { class: "ml-small ml-muted",
+                                                            "{w.coins_spent} coins · {w.created_at.as_deref().unwrap_or(\"\").get(..10).unwrap_or(\"\")}"
+                                                        }
+                                                    }
+                                                    StatusPill {
+                                                        label: match w.status.as_str() {
+                                                            "completed" | "paid" => "Completed".to_string(),
+                                                            "pending_review" => "Processing".to_string(),
+                                                            _ => w.status.clone(),
+                                                        },
+                                                        tone: Some(if w.status == "completed" || w.status == "paid" { "success".to_string() } else { "info".to_string() }),
+                                                    }
+                                                }
+                                            }
+                                            for tx in walk_txs.iter().take(12) {
+                                                div { key: "wtx-{tx.id}", class: "ml-wallet-bar",
+                                                    div { style: "display:grid;gap:2px;",
+                                                        strong { class: "ml-small", "{tx.description.as_deref().unwrap_or(\"Walk&Earn activity\")}" }
+                                                        span { class: "ml-small ml-muted",
+                                                            "{tx.created_at.as_deref().unwrap_or(\"\").get(..10).unwrap_or(\"\")} · Bal: {tx.coins_after} coins"
+                                                        }
+                                                    }
+                                                    span {
+                                                        class: if tx.coins_delta >= 0 { "ml-wallet-tx-credit" } else { "ml-wallet-tx-debit" },
+                                                        if tx.coins_delta >= 0 {
+                                                            "+{tx.coins_delta}c"
+                                                        } else {
+                                                            "{tx.coins_delta}c"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else if let Some(page_name) = info_page() {
                         if page_name == "contact" {
                             ContactPage {
+                                app_role: "patient".to_string(),
                                 on_back: move |_| { info_page.set(None); },
                                 on_submit: move |data: ContactRequestData| {
                                     let api_client = api.read().as_ref().ok().cloned();
@@ -3803,14 +4575,14 @@ fn App() -> Element {
                         label: crate::i18n::text(&language(), "home").to_string(),
                         active: selected() == UserTab::Home,
                         aria_label: Some("Home".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Home); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Home); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::PhoneCall,
                         label: crate::i18n::text(&language(), "call").to_string(),
                         active: selected() == UserTab::Call,
                         aria_label: Some("Call".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Call); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Call); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::Activity,
@@ -3818,21 +4590,69 @@ fn App() -> Element {
                         active: selected() == UserTab::Activity,
                         badge_count: if active_consultation_badge > 0 { Some(active_consultation_badge) } else { None },
                         aria_label: Some("Activity".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Activity); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Activity); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::Records,
                         label: crate::i18n::text(&language(), "health").to_string(),
                         active: selected() == UserTab::Health,
                         aria_label: Some("Health records".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Health); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Health); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::User,
                         label: crate::i18n::text(&language(), "profile").to_string(),
                         active: selected() == UserTab::Profile,
                         aria_label: Some("Profile".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); selected.set(UserTab::Profile); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Profile); },
+                    }
+                }
+                if selected() == UserTab::Home && info_page().is_none() && !carecore_open() && !qa_open() && !wallet_open() && !walk_open() {
+                    button {
+                        id: "ml-walk-fab",
+                        r#type: "button",
+                        class: "ml-walk-fab",
+                        aria_label: "Open Walk and Earn",
+                        onclick: move |_| {
+                            walk_error.set(None);
+                            walk_notice.set(None);
+                            carecore_open.set(false);
+                            qa_open.set(false);
+                            wallet_open.set(false);
+                            walk_open.set(true);
+                            let client = api.read().as_ref().ok().cloned();
+                            let active_session = session();
+                            walk_busy.set(true);
+                            spawn(async move {
+                                if let Ok(snap) = medlive_location::check_activity_permission_async().await {
+                                    let granted = snap.permission == medlive_location::PermissionState::Granted;
+                                    walk_device.set(snap);
+                                    if granted {
+                                        if let Ok(read) = medlive_location::read_device_today_steps_async().await {
+                                            walk_device.set(read);
+                                        }
+                                    }
+                                }
+                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                    match client.get_walk_summary(&active_session).await {
+                                        Ok((updated_session, summary)) => {
+                                            session.set(Some(updated_session));
+                                            walk_summary.set(Some(summary));
+                                        }
+                                        Err(err) => walk_error.set(Some(err.to_string())),
+                                    }
+                                }
+                                walk_busy.set(false);
+                            });
+                        },
+                        span { class: "ml-walk-fab-orb",
+                            img {
+                                class: "ml-walk-fab-img",
+                                src: asset!("/assets/walk-earn-badge.jpg"),
+                                alt: "Walk & Earn",
+                            }
+                        }
+                        span { class: "ml-walk-fab-label", "Walk&Earn" }
                     }
                 }
             } else if let Some(page_name) = info_page() {

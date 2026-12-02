@@ -6,8 +6,14 @@ package com.medlive.location
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
+import android.os.Build
 import android.os.Looper
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
@@ -425,6 +431,132 @@ class GeolocationPlugin(private val activity: Activity) {
     val acceptCsv = options.optString("acceptCsv", "application/pdf,image/jpeg,image/png")
     val maxBytes = options.optInt("maxBytes", MedliveFilePickerActivity.DEFAULT_MAX_BYTES)
     return MedliveFilePickerActivity.launchAndAwait(activity, acceptCsv, maxBytes)
+  }
+
+  private fun stepPrefs() =
+    activity.getSharedPreferences("medlive_walk_steps_v1", Activity.MODE_PRIVATE)
+
+  private fun todayDateKey(): String {
+    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+    return fmt.format(java.util.Date())
+  }
+
+  private fun isActivityPermissionGranted(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+    return ContextCompat.checkSelfPermission(
+      activity,
+      Manifest.permission.ACTIVITY_RECOGNITION
+    ) == PackageManager.PERMISSION_GRANTED
+  }
+
+  private fun activityPermissionStateString(): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "granted"
+    val status = ContextCompat.checkSelfPermission(activity, Manifest.permission.ACTIVITY_RECOGNITION)
+    return permissionToStatus(status)
+  }
+
+  fun checkActivityPermissionJson(): String {
+    val sensorManager = activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    val stepSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+    val savedToday = stepPrefs().getLong("today_steps_" + todayDateKey(), 0L)
+    val json = JSONObject()
+    json.put("available", stepSensor != null)
+    json.put("permission", activityPermissionStateString())
+    json.put("todaySteps", savedToday)
+    json.put("hardwareTotal", 0L)
+    return json.toString()
+  }
+
+  fun requestActivityPermissionJson(): String {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !isActivityPermissionGranted()) {
+      try {
+        activity.runOnUiThread {
+          try {
+            ActivityCompat.requestPermissions(
+              activity,
+              arrayOf(Manifest.permission.ACTIVITY_RECOGNITION),
+              1002
+            )
+          } catch (_: Exception) {
+          }
+        }
+      } catch (_: Exception) {
+      }
+    }
+    return checkActivityPermissionJson()
+  }
+
+  fun readDeviceTodayStepsJson(): String {
+    val prefs = stepPrefs()
+    val today = todayDateKey()
+    val savedToday = prefs.getLong("today_steps_$today", 0L)
+    val sensorManager = activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    val stepSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+    val permState = activityPermissionStateString()
+    if (sensorManager == null || stepSensor == null || permState != "granted") {
+      val fallback = JSONObject()
+      fallback.put("available", stepSensor != null)
+      fallback.put("permission", permState)
+      fallback.put("todaySteps", savedToday)
+      fallback.put("hardwareTotal", 0L)
+      return fallback.toString()
+    }
+
+    var capturedTotal = -1L
+    val latch = CountDownLatch(1)
+    val listener = object : SensorEventListener {
+      override fun onSensorChanged(event: SensorEvent?) {
+        val raw = event?.values?.firstOrNull()
+        if (raw != null && capturedTotal < 0L) {
+          capturedTotal = raw.toLong().coerceAtLeast(0L)
+          latch.countDown()
+        }
+      }
+
+      override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    try {
+      sensorManager.registerListener(listener, stepSensor, SensorManager.SENSOR_DELAY_NORMAL)
+      latch.await(1600L, TimeUnit.MILLISECONDS)
+    } catch (_: Exception) {
+    } finally {
+      try {
+        sensorManager.unregisterListener(listener)
+      } catch (_: Exception) {
+      }
+    }
+
+    var todaySteps = savedToday
+    var hardwareTotal = 0L
+    if (capturedTotal >= 0L) {
+      hardwareTotal = capturedTotal
+      val baselineDate = prefs.getString("baseline_date", null)
+      var baselineHw = prefs.getLong("baseline_hw", -1L)
+      var bootCarry = if (baselineDate == today) prefs.getLong("boot_carry", 0L) else 0L
+      if (baselineDate != today || baselineHw < 0L) {
+        baselineHw = capturedTotal
+        bootCarry = savedToday
+      } else if (capturedTotal < baselineHw) {
+        // Device rebooted mid-day: preserve already recorded steps before hardware counter reset.
+        bootCarry = savedToday
+        baselineHw = capturedTotal
+      }
+      todaySteps = (capturedTotal - baselineHw).coerceAtLeast(0L) + bootCarry
+      prefs.edit()
+        .putString("baseline_date", today)
+        .putLong("baseline_hw", baselineHw)
+        .putLong("boot_carry", bootCarry)
+        .putLong("today_steps_$today", todaySteps)
+        .apply()
+    }
+
+    val out = JSONObject()
+    out.put("available", true)
+    out.put("permission", "granted")
+    out.put("todaySteps", todaySteps)
+    out.put("hardwareTotal", hardwareTotal)
+    return out.toString()
   }
 
   private fun findWebView(view: android.view.View?): WebView? {

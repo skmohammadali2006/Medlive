@@ -441,6 +441,83 @@ pub struct PatientWalletSummary {
     pub transactions: Vec<PatientWalletTransaction>,
 }
 
+/// Computes earned coins at 20 coins per 1,000 steps (integer floor).
+pub fn compute_walk_coins(steps: i64) -> i64 {
+    steps.clamp(0, 100_000) * 20 / 1000
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalkDayLog {
+    pub activity_date: String,
+    #[serde(default)]
+    pub steps: i64,
+    #[serde(default)]
+    pub coins_awarded: i64,
+    #[serde(default)]
+    pub distance_meters: i64,
+    #[serde(default)]
+    pub calories: i64,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalkTransaction {
+    pub id: String,
+    pub entry_type: String,
+    pub coins_delta: i64,
+    #[serde(default)]
+    pub coins_after: i64,
+    #[serde(default)]
+    pub rupees_paise: i64,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalkWithdrawal {
+    pub id: String,
+    pub coins_spent: i64,
+    pub amount_paise: i64,
+    pub channel: String,
+    #[serde(default)]
+    pub destination_label: String,
+    pub status: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct WalkSummary {
+    pub coin_balance: i64,
+    #[serde(default)]
+    pub lifetime_coins_earned: i64,
+    #[serde(default)]
+    pub lifetime_steps: i64,
+    #[serde(default)]
+    pub daily_step_goal: i64,
+    #[serde(default)]
+    pub coins_per_1000_steps: i64,
+    #[serde(default)]
+    pub paise_per_coin: i64,
+    #[serde(default)]
+    pub newly_earned_coins: i64,
+    #[serde(default)]
+    pub credited_paise: i64,
+    #[serde(default)]
+    pub wallet: Option<PatientWalletSummary>,
+    #[serde(default)]
+    pub daily_logs: Vec<WalkDayLog>,
+    #[serde(default)]
+    pub transactions: Vec<WalkTransaction>,
+    #[serde(default)]
+    pub withdrawals: Vec<WalkWithdrawal>,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorLedgerEntry {
     pub id: String,
@@ -1989,6 +2066,248 @@ impl SupabaseClient {
         Ok((valid_session, summary))
     }
 
+    async fn fetch_walk_summary_inner(
+        &self,
+        valid_session: &AuthSession,
+    ) -> Result<WalkSummary, SupabaseError> {
+        #[derive(Deserialize)]
+        struct WalkBalanceRpcRow {
+            coin_balance: i64,
+            lifetime_coins_earned: i64,
+            lifetime_steps: i64,
+            daily_step_goal: i64,
+            #[serde(default)]
+            coins_per_1000_steps: i64,
+            #[serde(default)]
+            paise_per_coin: i64,
+        }
+
+        let summary_res = self
+            .authenticated_headers(self.http.post(self.rpc_url("get_my_walk_summary")), valid_session)
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<WalkBalanceRpcRow> = Self::read_json(summary_res).await?;
+        let head = rows.into_iter().next().ok_or_else(|| {
+            SupabaseError::Api("Could not load Walk&Earn account summary.".into())
+        })?;
+
+        let pid_filter = format!("eq.{}", valid_session.user.id);
+        let logs_res = self
+            .authenticated_headers(
+                self.http.get(self.rest_url("patient_walk_daily_logs")).query(&[
+                    ("select", "activity_date,steps,coins_awarded,distance_meters,calories,source,updated_at"),
+                    ("patient_id", pid_filter.as_str()),
+                    ("order", "activity_date.desc"),
+                    ("limit", "31"),
+                ]),
+                valid_session,
+            )
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let daily_logs: Vec<WalkDayLog> = if logs_res.status().is_success() {
+            Self::read_json(logs_res).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let tx_res = self
+            .authenticated_headers(
+                self.http.get(self.rest_url("patient_walk_transactions")).query(&[
+                    ("select", "id,entry_type,coins_delta,coins_after,rupees_paise,description,created_at"),
+                    ("patient_id", pid_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "40"),
+                ]),
+                valid_session,
+            )
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let transactions: Vec<WalkTransaction> = if tx_res.status().is_success() {
+            Self::read_json(tx_res).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let wd_res = self
+            .authenticated_headers(
+                self.http.get(self.rest_url("patient_walk_withdrawals")).query(&[
+                    ("select", "id,coins_spent,amount_paise,channel,destination_label,status,created_at"),
+                    ("patient_id", pid_filter.as_str()),
+                    ("order", "created_at.desc"),
+                    ("limit", "30"),
+                ]),
+                valid_session,
+            )
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let withdrawals: Vec<WalkWithdrawal> = if wd_res.status().is_success() {
+            Self::read_json(wd_res).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        Ok(WalkSummary {
+            coin_balance: head.coin_balance,
+            lifetime_coins_earned: head.lifetime_coins_earned,
+            lifetime_steps: head.lifetime_steps,
+            daily_step_goal: head.daily_step_goal,
+            coins_per_1000_steps: head.coins_per_1000_steps,
+            paise_per_coin: head.paise_per_coin,
+            newly_earned_coins: 0,
+            credited_paise: 0,
+            wallet: None,
+            daily_logs,
+            transactions,
+            withdrawals,
+        })
+    }
+
+    pub async fn get_walk_summary(
+        &self,
+        session: &AuthSession,
+    ) -> Result<(AuthSession, WalkSummary), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let summary = self.fetch_walk_summary_inner(&valid_session).await?;
+        Ok((valid_session, summary))
+    }
+
+    pub async fn sync_walk_steps(
+        &self,
+        session: &AuthSession,
+        activity_date: &str,
+        steps: i64,
+        source: &str,
+        daily_goal: Option<i64>,
+    ) -> Result<(AuthSession, WalkSummary), SupabaseError> {
+        #[derive(Deserialize)]
+        struct SyncStepRow {
+            #[serde(default)]
+            newly_earned_coins: i64,
+        }
+
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let sync_res = self
+            .authenticated_headers(self.http.post(self.rpc_url("sync_my_walk_steps")), &valid_session)
+            .json(&json!({
+                "p_activity_date": activity_date.trim(),
+                "p_steps": steps.clamp(0, 100_000),
+                "p_source": source,
+                "p_daily_goal": daily_goal,
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<SyncStepRow> = Self::read_json(sync_res).await?;
+        let gained = rows.into_iter().next().map(|r| r.newly_earned_coins).unwrap_or(0);
+        let mut summary = self.fetch_walk_summary_inner(&valid_session).await?;
+        summary.newly_earned_coins = gained;
+        Ok((valid_session, summary))
+    }
+
+    pub async fn redeem_walk_coins_to_wallet(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        coins: i64,
+    ) -> Result<(AuthSession, WalkSummary), SupabaseError> {
+        #[derive(Deserialize)]
+        struct BeginRedemptionRow {
+            withdrawal_id: String,
+            #[serde(default)]
+            amount_paise: i64,
+        }
+        #[derive(Deserialize)]
+        struct BridgeWalletResponse {
+            wallet: PatientWalletSummary,
+            #[serde(default)]
+            credited_paise: i64,
+        }
+
+        if !(50..=100_000).contains(&coins) {
+            return Err(SupabaseError::Api(
+                "Minimum 50 coins (₹5) required to redeem to MedLive Wallet.".into(),
+            ));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let begin_res = self
+            .authenticated_headers(
+                self.http.post(self.rpc_url("begin_my_walk_wallet_redemption")),
+                &valid_session,
+            )
+            .json(&json!({ "p_coins": coins }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let rows: Vec<BeginRedemptionRow> = Self::read_json(begin_res).await?;
+        let claimed = rows.into_iter().next().ok_or_else(|| {
+            SupabaseError::Api("Could not start Walk&Earn wallet transfer.".into())
+        })?;
+
+        let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "patient-wallet")?;
+        let bridge_res = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "action": "walk_redeem_wallet",
+                "withdrawal_id": claimed.withdrawal_id,
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let bridge: BridgeWalletResponse = Self::read_json(bridge_res).await?;
+
+        let mut summary = self.fetch_walk_summary_inner(&valid_session).await?;
+        summary.wallet = Some(bridge.wallet);
+        summary.credited_paise = if bridge.credited_paise > 0 {
+            bridge.credited_paise
+        } else {
+            claimed.amount_paise
+        };
+        Ok((valid_session, summary))
+    }
+
+    pub async fn request_walk_withdrawal(
+        &self,
+        session: &AuthSession,
+        coins: i64,
+        channel: &str,
+        destination: &str,
+    ) -> Result<(AuthSession, WalkSummary), SupabaseError> {
+        if !(200..=100_000).contains(&coins) {
+            return Err(SupabaseError::Api(
+                "Minimum 200 coins (₹20) required for UPI or Bank withdrawal.".into(),
+            ));
+        }
+        if destination.trim().len() < 4 {
+            return Err(SupabaseError::Api(
+                "Enter a valid UPI ID or bank account reference.".into(),
+            ));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let res = self
+            .authenticated_headers(
+                self.http.post(self.rpc_url("request_my_walk_withdrawal")),
+                &valid_session,
+            )
+            .json(&json!({
+                "p_coins": coins,
+                "p_channel": channel,
+                "p_destination": destination.trim(),
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let _: serde_json::Value = Self::read_json(res).await?;
+        let summary = self.fetch_walk_summary_inner(&valid_session).await?;
+        Ok((valid_session, summary))
+    }
+
 
     pub async fn update_doctor_profile(
         &self,
@@ -3242,6 +3561,53 @@ mod tests {
         let (_reply2, spec2, urg2) = build_carecore_ai_triage("itchy skin rash for 3 days");
         assert_eq!(spec2, "Dermatology");
         assert_eq!(urg2, "routine");
+    }
+
+    #[test]
+    fn compute_walk_coins_awards_20_per_1000_steps() {
+        assert_eq!(compute_walk_coins(0), 0);
+        assert_eq!(compute_walk_coins(999), 19);
+        assert_eq!(compute_walk_coins(1000), 20);
+        assert_eq!(compute_walk_coins(5000), 100);
+        assert_eq!(compute_walk_coins(-100), 0);
+    }
+
+    #[test]
+    fn walk_summary_deserializes_with_logs_and_withdrawals() {
+        let raw = r#"{
+            "coin_balance": 240,
+            "lifetime_coins_earned": 440,
+            "lifetime_steps": 22000,
+            "daily_step_goal": 6000,
+            "coins_per_1000_steps": 20,
+            "paise_per_coin": 10,
+            "daily_logs": [
+                {
+                    "activity_date": "2026-12-02",
+                    "steps": 4500,
+                    "coins_awarded": 90,
+                    "distance_meters": 3420,
+                    "calories": 180,
+                    "source": "device_sensor"
+                }
+            ],
+            "transactions": [],
+            "withdrawals": [
+                {
+                    "id": "w1",
+                    "coins_spent": 200,
+                    "amount_paise": 2000,
+                    "channel": "medlive_wallet",
+                    "destination_label": "MedLive Wallet (Instant)",
+                    "status": "completed"
+                }
+            ]
+        }"#;
+        let summary: WalkSummary = serde_json::from_str(raw).unwrap();
+        assert_eq!(summary.coin_balance, 240);
+        assert_eq!(summary.daily_logs.len(), 1);
+        assert_eq!(summary.daily_logs[0].coins_awarded, 90);
+        assert_eq!(summary.withdrawals[0].amount_paise, 2000);
     }
 }
 
