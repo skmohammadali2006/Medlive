@@ -1030,7 +1030,11 @@ impl SupabaseClient {
         }
 
         let http = Client::builder()
-            .timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(12))
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
             .build()
             .map_err(|_| SupabaseError::InvalidConfiguration("could not initialise the HTTP client".into()))?;
 

@@ -15,7 +15,7 @@ use medlive_supabase::{
     DoctorBankPayoutDetails, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry,
     DoctorProfile, DoctorProfileInput, DoctorRequest, DoctorServiceArea, DoctorServiceAreaInput,
     DoctorSignatureUpload, DoctorWalletSummary, DoctorWithdrawalRequest, Prescription,
-    PrescriptionInput, SignUpOutcome, SupabaseClient,
+    PrescriptionInput, SignUpOutcome, SupabaseClient, SupabaseError,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -329,6 +329,191 @@ fn medicine_payload(lines: &str) -> serde_json::Value {
     serde_json::Value::Array(medicines)
 }
 
+fn decode_stored_doctor_bundle(raw: &str) -> Option<(AuthSession, Option<DoctorProfile>)> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if let Some(session_val) = val.get("session") {
+        let session = serde_json::from_value::<AuthSession>(session_val.clone()).ok()?;
+        let profile = val
+            .get("profile")
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value::<DoctorProfile>(v.clone()).ok());
+        Some((session, profile))
+    } else {
+        let session = serde_json::from_value::<AuthSession>(val).ok()?;
+        Some((session, None))
+    }
+}
+
+fn encode_stored_doctor_bundle(
+    session: &AuthSession,
+    profile: Option<&DoctorProfile>,
+) -> Option<String> {
+    serde_json::to_string(&serde_json::json!({
+        "session": session,
+        "profile": profile,
+    }))
+    .ok()
+}
+
+fn doctor_session_expiring_soon(session: &AuthSession) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(i64::MAX);
+    session.expires_at.is_none_or(|exp| exp <= now + 90)
+}
+
+fn is_doctor_auth_invalid(err: &SupabaseError) -> bool {
+    match err {
+        SupabaseError::SessionExpired => true,
+        SupabaseError::Api(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("401")
+                || lower.contains("403")
+                || lower.contains("jwt")
+                || lower.contains("expired")
+                || lower.contains("invalid")
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_doctor_profile_fields(
+    saved: &DoctorProfile,
+    mut full_name: Signal<String>,
+    mut phone: Signal<String>,
+    mut bio: Signal<String>,
+    mut years_experience: Signal<String>,
+    mut registration_number: Signal<String>,
+    mut registration_council: Signal<String>,
+) {
+    full_name.set(saved.full_name.clone());
+    phone.set(saved.phone.clone().unwrap_or_default());
+    bio.set(saved.bio.clone().unwrap_or_default());
+    years_experience.set(saved.years_experience.to_string());
+    registration_number.set(saved.registration_number.clone().unwrap_or_default());
+    registration_council.set(saved.registration_council.clone().unwrap_or_default());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_doctor_secondary_fetches(
+    c: SupabaseClient,
+    base_session: AuthSession,
+    mut session: Signal<Option<AuthSession>>,
+    mut qa_questions: Signal<Vec<CommunityQaQuestion>>,
+    mut requests: Signal<Vec<DoctorRequest>>,
+    mut ledger: Signal<Vec<DoctorLedgerEntry>>,
+    mut wallet: Signal<Option<DoctorWalletSummary>>,
+    mut withdrawals: Signal<Vec<DoctorWithdrawalRequest>>,
+    mut credentials: Signal<Vec<DoctorCredential>>,
+    mut service_areas: Signal<Vec<DoctorServiceArea>>,
+    mut error: Signal<String>,
+) {
+    let base_token = base_session.access_token.clone();
+    {
+        let c = c.clone();
+        spawn(async move {
+            if let Ok(qas) = c.list_community_qa(20).await {
+                qa_questions.set(qas);
+            }
+        });
+    }
+    {
+        let c = c.clone();
+        let s = base_session.clone();
+        let tok = base_token.clone();
+        spawn(async move {
+            match c.list_doctor_requests(&s).await {
+                Ok((updated, rows)) => {
+                    if updated.access_token != tok {
+                        session.set(Some(updated));
+                    }
+                    requests.set(rows);
+                }
+                Err(err) => error.set(err.to_string()),
+            }
+        });
+    }
+    {
+        let c = c.clone();
+        let s = base_session.clone();
+        let tok = base_token.clone();
+        spawn(async move {
+            match c.list_doctor_ledger(&s).await {
+                Ok((updated, rows)) => {
+                    if updated.access_token != tok {
+                        session.set(Some(updated));
+                    }
+                    ledger.set(rows);
+                }
+                Err(err) => error.set(err.to_string()),
+            }
+        });
+    }
+    {
+        let c = c.clone();
+        let s = base_session.clone();
+        let tok = base_token.clone();
+        spawn(async move {
+            match c.get_doctor_wallet_summary(&s).await {
+                Ok((updated, summary)) => {
+                    if updated.access_token != tok {
+                        session.set(Some(updated));
+                    }
+                    wallet.set(Some(summary));
+                }
+                Err(err) => error.set(format!("Wallet summary unavailable: {err}")),
+            }
+        });
+    }
+    {
+        let c = c.clone();
+        let s = base_session.clone();
+        let tok = base_token.clone();
+        spawn(async move {
+            match c.list_doctor_withdrawals(&s).await {
+                Ok((updated, rows)) => {
+                    if updated.access_token != tok {
+                        session.set(Some(updated));
+                    }
+                    withdrawals.set(rows);
+                }
+                Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
+            }
+        });
+    }
+    {
+        let c = c.clone();
+        let s = base_session.clone();
+        let tok = base_token.clone();
+        spawn(async move {
+            match c.list_doctor_credentials(&s).await {
+                Ok((updated, rows)) => {
+                    if updated.access_token != tok {
+                        session.set(Some(updated));
+                    }
+                    credentials.set(rows);
+                }
+                Err(err) => error.set(err.to_string()),
+            }
+        });
+    }
+    {
+        spawn(async move {
+            match c.list_my_doctor_service_areas(&base_session).await {
+                Ok((updated, rows)) => {
+                    if updated.access_token != base_token {
+                        session.set(Some(updated));
+                    }
+                    service_areas.set(rows);
+                }
+                Err(err) => error.set(err.to_string()),
+            }
+        });
+    }
+}
+
 fn main() { dioxus::launch(App); }
 
 fn App() -> Element {
@@ -455,47 +640,79 @@ fn App() -> Element {
         spawn(async move {
             let stored = SecureSessionStore::load_async().await.ok().flatten();
             if let (Some(auth_client), Some(serialized)) = (auth_client, stored) {
-                if let Ok(saved_session) = serde_json::from_str::<AuthSession>(&serialized) {
+                if let Some((saved_session, cached_profile)) = decode_stored_doctor_bundle(&serialized) {
+                    let has_cached_profile = cached_profile.is_some();
+                    if let Some(ref saved_profile) = cached_profile {
+                        apply_doctor_profile_fields(
+                            saved_profile,
+                            full_name,
+                            phone,
+                            bio,
+                            years_experience,
+                            registration_number,
+                            registration_council,
+                        );
+                        profile.set(Some(saved_profile.clone()));
+                        session.set(Some(saved_session.clone()));
+                        session_restore_complete.set(true);
+                        auth_restoring.set(false);
+                    }
+
+                    let needs_refresh = doctor_session_expiring_soon(&saved_session);
+                    if !needs_refresh && has_cached_profile {
+                        spawn_doctor_secondary_fetches(
+                            auth_client.clone(),
+                            saved_session.clone(),
+                            session,
+                            qa_questions,
+                            requests,
+                            ledger,
+                            wallet,
+                            withdrawals,
+                            credentials,
+                            service_areas,
+                            error,
+                        );
+                    }
+
                     match auth_client.get_doctor_profile(&saved_session).await {
-                        Ok((mut current_session, Some(saved_profile))) => {
-                            full_name.set(saved_profile.full_name.clone());
-                            phone.set(saved_profile.phone.clone().unwrap_or_default());
-                            bio.set(saved_profile.bio.clone().unwrap_or_default());
-                            years_experience.set(saved_profile.years_experience.to_string());
-                            registration_number.set(saved_profile.registration_number.clone().unwrap_or_default());
-                            registration_council.set(saved_profile.registration_council.clone().unwrap_or_default());
-                            profile.set(Some(saved_profile));
-                            if let Ok(qas) = auth_client.list_community_qa(20).await {
-                                qa_questions.set(qas);
+                        Ok((current_session, maybe_profile)) => {
+                            if let Some(ref saved_profile) = maybe_profile {
+                                apply_doctor_profile_fields(
+                                    saved_profile,
+                                    full_name,
+                                    phone,
+                                    bio,
+                                    years_experience,
+                                    registration_number,
+                                    registration_council,
+                                );
+                                profile.set(Some(saved_profile.clone()));
                             }
-                            match auth_client.list_doctor_requests(&current_session).await {
-                                Ok((updated, rows)) => { current_session = updated; requests.set(rows); }
-                                Err(err) => error.set(err.to_string()),
+                            session.set(Some(current_session.clone()));
+                            if maybe_profile.is_some() && (needs_refresh || !has_cached_profile) {
+                                spawn_doctor_secondary_fetches(
+                                    auth_client,
+                                    current_session,
+                                    session,
+                                    qa_questions,
+                                    requests,
+                                    ledger,
+                                    wallet,
+                                    withdrawals,
+                                    credentials,
+                                    service_areas,
+                                    error,
+                                );
                             }
-                            match auth_client.list_doctor_ledger(&current_session).await {
-                                Ok((updated, rows)) => { current_session = updated; ledger.set(rows); }
-                                Err(err) => error.set(err.to_string()),
-                            }
-                            match auth_client.get_doctor_wallet_summary(&current_session).await {
-                                Ok((updated, summary)) => { current_session = updated; wallet.set(Some(summary)); }
-                                Err(err) => error.set(format!("Wallet summary unavailable: {err}")),
-                            }
-                            match auth_client.list_doctor_withdrawals(&current_session).await {
-                                Ok((updated, rows)) => { current_session = updated; withdrawals.set(rows); }
-                                Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
-                            }
-                            match auth_client.list_doctor_credentials(&current_session).await {
-                                Ok((updated, rows)) => { current_session = updated; credentials.set(rows); }
-                                Err(err) => error.set(err.to_string()),
-                            }
-                            match auth_client.list_my_doctor_service_areas(&current_session).await {
-                                Ok((updated, rows)) => { current_session = updated; service_areas.set(rows); }
-                                Err(err) => error.set(err.to_string()),
-                            }
-                            session.set(Some(current_session));
                         }
-                        Ok((updated_session, None)) => session.set(Some(updated_session)),
-                        Err(_) => { let _ = SecureSessionStore::clear_async().await; }
+                        Err(err) => {
+                            if !has_cached_profile || is_doctor_auth_invalid(&err) {
+                                profile.set(None);
+                                session.set(None);
+                                let _ = SecureSessionStore::clear_async().await;
+                            }
+                        }
                     }
                 } else {
                     let _ = SecureSessionStore::clear_async().await;
@@ -509,10 +726,11 @@ fn App() -> Element {
     use_effect(move || {
         if !session_restore_complete() { return; }
         let current = session();
+        let current_profile = profile();
         spawn(async move {
             match current {
                 Some(active) => {
-                    if let Ok(serialized) = serde_json::to_string(&active) {
+                    if let Some(serialized) = encode_stored_doctor_bundle(&active, current_profile.as_ref()) {
                         let _ = SecureSessionStore::save_async(serialized).await;
                     }
                 }
@@ -795,7 +1013,7 @@ fn App() -> Element {
             div { class: "ml-care-app",
                 section { class: "ml-splash ml-splash--doctor",
                     div { class: "ml-splash-inner",
-                        img { class: "ml-splash-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care" }
+                        img { class: "ml-splash-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care", decoding: "async" }
                         span { class: "ml-splash-title is-doctor", "MedLive Care" }
                     }
                 }
@@ -838,7 +1056,7 @@ fn App() -> Element {
                                 }
                             }
                             div { class: "ml-auth-brand is-centered",
-                                img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care" }
+                                img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care", decoding: "async" }
                                 span { class: "ml-auth-brand-name", "MedLive Care" }
                             }
                             div { class: "ml-auth-heading is-centered",
@@ -926,70 +1144,36 @@ fn App() -> Element {
                                             };
                                             match result {
                                                 Ok(Some(s)) => {
-                                                    let (mut current_session, current_profile) = match c.get_doctor_profile(&s).await {
+                                                    let (current_session, current_profile) = match c.get_doctor_profile(&s).await {
                                                         Ok(v) => v,
                                                         Err(err) => { error.set(err.to_string()); loading.set(false); return; }
                                                     };
                                                     if let Some(ref saved) = current_profile {
-                                                        full_name.set(saved.full_name.clone());
-                                                        phone.set(saved.phone.clone().unwrap_or_default());
-                                                        bio.set(saved.bio.clone().unwrap_or_default());
-                                                        years_experience.set(saved.years_experience.to_string());
-                                                        registration_number.set(saved.registration_number.clone().unwrap_or_default());
-                                                        registration_council.set(saved.registration_council.clone().unwrap_or_default());
-                                                    }
-                                                    if let Ok(qas) = c.list_community_qa(20).await {
-                                                        qa_questions.set(qas);
+                                                        apply_doctor_profile_fields(
+                                                            saved,
+                                                            full_name,
+                                                            phone,
+                                                            bio,
+                                                            years_experience,
+                                                            registration_number,
+                                                            registration_council,
+                                                        );
                                                     }
                                                     session.set(Some(current_session.clone()));
                                                     profile.set(current_profile);
-                                                    match c.list_doctor_requests(&current_session).await {
-                                                        Ok((updated_session, rows)) => {
-                                                            current_session = updated_session;
-                                                            session.set(Some(current_session.clone()));
-                                                            requests.set(rows);
-                                                        }
-                                                        Err(err) => error.set(err.to_string()),
-                                                    }
-                                                    match c.list_doctor_ledger(&current_session).await {
-                                                        Ok((updated_session, rows)) => {
-                                                            current_session = updated_session;
-                                                            session.set(Some(current_session.clone()));
-                                                            ledger.set(rows);
-                                                        }
-                                                        Err(err) => error.set(err.to_string()),
-                                                    }
-                                                    match c.get_doctor_wallet_summary(&current_session).await {
-                                                        Ok((updated_session, summary)) => {
-                                                            current_session = updated_session;
-                                                            session.set(Some(current_session.clone()));
-                                                            wallet.set(Some(summary));
-                                                        }
-                                                        Err(err) => error.set(format!("Wallet summary unavailable: {err}")),
-                                                    }
-                                                    match c.list_doctor_withdrawals(&current_session).await {
-                                                        Ok((updated_session, rows)) => {
-                                                            current_session = updated_session;
-                                                            session.set(Some(current_session.clone()));
-                                                            withdrawals.set(rows);
-                                                        }
-                                                        Err(err) => error.set(format!("Withdrawal history unavailable: {err}")),
-                                                    }
-                                                    match c.list_doctor_credentials(&current_session).await {
-                                                        Ok((updated_session, rows)) => {
-                                                            current_session = updated_session;
-                                                            session.set(Some(current_session.clone()));
-                                                            credentials.set(rows);
-                                                        }
-                                                        Err(err) => error.set(err.to_string()),
-                                                    }
-                                                    match c.list_my_doctor_service_areas(&current_session).await {
-                                                        Ok((updated_session, rows)) => {
-                                                            session.set(Some(updated_session));
-                                                            service_areas.set(rows);
-                                                        }
-                                                        Err(err) => error.set(err.to_string()),
-                                                    }
+                                                    spawn_doctor_secondary_fetches(
+                                                        c,
+                                                        current_session,
+                                                        session,
+                                                        qa_questions,
+                                                        requests,
+                                                        ledger,
+                                                        wallet,
+                                                        withdrawals,
+                                                        credentials,
+                                                        service_areas,
+                                                        error,
+                                                    );
                                                 }
                                                 Ok(None) => notice.set("Account created. Confirm your email, then sign in to complete professional verification.".to_string()),
                                                 Err(err) => error.set(err.to_string()),
@@ -1029,7 +1213,7 @@ fn App() -> Element {
                 } else {
                     header { class: "ml-care-topbar",
                         div { class: "ml-brand",
-                            img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care" }
+                            img { class: "ml-brand-logo", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care", decoding: "async" }
                             div { class: "ml-brand-stack",
                                 span { class: "ml-brand-name", "MedLive Care" }
                                 span { class: "ml-brand-sub", "Professional onboarding" }

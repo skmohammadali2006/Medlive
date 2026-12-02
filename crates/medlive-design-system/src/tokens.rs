@@ -332,7 +332,6 @@ pub fn clinical_stylesheet() -> String {
 
     format!(
         r#"/* Medlive Clinical Design System — generated directly in Rust */
-@import url('https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 :root {{
   color-scheme: light;
 {light_vars}
@@ -2774,10 +2773,9 @@ input[type="file"] {{
   gap: 2px;
   padding: 5px;
   border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--color-background-surface) 97%, transparent);
-  backdrop-filter: blur(16px);
+  background: rgba(255, 255, 255, 0.96);
   border: 1px solid var(--color-border);
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
 }}
 .ml-nav-item, .ml-care-nav-item {{
   position: relative;
@@ -2947,18 +2945,48 @@ input[type="file"] {{
   box-shadow: 0 4px 12px rgba(16, 30, 90, 0.24);
 }}
 
-/* Walk & Earn Workspace (Crisp MedLive Clinical Surface) */
+/* Walk & Earn Workspace (Flagship Clinical Fintech Fitness Surface) */
+.ml-walk-topbar {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.ml-walk-sensor-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 750;
+  background: #E8F7EE;
+  color: #0F8A4B;
+  border: 1px solid rgba(15, 138, 75, 0.18);
+}}
+.ml-walk-sensor-pill.is-pending {{
+  background: #FEF5E7;
+  color: #B45309;
+  border-color: rgba(180, 83, 9, 0.22);
+}}
+.ml-walk-sensor-dot {{
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 0 0 0 3px rgba(15, 138, 75, 0.18);
+}}
 .ml-walk-hero {{
   position: relative;
   overflow: hidden;
-  border-radius: 22px;
+  border-radius: 24px;
   padding: 18px;
-  background: linear-gradient(180deg, #F6F9FE 0%, #FFFFFF 44%);
-  border: 1px solid #E2E8F0;
+  background: linear-gradient(155deg, #FFFFFF 0%, #F4F8FF 58%, #EAF3FF 100%);
+  border: 1px solid #DCE6F4;
   color: var(--color-text-primary);
   display: grid;
   gap: 16px;
-  box-shadow: 0 10px 26px rgba(16, 30, 90, 0.06);
+  box-shadow: 0 14px 32px rgba(16, 30, 90, 0.08);
 }}
 .ml-walk-hero-row {{
   display: flex;
@@ -2968,18 +2996,18 @@ input[type="file"] {{
 }}
 .ml-walk-ring-wrap {{
   position: relative;
-  width: 112px;
-  height: 112px;
+  width: 116px;
+  height: 116px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
   background: #FFFFFF;
   border-radius: 999px;
-  box-shadow: 0 6px 18px rgba(16, 30, 90, 0.08);
+  box-shadow: 0 8px 22px rgba(16, 30, 90, 0.10), inset 0 0 0 1px #E6EEF8;
 }}
 .ml-walk-ring-svg {{
-  width: 112px;
-  height: 112px;
+  width: 116px;
+  height: 116px;
   transform: rotate(-90deg);
 }}
 .ml-walk-ring-center {{
@@ -2992,9 +3020,9 @@ input[type="file"] {{
   text-align: center;
 }}
 .ml-walk-ring-val {{
-  font-size: 20px;
+  font-size: 21px;
   font-weight: 850;
-  line-height: 1.05;
+  line-height: 1.04;
   color: #101E5A;
   font-variant-numeric: tabular-nums;
 }}
@@ -3003,24 +3031,35 @@ input[type="file"] {{
   font-weight: 700;
   color: var(--color-text-tertiary);
   letter-spacing: 0.02em;
-  margin-top: 2px;
+  margin-top: 3px;
 }}
 .ml-walk-stats-col {{
   flex: 1;
+  min-width: 0;
   display: grid;
-  gap: 6px;
+  gap: 7px;
 }}
 .ml-walk-eyebrow-row {{
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12px;
+  gap: 6px;
+  width: fit-content;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  border: 1px solid #DCE7F5;
+  font-size: 11.5px;
   font-weight: 750;
-  color: var(--color-clinical-indigo);
+  color: #1976D2;
+}}
+.ml-walk-coin-row {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }}
 .ml-walk-coin-val {{
   margin: 0;
-  font-size: 28px;
+  font-size: 27px;
   font-weight: 850;
   letter-spacing: -0.025em;
   line-height: 1.08;
@@ -3028,20 +3067,38 @@ input[type="file"] {{
   font-variant-numeric: tabular-nums;
 }}
 .ml-walk-coin-sub {{
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 650;
   color: var(--color-text-secondary);
+}}
+.ml-walk-milestone-wrap {{
+  display: grid;
+  gap: 4px;
+  margin-top: 2px;
+}}
+.ml-walk-milestone-track {{
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: #E2EAF4;
+  overflow: hidden;
+}}
+.ml-walk-milestone-fill {{
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #101E5A 0%, #0AA6D8 100%);
+  transition: width 280ms var(--ease-standard);
 }}
 .ml-walk-kpi-row {{
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-radius: 14px;
-  background: #F8FAFC;
-  border: 1px solid #E8EEF5;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #E3EBF5;
   overflow: hidden;
 }}
 .ml-walk-kpi-cell {{
-  padding: 10px 8px;
+  padding: 10px 6px;
   display: grid;
   gap: 2px;
   text-align: center;
@@ -3050,15 +3107,67 @@ input[type="file"] {{
   border-left: 1px solid #E8EEF5;
 }}
 .ml-walk-kpi-cell strong {{
-  font-size: 14.5px;
-  font-weight: 800;
+  font-size: 14px;
+  font-weight: 850;
   color: #101E5A;
   font-variant-numeric: tabular-nums;
 }}
 .ml-walk-kpi-cell span {{
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 10px;
+  font-weight: 650;
   color: var(--color-text-tertiary);
+}}
+.ml-walk-quick-chips {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+.ml-walk-quick-chip {{
+  border: 1px solid #DBE4F0;
+  background: #F8FAFC;
+  color: #101E5A;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+}}
+.ml-walk-quick-chip:active {{
+  background: #EAF3FF;
+  border-color: #1976D2;
+}}
+.ml-walk-quick-chip.is-active {{
+  background: #101E5A;
+  color: #FFFFFF;
+  border-color: #101E5A;
+}}
+.ml-walk-manual-toggle {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px dashed #CBD5E1;
+  background: #F8FAFC;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}}
+.ml-walk-day-bar {{
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: #E2E8F0;
+  overflow: hidden;
+  margin-top: 3px;
+}}
+.ml-walk-day-bar > span {{
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #101E5A, #0AA6D8);
 }}
 
 /* Segmented Capsule Switcher (7D | 14D | 30D & Channels) */
@@ -3182,6 +3291,25 @@ input[type="file"] {{
 [data-theme="dark"] .ml-seg-btn.is-active {{
   background: #0F172A;
   color: #FFFFFF;
+}}
+[data-theme="dark"] .ml-walk-eyebrow-row,
+[data-theme="dark"] .ml-walk-quick-chip,
+[data-theme="dark"] .ml-walk-manual-toggle,
+[data-theme="dark"] .ml-walk-date-pill {{
+  background: #1E293B;
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #E2E8F0;
+}}
+[data-theme="dark"] .ml-walk-date-pill.is-active {{
+  background: #1E3A5F;
+  border-color: #0AA6D8;
+}}
+[data-theme="dark"] .ml-walk-date-pill span {{
+  color: #38BDF8;
+}}
+[data-theme="dark"] .ml-walk-milestone-track,
+[data-theme="dark"] .ml-walk-day-bar {{
+  background: #334155;
 }}
 
 /* Pull-to-refresh Indicator */
