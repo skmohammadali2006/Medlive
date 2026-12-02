@@ -1,0 +1,10 @@
+name = "medlive-admin-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-20"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+ENVIRONMENT = "production"
+ALLOW_DEV_ACCESS_BYPASS = "false"
+# Set CF_ACCESS_TEAM_DOMAIN (e.g. medlive.cloudflareaccess.com) and CF_ACCESS_AUD in Cloudflare Dashboard or wrangler secrets.
+# Store ADMIN_SUPABASE_SERVICE_ROLE_KEY, PATIENT_SUPABASE_SERVICE_ROLE_KEY, DOCTOR_SUPABASE_SERVICE_ROLE_KEY strictly as Wrangler Secrets.

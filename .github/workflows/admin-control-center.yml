@@ -1,0 +1,62 @@
+name: Admin Control Center checks
+
+permissions:
+  contents: read
+
+concurrency:
+  group: admin-control-center-${{ github.ref }}
+  cancel-in-progress: false
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+    paths:
+      - "pnpm-workspace.yaml"
+      - "packages/admin-shared/**"
+      - "services/medlive-admin-api/**"
+      - "apps/medlive-admin/**"
+      - "supabase/admin-sql/**"
+      - ".github/workflows/admin-control-center.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "pnpm-workspace.yaml"
+      - "packages/admin-shared/**"
+      - "services/medlive-admin-api/**"
+      - "apps/medlive-admin/**"
+      - "supabase/admin-sql/**"
+      - ".github/workflows/admin-control-center.yml"
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - name: Install Admin workspace dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Typecheck shared contract, Worker API & Admin Web UI
+        run: |
+          pnpm --filter @medlive/admin-shared typecheck
+          pnpm --filter @medlive/admin-api typecheck
+          pnpm --filter @medlive/admin-web typecheck
+
+      - name: Run Admin API RBAC & security tests
+        run: pnpm --filter @medlive/admin-api test
+
+      - name: Build Admin Web production bundle
+        run: pnpm --filter @medlive/admin-web build
