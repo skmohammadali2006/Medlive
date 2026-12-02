@@ -1714,7 +1714,8 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   color: var(--color-text-secondary);
   text-align: center;
 }}
-.ml-trust-chip svg {{ color: var(--color-accent); }}
+.ml-trust-chip svg {{ color: #334155; }}
+[data-theme="dark"] .ml-trust-chip svg {{ color: #CBD5E1; }}
 
 /* Symptom & Concern Grid */
 .ml-triage-grid {{
@@ -2653,12 +2654,16 @@ input[type="file"] {{
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: var(--color-accent-muted);
-  color: var(--color-accent);
+  background: #F1F5F9;
+  color: #334155;
   display: grid;
   place-items: center;
   flex-shrink: 0;
   font-weight: 800;
+}}
+[data-theme="dark"] .ml-auth-feature-icon {{
+  background: #1E293B;
+  color: #CBD5E1;
 }}
 .ml-auth-feature p {{ margin: 2px 0 0; font-size: 13px; color: var(--color-text-secondary); }}
 .ml-auth-actions {{ display: flex; flex-direction: column; gap: 10px; }}
@@ -2913,12 +2918,12 @@ input[type="file"] {{
 }}
 .ml-walk-fab-orb {{
   position: relative;
-  width: 62px;
-  height: 62px;
+  width: 60px;
+  height: 60px;
   border-radius: 999px;
-  padding: 2.5px;
-  background: conic-gradient(from 140deg, #F6E09D, #C9972C, #10B981, #F6E09D);
-  box-shadow: 0 12px 26px rgba(10, 48, 34, 0.34), 0 0 0 3px rgba(255, 255, 255, 0.88);
+  padding: 2px;
+  background: #FFFFFF;
+  box-shadow: 0 10px 24px rgba(16, 30, 90, 0.18), 0 0 0 1.5px #E2E8F0;
   display: grid;
   place-items: center;
 }}
@@ -2932,14 +2937,14 @@ input[type="file"] {{
 .ml-walk-fab-label {{
   padding: 3px 9px;
   border-radius: 999px;
-  background: linear-gradient(135deg, #0D2D22 0%, #124332 100%);
-  border: 1px solid rgba(232, 194, 102, 0.65);
-  color: #FBF0C7;
+  background: #101E5A;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
   font-size: 10.5px;
-  font-weight: 850;
+  font-weight: 800;
   letter-spacing: 0.01em;
   white-space: nowrap;
-  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.22);
+  box-shadow: 0 4px 12px rgba(16, 30, 90, 0.24);
 }}
 
 /* Walk & Earn Workspace (Crisp MedLive Clinical Surface) */

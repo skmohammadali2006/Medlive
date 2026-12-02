@@ -14,14 +14,19 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.Location
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.util.Calendar
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.Timer
 import kotlin.concurrent.schedule
 
@@ -434,11 +439,136 @@ class GeolocationPlugin(private val activity: Activity) {
   }
 
   private fun stepPrefs() =
-    activity.getSharedPreferences("medlive_walk_steps_v1", Activity.MODE_PRIVATE)
+    activity.applicationContext.getSharedPreferences("medlive_walk_steps_v1", Activity.MODE_PRIVATE)
 
   private fun todayDateKey(): String {
     val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
     return fmt.format(java.util.Date())
+  }
+
+  private fun todayMidnightMs(): Long {
+    val cal = Calendar.getInstance()
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    return cal.timeInMillis
+  }
+
+  private fun applyHardwareTotalLocked(hardwareTotal: Long): Long {
+    synchronized(stepLock) {
+      val prefs = stepPrefs()
+      val today = todayDateKey()
+      val savedToday = prefs.getLong("today_steps_$today", 0L)
+      val baselineDate = prefs.getString("baseline_date", null)
+      val lastHwTotal = prefs.getLong("last_hw_total", -1L)
+      val lastHwDate = prefs.getString("last_hw_date", null)
+      var baselineHw = prefs.getLong("baseline_hw", -1L)
+      var bootCarry = if (baselineDate == today) prefs.getLong("boot_carry", 0L) else 0L
+
+      val bootTimeMs = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+      val bootedToday = bootTimeMs >= todayMidnightMs()
+
+      if (baselineDate == null || baselineHw < 0L) {
+        // First initialization: if device booted today, all hardware steps happened today.
+        baselineHw = if (bootedToday) 0L else hardwareTotal
+        bootCarry = savedToday
+      } else if (baselineDate != today) {
+        // Rolled into a new day cleanly.
+        if (bootedToday) {
+          baselineHw = 0L
+        } else if (lastHwTotal >= 0L && hardwareTotal >= lastHwTotal) {
+          baselineHw = lastHwTotal
+        } else if (hardwareTotal < baselineHw) {
+          baselineHw = 0L
+        } else {
+          baselineHw = hardwareTotal
+        }
+        bootCarry = savedToday
+      } else if (hardwareTotal < baselineHw || (lastHwDate == today && lastHwTotal > hardwareTotal)) {
+        // Device rebooted mid-day: keep steps saved before reboot and count all post-reboot steps from 0.
+        bootCarry = savedToday
+        baselineHw = 0L
+      }
+
+      val computed = ((hardwareTotal - baselineHw).coerceAtLeast(0L) + bootCarry).coerceAtLeast(savedToday)
+      prefs.edit()
+        .putString("baseline_date", today)
+        .putLong("baseline_hw", baselineHw)
+        .putLong("boot_carry", bootCarry)
+        .putLong("last_hw_total", hardwareTotal)
+        .putString("last_hw_date", today)
+        .putLong("today_steps_$today", computed)
+        .apply()
+      latestHardwareTotal.set(hardwareTotal)
+      return computed
+    }
+  }
+
+  private fun recordLiveStepDetectorTick() {
+    synchronized(stepLock) {
+      val prefs = stepPrefs()
+      val today = todayDateKey()
+      val current = prefs.getLong("today_steps_$today", 0L) + 1L
+      var bootCarry = if (prefs.getString("baseline_date", null) == today) prefs.getLong("boot_carry", 0L) else 0L
+      // If TYPE_STEP_COUNTER hasn't flushed yet, reflect live detector tick in saved todaySteps.
+      if (latestHardwareTotal.get() < 0L) {
+        bootCarry += 1L
+      }
+      prefs.edit()
+        .putString("baseline_date", today)
+        .putLong("boot_carry", bootCarry)
+        .putLong("today_steps_$today", current)
+        .apply()
+    }
+  }
+
+  private fun ensureContinuousStepListener(sensorManager: SensorManager): SensorEventListener? {
+    if (!isActivityPermissionGranted()) return null
+    val appCtx = activity.applicationContext
+    synchronized(stepLock) {
+      if (sharedStepListener != null) return sharedStepListener
+      val counter = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+      val detector = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+      if (counter == null && detector == null) return null
+
+      if (stepHandlerThread == null) {
+        stepHandlerThread = HandlerThread("MedliveStepSensorThread").apply { start() }
+      }
+      val handler = Handler(stepHandlerThread!!.looper)
+
+      val listener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+          val sType = event?.sensor?.type ?: return
+          if (sType == Sensor.TYPE_STEP_COUNTER) {
+            val raw = event.values?.firstOrNull() ?: return
+            val hw = raw.toLong().coerceAtLeast(0L)
+            applyHardwareTotalLocked(hw)
+            pendingReadLatch?.countDown()
+          } else if (sType == Sensor.TYPE_STEP_DETECTOR) {
+            recordLiveStepDetectorTick()
+          }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+      }
+
+      try {
+        if (counter != null) {
+          sensorManager.registerListener(listener, counter, SensorManager.SENSOR_DELAY_UI, 0, handler)
+        }
+        if (detector != null) {
+          sensorManager.registerListener(listener, detector, SensorManager.SENSOR_DELAY_UI, 0, handler)
+        }
+        sharedStepListener = listener
+        appCtx.hashCode() // retain app context usage clearly
+      } catch (_: SecurityException) {
+        return null
+      } catch (_: RuntimeException) {
+        return null
+      }
+      return listener
+    }
   }
 
   private fun isActivityPermissionGranted(): Boolean {
@@ -456,14 +586,18 @@ class GeolocationPlugin(private val activity: Activity) {
   }
 
   fun checkActivityPermissionJson(): String {
-    val sensorManager = activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    val sensorManager = activity.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     val stepSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+      ?: sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+    if (sensorManager != null && isActivityPermissionGranted()) {
+      ensureContinuousStepListener(sensorManager)
+    }
     val savedToday = stepPrefs().getLong("today_steps_" + todayDateKey(), 0L)
     val json = JSONObject()
     json.put("available", stepSensor != null)
     json.put("permission", activityPermissionStateString())
     json.put("todaySteps", savedToday)
-    json.put("hardwareTotal", 0L)
+    json.put("hardwareTotal", latestHardwareTotal.get().coerceAtLeast(0L))
     return json.toString()
   }
 
@@ -489,73 +623,46 @@ class GeolocationPlugin(private val activity: Activity) {
   fun readDeviceTodayStepsJson(): String {
     val prefs = stepPrefs()
     val today = todayDateKey()
-    val savedToday = prefs.getLong("today_steps_$today", 0L)
-    val sensorManager = activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    val stepSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+    var savedToday = prefs.getLong("today_steps_$today", 0L)
+    val sensorManager = activity.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    val counterSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+    val detectorSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+    val hasSensor = counterSensor != null || detectorSensor != null
     val permState = activityPermissionStateString()
-    if (sensorManager == null || stepSensor == null || permState != "granted") {
+    if (sensorManager == null || !hasSensor || permState != "granted") {
       val fallback = JSONObject()
-      fallback.put("available", stepSensor != null)
+      fallback.put("available", hasSensor)
       fallback.put("permission", permState)
       fallback.put("todaySteps", savedToday)
-      fallback.put("hardwareTotal", 0L)
+      fallback.put("hardwareTotal", latestHardwareTotal.get().coerceAtLeast(0L))
       return fallback.toString()
     }
 
-    var capturedTotal = -1L
-    val latch = CountDownLatch(1)
-    val listener = object : SensorEventListener {
-      override fun onSensorChanged(event: SensorEvent?) {
-        val raw = event?.values?.firstOrNull()
-        if (raw != null && capturedTotal < 0L) {
-          capturedTotal = raw.toLong().coerceAtLeast(0L)
-          latch.countDown()
+    val listener = ensureContinuousStepListener(sensorManager)
+    if (listener != null) {
+      val prevTotal = latestHardwareTotal.get()
+      val latch = CountDownLatch(1)
+      pendingReadLatch = latch
+      try {
+        // Flush FIFO hardware batch immediately so pending steps emit without waiting for the next physical step.
+        sensorManager.flush(listener)
+        val waitMs = if (prevTotal < 0L) 2200L else 600L
+        latch.await(waitMs, TimeUnit.MILLISECONDS)
+      } catch (_: Exception) {
+      } finally {
+        if (pendingReadLatch === latch) {
+          pendingReadLatch = null
         }
       }
-
-      override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
-    try {
-      sensorManager.registerListener(listener, stepSensor, SensorManager.SENSOR_DELAY_NORMAL)
-      latch.await(1600L, TimeUnit.MILLISECONDS)
-    } catch (_: Exception) {
-    } finally {
-      try {
-        sensorManager.unregisterListener(listener)
-      } catch (_: Exception) {
-      }
-    }
-
-    var todaySteps = savedToday
-    var hardwareTotal = 0L
-    if (capturedTotal >= 0L) {
-      hardwareTotal = capturedTotal
-      val baselineDate = prefs.getString("baseline_date", null)
-      var baselineHw = prefs.getLong("baseline_hw", -1L)
-      var bootCarry = if (baselineDate == today) prefs.getLong("boot_carry", 0L) else 0L
-      if (baselineDate != today || baselineHw < 0L) {
-        baselineHw = capturedTotal
-        bootCarry = savedToday
-      } else if (capturedTotal < baselineHw) {
-        // Device rebooted mid-day: preserve already recorded steps before hardware counter reset.
-        bootCarry = savedToday
-        baselineHw = capturedTotal
-      }
-      todaySteps = (capturedTotal - baselineHw).coerceAtLeast(0L) + bootCarry
-      prefs.edit()
-        .putString("baseline_date", today)
-        .putLong("baseline_hw", baselineHw)
-        .putLong("boot_carry", bootCarry)
-        .putLong("today_steps_$today", todaySteps)
-        .apply()
-    }
-
+    savedToday = stepPrefs().getLong("today_steps_$today", savedToday)
+    val hwTotal = latestHardwareTotal.get().coerceAtLeast(0L)
     val out = JSONObject()
     out.put("available", true)
     out.put("permission", "granted")
-    out.put("todaySteps", todaySteps)
-    out.put("hardwareTotal", hardwareTotal)
+    out.put("todaySteps", savedToday)
+    out.put("hardwareTotal", hwTotal)
     return out.toString()
   }
 
@@ -641,6 +748,14 @@ class GeolocationPlugin(private val activity: Activity) {
     private val installedBackActivities = java.util.Collections.newSetFromMap(
       java.util.WeakHashMap<Activity, Boolean>()
     )
+    private val stepLock = Any()
+    private val latestHardwareTotal = AtomicLong(-1L)
+    @Volatile
+    private var sharedStepListener: SensorEventListener? = null
+    @Volatile
+    private var stepHandlerThread: HandlerThread? = null
+    @Volatile
+    private var pendingReadLatch: CountDownLatch? = null
   }
 
 }

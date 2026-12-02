@@ -142,6 +142,47 @@ fn short_date_label(iso: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn open_patient_consultation_detail(
+    client_opt: Option<SupabaseClient>,
+    session_opt: Option<AuthSession>,
+    consultation_id: String,
+    mut selected: Signal<UserTab>,
+    mut selected_chat_id: Signal<Option<String>>,
+    mut selected_detail_id: Signal<Option<String>>,
+    mut consultation_detail: Signal<Option<medlive_supabase::PatientConsultationDetail>>,
+    mut detail_loading: Signal<bool>,
+    mut detail_error: Signal<Option<String>>,
+    mut detail_pdf_url: Signal<Option<String>>,
+    mut session: Signal<Option<AuthSession>>,
+) {
+    selected_chat_id.set(None);
+    selected_detail_id.set(Some(consultation_id.clone()));
+    consultation_detail.set(None);
+    detail_pdf_url.set(None);
+    detail_error.set(None);
+    detail_loading.set(true);
+    selected.set(UserTab::Activity);
+    spawn(async move {
+        if let (Some(client), Some(active_session)) = (client_opt, session_opt) {
+            let (doctor_url, doctor_key) = doctor_endpoint_config();
+            match client
+                .get_patient_consultation_detail(&active_session, &doctor_url, &doctor_key, &consultation_id)
+                .await
+            {
+                Ok((updated_session, detail)) => {
+                    session.set(Some(updated_session));
+                    consultation_detail.set(Some(detail));
+                }
+                Err(err) => detail_error.set(Some(err.to_string())),
+            }
+        } else {
+            detail_error.set(Some("Sign in again to view full consultation records.".to_string()));
+        }
+        detail_loading.set(false);
+    });
+}
+
 fn format_doctor_ringing_label(doctor: Option<&MatchedDoctorSummary>) -> String {
     match doctor {
         Some(doc) => match doc.distance_km {
@@ -353,6 +394,11 @@ fn App() -> Element {
     let mut audio_call_error = use_signal(String::new);
     let mut audio_call_muted = use_signal(|| false);
     let mut selected_chat_id = use_signal(|| None::<String>);
+    let mut selected_detail_id = use_signal(|| None::<String>);
+    let mut consultation_detail = use_signal(|| None::<medlive_supabase::PatientConsultationDetail>);
+    let mut consultation_detail_loading = use_signal(|| false);
+    let mut consultation_detail_error = use_signal(|| None::<String>);
+    let mut detail_pdf_url = use_signal(|| None::<String>);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
     let mut chat_input = use_signal(String::new);
     let mut chat_loading = use_signal(|| false);
@@ -581,6 +627,48 @@ fn App() -> Element {
         }
     });
 
+    // Warm up passive hardware step listener once patient reaches main workspace.
+    use_effect(move || {
+        if screen() != Screen::Main {
+            return;
+        }
+        spawn(async move {
+            if let Ok(snap) = medlive_location::check_activity_permission_async().await {
+                let granted = snap.permission == medlive_location::PermissionState::Granted;
+                walk_device.set(snap);
+                if granted {
+                    if let Ok(read) = medlive_location::read_device_today_steps_async().await {
+                        walk_device.set(read);
+                    }
+                }
+            }
+        });
+    });
+
+    // Live hardware step sync while Walk&Earn screen is open so step count matches device in real time.
+    use_effect(move || {
+        if !walk_open() {
+            return;
+        }
+        spawn(async move {
+            loop {
+                futures_timer::Delay::new(std::time::Duration::from_millis(2500)).await;
+                if !*walk_open.peek() {
+                    break;
+                }
+                if let Ok(snap) = medlive_location::check_activity_permission_async().await {
+                    if snap.permission == medlive_location::PermissionState::Granted {
+                        if let Ok(read) = medlive_location::read_device_today_steps_async().await {
+                            walk_device.set(read);
+                        }
+                    } else {
+                        walk_device.set(snap);
+                    }
+                }
+            }
+        });
+    });
+
     use_effect(move || {
         if selected() != UserTab::Activity { return; }
         let patient_client = api.read().as_ref().ok().cloned();
@@ -631,6 +719,10 @@ fn App() -> Element {
                         } else if selected_chat_id.peek().is_some() {
                             selected_chat_id.set(None);
                             chat_input.set(String::new());
+                        } else if selected_detail_id.peek().is_some() {
+                            selected_detail_id.set(None);
+                            consultation_detail.set(None);
+                            detail_pdf_url.set(None);
                         } else if matches!(*screen.peek(), Screen::SignUp | Screen::SignIn) {
                             error.set(None);
                             screen.set(Screen::Welcome);
@@ -1922,7 +2014,7 @@ fn App() -> Element {
                         BentoSubTile {
                             icon: ClinicalIcon::Emergency,
                             label: "Urgent\nHelp".to_string(),
-                            highlight_navy: true,
+                            highlight_navy: false,
                             tag: Some("112 SOS".to_string()),
                             tag_sos: true,
                             on_click: move |_| {
@@ -2109,18 +2201,33 @@ fn App() -> Element {
                                     _ => "info",
                                 };
                                 let subtitle = item.symptoms_summary.clone().unwrap_or_else(|| "Verified consultation record".to_string());
+                                let item_id_home = item.id.clone();
                                 rsx! {
                                     button {
                                         key: "{item.id}",
                                         class: "ml-feed-card",
-                                        onclick: move |_| selected.set(UserTab::Activity),
+                                        onclick: move |_| {
+                                            open_patient_consultation_detail(
+                                                api.read().as_ref().ok().cloned(),
+                                                session(),
+                                                item_id_home.clone(),
+                                                selected,
+                                                selected_chat_id,
+                                                selected_detail_id,
+                                                consultation_detail,
+                                                consultation_detail_loading,
+                                                consultation_detail_error,
+                                                detail_pdf_url,
+                                                session,
+                                            );
+                                        },
                                         div { class: "ml-request-head",
                                             strong { class: "ml-small", "{title}" }
                                             StatusPill { label: status_label, tone: Some(tone.to_string()) }
                                         }
                                         p { class: "ml-small ml-muted", "{subtitle}" }
                                         div { class: "ml-divider" }
-                                        span { class: "ml-small", style: "color:var(--color-accent);font-weight:700;", "Open in Activity →" }
+                                        span { class: "ml-small", style: "color:var(--color-accent);font-weight:700;", "Open Summary & Records →" }
                                     }
                                 }
                             })}
@@ -2352,7 +2459,237 @@ fn App() -> Element {
                 if let Some(message) = consultation_error() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
                 }
-                if consultation_loading() {
+                if let (Some(detail_cid), None) = (selected_detail_id(), selected_chat_id()) {
+                    div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
+                        button {
+                            class: "ml-auth-back",
+                            onclick: move |_| {
+                                selected_detail_id.set(None);
+                                consultation_detail.set(None);
+                                detail_pdf_url.set(None);
+                                consultation_detail_error.set(None);
+                            },
+                            SvgIcon { icon: ClinicalIcon::Back, size: 15 }
+                            span { "Back to Activity" }
+                        }
+                        if let Some(d) = consultation_detail() {
+                            StatusPill {
+                                label: d.consultation.status.replace('_', " ").to_uppercase(),
+                                tone: Some(match d.consultation.status.as_str() {
+                                    "completed" | "in_progress" | "accepted" => "success".to_string(),
+                                    "declined" | "expired" | "cancelled" => "danger".to_string(),
+                                    _ => "info".to_string(),
+                                }),
+                            }
+                        }
+                    }
+                    if consultation_detail_loading() {
+                        div { class: "ml-card",
+                            p { class: "ml-small ml-muted", "Loading full consultation summary, doctor notes & prescriptions…" }
+                        }
+                    } else if let Some(d_err) = consultation_detail_error() {
+                        div { class: "ml-alert ml-alert--error", role: "alert", "{d_err}" }
+                    } else if let Some(detail) = consultation_detail() {
+                        {
+                            let req = detail.consultation.clone();
+                            let spec_title = req.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+                            let when_str = req.completed_at.clone()
+                                .or_else(|| req.accepted_at.clone())
+                                .or_else(|| req.created_at.clone())
+                                .unwrap_or_default();
+                            let paid_note = if req.payment_status == "refunded" {
+                                "₹200 refunded to MedLive Wallet".to_string()
+                            } else if req.payment_status == "paid" {
+                                format!("₹{:.0} paid via MedLive Wallet", req.patient_price_paise as f64 / 100.0)
+                            } else {
+                                "Emergency / deferred check".to_string()
+                            };
+                            let chat_cid = detail_cid.clone();
+                            let call_again_spec = req.specialty.clone();
+                            rsx! {
+                                // 1. Overview & Doctor Info
+                                div { class: "ml-card ml-list",
+                                    div { class: "ml-request-head",
+                                        h2 { class: "ml-section-title", "{spec_title}" }
+                                        span { class: "ml-small ml-muted", "{when_str.get(..16).unwrap_or(&when_str).replace('T', \" · \")}" }
+                                    }
+                                    p { class: "ml-small", "{paid_note} · Request type: {req.request_type}" }
+                                    if let Some(doc) = detail.doctor.clone() {
+                                        div { class: "ml-wallet-bar",
+                                            div { style: "display:grid;gap:2px;",
+                                                strong { class: "ml-small", "{doc.full_name}" }
+                                                span { class: "ml-small ml-muted",
+                                                    {format!(
+                                                        "{}{}",
+                                                        doc.years_experience.map(|y| format!("{y} yrs experience")).unwrap_or_else(|| "Verified Doctor".to_string()),
+                                                        doc.registration_number.as_ref().map(|r| format!(" · Reg: {r}")).unwrap_or_default()
+                                                    )}
+                                                }
+                                            }
+                                            SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 18 }
+                                        }
+                                    }
+                                    if let Some(sym) = req.symptoms_summary.as_ref().filter(|s| !s.trim().is_empty()) {
+                                        div { style: "display:grid;gap:3px;padding-top:4px;",
+                                            strong { class: "ml-small", "Symptoms / Concern Shared" }
+                                            p { class: "ml-small ml-muted", "{sym}" }
+                                        }
+                                    }
+                                }
+
+                                // 2. Clinical Notes & Doctor Assessment
+                                div { class: "ml-card ml-list",
+                                    h2 { class: "ml-section-title", "Clinical Findings & Plan" }
+                                    if let Some(note) = detail.clinical_note.clone() {
+                                        if let Some(subj) = note.subjective.as_ref().filter(|s| !s.trim().is_empty()) {
+                                            div { style: "display:grid;gap:2px;",
+                                                strong { class: "ml-small", "Chief Findings (Subjective)" }
+                                                p { class: "ml-small ml-muted", "{subj}" }
+                                            }
+                                        }
+                                        if let Some(obj) = note.objective.as_ref().filter(|s| !s.trim().is_empty()) {
+                                            div { style: "display:grid;gap:2px;",
+                                                strong { class: "ml-small", "Observations (Objective)" }
+                                                p { class: "ml-small ml-muted", "{obj}" }
+                                            }
+                                        }
+                                        if let Some(assess) = note.assessment.as_ref().filter(|s| !s.trim().is_empty()) {
+                                            div { style: "display:grid;gap:2px;",
+                                                strong { class: "ml-small", "Doctor Assessment / Diagnosis" }
+                                                p { class: "ml-small", "{assess}" }
+                                            }
+                                        }
+                                        if let Some(plan) = note.plan.as_ref().filter(|s| !s.trim().is_empty()) {
+                                            div { style: "display:grid;gap:2px;",
+                                                strong { class: "ml-small", "Recommended Care Plan" }
+                                                p { class: "ml-small", "{plan}" }
+                                            }
+                                        }
+                                    } else {
+                                        p { class: "ml-small ml-muted", "No clinical findings note was saved for this consultation." }
+                                    }
+                                }
+
+                                // 3. Digital Prescriptions & PDF Viewer
+                                div { class: "ml-card ml-list",
+                                    h2 { class: "ml-section-title", "Prescriptions & Medicines" }
+                                    if detail.prescriptions.is_empty() {
+                                        p { class: "ml-small ml-muted", "No digital prescription was issued during this visit." }
+                                    } else {
+                                        for rx in detail.prescriptions.iter() {
+                                            {
+                                                let rx_id = rx.id.clone();
+                                                let meds = rx.medicines.as_array().cloned().unwrap_or_default();
+                                                rsx! {
+                                                    div { key: "{rx.id}", class: "ml-list", style: "padding:10px 12px;border:1px solid var(--color-border);border-radius:14px;",
+                                                        div { class: "ml-request-head",
+                                                            strong { class: "ml-small", {rx.diagnosis.clone().unwrap_or_else(|| "Issued Prescription".to_string())} }
+                                                            StatusPill { label: rx.status.to_uppercase(), tone: Some("success".to_string()) }
+                                                        }
+                                                        if !meds.is_empty() {
+                                                            for (m_idx, med) in meds.iter().enumerate() {
+                                                                {
+                                                                    let m_name = med.get("name").and_then(|v| v.as_str()).unwrap_or("Medicine");
+                                                                    let m_dose = med.get("dose").and_then(|v| v.as_str()).unwrap_or("");
+                                                                    let m_freq = med.get("frequency").and_then(|v| v.as_str()).unwrap_or("");
+                                                                    let m_dur = med.get("duration").and_then(|v| v.as_str()).unwrap_or("");
+                                                                    rsx! {
+                                                                        div { key: "{rx.id}-m-{m_idx}", class: "ml-wallet-bar",
+                                                                            div { style: "display:grid;gap:2px;",
+                                                                                strong { class: "ml-small", "{m_name}" }
+                                                                                span { class: "ml-small ml-muted", "{m_dose} · {m_freq} · {m_dur}" }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        if let Some(instr) = rx.instructions.as_ref().filter(|s| !s.trim().is_empty()) {
+                                                            p { class: "ml-small", "Advice: {instr}" }
+                                                        }
+                                                        if let Some(fu) = rx.follow_up_on.as_ref().filter(|s| !s.trim().is_empty()) {
+                                                            p { class: "ml-small ml-muted", "Follow-up date: {fu}" }
+                                                        }
+                                                        if rx.pdf_storage_path.is_some() {
+                                                            button {
+                                                                class: "ml-button ml-button--primary ml-button--block",
+                                                                onclick: move |_| {
+                                                                    let client = api.read().as_ref().ok().cloned();
+                                                                    let active_session = session();
+                                                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                                    let pid = rx_id.clone();
+                                                                    consultation_detail_error.set(None);
+                                                                    spawn(async move {
+                                                                        if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                                            match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &pid).await {
+                                                                                Ok((updated_session, url)) => {
+                                                                                    session.set(Some(updated_session));
+                                                                                    detail_pdf_url.set(Some(url));
+                                                                                }
+                                                                                Err(err) => consultation_detail_error.set(Some(err.to_string())),
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                },
+                                                                "Open Prescription PDF"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if let Some(pdf_url) = detail_pdf_url() {
+                                            div { class: "ml-wallet-bar",
+                                                span { class: "ml-small ml-muted", "Signed Rx link ready (5 min)" }
+                                                a {
+                                                    class: "ml-button ml-button--secondary",
+                                                    style: "width:auto;padding:0 14px;",
+                                                    href: "{pdf_url}",
+                                                    target: "_blank",
+                                                    rel: "noopener",
+                                                    "Download / Open PDF"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 4. Consultation Chat & Shared Reports + Book Again
+                                div { class: "ml-card ml-list",
+                                    div { class: "ml-request-head",
+                                        h2 { class: "ml-section-title", "Chat & Shared Files" }
+                                        span { class: "ml-small ml-muted", "{detail.messages.len()} messages" }
+                                    }
+                                    for msg in detail.messages.iter().rev().take(4).rev() {
+                                        div { key: "dm-{msg.id}", class: "ml-wallet-bar",
+                                            div { style: "display:grid;gap:2px;",
+                                                strong { class: "ml-small",
+                                                    if msg.sender_id == current_patient_id { "You" } else { "Doctor" }
+                                                }
+                                                span { class: "ml-small ml-muted",
+                                                    {msg.body.clone().or_else(|| msg.storage_path.clone()).unwrap_or_else(|| "Shared attachment".to_string())}
+                                                }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "ml-button ml-button--secondary ml-button--block",
+                                        onclick: move |_| selected_chat_id.set(Some(chat_cid.clone())),
+                                        "Open Full Chat & Attachments"
+                                    }
+                                    button {
+                                        class: "ml-button ml-button--primary ml-button--block",
+                                        onclick: move |_| {
+                                            selected_specialty.set(call_again_spec.clone());
+                                            selected.set(UserTab::Call);
+                                        },
+                                        "Consult {spec_title} Again"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if consultation_loading() {
                     div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "Loading consultation history…")} } }
                 } else if let Some(message) = consultation_error() {
                     div { class: "ml-alert ml-alert--error", "{message}" }
@@ -2362,12 +2699,14 @@ fn App() -> Element {
                         p { class: "ml-subtitle", {crate::i18n::tr(&language(), "Your consultation requests and their status will appear here.")} }
                         button { class: "ml-button ml-button--primary", onclick: move |_| selected.set(UserTab::Call), {crate::i18n::tr(&language(), "Call a doctor")} }
                     }
-                } else {
+                } else if selected_chat_id().is_none() {
                     {consultations().into_iter().map(|item| {
                         let consultation_specialty = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
                         let consultation_date = item.created_at.clone().unwrap_or_default();
                         let consultation_id_for_chat = item.id.clone();
+                        let consultation_id_for_detail = item.id.clone();
                         let consultation_is_active = item.status == "in_progress";
+                        let consultation_is_completed = item.status == "completed";
                                     let resume_request_id = item.id.clone();
                                     let audio_consultation_id = item.id.clone();
                                     let patient_id_for_call = current_patient_id.clone();
@@ -2476,12 +2815,31 @@ fn App() -> Element {
                                     if audio_call_loading() { "Connecting…" } else { "Join audio consultation" }
                                 }
                             }
-                            if consultation_is_active {
+                            if consultation_is_active || consultation_is_completed {
                                 button {
                                     class: "ml-button ml-button--secondary ml-button--block",
                                     onclick: move |_| selected_chat_id.set(Some(consultation_id_for_chat.clone())),
-                                    "Open consultation chat"
+                                    if consultation_is_completed { "View consultation chat & files" } else { "Open consultation chat" }
                                 }
+                            }
+                            button {
+                                class: if consultation_is_completed { "ml-button ml-button--primary ml-button--block" } else { "ml-button ml-button--secondary ml-button--block" },
+                                onclick: move |_| {
+                                    open_patient_consultation_detail(
+                                        api.read().as_ref().ok().cloned(),
+                                        session(),
+                                        consultation_id_for_detail.clone(),
+                                        selected,
+                                        selected_chat_id,
+                                        selected_detail_id,
+                                        consultation_detail,
+                                        consultation_detail_loading,
+                                        consultation_detail_error,
+                                        detail_pdf_url,
+                                        session,
+                                    );
+                                },
+                                "View Summary & Records"
                             }
                         }
                         }
@@ -3210,6 +3568,9 @@ fn App() -> Element {
                                 audio_call_error.set(String::new());
                                 audio_call_muted.set(false);
                                 selected_chat_id.set(None);
+                                selected_detail_id.set(None);
+                                consultation_detail.set(None);
+                                detail_pdf_url.set(None);
                                 chat_messages.set(Vec::new());
                                 chat_input.set(String::new());
                                 health_document_url.set(None);
@@ -3222,7 +3583,6 @@ fn App() -> Element {
                                 is_loading.set(false);
                             });
                         },
-                        SvgIcon { icon: ClinicalIcon::Back, size: 16 }
                         span { {crate::i18n::tr(&language(), "Sign out")} }
                     }
                     button {
@@ -4017,14 +4377,6 @@ fn App() -> Element {
                                                 }
                                             }
                                             div { class: "ml-walk-stats-col",
-                                                div { class: "ml-walk-eyebrow-row",
-                                                    img {
-                                                        src: asset!("/assets/walk-earn-badge.jpg"),
-                                                        alt: "Walk&Earn",
-                                                        style: "width:22px;height:22px;border-radius:999px;object-fit:cover;",
-                                                    }
-                                                    span { "Walk&Earn" }
-                                                }
                                                 h1 { class: "ml-walk-coin-val", "{coin_balance} Coins" }
                                                 span { class: "ml-walk-coin-sub",
                                                     "Worth {rupees_str} · {next_thousand_left} steps to next +20 coins"
@@ -4575,14 +4927,14 @@ fn App() -> Element {
                         label: crate::i18n::text(&language(), "home").to_string(),
                         active: selected() == UserTab::Home,
                         aria_label: Some("Home".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Home); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Home); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::PhoneCall,
                         label: crate::i18n::text(&language(), "call").to_string(),
                         active: selected() == UserTab::Call,
                         aria_label: Some("Call".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Call); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Call); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::Activity,
@@ -4590,21 +4942,21 @@ fn App() -> Element {
                         active: selected() == UserTab::Activity,
                         badge_count: if active_consultation_badge > 0 { Some(active_consultation_badge) } else { None },
                         aria_label: Some("Activity".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Activity); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Activity); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::Records,
                         label: crate::i18n::text(&language(), "health").to_string(),
                         active: selected() == UserTab::Health,
                         aria_label: Some("Health records".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Health); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Health); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::User,
                         label: crate::i18n::text(&language(), "profile").to_string(),
                         active: selected() == UserTab::Profile,
                         aria_label: Some("Profile".to_string()),
-                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected.set(UserTab::Profile); },
+                        on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Profile); },
                     }
                 }
                 if selected() == UserTab::Home && info_page().is_none() && !carecore_open() && !qa_open() && !wallet_open() && !walk_open() {
@@ -4745,6 +5097,9 @@ fn App() -> Element {
                                                 audio_call_error.set(String::new());
                                                 audio_call_muted.set(false);
                                                 selected_chat_id.set(None);
+                                selected_detail_id.set(None);
+                                consultation_detail.set(None);
+                                detail_pdf_url.set(None);
                                                 chat_messages.set(Vec::new());
                                                 chat_input.set(String::new());
                                                 health_document_url.set(None);
