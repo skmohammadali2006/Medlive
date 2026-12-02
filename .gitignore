@@ -1,5 +1,9 @@
 /target
 **/target
+**/node_modules
+**/.wrangler
+**/.vite
+**/dist
 .DS_Store
 .env
 .env.*

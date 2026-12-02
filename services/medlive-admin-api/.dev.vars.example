@@ -1,0 +1,12 @@
+# Local development only (never commit real secrets or service-role keys)
+ENVIRONMENT="development"
+ALLOW_DEV_ACCESS_BYPASS="true"
+CF_ACCESS_TEAM_DOMAIN=""
+CF_ACCESS_AUD=""
+ADMIN_SUPABASE_URL=""
+ADMIN_SUPABASE_SERVICE_ROLE_KEY=""
+PATIENT_SUPABASE_URL="https://psfbuzkgbvusqmiogrmt.supabase.co"
+PATIENT_SUPABASE_SERVICE_ROLE_KEY=""
+DOCTOR_SUPABASE_URL="https://tmnweivuerlpjypoddsd.supabase.co"
+DOCTOR_SUPABASE_SERVICE_ROLE_KEY=""
+ALLOWED_ADMIN_ORIGINS="http://localhost:5173"

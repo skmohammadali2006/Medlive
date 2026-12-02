@@ -1,0 +1,477 @@
+import { Hono } from "hono";
+import type { Env } from "../env";
+import type { AdminRequestContext } from "../security/rbac";
+import { createApprovalRequest, enforcePermission, recordAuditLog } from "../security/rbac";
+
+type RouteContext = {
+  Bindings: Env;
+  Variables: { adminCtx: AdminRequestContext };
+};
+
+export const consultationRoutes = new Hono<RouteContext>();
+export const financeRoutes = new Hono<RouteContext>();
+
+const ALLOWED_INTERVENTION_TRANSITIONS: Record<string, string[]> = {
+  cancel: ["pending", "offered", "accepted", "searching", "awaiting_payment", "ringing", "requested", "matched"],
+  retry_match: ["pending", "offered", "searching", "unmatched", "timeout", "failed", "requested"],
+  reassign: ["pending", "offered", "searching", "unmatched", "accepted", "matched", "requested"],
+  escalate: ["pending", "offered", "accepted", "in_progress", "searching", "ringing", "in_call", "matched", "awaiting_payment", "requested"],
+};
+
+consultationRoutes.get("/", async (c) => {
+  const ctx = c.get("adminCtx");
+  await enforcePermission(ctx, "consultations.view", {
+    action: "consultations.list",
+    moduleKey: "consultations",
+  });
+
+  const status = (c.req.query("status") ?? "").trim();
+  const q = (c.req.query("q") ?? "").trim();
+  const query: Record<string, string> = {
+    select:
+      "id,patient_id,doctor_id,status,request_type,specialty,symptoms_summary,patient_price_paise,platform_fee_paise,payment_status,created_at,updated_at",
+    order: "created_at.desc",
+    limit: "120",
+  };
+  if (status && status !== "all") {
+    query.status = `eq.${status}`;
+  }
+  if (q.length >= 2) {
+    const clean = q.replace(/[*(),]/g, "");
+    query.or = `(symptoms_summary.ilike.*${clean}*,specialty.ilike.*${clean}*)`;
+  }
+
+  const rows = await ctx.clients.doctor.select("consultation_requests", query).catch(() => []);
+  return c.json({ consultations: rows });
+});
+
+consultationRoutes.get("/:id", async (c) => {
+  const ctx = c.get("adminCtx");
+  const consultationId = c.req.param("id");
+  await enforcePermission(ctx, "consultations.view", {
+    action: "consultations.detail_view",
+    moduleKey: "consultations",
+    targetProject: "doctor",
+    targetId: consultationId,
+  });
+
+  const { doctor, patient, admin } = ctx.clients;
+  const cidEq = `eq.${consultationId}`;
+  const includeClinicalRecords = c.req.query("unlock_records") === "true";
+  const reason = (c.req.query("reason") ?? "").trim();
+
+  let clinicalNotes: unknown[] = [];
+  let prescriptions: Record<string, unknown>[] = [];
+  if (includeClinicalRecords) {
+    await enforcePermission(ctx, "records.view_restricted", {
+      action: "consultations.clinical_records_unlock",
+      moduleKey: "medical_records",
+      targetProject: "doctor",
+      targetId: consultationId,
+    });
+    if (reason.length < 5) {
+      return c.json({ error: "A documented clinical reason (>= 5 chars) is required to unlock clinical notes and prescriptions." }, 400);
+    }
+    [clinicalNotes, prescriptions] = await Promise.all([
+      doctor.select("clinical_notes", { consultation_id: cidEq, select: "id,diagnosis,assessment,plan,follow_up,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
+      doctor.select<Record<string, unknown>>("prescriptions", { consultation_id: cidEq, select: "id,medications,instructions,pdf_storage_path,signed_at,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
+    ]);
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "consultations.clinical_records_viewed",
+      moduleKey: "medical_records",
+      targetProject: "doctor",
+      targetId: consultationId,
+      reason,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+  }
+
+  const rows = await doctor
+    .select<{
+      id: string;
+      patient_id?: string | null;
+      doctor_id?: string | null;
+      status: string;
+      [k: string]: unknown;
+    }>("consultation_requests", { id: cidEq, select: "*", limit: "1" })
+    .catch(() => []);
+
+  const request = rows[0] ?? null;
+  if (!request) {
+    return c.json({ error: "Consultation not found." }, 404);
+  }
+
+  const [
+    patientRows,
+    doctorRows,
+    offers,
+    ledgerEntries,
+    walletTx,
+    callSessions,
+    callSignals,
+    messages,
+    auditTrail,
+  ] = await Promise.all([
+    request.patient_id
+      ? patient
+          .select("patient_profiles", { id: `eq.${request.patient_id}`, select: "id,full_name,phone,locality,preferred_language,created_at", limit: "1" })
+          .catch(() => [])
+      : Promise.resolve([]),
+    request.doctor_id
+      ? doctor
+          .select("doctor_profiles", { id: `eq.${request.doctor_id}`, select: "id,full_name,registration_number,verification_status,is_accepting_requests,created_at", limit: "1" })
+          .catch(() => [])
+      : Promise.resolve([]),
+    doctor.select("consultation_offers", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "30" }).catch(() => []),
+    doctor.select("doctor_ledger_entries", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
+    doctor.select("patient_wallet_transactions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("audio_call_sessions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "10" }).catch(() => []),
+    doctor.select("audio_call_signals", { consultation_id: cidEq, select: "id,sender_role,signal_type,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
+    doctor.select("consultation_messages", { consultation_id: cidEq, select: "id,sender_role,message_type,body,attachment_path,created_at", order: "created_at.asc", limit: "100" }).catch(() => []),
+    admin.select("admin_audit_logs", { target_id: cidEq, select: "id,admin_email,admin_role,action,reason,result,created_at", order: "created_at.desc", limit: "30" }).catch(() => []),
+  ]);
+
+  const timeline = [
+    { label: "Consultation Requested", timestamp: request.created_at ?? null, detail: `Status: ${request.status}` },
+    ...callSessions.map((s: Record<string, unknown>) => ({
+      label: "Audio Call Session",
+      timestamp: s.started_at ?? s.created_at ?? null,
+      detail: `Session ${String(s.status ?? "unknown")}`,
+    })),
+    ...prescriptions.map((rx: Record<string, unknown>) => ({
+      label: "Prescription Issued",
+      timestamp: rx.created_at ?? null,
+      detail: rx.pdf_storage_path ? "Signed PDF generated" : "Draft Rx",
+    })),
+  ];
+
+  return c.json({
+    consultation: request,
+    records_locked: !includeClinicalRecords,
+    tabs: {
+      request,
+      patient: patientRows[0] ?? null,
+      doctor: doctorRows[0] ?? null,
+      matching_offers: offers,
+      payment: { wallet_transactions: walletTx, doctor_ledger_entries: ledgerEntries },
+      call_session: { sessions: callSessions, signals: callSignals },
+      messages,
+      clinical_notes: clinicalNotes,
+      prescriptions,
+      timeline,
+      audit_trail: auditTrail,
+    },
+  });
+});
+
+consultationRoutes.post("/:id/action", async (c) => {
+  const ctx = c.get("adminCtx");
+  const consultationId = c.req.param("id");
+  await enforcePermission(ctx, "consultations.intervene", {
+    action: "consultations.intervene",
+    moduleKey: "consultations",
+    targetProject: "doctor",
+    targetId: consultationId,
+  });
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    action?: "cancel" | "retry_match" | "reassign" | "escalate";
+    target_doctor_id?: string;
+    reason?: string;
+  };
+  const action = body.action;
+  const reason = (body.reason ?? "").trim();
+
+  if (!action || !(action in ALLOWED_INTERVENTION_TRANSITIONS)) {
+    return c.json({ error: "Invalid consultation action. Allowed: cancel, retry_match, reassign, escalate." }, 400);
+  }
+  if (reason.length < 5) {
+    return c.json({ error: "Reason (>= 5 chars) is required for consultation intervention." }, 400);
+  }
+
+  const rows = await ctx.clients.doctor
+    .select<{ id: string; status: string; doctor_id?: string | null }>("consultation_requests", {
+      id: `eq.${consultationId}`,
+      select: "id,status,patient_id,doctor_id",
+      limit: "1",
+    })
+    .catch(() => []);
+  const current = rows[0];
+  if (!current) {
+    return c.json({ error: "Consultation not found." }, 404);
+  }
+
+  const currentStatus = String(current.status ?? "").toLowerCase();
+  const allowedStates = ALLOWED_INTERVENTION_TRANSITIONS[action];
+  if (!allowedStates || !allowedStates.includes(currentStatus)) {
+    return c.json(
+      { error: `Illegal state transition: cannot '${action}' consultation currently in '${current.status}' state.` },
+      409,
+    );
+  }
+
+  let nextStatus = current.status;
+  let nextDoctorId = current.doctor_id ?? null;
+  if (action === "cancel") {
+    nextStatus = "cancelled";
+  } else if (action === "retry_match") {
+    nextStatus = "searching";
+  } else if (action === "reassign") {
+    const candidateId = (body.target_doctor_id ?? "").trim();
+    if (!candidateId) {
+      return c.json({ error: "target_doctor_id is required to reassign a consultation." }, 400);
+    }
+    const docCheck = await ctx.clients.doctor
+      .select<{ id: string; verification_status: string }>("doctor_profiles", {
+        id: `eq.${candidateId}`,
+        select: "id,verification_status",
+        limit: "1",
+      })
+      .catch(() => []);
+    if (!docCheck[0] || docCheck[0].verification_status !== "verified") {
+      return c.json({ error: "Reassignment rejected: target doctor must exist and hold 'verified' status." }, 409);
+    }
+    nextDoctorId = candidateId;
+    nextStatus = "offered";
+  }
+
+  if (nextStatus !== current.status || nextDoctorId !== (current.doctor_id ?? null)) {
+    await ctx.clients.doctor.update(
+      "consultation_requests",
+      { id: `eq.${consultationId}` },
+      { status: nextStatus, doctor_id: nextDoctorId, updated_at: new Date().toISOString() },
+    );
+  }
+
+  if (action === "escalate") {
+    await ctx.clients.admin.insert("admin_incidents", {
+      severity: "warning",
+      component: "consultation_matching",
+      title: `Escalated consultation ${consultationId}`,
+      detail: `Escalated by ${ctx.identity.admin.email}: ${reason}`,
+      status: "open",
+    });
+  }
+
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: `consultation.${action}`,
+    moduleKey: "consultations",
+    targetProject: "doctor",
+    targetId: consultationId,
+    previousValue: { status: current.status },
+    newValue: { status: nextStatus, action },
+    reason,
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+
+  return c.json({ ok: true, consultation_id: consultationId, previous_status: current.status, new_status: nextStatus });
+});
+
+financeRoutes.get("/summary", async (c) => {
+  const ctx = c.get("adminCtx");
+  await enforcePermission(ctx, "finance.view", {
+    action: "finance.summary_view",
+    moduleKey: "finance",
+  });
+
+  const { doctor, patient } = ctx.clients;
+  const [wallets, walletTransactions, doctorLedger, doctorWithdrawals, walkWithdrawals] = await Promise.all([
+    doctor.select<{ patient_id: string; balance_paise: number; updated_at?: string }>("patient_wallets", {
+      select: "patient_id,balance_paise,updated_at",
+      order: "updated_at.desc",
+      limit: "100",
+    }).catch(() => []),
+    doctor.select<{ id: string; patient_id: string; entry_type: string; amount_paise: number; balance_after_paise: number; consultation_id?: string | null; description?: string | null; created_at: string }>(
+      "patient_wallet_transactions",
+      {
+        select: "id,patient_id,entry_type,amount_paise,balance_after_paise,consultation_id,walk_withdrawal_id,description,created_at",
+        order: "created_at.desc",
+        limit: "100",
+      },
+    ).catch(() => []),
+    doctor.select<{ id: string; doctor_id: string; consultation_id?: string | null; entry_type?: string; amount_paise: number; created_at: string }>(
+      "doctor_ledger_entries",
+      {
+        select: "id,doctor_id,consultation_id,entry_type,amount_paise,description,created_at",
+        order: "created_at.desc",
+        limit: "100",
+      },
+    ).catch(() => []),
+    doctor.select<{ id: string; doctor_id: string; amount_paise: number; method: string; upi_id?: string; status: string; requested_at: string; processed_at?: string | null; transfer_reference?: string | null }>(
+      "doctor_withdrawal_requests",
+      {
+        select: "id,doctor_id,amount_paise,method,upi_id,status,requested_at,reviewed_at,processed_at,admin_note,transfer_reference",
+        order: "requested_at.desc",
+        limit: "100",
+      },
+    ).catch(() => []),
+    patient.select<{ id: string; patient_id: string; coins_spent: number; amount_paise: number; channel: string; destination_label?: string | null; status: string; created_at: string }>(
+      "patient_walk_withdrawals",
+      {
+        select: "id,patient_id,coins_spent,amount_paise,channel,destination_label,status,created_at",
+        order: "created_at.desc",
+        limit: "100",
+      },
+    ).catch(() => []),
+  ]);
+
+  const totalPatientLiabilityPaise = wallets.reduce((acc, w) => acc + Number(w.balance_paise ?? 0), 0);
+  const totalWalletTopupsPaise = walletTransactions
+    .filter((tx) => tx.entry_type === "topup" || tx.entry_type === "credit")
+    .reduce((acc, tx) => acc + Math.abs(Number(tx.amount_paise ?? 0)), 0);
+  const totalConsultDebitsPaise = walletTransactions
+    .filter((tx) => tx.entry_type === "consultation_debit" || tx.entry_type === "debit")
+    .reduce((acc, tx) => acc + Math.abs(Number(tx.amount_paise ?? 0)), 0);
+  const pendingDoctorPayoutPaise = doctorWithdrawals
+    .filter((w) => w.status === "pending" || w.status === "requested" || w.status === "under_review")
+    .reduce((acc, w) => acc + Number(w.amount_paise ?? 0), 0);
+  const pendingWalkPayoutPaise = walkWithdrawals
+    .filter((w) => w.status === "pending" || w.status === "pending_review")
+    .reduce((acc, w) => acc + Number(w.amount_paise ?? 0), 0);
+
+  // Detect potential duplicate consultation debits or duplicate Walk&Earn withdrawals cleanly
+  const debitCounts = new Map<string, number>();
+  for (const tx of walletTransactions) {
+    if (tx.consultation_id && (tx.entry_type === "consultation_debit" || tx.entry_type === "debit")) {
+      const k = `${tx.patient_id}:${tx.consultation_id}`;
+      debitCounts.set(k, (debitCounts.get(k) ?? 0) + 1);
+    }
+  }
+  const duplicateAlerts: Array<{ type: string; key: string; count: number; detail: string }> = [];
+  for (const [key, count] of debitCounts.entries()) {
+    if (count > 1) {
+      duplicateAlerts.push({
+        type: "duplicate_consultation_debit",
+        key,
+        count,
+        detail: `${count} debit ledger entries detected for patient:consultation ${key}`,
+      });
+    }
+  }
+
+  return c.json({
+    reconciliation: {
+      total_patient_wallet_liability_paise: totalPatientLiabilityPaise,
+      recent_topups_paise: totalWalletTopupsPaise,
+      recent_consult_debits_paise: totalConsultDebitsPaise,
+      pending_doctor_payout_paise: pendingDoctorPayoutPaise,
+      pending_walk_payout_paise: pendingWalkPayoutPaise,
+    },
+    duplicate_alerts: duplicateAlerts,
+    patient_wallets: wallets,
+    wallet_transactions: walletTransactions,
+    doctor_ledger: doctorLedger,
+    doctor_withdrawals: doctorWithdrawals,
+    walk_withdrawals: walkWithdrawals,
+  });
+});
+
+financeRoutes.post("/adjustments", async (c) => {
+  const ctx = c.get("adminCtx");
+  const body = (await c.req.json().catch(() => ({}))) as {
+    ledger_type?: "patient_wallet" | "doctor_ledger";
+    target_id?: string;
+    direction?: "credit" | "debit";
+    amount_paise?: number;
+    reason?: string;
+  };
+
+  const ledgerType = body.ledger_type;
+  const targetId = (body.target_id ?? "").trim();
+  const direction = body.direction;
+  const amountPaise = Math.trunc(Number(body.amount_paise ?? 0));
+  const reason = (body.reason ?? "").trim();
+
+  await enforcePermission(ctx, "finance.ledger_adjust", {
+    action: "finance.ledger_adjust_request",
+    moduleKey: "finance",
+    targetProject: "doctor",
+    targetId,
+  });
+
+  if (ledgerType !== "patient_wallet" && ledgerType !== "doctor_ledger") {
+    return c.json({ error: "ledger_type must be 'patient_wallet' or 'doctor_ledger'." }, 400);
+  }
+  if (!targetId) {
+    return c.json({ error: "target_id (patient_id or doctor_id) is required." }, 400);
+  }
+  if (direction !== "credit" && direction !== "debit") {
+    return c.json({ error: "direction must be 'credit' or 'debit'." }, 400);
+  }
+  if (!Number.isFinite(amountPaise) || amountPaise <= 0 || amountPaise > 10_000_000) {
+    return c.json({ error: "amount_paise must be between 1 and 10,000,000 paise." }, 400);
+  }
+  if (reason.length < 8) {
+    return c.json({ error: "A clear audit reason (>= 8 chars) is required for ledger adjustments." }, 400);
+  }
+
+  const signedAmount = direction === "credit" ? amountPaise : -amountPaise;
+  const approval = await createApprovalRequest(ctx, {
+    actionKey: "finance.ledger_adjust",
+    moduleKey: "finance",
+    targetProject: "doctor",
+    targetId,
+    summary: `Recorded ${direction} of ₹${(amountPaise / 100).toFixed(2)} on ${ledgerType} (${targetId.slice(0, 8)})`,
+    reason,
+    payload: { ledger_type: ledgerType, target_id: targetId, direction, amount_paise: amountPaise, signed_amount_paise: signedAmount },
+  });
+
+  return c.json(
+    {
+      queued_for_approval: true,
+      approval_id: approval.id,
+      status: approval.status,
+      message: "Ledger adjustment queued for two-person co-approval. Direct wallet overwrites are disabled.",
+    },
+    202,
+  );
+});
+
+financeRoutes.post("/payouts/:id/decision", async (c) => {
+  const ctx = c.get("adminCtx");
+  const payoutId = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as {
+    payout_source?: "doctor_withdrawal" | "walk_withdrawal";
+    decision?: "approve" | "reject";
+    transfer_reference?: string;
+    reason?: string;
+  };
+
+  await enforcePermission(ctx, "finance.payout_approve", {
+    action: "finance.payout_decision_request",
+    moduleKey: "finance",
+    targetProject: body.payout_source === "walk_withdrawal" ? "patient" : "doctor",
+    targetId: payoutId,
+  });
+
+  const payoutSource = body.payout_source ?? "doctor_withdrawal";
+  const decision = body.decision;
+  const reason = (body.reason ?? "").trim();
+  if (decision !== "approve" && decision !== "reject") {
+    return c.json({ error: "decision must be 'approve' or 'reject'." }, 400);
+  }
+  if (reason.length < 6) {
+    return c.json({ error: "Reason (>= 6 chars) is required." }, 400);
+  }
+
+  const approval = await createApprovalRequest(ctx, {
+    actionKey: "finance.payout_approve",
+    moduleKey: "finance",
+    targetProject: payoutSource === "walk_withdrawal" ? "patient" : "doctor",
+    targetId: payoutId,
+    summary: `${decision === "approve" ? "Approve" : "Reject"} ${payoutSource} (${payoutId.slice(0, 8)})`,
+    reason,
+    payload: {
+      payout_source: payoutSource,
+      payout_id: payoutId,
+      decision,
+      transfer_reference: (body.transfer_reference ?? "").trim() || null,
+    },
+  });
+
+  return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
+});

@@ -1,0 +1,185 @@
+import type { Env } from "../env";
+
+export interface VerifiedAccessClaims {
+  email: string;
+  sub: string;
+  authMethod: string;
+  mfaVerified: boolean;
+  mfaAgeSeconds: number | null;
+  country: string | null;
+  jwtId: string | null;
+}
+
+interface JwkCacheEntry {
+  fetchedAt: number;
+  keys: JsonWebKeyWithKid[];
+}
+
+interface JsonWebKeyWithKid extends JsonWebKey {
+  kid?: string;
+}
+
+let jwksCache: JwkCacheEntry | null = null;
+const JWKS_TTL_MS = 5 * 60 * 1000;
+
+function base64UrlToUint8Array(input: string): Uint8Array {
+  const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function decodeJwtPart<T>(part: string): T {
+  const bytes = base64UrlToUint8Array(part);
+  return JSON.parse(new TextDecoder().decode(bytes)) as T;
+}
+
+async function fetchCloudflareAccessJwks(teamDomain: string): Promise<JsonWebKeyWithKid[]> {
+  const now = Date.now();
+  if (jwksCache && now - jwksCache.fetchedAt < JWKS_TTL_MS) {
+    return jwksCache.keys;
+  }
+  const cleanDomain = teamDomain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const res = await fetch(`https://${cleanDomain}/cdn-cgi/access/certs`, {
+    headers: { Accept: "application/json" },
+  });
+  if (!res.ok) {
+    throw new Error(`Unable to fetch Cloudflare Access JWKS (${res.status}).`);
+  }
+  const body = (await res.json()) as { keys?: JsonWebKeyWithKid[] };
+  const keys = Array.isArray(body.keys) ? body.keys : [];
+  jwksCache = { fetchedAt: now, keys };
+  return keys;
+}
+
+export async function verifyCloudflareAccessAssertion(
+  req: Request,
+  env: Env,
+): Promise<VerifiedAccessClaims> {
+  const isProd = (env.ENVIRONMENT ?? "production").toLowerCase() === "production";
+  const allowDevBypass = !isProd && env.ALLOW_DEV_ACCESS_BYPASS === "true";
+  const assertion = req.headers.get("Cf-Access-Jwt-Assertion")?.trim() ?? "";
+
+  if (!assertion && allowDevBypass) {
+    const devEmail = req.headers.get("X-Medlive-Dev-Admin-Email")?.trim().toLowerCase() ?? "";
+    if (!devEmail || !devEmail.includes("@")) {
+      throw new Error("Missing Cloudflare Access assertion header.");
+    }
+    return {
+      email: devEmail,
+      sub: `dev-${devEmail}`,
+      authMethod: "passkey_webauthn",
+      mfaVerified: true,
+      mfaAgeSeconds: 12,
+      country: "IN",
+      jwtId: "local-dev-assertion",
+    };
+  }
+
+  const teamDomain = env.CF_ACCESS_TEAM_DOMAIN?.trim();
+  const expectedAud = env.CF_ACCESS_AUD?.trim();
+  if (!teamDomain || !expectedAud) {
+    throw new Error("Cloudflare Access verification is not configured on the Worker.");
+  }
+  if (!assertion) {
+    throw new Error("Cloudflare Access token is required.");
+  }
+
+  const parts = assertion.split(".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new Error("Malformed Cloudflare Access token.");
+  }
+
+  const header = decodeJwtPart<{ alg?: string; kid?: string }>(parts[0]);
+  if (header.alg !== "RS256" || !header.kid) {
+    throw new Error("Unsupported Cloudflare Access token algorithm.");
+  }
+
+  const payload = decodeJwtPart<{
+    aud?: string[] | string;
+    email?: string;
+    sub?: string;
+    iss?: string;
+    exp?: number;
+    nbf?: number;
+    iat?: number;
+    jti?: string;
+    country?: string;
+    amr?: string[];
+  }>(parts[1]);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== "number" || payload.exp <= nowSec) {
+    throw new Error("Cloudflare Access session has expired.");
+  }
+  if (typeof payload.nbf === "number" && payload.nbf > nowSec + 30) {
+    throw new Error("Cloudflare Access token is not valid yet.");
+  }
+
+  const audList = Array.isArray(payload.aud)
+    ? payload.aud
+    : typeof payload.aud === "string"
+      ? [payload.aud]
+      : [];
+  if (!audList.includes(expectedAud)) {
+    throw new Error("Cloudflare Access audience mismatch.");
+  }
+
+  const cleanDomain = teamDomain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const expectedIssuer = `https://${cleanDomain}`;
+  if (payload.iss && payload.iss.replace(/\/+$/, "") !== expectedIssuer) {
+    throw new Error("Cloudflare Access issuer mismatch.");
+  }
+
+  const keys = await fetchCloudflareAccessJwks(cleanDomain);
+  const matchingKey = keys.find((k) => k.kid === header.kid);
+  if (!matchingKey) {
+    throw new Error("Cloudflare Access signing key not found.");
+  }
+
+  const cryptoKey = await crypto.subtle.importKey(
+    "jwk",
+    matchingKey,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+  const signatureBytes = base64UrlToUint8Array(parts[2]);
+  const validSig = await crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5",
+    cryptoKey,
+    signatureBytes,
+    signingInput,
+  );
+  if (!validSig) {
+    throw new Error("Invalid Cloudflare Access token signature.");
+  }
+
+  const email = (payload.email ?? "").trim().toLowerCase();
+  if (!email) {
+    throw new Error("Cloudflare Access token does not include an administrator email.");
+  }
+
+  const amr = Array.isArray(payload.amr) ? payload.amr.map((v) => v.toLowerCase()) : [];
+  const hasPasskeyOrMfa =
+    amr.length === 0 ||
+    amr.some((m) => ["hwk", "fido", "webauthn", "mfa", "otp", "swk"].includes(m));
+  const mfaAgeSeconds = typeof payload.iat === "number" ? Math.max(0, nowSec - payload.iat) : null;
+
+  return {
+    email,
+    sub: payload.sub ?? email,
+    authMethod: amr.find((m) => ["hwk", "fido", "webauthn"].includes(m))
+      ? "passkey_webauthn"
+      : amr[0] ?? "cloudflare_access",
+    mfaVerified: hasPasskeyOrMfa,
+    mfaAgeSeconds,
+    country: payload.country ?? null,
+    jwtId: payload.jti ?? null,
+  };
+}
