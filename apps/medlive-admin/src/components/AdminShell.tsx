@@ -347,7 +347,7 @@ export function AdminShell({
                   {identity.admin.full_name}
                 </div>
                 <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  {identity.admin.role_key} • {identity.cfAccess.mfaVerified ? "Passkey MFA" : "Session"}
+                  {identity.admin.role_key} • {identity.cfAccess.authMethod === "email_password" ? "Email + Password" : "Local Session"}
                 </div>
               </span>
             </button>
