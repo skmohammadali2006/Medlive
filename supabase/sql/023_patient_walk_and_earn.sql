@@ -226,7 +226,7 @@ begin
   end if;
 
   update public.patient_walk_balances
-  set coin_balance = coin_balance + v_new_coins,
+  set coin_balance = patient_walk_balances.coin_balance + v_new_coins,
       lifetime_coins_earned = lifetime_coins_earned + v_new_coins,
       lifetime_steps = lifetime_steps + v_step_delta,
       daily_step_goal = v_goal,
@@ -302,7 +302,7 @@ begin
   v_paise := (p_coins * 10)::integer;
 
   update public.patient_walk_balances
-  set coin_balance = coin_balance - p_coins,
+  set coin_balance = patient_walk_balances.coin_balance - p_coins,
       updated_at = now()
   where patient_id = v_uid
   returning * into v_walk;
@@ -421,7 +421,7 @@ begin
   v_paise := (p_coins * 10)::integer;
 
   update public.patient_walk_balances
-  set coin_balance = coin_balance - p_coins,
+  set coin_balance = patient_walk_balances.coin_balance - p_coins,
       updated_at = now()
   where patient_id = v_uid
   returning * into v_walk;
