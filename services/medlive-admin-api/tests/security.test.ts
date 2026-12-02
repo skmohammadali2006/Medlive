@@ -64,7 +64,7 @@ describe("Medlive Admin Security & RBAC", () => {
 
   it("never allows dev access bypass when ENVIRONMENT is production", async () => {
     const req = new Request("https://admin.medlive.in/api/me", {
-      headers: { "X-Dev-Admin-Email": "attacker@medlive.in" },
+      headers: { "X-Medlive-Dev-Admin-Email": "attacker@medlive.in" },
     });
     const prodBypassAttempt: Env = {
       ...baseEnv,
@@ -73,13 +73,13 @@ describe("Medlive Admin Security & RBAC", () => {
     };
 
     await expect(verifyCloudflareAccessAssertion(req, prodBypassAttempt)).rejects.toThrow(
-      /Missing Cloudflare Access assertion/,
+      /Cloudflare Access token is required/,
     );
   });
 
   it("permits dev access bypass ONLY in non-production environments when explicitly enabled", async () => {
     const req = new Request("https://localhost:8787/api/me", {
-      headers: { "X-Dev-Admin-Email": "owner@medlive.in" },
+      headers: { "X-Medlive-Dev-Admin-Email": "owner@medlive.in" },
     });
     const devEnv: Env = {
       ...baseEnv,

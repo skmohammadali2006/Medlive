@@ -30,7 +30,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     headers.set("Content-Type", "application/json");
   }
   if (DEV_SWITCHER_ENABLED) {
-    headers.set("X-Dev-Admin-Email", devAdminEmail);
+    headers.set("X-Medlive-Dev-Admin-Email", devAdminEmail);
   }
 
   const res = await fetch(`${API_BASE}${path}`, {
