@@ -195,10 +195,14 @@ mod tests {
         assert!(css.contains(".ml-peek-rail"));
         assert!(css.contains(".ml-concern-rail"));
         assert!(css.contains(".ml-splash"));
-        assert!(css.contains(".ml-footer-card"));
+        assert!(css.contains(".ml-footer-rapido"));
+        assert!(css.contains(".ml-walk-fab"));
+        assert!(css.contains(".ml-walk-hero"));
+        assert!(css.contains(".ml-faq-item"));
         assert!(css.contains(".ml-celebrate-card"));
         assert!(css.contains(".ml-modal-sheet"));
         assert!(css.contains(".ml-ptr-indicator"));
+        assert!(MOBILE_NAVIGATION_AND_PTR_JS.contains("ml-walk-fab"));
         assert!(css.contains("prefers-color-scheme: dark"));
     }
 
