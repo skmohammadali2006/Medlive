@@ -109,9 +109,9 @@ begin
     raise exception 'Authentication required';
   end if;
 
-  insert into public.patient_walk_balances(patient_id)
+  insert into public.patient_walk_balances as wb(patient_id)
   values (v_uid)
-  on conflict (patient_id) do nothing;
+  on conflict on constraint patient_walk_balances_pkey do nothing;
 
   return query
   select
