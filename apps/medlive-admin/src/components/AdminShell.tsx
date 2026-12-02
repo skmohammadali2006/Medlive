@@ -12,6 +12,7 @@ import {
   HeadphonesIcon,
   LayoutDashboard,
   Lock,
+  type LucideIcon,
   Megaphone,
   Menu,
   Moon,
@@ -41,7 +42,7 @@ export interface NavItemDef {
   label: string;
   group: "Overview" | "Operations" | "Clinical & AI" | "Governance & System";
   requiredPermission?: PermissionKey;
-  icon: React.ComponentType<{ size?: number }>;
+  icon: LucideIcon;
 }
 
 export const ADMIN_NAV_ITEMS: NavItemDef[] = [
