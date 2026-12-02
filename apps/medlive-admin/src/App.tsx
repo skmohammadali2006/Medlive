@@ -105,8 +105,8 @@ export default function App() {
       onOpenConsultation={setSelectedConsultationId}
       onRefreshIdentity={loadIdentity}
     >
-      {activeModule === "overview" && <OverviewPage key={refreshTick} onOpenConsultation={setSelectedConsultationId} />}
-      {activeModule === "patients" && <PatientsPage key={refreshTick} onOpenPatient={setSelectedPatientId} />}
+      {activeModule === "overview" && <OverviewPage key={refreshTick} onOpenConsultation={setSelectedConsultationId} onSelectModule={setActiveModule} />}
+      {activeModule === "patients" && <PatientsPage key={refreshTick} identity={identity} onOpenPatient={setSelectedPatientId} />}
       {activeModule === "doctors" && <DoctorsPage key={refreshTick} onOpenDoctor={setSelectedDoctorId} />}
       {activeModule === "consultations" && <ConsultationsPage key={refreshTick} onOpenConsultation={setSelectedConsultationId} />}
       {activeModule === "finance" && <FinancePage key={refreshTick} identity={identity} />}
@@ -127,6 +127,7 @@ export default function App() {
           patientId={selectedPatientId}
           identity={identity}
           onClose={() => setSelectedPatientId(null)}
+          onUpdated={() => setRefreshTick((n) => n + 1)}
         />
       ) : null}
 

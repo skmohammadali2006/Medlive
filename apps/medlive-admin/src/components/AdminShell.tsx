@@ -15,14 +15,12 @@ import {
   type LucideIcon,
   Megaphone,
   Menu,
-  Moon,
   PhoneCall,
   Search,
   ServerCog,
   ShieldCheck,
   Sliders,
   Stethoscope,
-  Sun,
   UserCheck,
   Users,
   Wallet,
@@ -55,12 +53,12 @@ export const ADMIN_NAV_ITEMS: NavItemDef[] = [
   { key: "medical_records", label: "Medical Records & Rx", group: "Clinical & AI", requiredPermission: "records.view_restricted", icon: FileHeart },
   { key: "carecore_ai", label: "CareCore AI", group: "Clinical & AI", requiredPermission: "ai.view", icon: Bot },
   { key: "communication", label: "Communication & Moderation", group: "Clinical & AI", requiredPermission: "comms.view", icon: Megaphone },
-  { key: "support", label: "Support & Escalations", group: "Clinical & AI", requiredPermission: "support.view", icon: HeadphonesIcon },
+  { key: "support", label: "Support Centre", group: "Clinical & AI", requiredPermission: "support.view", icon: HeadphonesIcon },
   { key: "analytics", label: "Analytics & Reports", group: "Governance & System", requiredPermission: "analytics.view", icon: BarChart3 },
-  { key: "app_config", label: "App Config & Flags", group: "Governance & System", requiredPermission: "config.view", icon: Sliders },
+  { key: "app_config", label: "App Configuration", group: "Governance & System", requiredPermission: "config.view", icon: Sliders },
   { key: "infrastructure", label: "Infrastructure & Health", group: "Governance & System", requiredPermission: "infra.view", icon: ServerCog },
-  { key: "security", label: "Security & Admins", group: "Governance & System", requiredPermission: "security.approvals_review", icon: ShieldCheck },
-  { key: "audit", label: "Audit & Security Logs", group: "Governance & System", requiredPermission: "audit.view", icon: Activity },
+  { key: "security", label: "Security & Team", group: "Governance & System", requiredPermission: "security.approvals_review", icon: ShieldCheck },
+  { key: "audit", label: "Audit Logs", group: "Governance & System", requiredPermission: "audit.view", icon: Activity },
   { key: "profile", label: "Admin Profile", group: "Governance & System", icon: UserCheck },
 ];
 
@@ -94,17 +92,9 @@ export function AdminShell({
   children,
 }: AdminShellProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [theme, setTheme] = useState<"light" | "dark">(() =>
-    localStorage.getItem("medlive_admin_theme") === "dark" ? "dark" : "light",
-  );
   const [searchTerm, setSearchTerm] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [searching, setSearching] = useState(false);
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("medlive_admin_theme", theme);
-  }, [theme]);
 
   useEffect(() => {
     const clean = searchTerm.trim();
@@ -156,7 +146,7 @@ export function AdminShell({
           </div>
           <div className="sidebar-brand-sub">
             <Cpu size={12} />
-            <span>Private Control Plane</span>
+            <span>Private workspace</span>
           </div>
         </div>
 
@@ -213,18 +203,18 @@ export function AdminShell({
                 type="search"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search patients, doctors, registration no, consultations, tickets..."
+                placeholder="Global search across patient, doctor, consultation, transaction IDs..."
               />
               {searchTerm.trim().length >= 2 && (searchResults || searching) ? (
                 <div className="search-results-popover">
                   <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
-                    <span className="kpi-label">{searching ? "Searching across Supabase projects..." : "Global Results"}</span>
+                    <span className="kpi-label">{searching ? "Searching Medlive Supabase projects..." : "Global Search Results"}</span>
                     <button type="button" className="btn btn-sm" onClick={() => setSearchTerm("")}>
                       Close
                     </button>
                   </div>
                   {searchResults ? (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                       {searchResults.patients.map((p) => (
                         <button
                           key={p.id}
@@ -251,7 +241,7 @@ export function AdminShell({
                             setSearchTerm("");
                           }}
                         >
-                          <span>Doctor: {d.full_name || shortId(d.id)} • Reg {d.registration_number || "N/A"}</span>
+                          <span>Dr. {d.full_name || shortId(d.id)} • Reg {d.registration_number || "N/A"}</span>
                           <span className={`badge ${badgeTone(d.verification_status)}`}>{d.verification_status}</span>
                         </button>
                       ))}
@@ -268,6 +258,21 @@ export function AdminShell({
                         >
                           <span>Consultation: {cs.specialty || cs.request_type || shortId(cs.id)}</span>
                           <span className={`badge ${badgeTone(cs.status)}`}>{cs.status}</span>
+                        </button>
+                      ))}
+                      {searchResults.transactions.map((tx) => (
+                        <button
+                          key={tx.id}
+                          type="button"
+                          className="btn"
+                          style={{ justifyContent: "space-between", width: "100%" }}
+                          onClick={() => {
+                            onSelectModule("finance");
+                            setSearchTerm("");
+                          }}
+                        >
+                          <span>Wallet Tx: {tx.description || shortId(tx.id)}</span>
+                          <ChevronRight size={14} />
                         </button>
                       ))}
                       {searchResults.tickets.map((t) => (
@@ -288,6 +293,7 @@ export function AdminShell({
                       {searchResults.patients.length === 0 &&
                       searchResults.doctors.length === 0 &&
                       searchResults.consultations.length === 0 &&
+                      searchResults.transactions.length === 0 &&
                       searchResults.tickets.length === 0 ? (
                         <div className="kpi-meta">No matching records found across Medlive platforms.</div>
                       ) : null}
@@ -320,19 +326,10 @@ export function AdminShell({
               type="button"
               className="icon-btn"
               onClick={() => onSelectModule("security")}
-              title="Two-person approvals queue"
+              title="Two-person approvals notification centre"
             >
               <Bell size={15} />
               <span className="num">{identity.pendingApprovalsCount}</span>
-            </button>
-
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
-              title="Toggle light/dark workspace"
-            >
-              {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
             </button>
 
             <button type="button" className="admin-pill" onClick={() => onSelectModule("profile")}>
@@ -340,7 +337,7 @@ export function AdminShell({
                 {(identity.admin.full_name || identity.admin.email).slice(0, 1).toUpperCase()}
               </span>
               <span style={{ textAlign: "left" }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-primary)" }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-primary)" }}>
                   {identity.admin.full_name}
                 </div>
                 <div style={{ fontSize: 11, color: "var(--text-muted)" }}>

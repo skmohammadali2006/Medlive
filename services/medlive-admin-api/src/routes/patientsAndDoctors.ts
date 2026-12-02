@@ -12,17 +12,107 @@ patientRoutes.get("/", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "patients.view", { action: "patients.list", moduleKey: "patients" });
   const q = (c.req.query("q") ?? "").trim();
+  const locality = (c.req.query("locality") ?? "").trim();
+  const language = (c.req.query("language") ?? "").trim();
+  const statusFilter = (c.req.query("status") ?? "all").trim();
+
   const query: Record<string, string> = {
     select: "id,full_name,phone,date_of_birth,locality,preferred_language,created_at,updated_at",
     order: "created_at.desc",
-    limit: "100",
+    limit: "150",
   };
   if (q.length >= 2) {
     const clean = q.replace(/[*(),]/g, "");
     query.or = `(full_name.ilike.*${clean}*,phone.ilike.*${clean}*,locality.ilike.*${clean}*)`;
   }
-  const rows = await ctx.clients.patient.select("patient_profiles", query);
-  return c.json({ patients: rows });
+  if (locality) {
+    query.locality = `ilike.*${locality.replace(/[*(),]/g, "")}*`;
+  }
+  if (language && language !== "all") {
+    query.preferred_language = `eq.${language}`;
+  }
+
+  const [rows, restrictions] = await Promise.all([
+    ctx.clients.patient.select<Record<string, unknown> & { id: string }>("patient_profiles", query).catch(() => []),
+    ctx.clients.admin
+      .select<{ user_id: string; status: string; reason: string; updated_at: string }>("admin_account_restrictions", {
+        target_project: "eq.patient",
+        limit: "500",
+      })
+      .catch(() => []),
+  ]);
+
+  const restrictionMap = new Map(restrictions.map((r) => [r.user_id, r]));
+  const enriched = rows
+    .map((p) => {
+      const restr = restrictionMap.get(p.id);
+      return {
+        ...p,
+        account_status: restr?.status ?? "active",
+        restriction_reason: restr?.reason ?? null,
+      };
+    })
+    .filter((p) => statusFilter === "all" || p.account_status === statusFilter);
+
+  return c.json({ patients: enriched });
+});
+
+patientRoutes.post("/bulk-action", async (c) => {
+  const ctx = c.get("adminCtx");
+  await enforcePermission(ctx, "patients.suspend", {
+    action: "patients.bulk_status",
+    moduleKey: "patients",
+    targetProject: "patient",
+  });
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    patient_ids?: string[];
+    action?: "suspend" | "restrict" | "reactivate";
+    reason?: string;
+  };
+  const ids = Array.isArray(body.patient_ids) ? body.patient_ids.filter(Boolean).slice(0, 50) : [];
+  const action = body.action;
+  const reason = (body.reason ?? "").trim();
+
+  if (ids.length === 0 || !action || !["suspend", "restrict", "reactivate"].includes(action)) {
+    return c.json({ error: "patient_ids array and valid action ('suspend', 'restrict', 'reactivate') are required." }, 400);
+  }
+  if (reason.length < 5) {
+    return c.json({ error: "Operational reason (>= 5 chars) is required for bulk actions." }, 400);
+  }
+
+  const nextStatus = action === "suspend" ? "suspended" : action === "restrict" ? "restricted" : "active";
+  const nowIso = new Date().toISOString();
+
+  await Promise.all(
+    ids.map(async (pid) => {
+      await ctx.clients.admin.upsert(
+        "admin_account_restrictions",
+        {
+          target_project: "patient",
+          user_id: pid,
+          status: nextStatus,
+          reason,
+          updated_by: ctx.identity.admin.id,
+          updated_at: nowIso,
+        },
+        "target_project,user_id",
+      );
+      await recordAuditLog(ctx.clients, {
+        admin: ctx.identity.admin,
+        action: `patient.bulk_${action}`,
+        moduleKey: "patients",
+        targetProject: "patient",
+        targetId: pid,
+        newValue: { account_status: nextStatus },
+        reason,
+        ipAddress: ctx.ipAddress,
+        result: "success",
+      });
+    }),
+  );
+
+  return c.json({ ok: true, count: ids.length, status: nextStatus });
 });
 
 patientRoutes.get("/:id", async (c) => {
@@ -35,7 +125,7 @@ patientRoutes.get("/:id", async (c) => {
     targetId: patientId,
   });
 
-  const { patient, doctor } = ctx.clients;
+  const { patient, doctor, admin } = ctx.clients;
   const pidEq = `eq.${patientId}`;
   const includeRecords = c.req.query("unlock_records") === "true";
   const reason = (c.req.query("reason") ?? "").trim();
@@ -51,12 +141,14 @@ patientRoutes.get("/:id", async (c) => {
     if (reason.length < 5) {
       return c.json({ error: "A documented clinical/support reason (>= 5 chars) is required to unlock medical records." }, 400);
     }
-    records = await patient.select("patient_health_records", {
-      patient_id: pidEq,
-      select: "id,title,record_type,file_name,mime_type,storage_path,created_at",
-      order: "created_at.desc",
-      limit: "50",
-    }).catch(() => []);
+    records = await patient
+      .select("patient_health_records", {
+        patient_id: pidEq,
+        select: "id,title,record_type,file_name,mime_type,storage_path,created_at",
+        order: "created_at.desc",
+        limit: "50",
+      })
+      .catch(() => []);
     await recordAuditLog(ctx.clients, {
       admin: ctx.identity.admin,
       action: "patients.medical_records_viewed",
@@ -72,6 +164,7 @@ patientRoutes.get("/:id", async (c) => {
   const [
     profiles,
     consultations,
+    prescriptions,
     walletRows,
     walletTxs,
     walkBalance,
@@ -80,9 +173,13 @@ patientRoutes.get("/:id", async (c) => {
     aiLogs,
     supportTickets,
     consents,
+    favorites,
+    restrictions,
+    auditLogs,
   ] = await Promise.all([
     patient.select("patient_profiles", { id: pidEq, limit: "1" }),
     doctor.select("consultation_requests", { patient_id: pidEq, order: "created_at.desc", limit: "30" }).catch(() => []),
+    doctor.select("prescriptions", { patient_id: pidEq, order: "created_at.desc", limit: "30" }).catch(() => []),
     doctor.select("patient_wallets", { patient_id: pidEq, limit: "1" }).catch(() => []),
     doctor.select("patient_wallet_transactions", { patient_id: pidEq, order: "created_at.desc", limit: "40" }).catch(() => []),
     patient.select("patient_walk_balances", { patient_id: pidEq, limit: "1" }).catch(() => []),
@@ -91,11 +188,16 @@ patientRoutes.get("/:id", async (c) => {
     patient.select("carecore_ai_logs", { patient_id: pidEq, order: "created_at.desc", limit: "25" }).catch(() => []),
     patient.select("support_requests", { user_id: pidEq, order: "created_at.desc", limit: "20" }).catch(() => []),
     patient.select("patient_consent_events", { patient_id: pidEq, order: "created_at.desc", limit: "20" }).catch(() => []),
+    patient.select("patient_favorite_doctors", { patient_id: pidEq, limit: "20" }).catch(() => []),
+    admin.select("admin_account_restrictions", { target_project: "eq.patient", user_id: pidEq, limit: "1" }).catch(() => []),
+    admin.select("admin_audit_logs", { target_id: pidEq, order: "created_at.desc", limit: "30" }).catch(() => []),
   ]);
 
   return c.json({
     profile: profiles[0] ?? null,
+    restriction: restrictions[0] ?? { status: "active", reason: null },
     consultations,
+    prescriptions,
     wallet: walletRows[0] ?? null,
     walletTransactions: walletTxs,
     walkEarn: {
@@ -106,6 +208,8 @@ patientRoutes.get("/:id", async (c) => {
     aiLogs,
     supportTickets,
     consents,
+    favorites,
+    auditLogs,
     records,
     recordsLocked: !includeRecords,
   });
@@ -114,9 +218,9 @@ patientRoutes.get("/:id", async (c) => {
 patientRoutes.post("/:id/status", async (c) => {
   const ctx = c.get("adminCtx");
   const patientId = c.req.param("id");
-  const body = await c.req.json<{ action: "suspend" | "reactivate" | "delete_request"; reason: string }>();
+  const body = await c.req.json<{ action: "suspend" | "restrict" | "reactivate" | "delete_request"; reason: string }>();
   if (!body.reason || body.reason.trim().length < 5) {
-    return c.json({ error: "Operational reason is required." }, 400);
+    return c.json({ error: "Operational reason (>= 5 chars) is required." }, 400);
   }
 
   if (body.action === "delete_request") {
@@ -145,19 +249,62 @@ patientRoutes.post("/:id/status", async (c) => {
     targetId: patientId,
   });
 
+  const nextStatus = body.action === "suspend" ? "suspended" : body.action === "restrict" ? "restricted" : "active";
+  await ctx.clients.admin.upsert(
+    "admin_account_restrictions",
+    {
+      target_project: "patient",
+      user_id: patientId,
+      status: nextStatus,
+      reason: body.reason.trim(),
+      updated_by: ctx.identity.admin.id,
+      updated_at: new Date().toISOString(),
+    },
+    "target_project,user_id",
+  );
+
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
     action: `patient.account_${body.action}`,
     moduleKey: "patients",
     targetProject: "patient",
     targetId: patientId,
-    newValue: { status: body.action === "suspend" ? "suspended" : "active" },
+    newValue: { account_status: nextStatus },
     reason: body.reason.trim(),
     ipAddress: ctx.ipAddress,
     result: "success",
   });
 
-  return c.json({ ok: true, status: body.action === "suspend" ? "suspended" : "active" });
+  return c.json({ ok: true, status: nextStatus });
+});
+
+patientRoutes.post("/:id/privacy-export", async (c) => {
+  const ctx = c.get("adminCtx");
+  const patientId = c.req.param("id");
+  await enforcePermission(ctx, "records.export_sensitive", {
+    action: "patients.privacy_export_request",
+    moduleKey: "patients",
+    targetProject: "patient",
+    targetId: patientId,
+  });
+
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: string };
+  const reason = (body.reason ?? "").trim();
+  if (reason.length < 6) {
+    return c.json({ error: "Documented compliance reason (>= 6 chars) is required." }, 400);
+  }
+
+  const approval = await createApprovalRequest(ctx, {
+    actionKey: "records.export_sensitive",
+    moduleKey: "medical_records",
+    targetProject: "patient",
+    targetId: patientId,
+    summary: `Authorize privacy/clinical data export bundle for patient ${patientId.slice(0, 8)}`,
+    reason,
+    payload: { patient_id: patientId },
+  });
+
+  return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
 });
 
 export const doctorRoutes = new Hono<{
@@ -170,6 +317,7 @@ doctorRoutes.get("/", async (c) => {
   await enforcePermission(ctx, "doctors.view", { action: "doctors.list", moduleKey: "doctors" });
   const q = (c.req.query("q") ?? "").trim();
   const status = (c.req.query("status") ?? "").trim();
+  const onlineFilter = (c.req.query("online") ?? "all").trim();
 
   const query: Record<string, string> = {
     select: "id,full_name,phone,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,created_at,updated_at",
@@ -181,16 +329,31 @@ doctorRoutes.get("/", async (c) => {
   }
   if (q.length >= 2) {
     const clean = q.replace(/[*(),]/g, "");
-    query.or = `(full_name.ilike.*${clean}*,registration_number.ilike.*${clean}*,phone.ilike.*${clean}*)`;
+    query.or = `(full_name.ilike.*${clean}*,registration_number.ilike.*${clean}*,registration_council.ilike.*${clean}*)`;
   }
-  const [doctors, availability] = await Promise.all([
-    ctx.clients.doctor.select<{ id: string }>("doctor_profiles", query),
+
+  const [doctors, availability, restrictions] = await Promise.all([
+    ctx.clients.doctor.select<{ id: string }>("doctor_profiles", query).catch(() => []),
     ctx.clients.doctor.select<{ doctor_id: string; is_online: boolean }>("doctor_availability", { select: "doctor_id,is_online", limit: "500" }).catch(() => []),
+    ctx.clients.admin.select<{ user_id: string; status: string }>("admin_account_restrictions", { target_project: "eq.doctor", limit: "500" }).catch(() => []),
   ]);
+
   const onlineSet = new Set(availability.filter((a) => a.is_online).map((a) => a.doctor_id));
-  return c.json({
-    doctors: doctors.map((d) => ({ ...d, is_online: onlineSet.has(d.id) })),
-  });
+  const restrMap = new Map(restrictions.map((r) => [r.user_id, r.status]));
+
+  const rows = doctors
+    .map((d) => ({
+      ...d,
+      is_online: onlineSet.has(d.id),
+      account_status: restrMap.get(d.id) ?? "active",
+    }))
+    .filter((d) => {
+      if (onlineFilter === "online") return d.is_online;
+      if (onlineFilter === "offline") return !d.is_online;
+      return true;
+    });
+
+  return c.json({ doctors: rows });
 });
 
 doctorRoutes.get("/:id", async (c) => {
@@ -203,7 +366,7 @@ doctorRoutes.get("/:id", async (c) => {
     targetId: doctorId,
   });
 
-  const { doctor } = ctx.clients;
+  const { doctor, admin } = ctx.clients;
   const didEq = `eq.${doctorId}`;
   const [
     profiles,
@@ -212,9 +375,14 @@ doctorRoutes.get("/:id", async (c) => {
     availability,
     credentials,
     consultations,
+    clinicalNotes,
     prescriptions,
     ledger,
     withdrawals,
+    supportTickets,
+    moderationReports,
+    restrictions,
+    auditLogs,
   ] = await Promise.all([
     doctor.select("doctor_profiles", { id: didEq, limit: "1" }),
     doctor.select("doctor_specialties", { doctor_id: didEq }),
@@ -222,9 +390,14 @@ doctorRoutes.get("/:id", async (c) => {
     doctor.select("doctor_availability", { doctor_id: didEq, limit: "1" }).catch(() => []),
     doctor.select("doctor_credentials", { doctor_id: didEq, order: "created_at.desc" }).catch(() => []),
     doctor.select<{ id: string; status: string }>("consultation_requests", { doctor_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
+    doctor.select("clinical_notes", { doctor_id: didEq, order: "created_at.desc", limit: "25" }).catch(() => []),
     doctor.select("prescriptions", { doctor_id: didEq, order: "created_at.desc", limit: "25" }).catch(() => []),
     doctor.select("doctor_ledger_entries", { doctor_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
     doctor.select("doctor_withdrawal_requests", { doctor_id: didEq, order: "requested_at.desc", limit: "25" }).catch(() => []),
+    doctor.select("support_requests", { user_id: didEq, order: "created_at.desc", limit: "20" }).catch(() => []),
+    admin.select("admin_moderation_reports", { target_user_id: didEq, order: "created_at.desc", limit: "20" }).catch(() => []),
+    admin.select("admin_account_restrictions", { target_project: "eq.doctor", user_id: didEq, limit: "1" }).catch(() => []),
+    admin.select("admin_audit_logs", { target_id: didEq, order: "created_at.desc", limit: "30" }).catch(() => []),
   ]);
 
   const completed = consultations.filter((x) => x.status === "completed").length;
@@ -233,14 +406,19 @@ doctorRoutes.get("/:id", async (c) => {
 
   return c.json({
     profile: profiles[0] ?? null,
+    restriction: restrictions[0] ?? { status: "active", reason: null },
     specialties,
     serviceAreas,
     availability: availability[0] ?? null,
     credentials,
     consultations,
+    clinicalNotes,
     prescriptions,
     ledger,
     withdrawals,
+    supportTickets,
+    moderationReports,
+    auditLogs,
     performance: {
       completedCount: completed,
       acceptanceRatePct: totalOffered > 0 ? Math.round(((totalOffered - declinedOrExpired) / totalOffered) * 100) : 100,
@@ -249,22 +427,80 @@ doctorRoutes.get("/:id", async (c) => {
   });
 });
 
-doctorRoutes.post("/:id/verify", async (c) => {
+doctorRoutes.patch("/:id", async (c) => {
   const ctx = c.get("adminCtx");
   const doctorId = c.req.param("id");
   await enforcePermission(ctx, "doctors.verify", {
-    action: "doctors.verify",
+    action: "doctors.profile_edit",
     moduleKey: "doctors",
     targetProject: "doctor",
     targetId: doctorId,
   });
 
+  const body = (await c.req.json().catch(() => ({}))) as {
+    full_name?: string;
+    years_experience?: number;
+    max_concurrent_consultations?: number;
+    is_accepting_requests?: boolean;
+    is_online?: boolean;
+    bio?: string;
+    reason?: string;
+  };
+  const reason = (body.reason ?? "").trim();
+  if (reason.length < 5) {
+    return c.json({ error: "Audit reason (>= 5 chars) is required to update doctor operations settings." }, 400);
+  }
+
+  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (typeof body.full_name === "string" && body.full_name.trim().length >= 2) patch.full_name = body.full_name.trim();
+  if (body.years_experience !== undefined) patch.years_experience = Math.max(0, Math.min(80, Number(body.years_experience)));
+  if (body.max_concurrent_consultations !== undefined) {
+    patch.max_concurrent_consultations = Math.max(1, Math.min(20, Number(body.max_concurrent_consultations)));
+  }
+  if (typeof body.is_accepting_requests === "boolean") patch.is_accepting_requests = body.is_accepting_requests;
+  if (typeof body.bio === "string") patch.bio = body.bio.trim();
+
+  const updated = await ctx.clients.doctor.update("doctor_profiles", { id: `eq.${doctorId}` }, patch);
+
+  if (typeof body.is_online === "boolean") {
+    await ctx.clients.doctor
+      .update("doctor_availability", { doctor_id: `eq.${doctorId}` }, { is_online: body.is_online })
+      .catch(() => undefined);
+  }
+
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "doctor.profile_updated",
+    moduleKey: "doctors",
+    targetProject: "doctor",
+    targetId: doctorId,
+    newValue: { ...patch, is_online: body.is_online },
+    reason,
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+
+  return c.json({ ok: true, doctor: updated[0] ?? null });
+});
+
+doctorRoutes.post("/:id/verify", async (c) => {
+  const ctx = c.get("adminCtx");
+  const doctorId = c.req.param("id");
   const body = await c.req.json<{ status: "verified" | "rejected" | "under_review" | "suspended"; reason: string }>();
+
+  const requiredPerm = body.status === "suspended" ? "doctors.suspend" : "doctors.verify";
+  await enforcePermission(ctx, requiredPerm, {
+    action: `doctors.${body.status}`,
+    moduleKey: "doctors",
+    targetProject: "doctor",
+    targetId: doctorId,
+  });
+
   if (!["verified", "rejected", "under_review", "suspended"].includes(body.status)) {
     return c.json({ error: "Invalid verification status." }, 400);
   }
   if (!body.reason || body.reason.trim().length < 5) {
-    return c.json({ error: "Reason for verification decision is required." }, 400);
+    return c.json({ error: "Reason for verification decision (>= 5 chars) is required." }, 400);
   }
 
   const prev = await ctx.clients.doctor.select<{ verification_status: string }>("doctor_profiles", {
@@ -277,6 +513,19 @@ doctorRoutes.post("/:id/verify", async (c) => {
     is_accepting_requests: body.status === "verified",
     updated_at: new Date().toISOString(),
   });
+
+  await ctx.clients.admin.upsert(
+    "admin_account_restrictions",
+    {
+      target_project: "doctor",
+      user_id: doctorId,
+      status: body.status === "suspended" ? "suspended" : "active",
+      reason: body.reason.trim(),
+      updated_by: ctx.identity.admin.id,
+      updated_at: new Date().toISOString(),
+    },
+    "target_project,user_id",
+  );
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,

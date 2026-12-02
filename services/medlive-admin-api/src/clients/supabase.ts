@@ -94,6 +94,30 @@ export class SupabaseProjectClient {
     return (await res.json()) as T[];
   }
 
+  async upsert<T>(
+    table: string,
+    payload: Record<string, unknown> | Record<string, unknown>[],
+    onConflict?: string,
+  ): Promise<T[]> {
+    if (!this.url || !this.key) {
+      throw new Error(`${this.name} Supabase is not configured.`);
+    }
+    const target = new URL(`${this.url}/rest/v1/${table}`);
+    if (onConflict) {
+      target.searchParams.set("on_conflict", onConflict);
+    }
+    const res = await fetch(target.toString(), {
+      method: "POST",
+      headers: this.headers({ Prefer: "resolution=merge-duplicates,return=representation" }),
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`${this.name} upsert ${table} failed (${res.status}): ${text.slice(0, 200)}`);
+    }
+    return (await res.json()) as T[];
+  }
+
   async rpc<T>(fnName: string, args: Record<string, unknown> = {}): Promise<T> {
     if (!this.url || !this.key) {
       throw new Error(`${this.name} Supabase is not configured.`);

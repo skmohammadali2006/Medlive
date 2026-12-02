@@ -101,6 +101,53 @@ walkEarnRoutes.post("/risk-flags/:id/moderate", async (c) => {
   return c.json({ ok: true, flag_id: flagId, status: body.status });
 });
 
+walkEarnRoutes.post("/risk-flags", async (c) => {
+  const ctx = c.get("adminCtx");
+  await enforcePermission(ctx, "walk.moderate", {
+    action: "walk.flag_create",
+    moduleKey: "walk_earn",
+    targetProject: "patient",
+  });
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    patient_id?: string;
+    activity_date?: string;
+    steps_reported?: number;
+    flag_type?: "step_spike" | "repeated_manual_sync" | "duplicate_redemption" | "device_anomaly";
+    note?: string;
+  };
+  const patientId = (body.patient_id ?? "").trim();
+  const note = (body.note ?? "").trim();
+  const flagType = body.flag_type ?? "step_spike";
+  if (!patientId || note.length < 4) {
+    return c.json({ error: "patient_id and investigation note (>= 4 chars) are required." }, 400);
+  }
+
+  const inserted = await ctx.clients.admin.insert("admin_walk_risk_flags", {
+    patient_id: patientId,
+    activity_date: body.activity_date || new Date().toISOString().slice(0, 10),
+    steps_reported: Number(body.steps_reported ?? 0),
+    flag_type: flagType,
+    status: "open",
+    investigated_by: ctx.identity.admin.id,
+    note,
+  });
+
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "walk.risk_flag_created",
+    moduleKey: "walk_earn",
+    targetProject: "patient",
+    targetId: patientId,
+    newValue: { flag_type: flagType, steps_reported: body.steps_reported },
+    reason: note,
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+
+  return c.json({ ok: true, flag: inserted[0] ?? null }, 201);
+});
+
 walkEarnRoutes.post("/config/propose", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "walk.config_change", {
@@ -437,6 +484,65 @@ supportRoutes.get("/", async (c) => {
   return c.json({ tickets: unified, case_notes: caseNotes });
 });
 
+supportRoutes.get("/:source/:id", async (c) => {
+  const ctx = c.get("adminCtx");
+  const source = c.req.param("source");
+  const ticketId = c.req.param("id");
+  await enforcePermission(ctx, "support.view", {
+    action: "support.case_detail",
+    moduleKey: "support",
+    targetProject: source === "doctor" ? "doctor" : "patient",
+    targetId: ticketId,
+  });
+  if (source !== "patient" && source !== "doctor") {
+    return c.json({ error: "source must be 'patient' or 'doctor'." }, 400);
+  }
+
+  const client = source === "doctor" ? ctx.clients.doctor : ctx.clients.patient;
+  const ticketRows = await client
+    .select<Record<string, unknown>>("support_requests", { id: `eq.${ticketId}`, limit: "1" })
+    .catch(() => []);
+  const ticket = ticketRows[0] ?? null;
+  if (!ticket) {
+    return c.json({ error: "Support ticket not found." }, 404);
+  }
+
+  const userId = String(ticket["user_id"] ?? "");
+  const [userProfileRows, consultations, walletTxs, caseNotes] = await Promise.all([
+    userId
+      ? client
+          .select(source === "doctor" ? "doctor_profiles" : "patient_profiles", { id: `eq.${userId}`, limit: "1" })
+          .catch(() => [])
+      : Promise.resolve([]),
+    userId
+      ? ctx.clients.doctor
+          .select("consultation_requests", {
+            [source === "doctor" ? "doctor_id" : "patient_id"]: `eq.${userId}`,
+            order: "created_at.desc",
+            limit: "10",
+          })
+          .catch(() => [])
+      : Promise.resolve([]),
+    userId && source === "patient"
+      ? ctx.clients.doctor
+          .select("patient_wallet_transactions", { patient_id: `eq.${userId}`, order: "created_at.desc", limit: "12" })
+          .catch(() => [])
+      : Promise.resolve([]),
+    ctx.clients.admin
+      .select("admin_support_case_notes", { support_request_id: `eq.${ticketId}`, order: "created_at.desc", limit: "40" })
+      .catch(() => []),
+  ]);
+
+  return c.json({
+    ticket,
+    source_project: source,
+    user_profile: userProfileRows[0] ?? null,
+    recent_consultations: consultations,
+    recent_wallet_transactions: walletTxs,
+    case_notes: caseNotes,
+  });
+});
+
 supportRoutes.post("/:source/:id/note", async (c) => {
   const ctx = c.get("adminCtx");
   const source = c.req.param("source");
@@ -756,8 +862,55 @@ infraRoutes.get("/health", async (c) => {
         detail: ctx.env.ALLOW_DEV_ACCESS_BYPASS === "true" && ctx.env.ENVIRONMENT !== "production" ? "Dev bypass enabled (non-prod)" : "Strict RS256 JWKS verification",
       },
     ],
+    secret_readiness: [
+      { key: "ADMIN_SUPABASE_SERVICE_ROLE_KEY", configured: Boolean(ctx.env.ADMIN_SUPABASE_SERVICE_ROLE_KEY) },
+      { key: "PATIENT_SUPABASE_SERVICE_ROLE_KEY", configured: Boolean(ctx.env.PATIENT_SUPABASE_SERVICE_ROLE_KEY) },
+      { key: "DOCTOR_SUPABASE_SERVICE_ROLE_KEY", configured: Boolean(ctx.env.DOCTOR_SUPABASE_SERVICE_ROLE_KEY) },
+      { key: "CF_ACCESS_TEAM_DOMAIN", configured: Boolean(ctx.env.CF_ACCESS_TEAM_DOMAIN) },
+      { key: "CF_ACCESS_AUD", configured: Boolean(ctx.env.CF_ACCESS_AUD) },
+      { key: "PAYMENT_PROVIDER_WEBHOOK_SECRET", configured: Boolean(ctx.env.PAYMENT_PROVIDER_WEBHOOK_SECRET) },
+    ],
     incidents,
   });
+});
+
+infraRoutes.post("/incidents", async (c) => {
+  const ctx = c.get("adminCtx");
+  await enforcePermission(ctx, "infra.view", { action: "infra.incident_create", moduleKey: "infrastructure", targetProject: "system" });
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    severity?: "info" | "warning" | "critical";
+    component?: string;
+    title?: string;
+    detail?: string;
+  };
+  const title = (body.title ?? "").trim();
+  const detail = (body.detail ?? "").trim();
+  const component = (body.component ?? "").trim();
+  if (!component || title.length < 4 || detail.length < 4) {
+    return c.json({ error: "component, title and detail are required." }, 400);
+  }
+
+  const inserted = await ctx.clients.admin.insert("admin_incidents", {
+    severity: body.severity ?? "warning",
+    component,
+    title,
+    detail,
+    status: "open",
+  });
+
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "infra.incident_reported",
+    moduleKey: "infrastructure",
+    targetProject: "system",
+    newValue: { severity: body.severity ?? "warning", component, title },
+    reason: detail,
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+
+  return c.json({ ok: true, incident: inserted[0] ?? null }, 201);
 });
 
 infraRoutes.post("/incidents/:id/ack", async (c) => {
@@ -887,6 +1040,51 @@ securityRoutes.post("/users/:id/role-propose", async (c) => {
     summary: `Assign role '${body.new_role_key}' to admin ${targetAdminId.slice(0, 8)}`,
     reason,
     payload: { target_admin_id: targetAdminId, new_role_key: body.new_role_key, status: body.status ?? "active" },
+  });
+
+  return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
+});
+
+securityRoutes.post("/users/:id/override-propose", async (c) => {
+  const ctx = c.get("adminCtx");
+  const targetAdminId = c.req.param("id");
+  await enforcePermission(ctx, "security.team_manage", {
+    action: "security.override_request",
+    moduleKey: "security",
+    targetProject: "admin",
+    targetId: targetAdminId,
+  });
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    permission_key?: PermissionKey;
+    effect?: "allow" | "deny";
+    expires_hours?: number | null;
+    reason?: string;
+  };
+  const reason = (body.reason ?? "").trim();
+  if (!body.permission_key || (body.effect !== "allow" && body.effect !== "deny") || reason.length < 4) {
+    return c.json({ error: "permission_key, effect ('allow' | 'deny'), and reason are required." }, 400);
+  }
+
+  const expiresAt =
+    body.expires_hours && Number(body.expires_hours) > 0
+      ? new Date(Date.now() + Number(body.expires_hours) * 3600 * 1000).toISOString()
+      : null;
+
+  const approval = await createApprovalRequest(ctx, {
+    actionKey: "security.override_manage",
+    moduleKey: "security",
+    targetProject: "admin",
+    targetId: targetAdminId,
+    summary: `Grant '${body.effect}' override for '${body.permission_key}' on admin ${targetAdminId.slice(0, 8)}`,
+    reason,
+    payload: {
+      target_admin_id: targetAdminId,
+      permission_key: body.permission_key,
+      effect: body.effect,
+      expires_at: expiresAt,
+      reason,
+    },
   });
 
   return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
@@ -1084,6 +1282,27 @@ async function executeApprovedAction(
       return { target_admin_id: targetAdminId, role_key: p.new_role_key };
     }
 
+    case "security.override_manage": {
+      const targetAdminId = String(p.target_admin_id ?? approval.target_id);
+      await ctx.clients.admin.upsert(
+        "admin_user_permission_overrides",
+        {
+          admin_user_id: targetAdminId,
+          permission_key: String(p.permission_key),
+          effect: String(p.effect),
+          reason: String(p.reason ?? approval.reason),
+          granted_by: ctx.identity.admin.id,
+          expires_at: p.expires_at ?? null,
+        },
+        "admin_user_id,permission_key",
+      );
+      return { target_admin_id: targetAdminId, permission_key: p.permission_key, effect: p.effect, expires_at: p.expires_at ?? null };
+    }
+
+    case "records.export_sensitive": {
+      return { export_authorized_for_patient: String(p.patient_id ?? approval.target_id), authorized_at: new Date().toISOString() };
+    }
+
     default:
       return { executed: true };
   }
@@ -1120,7 +1339,8 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
   if (
     ctx.identity.admin.role_key !== "owner_root" &&
     !ctx.identity.effectivePermissions.includes(actionPerm) &&
-    approval.action_key !== "security.team_manage"
+    approval.action_key !== "security.team_manage" &&
+    approval.action_key !== "security.override_manage"
   ) {
     // Allow dedicated security_admin to co-approve only security/platform-governance actions; finance/clinical actions require domain peer OR owner_root.
     throw new AuthorizationError(403, `Co-approver requires domain permission '${actionPerm}' or Owner / Root authority.`);

@@ -14,6 +14,7 @@ export const financeRoutes = new Hono<RouteContext>();
 const ALLOWED_INTERVENTION_TRANSITIONS: Record<string, string[]> = {
   cancel: ["pending", "offered", "accepted", "searching", "awaiting_payment", "ringing", "requested", "matched"],
   retry_match: ["pending", "offered", "searching", "unmatched", "timeout", "failed", "requested"],
+  reassign: ["pending", "offered", "searching", "unmatched", "accepted", "matched", "requested"],
   escalate: ["pending", "offered", "accepted", "in_progress", "searching", "ringing", "in_call", "matched", "awaiting_payment", "requested"],
 };
 
@@ -149,21 +150,22 @@ consultationRoutes.post("/:id/action", async (c) => {
   });
 
   const body = (await c.req.json().catch(() => ({}))) as {
-    action?: "cancel" | "retry_match" | "escalate";
+    action?: "cancel" | "retry_match" | "reassign" | "escalate";
+    target_doctor_id?: string;
     reason?: string;
   };
   const action = body.action;
   const reason = (body.reason ?? "").trim();
 
   if (!action || !(action in ALLOWED_INTERVENTION_TRANSITIONS)) {
-    return c.json({ error: "Invalid consultation action. Allowed: cancel, retry_match, escalate." }, 400);
+    return c.json({ error: "Invalid consultation action. Allowed: cancel, retry_match, reassign, escalate." }, 400);
   }
   if (reason.length < 5) {
     return c.json({ error: "Reason (>= 5 chars) is required for consultation intervention." }, 400);
   }
 
   const rows = await ctx.clients.doctor
-    .select<{ id: string; status: string }>("consultation_requests", {
+    .select<{ id: string; status: string; doctor_id?: string | null }>("consultation_requests", {
       id: `eq.${consultationId}`,
       select: "id,status,patient_id,doctor_id",
       limit: "1",
@@ -184,17 +186,35 @@ consultationRoutes.post("/:id/action", async (c) => {
   }
 
   let nextStatus = current.status;
+  let nextDoctorId = current.doctor_id ?? null;
   if (action === "cancel") {
     nextStatus = "cancelled";
   } else if (action === "retry_match") {
     nextStatus = "searching";
+  } else if (action === "reassign") {
+    const candidateId = (body.target_doctor_id ?? "").trim();
+    if (!candidateId) {
+      return c.json({ error: "target_doctor_id is required to reassign a consultation." }, 400);
+    }
+    const docCheck = await ctx.clients.doctor
+      .select<{ id: string; verification_status: string }>("doctor_profiles", {
+        id: `eq.${candidateId}`,
+        select: "id,verification_status",
+        limit: "1",
+      })
+      .catch(() => []);
+    if (!docCheck[0] || docCheck[0].verification_status !== "verified") {
+      return c.json({ error: "Reassignment rejected: target doctor must exist and hold 'verified' status." }, 409);
+    }
+    nextDoctorId = candidateId;
+    nextStatus = "offered";
   }
 
-  if (nextStatus !== current.status) {
+  if (nextStatus !== current.status || nextDoctorId !== (current.doctor_id ?? null)) {
     await ctx.clients.doctor.update(
       "consultation_requests",
       { id: `eq.${consultationId}` },
-      { status: nextStatus, updated_at: new Date().toISOString() },
+      { status: nextStatus, doctor_id: nextDoctorId, updated_at: new Date().toISOString() },
     );
   }
 
@@ -280,11 +300,31 @@ financeRoutes.get("/summary", async (c) => {
     .filter((tx) => tx.entry_type === "consultation_debit" || tx.entry_type === "debit")
     .reduce((acc, tx) => acc + Math.abs(Number(tx.amount_paise ?? 0)), 0);
   const pendingDoctorPayoutPaise = doctorWithdrawals
-    .filter((w) => w.status === "pending" || w.status === "requested")
+    .filter((w) => w.status === "pending" || w.status === "requested" || w.status === "under_review")
     .reduce((acc, w) => acc + Number(w.amount_paise ?? 0), 0);
   const pendingWalkPayoutPaise = walkWithdrawals
-    .filter((w) => w.status === "pending")
+    .filter((w) => w.status === "pending" || w.status === "pending_review")
     .reduce((acc, w) => acc + Number(w.amount_paise ?? 0), 0);
+
+  // Detect potential duplicate consultation debits or duplicate Walk&Earn withdrawals cleanly
+  const debitCounts = new Map<string, number>();
+  for (const tx of walletTransactions) {
+    if (tx.consultation_id && (tx.entry_type === "consultation_debit" || tx.entry_type === "debit")) {
+      const k = `${tx.patient_id}:${tx.consultation_id}`;
+      debitCounts.set(k, (debitCounts.get(k) ?? 0) + 1);
+    }
+  }
+  const duplicateAlerts: Array<{ type: string; key: string; count: number; detail: string }> = [];
+  for (const [key, count] of debitCounts.entries()) {
+    if (count > 1) {
+      duplicateAlerts.push({
+        type: "duplicate_consultation_debit",
+        key,
+        count,
+        detail: `${count} debit ledger entries detected for patient:consultation ${key}`,
+      });
+    }
+  }
 
   return c.json({
     reconciliation: {
@@ -294,6 +334,7 @@ financeRoutes.get("/summary", async (c) => {
       pending_doctor_payout_paise: pendingDoctorPayoutPaise,
       pending_walk_payout_paise: pendingWalkPayoutPaise,
     },
+    duplicate_alerts: duplicateAlerts,
     patient_wallets: wallets,
     wallet_transactions: walletTransactions,
     doctor_ledger: doctorLedger,

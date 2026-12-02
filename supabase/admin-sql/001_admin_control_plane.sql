@@ -275,6 +275,16 @@ create table if not exists public.admin_incidents (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.admin_account_restrictions (
+  target_project text not null check (target_project in ('patient', 'doctor')),
+  user_id uuid not null,
+  status text not null default 'active' check (status in ('active', 'restricted', 'suspended')),
+  reason text not null,
+  updated_by uuid references public.admin_users(id),
+  updated_at timestamptz not null default now(),
+  primary key (target_project, user_id)
+);
+
 -- Strictly enable RLS & revoke direct anon/authenticated access across ALL admin tables.
 do $$
 declare
@@ -287,7 +297,7 @@ begin
     'admin_ai_prompt_versions', 'admin_ai_safety_reviews',
     'admin_walk_reward_configs', 'admin_walk_risk_flags',
     'admin_notification_campaigns', 'admin_moderation_reports',
-    'admin_support_case_notes', 'admin_incidents'
+    'admin_support_case_notes', 'admin_incidents', 'admin_account_restrictions'
   ]
   loop
     execute format('alter table public.%I enable row level security', tbl);
