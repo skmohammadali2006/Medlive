@@ -113,7 +113,7 @@ export default function App() {
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
         <div className="card" style={{ maxWidth: 420, textAlign: "center" }}>
           <h2 style={{ marginTop: 0 }}>MEDLIVE ADMIN</h2>
-          <p className="kpi-meta">Verifying Cloudflare Access passkey assertion &amp; role permissions...</p>
+          <p className="kpi-meta">Checking your Medlive administrator session...</p>
         </div>
       </div>
     );
@@ -126,7 +126,7 @@ export default function App() {
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
             <ShieldAlert size={22} color="#1976d2" />
             <h2 style={{ margin: 0, fontSize: 18 }}>
-              {invitationPending ? "Accept Medlive Admin Invitation" : "Access Restricted — Medlive Admin"}
+              {invitationPending ? "Accept Medlive Admin Invitation" : "MEDLIVE ADMIN SIGN IN"}
             </h2>
           </div>
           <p className="kpi-meta" style={{ lineHeight: 1.5 }}>
