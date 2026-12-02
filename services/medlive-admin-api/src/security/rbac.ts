@@ -107,7 +107,7 @@ export async function authenticateAdminRequest(
     null;
 
   const isProd = (env.ENVIRONMENT ?? "production").toLowerCase() === "production";
-  const bearer = req.headers.get("Authorization")?.match(/^Bearer\\s+(.+)$/i)?.[1]?.trim() ?? "";
+  const bearer = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
 
   let claims: VerifiedAccessClaims;
   if (!bearer && !isProd && env.ALLOW_DEV_ACCESS_BYPASS === "true") {
