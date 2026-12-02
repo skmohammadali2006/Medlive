@@ -6,7 +6,7 @@ use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
     BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, PractoAccountMenuRow, SectionHeading,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading,
     StatusPill, SvgIcon, CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
@@ -3072,28 +3072,28 @@ fn App() -> Element {
                     }
                     p { class: "ml-acct-group-title", "Care & Health Records" }
                     div { class: "ml-acct-menu",
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Activity,
                             title: "My Visits".to_string(),
                             subtitle: Some("Consultation history & live call updates".to_string()),
                             trailing_badge: Some(format!("{total_consultations} visits")),
                             on_click: move |_| selected.set(UserTab::Activity),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Records,
                             title: "Medical Vault".to_string(),
                             subtitle: Some("Lab reports, scans & prescriptions".to_string()),
                             trailing_badge: Some(format!("{total_records} records")),
                             on_click: move |_| selected.set(UserTab::Health),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::PhoneCall,
                             title: "Call Doctor".to_string(),
                             subtitle: Some("Instant audio doctor consultation".to_string()),
                             trailing_badge: Some("Instant care".to_string()),
                             on_click: move |_| selected.set(UserTab::Call),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Wallet,
                             title: "Wallet".to_string(),
                             subtitle: Some("Add money & view wallet transactions".to_string()),
@@ -3110,7 +3110,7 @@ fn App() -> Element {
                     }
                     p { class: "ml-acct-group-title", "Account & Preferences" }
                     div { class: "ml-acct-menu",
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Location,
                             title: "Saved location".to_string(),
                             subtitle: Some(profile_locality.clone()),
@@ -3158,25 +3158,25 @@ fn App() -> Element {
                     }
                     p { class: "ml-acct-group-title", "Help & Legal" }
                     div { class: "ml-acct-menu",
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::HelpCircle,
                             title: crate::i18n::tr(&language(), "Help & Support").to_string(),
                             subtitle: Some("Raise a support ticket".to_string()),
                             on_click: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); },
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Info,
                             title: crate::i18n::tr(&language(), "About Medlive").to_string(),
                             subtitle: Some("Platform overview & care model".to_string()),
                             on_click: move |_| info_page.set(Some("about".to_string())),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Lock,
                             title: crate::i18n::tr(&language(), "Privacy policy").to_string(),
                             subtitle: Some("How your health records stay private".to_string()),
                             on_click: move |_| info_page.set(Some("privacy".to_string())),
                         }
-                        PractoAccountMenuRow {
+                        AccountMenuRow {
                             icon: ClinicalIcon::Records,
                             title: crate::i18n::tr(&language(), "Terms and conditions").to_string(),
                             subtitle: Some("Patient & consultation terms".to_string()),
@@ -3299,7 +3299,7 @@ fn App() -> Element {
                             }
                         }
                         div { class: "ml-search-action-row",
-                            div { class: "ml-practo-search",
+                            div { class: "ml-search-bar",
                                 SvgIcon { icon: ClinicalIcon::Search, size: 17 }
                                 input {
                                     class: "ml-search-input",
@@ -3905,11 +3905,6 @@ fn App() -> Element {
                                 .unwrap_or(daily_goal)
                                 .max(daily_goal)
                                 .max(1000);
-                            let visible_bars: Vec<(String, String, i64, i64, f64, i64)> = if chart_series.len() > 7 {
-                                chart_series[chart_series.len() - 7..].to_vec()
-                            } else {
-                                chart_series.clone()
-                            };
                             let active_date_iso = walk_selected_date().unwrap_or_else(|| today_iso.clone());
                             let selected_day = chart_series
                                 .iter()
@@ -3924,6 +3919,50 @@ fn App() -> Element {
                                     today_kcal,
                                 ));
 
+                            // Build high-precision SVG coordinates across the active timeframe
+                            let n_pts = chart_series.len().max(1);
+                            let bar_half_w = if n_pts <= 7 { 5.0 } else if n_pts <= 14 { 3.0 } else { 1.8 };
+                            let points: Vec<(String, String, i64, i64, f64, f64, bool)> = chart_series
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, (iso, lbl, steps, coins, _, _))| {
+                                    let x = if n_pts <= 1 {
+                                        160.0
+                                    } else {
+                                        18.0 + (idx as f64) * 284.0 / ((n_pts - 1) as f64)
+                                    };
+                                    let ratio = (*steps as f64 / max_chart_steps as f64).clamp(0.0, 1.0);
+                                    let y = 128.0 - (ratio * 106.0);
+                                    let show_lbl = n_pts <= 7
+                                        || idx == n_pts - 1
+                                        || idx == 0
+                                        || (n_pts <= 14 && idx % 3 == 0)
+                                        || (n_pts > 14 && idx % 7 == 0);
+                                    (iso.clone(), lbl.clone(), *steps, *coins, x, y, show_lbl)
+                                })
+                                .collect();
+                            let line_path = {
+                                let mut d = String::new();
+                                for (i, (_, _, _, _, x, y, _)) in points.iter().enumerate() {
+                                    if i == 0 {
+                                        d.push_str(&format!("M {x:.1} {y:.1}"));
+                                    } else {
+                                        let (_, _, _, _, px, py, _) = points[i - 1];
+                                        let cx = (px + x) / 2.0;
+                                        d.push_str(&format!(" C {cx:.1} {py:.1}, {cx:.1} {y:.1}, {x:.1} {y:.1}"));
+                                    }
+                                }
+                                d
+                            };
+                            let area_path = if let (Some(first), Some(last)) = (points.first(), points.last()) {
+                                format!("{line_path} L {:.1} 128.0 L {:.1} 128.0 Z", last.4, first.4)
+                            } else {
+                                String::new()
+                            };
+                            let goal_ratio = (daily_goal as f64 / max_chart_steps as f64).clamp(0.0, 1.0);
+                            let y_goal = 128.0 - (goal_ratio * 106.0);
+                            let goal_k_label = format!("{:.1}k goal", daily_goal as f64 / 1000.0);
+
                             let walk_txs = w_sum.as_ref().map(|s| s.transactions.clone()).unwrap_or_default();
                             let walk_withdraws = w_sum.as_ref().map(|s| s.withdrawals.clone()).unwrap_or_default();
                             let redeem_preview_coins = walk_coins_input().trim().parse::<i64>().unwrap_or(0).max(0);
@@ -3933,17 +3972,16 @@ fn App() -> Element {
 
                             rsx! {
                                 section { class: "ml-main is-subtab",
-                                    div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
+                                    div { style: "display:flex;align-items:center;justify-content:flex-start;gap:10px;",
                                         button {
                                             class: "ml-auth-back",
                                             onclick: move |_| walk_open.set(false),
                                             SvgIcon { icon: ClinicalIcon::Back, size: 15 }
                                             span { "Back" }
                                         }
-                                        StatusPill { label: "20 coins / 1,000 steps".to_string(), tone: Some("success".to_string()) }
                                     }
 
-                                    // Hero Ring & Coin Vault Card
+                                    // Crisp MedLive Clinical Walk&Earn Hero Card
                                     div { class: "ml-walk-hero",
                                         div { class: "ml-walk-hero-row",
                                             div { class: "ml-walk-ring-wrap",
@@ -3951,16 +3989,22 @@ fn App() -> Element {
                                                     class: "ml-walk-ring-svg",
                                                     view_box: "0 0 112 112",
                                                     "aria-hidden": "true",
+                                                    defs {
+                                                        linearGradient { id: "ml-walk-ring-grad", x1: "0%", y1: "0%", x2: "100%", y2: "100%",
+                                                            stop { offset: "0%", stop_color: "#101E5A" }
+                                                            stop { offset: "100%", stop_color: "#0AA6D8" }
+                                                        }
+                                                    }
                                                     circle {
                                                         cx: "56", cy: "56", r: "46",
                                                         fill: "none",
-                                                        stroke: "rgba(255,255,255,0.14)",
+                                                        stroke: "#E2E8F0",
                                                         stroke_width: "9",
                                                     }
                                                     circle {
                                                         cx: "56", cy: "56", r: "46",
                                                         fill: "none",
-                                                        stroke: "#34D399",
+                                                        stroke: "url(#ml-walk-ring-grad)",
                                                         stroke_width: "9",
                                                         stroke_linecap: "round",
                                                         stroke_dasharray: "289.03",
@@ -3973,13 +4017,13 @@ fn App() -> Element {
                                                 }
                                             }
                                             div { class: "ml-walk-stats-col",
-                                                div { style: "display:flex;align-items:center;gap:6px;",
+                                                div { class: "ml-walk-eyebrow-row",
                                                     img {
                                                         src: asset!("/assets/walk-earn-badge.jpg"),
                                                         alt: "Walk&Earn",
-                                                        style: "width:24px;height:24px;border-radius:999px;object-fit:cover;border:1px solid rgba(252,230,156,0.6);",
+                                                        style: "width:22px;height:22px;border-radius:999px;object-fit:cover;",
                                                     }
-                                                    span { style: "font-size:12px;font-weight:750;letter-spacing:0.04em;text-transform:uppercase;color:#A7F3D0;", "Walk&Earn Vault" }
+                                                    span { "Walk&Earn" }
                                                 }
                                                 h1 { class: "ml-walk-coin-val", "{coin_balance} Coins" }
                                                 span { class: "ml-walk-coin-sub",
@@ -3987,18 +4031,18 @@ fn App() -> Element {
                                                 }
                                             }
                                         }
-                                        div { class: "ml-walk-kpi-grid",
-                                            div { class: "ml-walk-kpi-box",
+                                        div { class: "ml-walk-kpi-row",
+                                            div { class: "ml-walk-kpi-cell",
                                                 strong { "+{today_coins}" }
                                                 span { "Today Coins" }
                                             }
-                                            div { class: "ml-walk-kpi-box",
+                                            div { class: "ml-walk-kpi-cell",
                                                 strong { "{streak_days}d" }
                                                 span { "Active Streak" }
                                             }
-                                            div { class: "ml-walk-kpi-box",
+                                            div { class: "ml-walk-kpi-cell",
                                                 strong { "{lifetime_steps}" }
-                                                span { "Total Steps" }
+                                                span { "All-time Steps" }
                                             }
                                         }
                                     }
@@ -4073,10 +4117,8 @@ fn App() -> Element {
                                                         }
                                                     }
                                                     if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                        let (doctor_url, doctor_key) = doctor_endpoint_config();
                                                         match client.sync_walk_steps(
-                                                            &active_session, &doctor_url, &doctor_key,
-                                                            &sync_date, latest_steps, "device_sensor", None,
+                                                            &active_session, &sync_date, latest_steps, "device_sensor", None,
                                                         ).await {
                                                             Ok((updated_session, updated)) => {
                                                                 let gained = updated.newly_earned_coins;
@@ -4132,10 +4174,8 @@ fn App() -> Element {
                                                     walk_notice.set(None);
                                                     spawn(async move {
                                                         if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                            let (doctor_url, doctor_key) = doctor_endpoint_config();
                                                             match client.sync_walk_steps(
-                                                                &active_session, &doctor_url, &doctor_key,
-                                                                &sync_date, new_total, "manual_sync", None,
+                                                                &active_session, &sync_date, new_total, "manual_sync", None,
                                                             ).await {
                                                                 Ok((updated_session, updated)) => {
                                                                     let gained = updated.newly_earned_coins;
@@ -4158,18 +4198,21 @@ fn App() -> Element {
                                         }
                                     }
 
-                                    // Date Chart & Interactive Bar Graph
+                                    // High-Precision Interactive SVG Activity Graph + Proper Segmented Control
                                     div { class: "ml-card ml-walk-chart-card",
                                         div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
                                             h2 { class: "ml-section-title", "Walking Activity Graph" }
-                                            div { style: "display:flex;gap:6px;",
+                                            div { class: "ml-seg-control", role: "tablist", aria_label: "Activity timeframe",
                                                 for span_days in [7usize, 14usize, 30usize] {
                                                     {
                                                         let active = chart_span == span_days;
                                                         rsx! {
                                                             button {
                                                                 key: "{span_days}",
-                                                                class: if active { "ml-filter-pill is-active" } else { "ml-filter-pill" },
+                                                                r#type: "button",
+                                                                role: "tab",
+                                                                aria_selected: active,
+                                                                class: if active { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                                                 onclick: move |_| walk_chart_days.set(span_days),
                                                                 "{span_days}D"
                                                             }
@@ -4178,23 +4221,109 @@ fn App() -> Element {
                                                 }
                                             }
                                         }
-                                        div { class: "ml-walk-chart-bars",
-                                            for (iso, lbl, steps, _coins, _km, _kcal) in visible_bars.iter() {
+                                        div { class: "ml-walk-tooltip",
+                                            div { style: "display:grid;gap:2px;",
+                                                span { class: "ml-small ml-muted", "{selected_day.1} · {selected_day.0}" }
+                                                strong { class: "ml-walk-tooltip-val",
+                                                    "{selected_day.2} steps · {selected_day.4:.2} km · {selected_day.5} kcal"
+                                                }
+                                            }
+                                            span { class: "ml-wallet-tx-credit", "+{selected_day.3} coins" }
+                                        }
+                                        svg {
+                                            class: "ml-walk-svg-chart",
+                                            view_box: "0 0 320 156",
+                                            defs {
+                                                linearGradient { id: "ml-walk-area-grad", x1: "0", y1: "0", x2: "0", y2: "1",
+                                                    stop { offset: "0%", stop_color: "#0AA6D8", stop_opacity: "0.28" }
+                                                    stop { offset: "100%", stop_color: "#101E5A", stop_opacity: "0.0" }
+                                                }
+                                            }
+                                            // Horizontal reference gridlines
+                                            line { x1: "14", y1: "22", x2: "306", y2: "22", stroke: "#EEF2F6", stroke_width: "1" }
+                                            line { x1: "14", y1: "75", x2: "306", y2: "75", stroke: "#EEF2F6", stroke_width: "1" }
+                                            line { x1: "14", y1: "128", x2: "306", y2: "128", stroke: "#E2E8F0", stroke_width: "1.2" }
+                                            // Daily target dashed reference line
+                                            line {
+                                                x1: "14", y1: "{y_goal:.1}", x2: "306", y2: "{y_goal:.1}",
+                                                stroke: "#94A3B8", stroke_width: "1", stroke_dasharray: "4 4",
+                                            }
+                                            text {
+                                                x: "304", y: "{y_goal - 4.0:.1}",
+                                                text_anchor: "end",
+                                                font_size: "9",
+                                                font_weight: "700",
+                                                fill: "#64748B",
+                                                "{goal_k_label}"
+                                            }
+                                            if !area_path.is_empty() {
+                                                path { d: "{area_path}", fill: "url(#ml-walk-area-grad)" }
+                                            }
+                                            // Subtle rounded column bars beneath smooth curve
+                                            for (iso, _lbl, _steps, _coins, x, y, _show) in points.iter() {
                                                 {
-                                                    let pct = ((*steps as f64 / max_chart_steps as f64) * 100.0).clamp(6.0, 100.0);
-                                                    let h_pct = if *steps == 0 { 6.0 } else { pct };
+                                                    let bar_h = (128.0 - y).max(2.0);
+                                                    let bx = x - bar_half_w;
+                                                    let is_sel = *iso == selected_day.0;
+                                                    rsx! {
+                                                        rect {
+                                                            key: "bar-{iso}",
+                                                            x: "{bx:.1}",
+                                                            y: "{y:.1}",
+                                                            width: "{bar_half_w * 2.0:.1}",
+                                                            height: "{bar_h:.1}",
+                                                            rx: "{bar_half_w:.1}",
+                                                            fill: if is_sel { "rgba(10, 166, 216, 0.24)" } else { "rgba(16, 30, 90, 0.08)" },
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if !line_path.is_empty() {
+                                                path {
+                                                    d: "{line_path}",
+                                                    fill: "none",
+                                                    stroke: "#101E5A",
+                                                    stroke_width: "2.4",
+                                                    stroke_linecap: "round",
+                                                    stroke_linejoin: "round",
+                                                }
+                                            }
+                                            // Interactive nodes, active crosshair & X-axis labels
+                                            for (iso, lbl, _steps, _coins, x, y, show_lbl) in points.iter() {
+                                                {
                                                     let is_sel = *iso == selected_day.0;
                                                     let clicked_iso = iso.clone();
+                                                    let short_tick = lbl.strip_suffix(" ").unwrap_or(lbl).to_string();
                                                     rsx! {
-                                                        button {
-                                                            key: "{iso}",
-                                                            r#type: "button",
-                                                            class: if is_sel { "ml-walk-bar-col is-selected" } else { "ml-walk-bar-col" },
+                                                        g {
+                                                            key: "pt-{iso}",
+                                                            style: "cursor:pointer;",
                                                             onclick: move |_| walk_selected_date.set(Some(clicked_iso.clone())),
-                                                            div { class: "ml-walk-bar-track",
-                                                                div { class: "ml-walk-bar-fill", style: "height: {h_pct:.0}%;" }
+                                                            if is_sel {
+                                                                line {
+                                                                    x1: "{x:.1}", y1: "{y:.1}", x2: "{x:.1}", y2: "128",
+                                                                    stroke: "#0AA6D8", stroke_width: "1.4", stroke_dasharray: "3 3",
+                                                                }
+                                                                circle { cx: "{x:.1}", cy: "{y:.1}", r: "8.5", fill: "rgba(10,166,216,0.22)" }
                                                             }
-                                                            span { class: "ml-walk-bar-day", "{lbl}" }
+                                                            circle {
+                                                                cx: "{x:.1}", cy: "{y:.1}",
+                                                                r: if is_sel { "4.6" } else if n_pts <= 14 { "3.2" } else { "2.2" },
+                                                                fill: if is_sel { "#0AA6D8" } else { "#FFFFFF" },
+                                                                stroke: "#101E5A",
+                                                                stroke_width: if is_sel { "2.2" } else { "1.8" },
+                                                            }
+                                                            circle { cx: "{x:.1}", cy: "{y:.1}", r: "13", fill: "transparent" }
+                                                            if *show_lbl {
+                                                                text {
+                                                                    x: "{x:.1}", y: "147",
+                                                                    text_anchor: "middle",
+                                                                    font_size: "9.5",
+                                                                    font_weight: if is_sel { "800" } else { "600" },
+                                                                    fill: if is_sel { "#101E5A" } else { "#64748B" },
+                                                                    "{short_tick}"
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -4212,20 +4341,11 @@ fn App() -> Element {
                                                             class: if is_sel { "ml-walk-date-pill is-active" } else { "ml-walk-date-pill" },
                                                             onclick: move |_| walk_selected_date.set(Some(clicked_iso.clone())),
                                                             strong { "{lbl}" }
-                                                            span { "{steps} steps · +{coins}c" }
+                                                            span { "{steps} · +{coins}c" }
                                                         }
                                                     }
                                                 }
                                             }
-                                        }
-                                        div { class: "ml-wallet-bar",
-                                            div { style: "display:grid;gap:2px;",
-                                                strong { class: "ml-small", "{selected_day.1} ({selected_day.0})" }
-                                                span { class: "ml-small ml-muted",
-                                                    "{selected_day.2} steps · {selected_day.4:.2} km · {selected_day.5} kcal"
-                                                }
-                                            }
-                                            span { class: "ml-wallet-tx-credit", "+{selected_day.3} coins" }
                                         }
                                     }
 
@@ -4238,7 +4358,7 @@ fn App() -> Element {
                                             }
                                             span { class: "ml-small ml-muted", "Lifetime: {lifetime_coins}c ({lifetime_rupees_str})" }
                                         }
-                                        div { style: "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;",
+                                        div { class: "ml-seg-control is-full",
                                             for (ch_id, ch_label) in [("wallet", "MedLive Wallet"), ("upi", "UPI Payout"), ("bank", "Bank Transfer")] {
                                                 {
                                                     let active = walk_withdraw_tab() == ch_id;
@@ -4246,7 +4366,8 @@ fn App() -> Element {
                                                     rsx! {
                                                         button {
                                                             key: "{ch_id}",
-                                                            class: if active { "ml-wallet-preset-chip is-active" } else { "ml-wallet-preset-chip" },
+                                                            r#type: "button",
+                                                            class: if active { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                                             onclick: move |_| walk_withdraw_tab.set(id_str.clone()),
                                                             "{ch_label}"
                                                         }
@@ -4318,7 +4439,7 @@ fn App() -> Element {
                                                                 Err(err) => walk_error.set(Some(err.to_string())),
                                                             }
                                                         } else {
-                                                            match client.request_walk_withdrawal(&active_session, &doctor_url, &doctor_key, coins, &tab, &dest).await {
+                                                            match client.request_walk_withdrawal(&active_session, coins, &tab, &dest).await {
                                                                 Ok((updated_session, updated)) => {
                                                                     session.set(Some(updated_session));
                                                                     walk_summary.set(Some(updated));
@@ -4513,8 +4634,7 @@ fn App() -> Element {
                                     }
                                 }
                                 if let (Some(client), Some(active_session)) = (client, active_session) {
-                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
-                                    match client.get_walk_summary(&active_session, &doctor_url, &doctor_key).await {
+                                    match client.get_walk_summary(&active_session).await {
                                         Ok((updated_session, summary)) => {
                                             session.set(Some(updated_session));
                                             walk_summary.set(Some(summary));

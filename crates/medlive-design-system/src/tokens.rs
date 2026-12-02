@@ -1,4 +1,4 @@
-//! Pure-Rust clinical design tokens, Practo-inspired color system, symptom triage catalog,
+//! Pure-Rust clinical design tokens, MedLive color system, symptom triage catalog,
 //! and generated stylesheet for Medlive and Medlive Care.
 
 use crate::icons::ClinicalIcon;
@@ -143,7 +143,7 @@ pub mod status {
     pub const FAILED: &str = "failed";
 }
 
-/// Symptom / specialty quick-triage item inspired by Practo's concern tiles,
+/// Symptom and specialty quick-triage item for concern tiles,
 /// routed directly to Medlive's automatic nearest-doctor call matching.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ClinicalConcern {
@@ -421,7 +421,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   to {{ opacity: 1; transform: translateY(0); }}
 }}
 
-/* Borderless Practo-Style Top Bar & Search Row */
+/* Borderless Top Bar & Search Row */
 .ml-topbar, .ml-care-topbar {{
   position: sticky;
   top: 0;
@@ -458,7 +458,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   align-items: center;
   gap: 8px;
 }}
-.ml-practo-search {{
+.ml-search-bar {{
   flex: 1;
   min-width: 0;
   display: flex;
@@ -471,7 +471,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   border: 1px solid var(--color-border);
   box-shadow: 0 2px 8px rgba(18, 34, 71, 0.04);
 }}
-.ml-practo-search svg {{ color: var(--color-text-tertiary); }}
+.ml-search-bar svg {{ color: var(--color-text-tertiary); }}
 .ml-right-pill {{
   display: inline-flex;
   align-items: center;
@@ -572,7 +572,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   cursor: pointer;
 }}
 
-/* Practo-Inspired Hero Bento Sheet, Peeking Carousels & Concern Grid */
+/* Hero Bento Sheet, Peeking Carousels & Concern Grid */
 .ml-bento-sheet {{
   display: flex;
   flex-direction: column;
@@ -977,7 +977,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   margin: 14px -14px 0;
   padding: 2px 0 0;
 }}
-.ml-footer-rapido {{
+.ml-brand-footer-canvas {{
   position: relative;
   min-height: 184px;
   padding: 28px 22px 26px;
@@ -996,7 +996,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   pointer-events: none;
   opacity: 0.96;
 }}
-.ml-footer-rapido-fg {{
+.ml-brand-footer-fg {{
   position: relative;
   z-index: 1;
   display: grid;
@@ -1030,7 +1030,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   letter-spacing: -0.01em;
   color: #64748B;
 }}
-[data-theme="dark"] .ml-footer-rapido {{
+[data-theme="dark"] .ml-brand-footer-canvas {{
   background: linear-gradient(180deg, #101827 0%, #0B1220 100%);
   border-top-color: rgba(148, 163, 184, 0.14);
 }}
@@ -1366,7 +1366,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   border-top: 1px solid var(--color-border);
 }}
 
-/* Practo-Inspired Account / Profile Experience */
+/* Account / Profile Experience */
 .ml-acct-hero {{
   border-radius: 18px;
   padding: 16px;
@@ -1716,7 +1716,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 }}
 .ml-trust-chip svg {{ color: var(--color-accent); }}
 
-/* Practo Symptom & Concern Grid */
+/* Symptom & Concern Grid */
 .ml-triage-grid {{
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2232,7 +2232,7 @@ input[type="file"] {{
   pointer-events: none;
 }}
 
-/* Practo Clinical EMR Workspace & Structured Rx Pad */
+/* Clinical EMR Workspace & Structured Rx Pad */
 .ml-emr-header {{
   border-radius: 18px;
   padding: 14px 16px;
@@ -2942,25 +2942,24 @@ input[type="file"] {{
   box-shadow: 0 4px 10px rgba(15, 23, 42, 0.22);
 }}
 
-/* Walk & Earn Workspace */
+/* Walk & Earn Workspace (Crisp MedLive Clinical Surface) */
 .ml-walk-hero {{
   position: relative;
   overflow: hidden;
   border-radius: 22px;
   padding: 18px;
-  background: radial-gradient(circle at 92% 8%, rgba(16, 185, 129, 0.22), transparent 50%),
-              linear-gradient(145deg, #0B251D 0%, #12362B 55%, #183E31 100%);
-  border: 1px solid rgba(212, 175, 55, 0.36);
-  color: #F8FAFC;
+  background: linear-gradient(180deg, #F6F9FE 0%, #FFFFFF 44%);
+  border: 1px solid #E2E8F0;
+  color: var(--color-text-primary);
   display: grid;
-  gap: 14px;
-  box-shadow: 0 14px 32px rgba(6, 40, 29, 0.24);
+  gap: 16px;
+  box-shadow: 0 10px 26px rgba(16, 30, 90, 0.06);
 }}
 .ml-walk-hero-row {{
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 16px;
 }}
 .ml-walk-ring-wrap {{
   position: relative;
@@ -2969,6 +2968,9 @@ input[type="file"] {{
   flex-shrink: 0;
   display: grid;
   place-items: center;
+  background: #FFFFFF;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(16, 30, 90, 0.08);
 }}
 .ml-walk-ring-svg {{
   width: 112px;
@@ -2988,109 +2990,133 @@ input[type="file"] {{
   font-size: 20px;
   font-weight: 850;
   line-height: 1.05;
-  color: #FFFFFF;
+  color: #101E5A;
   font-variant-numeric: tabular-nums;
 }}
 .ml-walk-ring-cap {{
   font-size: 10px;
   font-weight: 700;
-  color: #A7F3D0;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.02em;
+  margin-top: 2px;
 }}
 .ml-walk-stats-col {{
   flex: 1;
   display: grid;
-  gap: 8px;
+  gap: 6px;
+}}
+.ml-walk-eyebrow-row {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--color-clinical-indigo);
 }}
 .ml-walk-coin-val {{
   margin: 0;
   font-size: 28px;
   font-weight: 850;
+  letter-spacing: -0.025em;
   line-height: 1.08;
-  color: #FCE69C;
+  color: #0F172A;
   font-variant-numeric: tabular-nums;
 }}
 .ml-walk-coin-sub {{
-  font-size: 12px;
-  font-weight: 650;
-  color: rgba(248, 250, 252, 0.84);
-}}
-.ml-walk-kpi-grid {{
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}}
-.ml-walk-kpi-box {{
-  border-radius: 12px;
-  padding: 9px 10px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  display: grid;
-  gap: 2px;
-}}
-.ml-walk-kpi-box strong {{
-  font-size: 14px;
-  font-weight: 800;
-  color: #FFFFFF;
-  font-variant-numeric: tabular-nums;
-}}
-.ml-walk-kpi-box span {{
-  font-size: 10.5px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: rgba(226, 232, 240, 0.82);
-}}
-.ml-walk-chart-card {{
-  display: grid;
-  gap: 12px;
-}}
-.ml-walk-chart-bars {{
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 6px;
-  align-items: end;
-  height: 124px;
-  padding-top: 12px;
-}}
-.ml-walk-bar-col {{
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  height: 100%;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-}}
-.ml-walk-bar-track {{
-  width: 100%;
-  max-width: 24px;
-  height: 90px;
-  border-radius: 999px;
-  background: #EFF4F8;
-  display: flex;
-  align-items: flex-end;
-  overflow: hidden;
-}}
-.ml-walk-bar-fill {{
-  width: 100%;
-  border-radius: 999px;
-  background: linear-gradient(180deg, #10B981 0%, #0F766E 100%);
-  transition: height 260ms cubic-bezier(0.22, 1, 0.36, 1);
-}}
-.ml-walk-bar-col.is-selected .ml-walk-bar-fill {{
-  background: linear-gradient(180deg, #F59E0B 0%, #B45309 100%);
-}}
-.ml-walk-bar-day {{
-  font-size: 10.5px;
-  font-weight: 700;
   color: var(--color-text-secondary);
 }}
-.ml-walk-bar-col.is-selected .ml-walk-bar-day {{
-  color: var(--color-text-primary);
+.ml-walk-kpi-row {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: 14px;
+  background: #F8FAFC;
+  border: 1px solid #E8EEF5;
+  overflow: hidden;
+}}
+.ml-walk-kpi-cell {{
+  padding: 10px 8px;
+  display: grid;
+  gap: 2px;
+  text-align: center;
+}}
+.ml-walk-kpi-cell + .ml-walk-kpi-cell {{
+  border-left: 1px solid #E8EEF5;
+}}
+.ml-walk-kpi-cell strong {{
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #101E5A;
+  font-variant-numeric: tabular-nums;
+}}
+.ml-walk-kpi-cell span {{
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+}}
+
+/* Segmented Capsule Switcher (7D | 14D | 30D & Channels) */
+.ml-seg-control {{
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: #F1F5F9;
+  border: 1px solid #E2E8F0;
+  gap: 2px;
+}}
+.ml-seg-control.is-full {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}}
+.ml-seg-btn {{
+  min-height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #64748B;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, box-shadow 160ms ease;
+  white-space: nowrap;
+}}
+.ml-seg-btn.is-active {{
+  background: #FFFFFF;
+  color: #101E5A;
+  font-weight: 800;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}}
+
+/* Interactive SVG Activity Graph */
+.ml-walk-chart-card {{
+  display: grid;
+  gap: 14px;
+}}
+.ml-walk-tooltip {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #F6F9FE;
+  border: 1px solid #E2EBF8;
+}}
+.ml-walk-tooltip-val {{
+  font-size: 15px;
   font-weight: 850;
+  color: #101E5A;
+  font-variant-numeric: tabular-nums;
+}}
+.ml-walk-svg-chart {{
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
 }}
 .ml-walk-date-strip {{
   display: flex;
@@ -3102,7 +3128,7 @@ input[type="file"] {{
 .ml-walk-date-strip::-webkit-scrollbar {{ display: none; }}
 .ml-walk-date-pill {{
   flex: 0 0 auto;
-  min-width: 68px;
+  min-width: 72px;
   padding: 8px 10px;
   border-radius: 12px;
   border: 1px solid var(--color-border);
@@ -3111,10 +3137,11 @@ input[type="file"] {{
   gap: 2px;
   text-align: center;
   cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease;
 }}
 .ml-walk-date-pill.is-active {{
-  border-color: #0F766E;
-  background: #ECFDF5;
+  border-color: var(--color-clinical-indigo);
+  background: #EEF2FF;
 }}
 .ml-walk-date-pill strong {{
   font-size: 12px;
@@ -3124,7 +3151,32 @@ input[type="file"] {{
 .ml-walk-date-pill span {{
   font-size: 10.5px;
   font-weight: 650;
-  color: #0F766E;
+  color: var(--color-clinical-indigo);
+}}
+[data-theme="dark"] .ml-walk-hero {{
+  background: linear-gradient(180deg, #162033 0%, #111827 50%);
+  border-color: rgba(148, 163, 184, 0.16);
+}}
+[data-theme="dark"] .ml-walk-ring-wrap {{
+  background: #0F172A;
+}}
+[data-theme="dark"] .ml-walk-ring-val,
+[data-theme="dark"] .ml-walk-coin-val,
+[data-theme="dark"] .ml-walk-kpi-cell strong {{
+  color: #F8FAFC;
+}}
+[data-theme="dark"] .ml-walk-kpi-row,
+[data-theme="dark"] .ml-walk-tooltip,
+[data-theme="dark"] .ml-seg-control {{
+  background: #1E293B;
+  border-color: rgba(148, 163, 184, 0.18);
+}}
+[data-theme="dark"] .ml-walk-kpi-cell + .ml-walk-kpi-cell {{
+  border-left-color: rgba(148, 163, 184, 0.16);
+}}
+[data-theme="dark"] .ml-seg-btn.is-active {{
+  background: #0F172A;
+  color: #FFFFFF;
 }}
 
 /* Pull-to-refresh Indicator */

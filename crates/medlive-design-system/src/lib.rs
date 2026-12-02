@@ -9,7 +9,7 @@ pub use components::{
     BentoHeroTile, BentoSubTile, BottomTabButton, CareShortcutTile, ChatBubble,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, DocumentRow, Emergency112Banner,
     EmptyState, InformationPage, InlineAlert, MetricCard, PeekBannerItem, PeekBannerTone,
-    PeekLiveBannerRail, PractoAccountMenuRow, SectionHeading, StatusPill, SymptomTriageChip,
+    PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill, SymptomTriageChip,
     TrustStrip,
 };
 pub use icons::{ClinicalIcon, ConcernArtwork, SvgIcon};
@@ -186,7 +186,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stylesheet_includes_practo_inspired_clinical_tokens_and_ptr() {
+    fn stylesheet_includes_medlive_clinical_tokens_and_ptr() {
         let css = clinical_stylesheet();
         assert!(css.contains("#23338E"));
         assert!(css.contains("#1976D2"));
@@ -195,9 +195,11 @@ mod tests {
         assert!(css.contains(".ml-peek-rail"));
         assert!(css.contains(".ml-concern-rail"));
         assert!(css.contains(".ml-splash"));
-        assert!(css.contains(".ml-footer-rapido"));
+        assert!(css.contains(".ml-brand-footer-canvas"));
         assert!(css.contains(".ml-walk-fab"));
         assert!(css.contains(".ml-walk-hero"));
+        assert!(css.contains(".ml-walk-svg-chart"));
+        assert!(css.contains(".ml-seg-control"));
         assert!(css.contains(".ml-faq-item"));
         assert!(css.contains(".ml-celebrate-card"));
         assert!(css.contains(".ml-modal-sheet"));

@@ -1,8 +1,8 @@
--- Apply only to the dedicated Medlive Doctor Supabase project, after 031_patient_wallet_and_prepaid_calls.sql.
--- Walk & Earn tables and atomic RPCs (20 coins per 1,000 steps; 1 coin = 10 paise -> 10 coins = ₹1.00).
+-- Apply ONLY to the dedicated Medlive PATIENT Supabase project (after 022_patient_carecore_ai_logs.sql).
+-- Walk & Earn tables, strict auth.uid() RLS, and atomic SECURITY DEFINER RPCs (20 coins per 1,000 steps; 10 coins = ₹1.00).
 
 create table if not exists public.patient_walk_balances (
-  patient_id uuid primary key,
+  patient_id uuid primary key references auth.users(id) on delete cascade,
   coin_balance bigint not null default 0 check (coin_balance >= 0),
   lifetime_coins_earned bigint not null default 0 check (lifetime_coins_earned >= 0),
   lifetime_steps bigint not null default 0 check (lifetime_steps >= 0),
@@ -13,11 +13,15 @@ create table if not exists public.patient_walk_balances (
 
 alter table public.patient_walk_balances enable row level security;
 revoke all on table public.patient_walk_balances from anon, authenticated;
-grant all on table public.patient_walk_balances to service_role;
+grant select on table public.patient_walk_balances to authenticated;
+drop policy if exists "patient reads own walk balance" on public.patient_walk_balances;
+create policy "patient reads own walk balance"
+  on public.patient_walk_balances for select to authenticated
+  using ((select auth.uid()) = patient_id);
 
 create table if not exists public.patient_walk_daily_logs (
   id uuid primary key default gen_random_uuid(),
-  patient_id uuid not null references public.patient_walk_balances(patient_id) on delete cascade,
+  patient_id uuid not null references auth.users(id) on delete cascade,
   activity_date date not null,
   steps integer not null default 0 check (steps between 0 and 100000),
   coins_awarded integer not null default 0 check (coins_awarded >= 0),
@@ -34,11 +38,15 @@ create index if not exists patient_walk_daily_logs_patient_date_idx
 
 alter table public.patient_walk_daily_logs enable row level security;
 revoke all on table public.patient_walk_daily_logs from anon, authenticated;
-grant all on table public.patient_walk_daily_logs to service_role;
+grant select on table public.patient_walk_daily_logs to authenticated;
+drop policy if exists "patient reads own walk daily logs" on public.patient_walk_daily_logs;
+create policy "patient reads own walk daily logs"
+  on public.patient_walk_daily_logs for select to authenticated
+  using ((select auth.uid()) = patient_id);
 
 create table if not exists public.patient_walk_transactions (
   id uuid primary key default gen_random_uuid(),
-  patient_id uuid not null references public.patient_walk_balances(patient_id) on delete cascade,
+  patient_id uuid not null references auth.users(id) on delete cascade,
   entry_type text not null check (entry_type in ('walk_reward', 'wallet_redeem', 'payout_withdraw', 'payout_refund')),
   coins_delta bigint not null check (coins_delta <> 0),
   coins_after bigint not null check (coins_after >= 0),
@@ -52,16 +60,20 @@ create index if not exists patient_walk_transactions_patient_created_idx
 
 alter table public.patient_walk_transactions enable row level security;
 revoke all on table public.patient_walk_transactions from anon, authenticated;
-grant all on table public.patient_walk_transactions to service_role;
+grant select on table public.patient_walk_transactions to authenticated;
+drop policy if exists "patient reads own walk transactions" on public.patient_walk_transactions;
+create policy "patient reads own walk transactions"
+  on public.patient_walk_transactions for select to authenticated
+  using ((select auth.uid()) = patient_id);
 
 create table if not exists public.patient_walk_withdrawals (
   id uuid primary key default gen_random_uuid(),
-  patient_id uuid not null references public.patient_walk_balances(patient_id) on delete cascade,
+  patient_id uuid not null references auth.users(id) on delete cascade,
   coins_spent bigint not null check (coins_spent >= 50),
   amount_paise integer not null check (amount_paise >= 500),
   channel text not null check (channel in ('medlive_wallet', 'upi', 'bank')),
   destination_label text not null check (char_length(btrim(destination_label)) between 2 and 160),
-  status text not null check (status in ('completed', 'pending_review', 'paid', 'rejected')),
+  status text not null check (status in ('processing', 'completed', 'pending_review', 'paid', 'rejected')),
   created_at timestamptz not null default now()
 );
 
@@ -70,11 +82,13 @@ create index if not exists patient_walk_withdrawals_patient_created_idx
 
 alter table public.patient_walk_withdrawals enable row level security;
 revoke all on table public.patient_walk_withdrawals from anon, authenticated;
-grant all on table public.patient_walk_withdrawals to service_role;
+grant select on table public.patient_walk_withdrawals to authenticated;
+drop policy if exists "patient reads own walk withdrawals" on public.patient_walk_withdrawals;
+create policy "patient reads own walk withdrawals"
+  on public.patient_walk_withdrawals for select to authenticated
+  using ((select auth.uid()) = patient_id);
 
-create or replace function public.get_patient_walk_summary(
-  p_patient_id uuid
-)
+create or replace function public.get_my_walk_summary()
 returns table(
   patient_id uuid,
   coin_balance bigint,
@@ -88,13 +102,15 @@ language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
+declare
+  v_uid uuid := auth.uid();
 begin
-  if p_patient_id is null then
-    raise exception 'Patient ID is required';
+  if v_uid is null then
+    raise exception 'Authentication required';
   end if;
 
   insert into public.patient_walk_balances(patient_id)
-  values (p_patient_id)
+  values (v_uid)
   on conflict (patient_id) do nothing;
 
   return query
@@ -107,15 +123,14 @@ begin
     20 as coins_per_1000_steps,
     10 as paise_per_coin
   from public.patient_walk_balances b
-  where b.patient_id = p_patient_id;
+  where b.patient_id = v_uid;
 end;
 $$;
 
-revoke all on function public.get_patient_walk_summary(uuid) from public, anon, authenticated;
-grant execute on function public.get_patient_walk_summary(uuid) to service_role;
+revoke all on function public.get_my_walk_summary() from public, anon;
+grant execute on function public.get_my_walk_summary() to authenticated;
 
-create or replace function public.sync_patient_walk_steps(
-  p_patient_id uuid,
+create or replace function public.sync_my_walk_steps(
   p_activity_date date,
   p_steps integer,
   p_source text default 'device_sensor',
@@ -136,6 +151,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
+  v_uid uuid := auth.uid();
   v_balance public.patient_walk_balances%rowtype;
   v_existing public.patient_walk_daily_logs%rowtype;
   v_clean_steps integer;
@@ -146,8 +162,8 @@ declare
   v_clean_source text;
   v_goal integer;
 begin
-  if p_patient_id is null then
-    raise exception 'Patient ID is required';
+  if v_uid is null then
+    raise exception 'Authentication required';
   end if;
   if p_activity_date is null or p_activity_date < (current_date - 7) or p_activity_date > (current_date + 1) then
     raise exception 'Activity date is outside the supported sync window';
@@ -157,12 +173,12 @@ begin
   v_clean_source := case when p_source = 'manual_sync' then 'manual_sync' else 'device_sensor' end;
 
   insert into public.patient_walk_balances(patient_id)
-  values (p_patient_id)
+  values (v_uid)
   on conflict (patient_id) do nothing;
 
   select * into v_balance
   from public.patient_walk_balances
-  where patient_id = p_patient_id
+  where patient_id = v_uid
   for update;
 
   v_goal := case
@@ -172,7 +188,7 @@ begin
 
   select * into v_existing
   from public.patient_walk_daily_logs
-  where patient_id = p_patient_id and patient_walk_daily_logs.activity_date = p_activity_date
+  where patient_id = v_uid and patient_walk_daily_logs.activity_date = p_activity_date
   for update;
 
   if not found then
@@ -185,7 +201,7 @@ begin
       patient_id, activity_date, steps, coins_awarded, distance_meters, calories, source
     )
     values (
-      p_patient_id,
+      v_uid,
       p_activity_date,
       v_final_steps,
       v_eligible_coins,
@@ -215,7 +231,7 @@ begin
       lifetime_steps = lifetime_steps + v_step_delta,
       daily_step_goal = v_goal,
       updated_at = now()
-  where patient_id = p_patient_id
+  where patient_id = v_uid
   returning * into v_balance;
 
   if v_new_coins > 0 then
@@ -223,7 +239,7 @@ begin
       patient_id, entry_type, coins_delta, coins_after, rupees_paise, description
     )
     values (
-      p_patient_id,
+      v_uid,
       'walk_reward',
       v_new_coins,
       v_balance.coin_balance,
@@ -245,30 +261,30 @@ begin
 end;
 $$;
 
-revoke all on function public.sync_patient_walk_steps(uuid, date, integer, text, integer) from public, anon, authenticated;
-grant execute on function public.sync_patient_walk_steps(uuid, date, integer, text, integer) to service_role;
+revoke all on function public.sync_my_walk_steps(date, integer, text, integer) from public, anon;
+grant execute on function public.sync_my_walk_steps(date, integer, text, integer) to authenticated;
 
-create or replace function public.redeem_walk_coins_to_wallet(
-  p_patient_id uuid,
+create or replace function public.begin_my_walk_wallet_redemption(
   p_coins bigint
 )
 returns table(
+  withdrawal_id uuid,
   coins_spent bigint,
-  credited_paise integer,
-  coin_balance bigint,
-  wallet_balance_paise bigint
+  amount_paise integer,
+  coin_balance bigint
 )
 language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
 declare
+  v_uid uuid := auth.uid();
   v_walk public.patient_walk_balances%rowtype;
-  v_wallet public.patient_wallets%rowtype;
   v_paise integer;
+  v_row public.patient_walk_withdrawals%rowtype;
 begin
-  if p_patient_id is null then
-    raise exception 'Patient ID is required';
+  if v_uid is null then
+    raise exception 'Authentication required';
   end if;
   if p_coins is null or p_coins < 50 or p_coins > 100000 then
     raise exception 'Minimum 50 coins (₹5) required to transfer to MedLive Wallet';
@@ -276,7 +292,7 @@ begin
 
   select * into v_walk
   from public.patient_walk_balances
-  where patient_id = p_patient_id
+  where patient_id = v_uid
   for update;
 
   if not found or v_walk.coin_balance < p_coins then
@@ -288,36 +304,27 @@ begin
   update public.patient_walk_balances
   set coin_balance = coin_balance - p_coins,
       updated_at = now()
-  where patient_id = p_patient_id
+  where patient_id = v_uid
   returning * into v_walk;
 
-  insert into public.patient_wallets(patient_id, balance_paise)
-  values (p_patient_id, 0)
-  on conflict (patient_id) do nothing;
-
-  update public.patient_wallets
-  set balance_paise = balance_paise + v_paise,
-      updated_at = now()
-  where patient_id = p_patient_id
-  returning * into v_wallet;
-
-  insert into public.patient_wallet_transactions(
-    patient_id, entry_type, amount_paise, balance_after_paise, currency, description
+  insert into public.patient_walk_withdrawals(
+    patient_id, coins_spent, amount_paise, channel, destination_label, status
   )
   values (
-    p_patient_id,
-    'topup',
+    v_uid,
+    p_coins,
     v_paise,
-    v_wallet.balance_paise,
-    'INR',
-    format('Walk&Earn reward credit (%s coins)', p_coins)
-  );
+    'medlive_wallet',
+    'MedLive Wallet (Instant)',
+    'processing'
+  )
+  returning * into v_row;
 
   insert into public.patient_walk_transactions(
     patient_id, entry_type, coins_delta, coins_after, rupees_paise, description
   )
   values (
-    p_patient_id,
+    v_uid,
     'wallet_redeem',
     -p_coins,
     v_walk.coin_balance,
@@ -325,32 +332,46 @@ begin
     format('Transferred %s coins (₹%s) to MedLive Wallet', p_coins, to_char(v_paise / 100.0, 'FM999990.00'))
   );
 
-  insert into public.patient_walk_withdrawals(
-    patient_id, coins_spent, amount_paise, channel, destination_label, status
-  )
-  values (
-    p_patient_id,
-    p_coins,
-    v_paise,
-    'medlive_wallet',
-    'MedLive Wallet (Instant)',
-    'completed'
-  );
-
   return query
   select
-    p_coins,
-    v_paise,
-    v_walk.coin_balance,
-    v_wallet.balance_paise;
+    v_row.id,
+    v_row.coins_spent,
+    v_row.amount_paise,
+    v_walk.coin_balance;
 end;
 $$;
 
-revoke all on function public.redeem_walk_coins_to_wallet(uuid, bigint) from public, anon, authenticated;
-grant execute on function public.redeem_walk_coins_to_wallet(uuid, bigint) to service_role;
+revoke all on function public.begin_my_walk_wallet_redemption(bigint) from public, anon;
+grant execute on function public.begin_my_walk_wallet_redemption(bigint) to authenticated;
 
-create or replace function public.request_walk_withdrawal(
-  p_patient_id uuid,
+create or replace function public.complete_my_walk_wallet_redemption(
+  p_withdrawal_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then
+    raise exception 'Authentication required';
+  end if;
+
+  update public.patient_walk_withdrawals
+  set status = 'completed'
+  where id = p_withdrawal_id
+    and patient_id = v_uid
+    and channel = 'medlive_wallet'
+    and status = 'processing';
+end;
+$$;
+
+revoke all on function public.complete_my_walk_wallet_redemption(uuid) from public, anon;
+grant execute on function public.complete_my_walk_wallet_redemption(uuid) to authenticated;
+
+create or replace function public.request_my_walk_withdrawal(
   p_coins bigint,
   p_channel text,
   p_destination text
@@ -367,13 +388,14 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
+  v_uid uuid := auth.uid();
   v_walk public.patient_walk_balances%rowtype;
   v_clean_dest text;
   v_paise integer;
   v_row public.patient_walk_withdrawals%rowtype;
 begin
-  if p_patient_id is null then
-    raise exception 'Patient ID is required';
+  if v_uid is null then
+    raise exception 'Authentication required';
   end if;
   if p_channel not in ('upi', 'bank') then
     raise exception 'Unsupported withdrawal channel';
@@ -389,7 +411,7 @@ begin
 
   select * into v_walk
   from public.patient_walk_balances
-  where patient_id = p_patient_id
+  where patient_id = v_uid
   for update;
 
   if not found or v_walk.coin_balance < p_coins then
@@ -401,14 +423,14 @@ begin
   update public.patient_walk_balances
   set coin_balance = coin_balance - p_coins,
       updated_at = now()
-  where patient_id = p_patient_id
+  where patient_id = v_uid
   returning * into v_walk;
 
   insert into public.patient_walk_withdrawals(
     patient_id, coins_spent, amount_paise, channel, destination_label, status
   )
   values (
-    p_patient_id,
+    v_uid,
     p_coins,
     v_paise,
     p_channel,
@@ -421,7 +443,7 @@ begin
     patient_id, entry_type, coins_delta, coins_after, rupees_paise, description
   )
   values (
-    p_patient_id,
+    v_uid,
     'payout_withdraw',
     -p_coins,
     v_walk.coin_balance,
@@ -439,5 +461,7 @@ begin
 end;
 $$;
 
-revoke all on function public.request_walk_withdrawal(uuid, bigint, text, text) from public, anon, authenticated;
-grant execute on function public.request_walk_withdrawal(uuid, bigint, text, text) to service_role;
+revoke all on function public.request_my_walk_withdrawal(bigint, text, text) from public, anon;
+grant execute on function public.request_my_walk_withdrawal(bigint, text, text) to authenticated;
+
+notify pgrst, 'reload schema';

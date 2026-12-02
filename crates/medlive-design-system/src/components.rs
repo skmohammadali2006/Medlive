@@ -91,7 +91,7 @@ pub fn TrustStrip(verified_label: String, location_label: String, locker_label: 
     }
 }
 
-/// Practo-inspired rounded symptom/specialty triage tile.
+/// MedLive rounded symptom and specialty triage tile.
 #[component]
 pub fn SymptomTriageChip(
     concern: ClinicalConcern,
@@ -158,7 +158,7 @@ pub fn Emergency112Banner(title: String, copy: String, cta_label: String) -> Ele
     }
 }
 
-/// Large sky-tinted Practo hero bento tile with editorial artwork anchored bottom-right.
+/// Large sky-tinted MedLive hero bento tile with editorial artwork anchored bottom-right.
 #[component]
 pub fn BentoHeroTile(
     title: String,
@@ -218,7 +218,7 @@ pub fn BentoSubTile(
     }
 }
 
-/// Visual color variant for Practo's horizontal peeking live banner rail.
+/// Visual color variant for the horizontal peeking live banner rail.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PeekBannerTone {
     Blue,
@@ -226,7 +226,7 @@ pub enum PeekBannerTone {
     Teal,
 }
 
-/// Single peeking horizontal banner card matching Practo's blue/purple promo/live cards.
+/// Single peeking horizontal live banner card.
 #[derive(Clone, PartialEq, Debug)]
 pub struct PeekBannerItem {
     pub title: String,
@@ -334,7 +334,7 @@ pub fn PeekLiveBannerRail(
     }
 }
 
-/// Rapido-inspired editorial hashtag & monochrome medical line-art watermark footer.
+/// MedLive editorial hashtag & monochrome medical line-art watermark footer.
 #[component]
 pub fn ClinicalWordmarkFooter(
     wordmark: String,
@@ -349,7 +349,7 @@ pub fn ClinicalWordmarkFooter(
     };
     rsx! {
         footer { class: "ml-brand-footer",
-            div { class: "ml-footer-rapido",
+            div { class: "ml-brand-footer-canvas",
                 svg {
                     class: "ml-footer-bg-art",
                     view_box: "0 0 380 220",
@@ -386,7 +386,7 @@ pub fn ClinicalWordmarkFooter(
                     path { d: "M304 166 L326 174 V190 C326 202 315 210 304 214 C293 210 282 202 282 190 V174 Z", stroke: "#CBD5E1", stroke_width: "1.4" }
                     path { d: "M298 189 L303 194 L312 184", stroke: "#CBD5E1", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round" }
                 }
-                div { class: "ml-footer-rapido-fg",
+                div { class: "ml-brand-footer-fg",
                     span { class: "ml-footer-hashtag", "{hashtag}" }
                     div { class: "ml-footer-origin-list",
                         div { class: "ml-footer-origin-row",
@@ -404,9 +404,9 @@ pub fn ClinicalWordmarkFooter(
     }
 }
 
-/// Practo-style grouped account/profile list row with monochrome outline icon and chevron.
+/// Grouped MedLive account and profile list row with monochrome outline icon and chevron.
 #[component]
-pub fn PractoAccountMenuRow(
+pub fn AccountMenuRow(
     icon: ClinicalIcon,
     title: String,
     #[props(default = None)] subtitle: Option<String>,
