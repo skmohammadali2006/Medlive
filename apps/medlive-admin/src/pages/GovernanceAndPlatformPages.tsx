@@ -907,10 +907,10 @@ export function SupportPage({ identity }: { identity: AdminIdentity }) {
                     </select>
                     <select className="select" value={escalation} onChange={(e) => setEscalation(e.target.value as typeof escalation)}>
                       <option value="none">No Escalation</option>
-                      <option value="operations">Escalate -> Operations</option>
-                      <option value="finance">Escalate -> Finance</option>
-                      <option value="clinical">Escalate -> Clinical Admin</option>
-                      <option value="security">Escalate -> Security</option>
+                      <option value="operations">Escalate to Operations</option>
+                      <option value="finance">Escalate to Finance</option>
+                      <option value="clinical">Escalate to Clinical Admin</option>
+                      <option value="security">Escalate to Security</option>
                     </select>
                     <select className="select" value={ticketStatus} onChange={(e) => setTicketStatus(e.target.value)}>
                       <option value="in_review">Ticket: In Review</option>
