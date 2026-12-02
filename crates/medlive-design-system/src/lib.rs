@@ -115,6 +115,24 @@ pub const MOBILE_NAVIGATION_AND_PTR_JS: &str = r#"
     };
     window.addEventListener('touchend', finishPull, { passive: true });
     window.addEventListener('touchcancel', finishPull, { passive: true });
+
+    let lastScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const onAnyScroll = (ev) => {
+      const target = ev && ev.target;
+      const y = (target === document || target === document.documentElement || target === document.body)
+        ? (window.scrollY || document.documentElement.scrollTop || 0)
+        : (target && typeof target.scrollTop === 'number' ? target.scrollTop : (window.scrollY || 0));
+      const fab = document.getElementById('ml-walk-fab');
+      if (fab) {
+        if (y > lastScrollY + 7 && y > 32) {
+          fab.classList.add('is-hidden');
+        } else if (y < lastScrollY - 5 || y <= 20) {
+          fab.classList.remove('is-hidden');
+        }
+      }
+      lastScrollY = Math.max(0, y);
+    };
+    document.addEventListener('scroll', onAnyScroll, { passive: true, capture: true });
   }
 
   (async () => {

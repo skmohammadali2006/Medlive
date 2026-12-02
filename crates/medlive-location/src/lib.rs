@@ -21,6 +21,16 @@ pub struct PermissionStatus {
     pub coarse_location: PermissionState,
 }
 
+/// Native physical activity permission + today's hardware step count snapshot.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStepSnapshot {
+    pub available: bool,
+    pub permission: PermissionState,
+    pub today_steps: i64,
+    pub hardware_total: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PositionOptions {
@@ -575,6 +585,27 @@ mod android_bridge {
     ) -> std::result::Result<String, String> {
         call_string_method(plugin, "detectCurrentLocalityJson", Some(&options_json))
     }
+
+    #[allow(non_snake_case)]
+    pub(super) fn checkActivityPermissionJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "checkActivityPermissionJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn requestActivityPermissionJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "requestActivityPermissionJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn readDeviceTodayStepsJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "readDeviceTodayStepsJson", None)
+    }
 }
 
 /// Live GPS position with human-readable locality label.
@@ -806,6 +837,69 @@ pub fn move_task_to_back() -> bool {
     }
 }
 
+fn parse_device_step_snapshot(raw: &str) -> Result<DeviceStepSnapshot> {
+    Ok(serde_json::from_str::<DeviceStepSnapshot>(raw)?)
+}
+
+#[cfg(target_os = "android")]
+async fn run_step_bridge_async<F>(op: F) -> Result<DeviceStepSnapshot>
+where
+    F: FnOnce(&GeolocationPlugin) -> std::result::Result<String, String> + Send + 'static,
+{
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("medlive-steps".to_string())
+        .spawn(move || {
+            let res = (|| -> Result<DeviceStepSnapshot> {
+                let plugin = GeolocationPlugin::new()?;
+                let raw = op(&plugin).map_err(LocationError::Bridge)?;
+                parse_device_step_snapshot(&raw)
+            })();
+            let _ = sender.send(res);
+        })
+        .map_err(|err| LocationError::Bridge(format!("Unable to read step sensor: {err}")))?;
+
+    receiver
+        .await
+        .map_err(|_| LocationError::Bridge("Step sensor request interrupted.".to_string()))?
+}
+
+/// Checks Android `ACTIVITY_RECOGNITION` permission and step counter sensor availability.
+pub async fn check_activity_permission_async() -> Result<DeviceStepSnapshot> {
+    #[cfg(target_os = "android")]
+    {
+        run_step_bridge_async(|plugin| android_bridge::checkActivityPermissionJson(plugin)).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(DeviceStepSnapshot::default())
+    }
+}
+
+/// Requests Android `ACTIVITY_RECOGNITION` permission without blocking the UI thread.
+pub async fn request_activity_permission_async() -> Result<DeviceStepSnapshot> {
+    #[cfg(target_os = "android")]
+    {
+        run_step_bridge_async(|plugin| android_bridge::requestActivityPermissionJson(plugin)).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(DeviceStepSnapshot::default())
+    }
+}
+
+/// Reads today's step count from the Android hardware `TYPE_STEP_COUNTER` sensor.
+pub async fn read_device_today_steps_async() -> Result<DeviceStepSnapshot> {
+    #[cfg(target_os = "android")]
+    {
+        run_step_bridge_async(|plugin| android_bridge::readDeviceTodayStepsJson(plugin)).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(DeviceStepSnapshot::default())
+    }
+}
+
 #[cfg(target_os = "android")]
 pub use android_bridge::GeolocationPlugin;
 
@@ -891,5 +985,17 @@ mod tests {
         assert_eq!(decode_base64_clean("SGVsbG8=").unwrap(), b"Hello");
         assert_eq!(decode_base64_clean("TWVkbGl2ZQ==").unwrap(), b"Medlive");
         assert!(decode_base64_clean("bad").is_err());
+    }
+
+    #[test]
+    fn parses_device_step_snapshot_json() {
+        let snap = parse_device_step_snapshot(
+            r#"{"available":true,"permission":"granted","todaySteps":3450,"hardwareTotal":182340}"#,
+        )
+        .unwrap();
+        assert!(snap.available);
+        assert_eq!(snap.permission, PermissionState::Granted);
+        assert_eq!(snap.today_steps, 3450);
+        assert_eq!(snap.hardware_total, 182340);
     }
 }

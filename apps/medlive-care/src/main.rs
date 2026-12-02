@@ -1817,12 +1817,7 @@ fn App() -> Element {
                     }
                 }
                 ClinicalWordmarkFooter {
-                    wordmark: "MedLive Care".to_string(),
-                    stats: vec![
-                        ("Direct Audio".to_string(), "PATIENT CONSULTATIONS".to_string()),
-                        ("Digital Rx".to_string(), "VERIFIED PRESCRIPTIONS".to_string()),
-                        ("Verified Desk".to_string(), "PROTECTED DOCTOR WORKSPACE".to_string()),
-                    ],
+                    wordmark: "MedLiveCare".to_string(),
                 }
             }
         },
@@ -3513,6 +3508,7 @@ fn App() -> Element {
                 if let Some(page_name) = info_page() {
                     if page_name == "contact" {
                         ContactPage {
+                            app_role: "doctor".to_string(),
                             on_back: move |_| { info_page.set(None); },
                             on_submit: move |data: ContactRequestData| {
                                 let c = client.read().as_ref().cloned();

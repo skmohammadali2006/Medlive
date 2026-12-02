@@ -974,68 +974,74 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   gap: 10px 8px;
 }}
 .ml-brand-footer {{
-  margin: 10px -14px 0;
+  margin: 14px -14px 0;
   padding: 2px 0 0;
 }}
-.ml-footer-card.ml-footer-practo {{
-  border-radius: 26px 26px 0 0;
-  padding: 28px 20px 26px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--color-background-surface) 92%, var(--color-background-muted)) 0%, var(--color-background-body) 100%);
-  border-top: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
+.ml-footer-rapido {{
+  position: relative;
+  min-height: 184px;
+  padding: 28px 22px 26px;
+  background: linear-gradient(180deg, #F3F5F8 0%, #F7F9FB 100%);
+  border-top: 1px solid #E2E8F0;
+  overflow: hidden;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 20px;
 }}
-.ml-footer-stats {{
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 18px;
+.ml-footer-bg-art {{
+  position: absolute;
+  inset: 0;
   width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  opacity: 0.96;
 }}
-.ml-footer-stat {{
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 2px;
+.ml-footer-rapido-fg {{
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 13px;
+  text-align: left;
 }}
-.ml-footer-stat-val {{
-  font-size: 24px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--color-text-primary);
-  line-height: 1.15;
+.ml-footer-hashtag {{
+  font-size: clamp(32px, 8.2vw, 40px);
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: -0.04em;
+  line-height: 0.98;
+  color: #93A0B3;
 }}
-.ml-footer-stat-cap {{
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--color-text-tertiary);
-  line-height: 1.3;
+.ml-footer-origin-list {{
+  display: grid;
+  gap: 7px;
 }}
-.ml-footer-wordmark-row {{
+.ml-footer-origin-row {{
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding-top: 4px;
+  gap: 9px;
 }}
-.ml-footer-cyan-dot {{
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--color-clinical-cyan);
-  flex-shrink: 0;
+.ml-footer-origin-em {{
+  font-size: 16px;
+  line-height: 1;
 }}
-.ml-footer-practo-brand {{
-  font-size: 26px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  color: var(--color-clinical-indigo);
-  line-height: 1.05;
+.ml-footer-origin-txt {{
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #64748B;
+}}
+[data-theme="dark"] .ml-footer-rapido {{
+  background: linear-gradient(180deg, #101827 0%, #0B1220 100%);
+  border-top-color: rgba(148, 163, 184, 0.14);
+}}
+[data-theme="dark"] .ml-footer-bg-art {{
+  opacity: 0.14;
+}}
+[data-theme="dark"] .ml-footer-hashtag {{
+  color: #64748B;
+}}
+[data-theme="dark"] .ml-footer-origin-txt {{
+  color: #94A3B8;
 }}
 
 /* Ask CareCore AI Topbar Pill & Doctor Tactile Duty Toggle */
@@ -1579,16 +1585,22 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   width: 100%;
   min-height: 48px;
   border-radius: 16px;
-  border: 1px solid color-mix(in srgb, var(--color-error) 28%, var(--color-border));
-  background: var(--color-background-surface);
-  color: var(--color-error);
+  border: 1px solid #DC2626;
+  background: linear-gradient(135deg, #EF4444 0%, #DC2626 100%);
+  color: #FFFFFF;
   font-size: 14px;
   font-weight: 750;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
+  box-shadow: 0 6px 16px rgba(220, 38, 38, 0.24);
   cursor: pointer;
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}}
+.ml-acct-logout:active {{
+  transform: scale(0.985);
+  box-shadow: 0 3px 8px rgba(220, 38, 38, 0.22);
 }}
 .ml-acct-delete {{
   width: 100%;
@@ -2421,36 +2433,62 @@ input[type="file"] {{
 .ml-chat-composer input {{ flex: 1; }}
 .ml-chat-composer button {{ width: auto; min-width: 82px; }}
 
-/* Patient Wallet */
+/* Patient Wallet (Obsidian & Champagne Gold Card) */
 .ml-wallet-hero {{
-  border-radius: 20px;
-  padding: 18px;
-  background: linear-gradient(135deg, #101E5A 0%, #23338E 100%);
-  color: #FFFFFF;
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  padding: 20px 20px 18px;
+  background: radial-gradient(circle at 88% 12%, rgba(212, 175, 55, 0.18), transparent 46%),
+              linear-gradient(142deg, #11161C 0%, #1B232B 56%, #13221F 100%);
+  border: 1px solid rgba(212, 175, 55, 0.34);
+  color: #F8FAFC;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  box-shadow: 0 10px 26px rgba(24, 38, 99, 0.22);
+  gap: 12px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }}
-.ml-wallet-eyebrow {{
-  font-size: 11px;
+.ml-wallet-card-top {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.ml-wallet-brand-lockup {{
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  opacity: 0.82;
+  letter-spacing: 0.02em;
+  color: #E2C97D;
+}}
+.ml-wallet-chip {{
+  width: 28px;
+  height: 20px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, #F3DE9A 0%, #C89E36 100%);
+  box-shadow: inset 0 0 0 1px rgba(17, 22, 28, 0.35);
 }}
 .ml-wallet-balance {{
   margin: 0;
-  font-size: 32px;
+  font-size: 36px;
   font-weight: 850;
-  letter-spacing: -0.025em;
-  line-height: 1.08;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  color: #FFFFFF;
   font-variant-numeric: tabular-nums;
 }}
-.ml-wallet-meta {{
-  font-size: 12.5px;
+.ml-wallet-meta-row {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 12px;
   font-weight: 600;
-  opacity: 0.88;
+  color: rgba(248, 250, 252, 0.78);
 }}
 .ml-wallet-presets {{
   display: grid;
@@ -2458,7 +2496,7 @@ input[type="file"] {{
   gap: 8px;
 }}
 .ml-wallet-preset-chip {{
-  min-height: 40px;
+  min-height: 42px;
   border-radius: 12px;
   border: 1px solid var(--color-border-emphasized);
   background: var(--color-background-surface);
@@ -2468,9 +2506,9 @@ input[type="file"] {{
   cursor: pointer;
 }}
 .ml-wallet-preset-chip.is-active {{
-  border-color: var(--color-clinical-indigo);
-  background: #EEF0FA;
-  color: var(--color-clinical-indigo);
+  border-color: #B4831D;
+  background: #FEF9EC;
+  color: #8A610C;
 }}
 .ml-wallet-bar {{
   display: flex;
@@ -2779,6 +2817,314 @@ input[type="file"] {{
   font-weight: 800;
   display: grid;
   place-items: center;
+}}
+
+/* Help & Support Interactive FAQ Accordion */
+.ml-faq-card {{
+  display: grid;
+  gap: 12px;
+}}
+.ml-faq-head {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}}
+.ml-faq-head h2 {{
+  margin: 0;
+}}
+.ml-faq-sub {{
+  font-size: 11.5px;
+  font-weight: 750;
+  color: var(--color-clinical-indigo);
+  background: color-mix(in srgb, var(--color-clinical-indigo) 10%, transparent);
+  padding: 4px 9px;
+  border-radius: 999px;
+}}
+.ml-faq-list {{
+  display: grid;
+  gap: 8px;
+}}
+.ml-faq-item {{
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-background-body);
+  overflow: hidden;
+}}
+.ml-faq-item.is-open {{
+  border-color: color-mix(in srgb, var(--color-clinical-indigo) 38%, var(--color-border));
+  background: var(--color-background-surface);
+}}
+.ml-faq-q {{
+  width: 100%;
+  padding: 12px 13px;
+  background: transparent;
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}}
+.ml-faq-chev {{
+  color: var(--color-text-tertiary);
+  display: inline-flex;
+  transition: transform 180ms ease;
+  flex-shrink: 0;
+}}
+.ml-faq-chev.is-open {{
+  transform: rotate(180deg);
+  color: var(--color-clinical-indigo);
+}}
+.ml-faq-a {{
+  margin: 0;
+  padding: 0 13px 13px;
+  font-size: 12.8px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}}
+
+/* Floating Walk & Earn Round Button */
+.ml-walk-fab {{
+  position: fixed;
+  right: 16px;
+  bottom: 92px;
+  z-index: 94;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transform: translateY(0) scale(1);
+  opacity: 1;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+}}
+.ml-walk-fab.is-hidden {{
+  transform: translateY(28px) scale(0.74);
+  opacity: 0;
+  pointer-events: none;
+}}
+.ml-walk-fab-orb {{
+  position: relative;
+  width: 62px;
+  height: 62px;
+  border-radius: 999px;
+  padding: 2.5px;
+  background: conic-gradient(from 140deg, #F6E09D, #C9972C, #10B981, #F6E09D);
+  box-shadow: 0 12px 26px rgba(10, 48, 34, 0.34), 0 0 0 3px rgba(255, 255, 255, 0.88);
+  display: grid;
+  place-items: center;
+}}
+.ml-walk-fab-img {{
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  object-fit: cover;
+  display: block;
+}}
+.ml-walk-fab-label {{
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #0D2D22 0%, #124332 100%);
+  border: 1px solid rgba(232, 194, 102, 0.65);
+  color: #FBF0C7;
+  font-size: 10.5px;
+  font-weight: 850;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.22);
+}}
+
+/* Walk & Earn Workspace */
+.ml-walk-hero {{
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  padding: 18px;
+  background: radial-gradient(circle at 92% 8%, rgba(16, 185, 129, 0.22), transparent 50%),
+              linear-gradient(145deg, #0B251D 0%, #12362B 55%, #183E31 100%);
+  border: 1px solid rgba(212, 175, 55, 0.36);
+  color: #F8FAFC;
+  display: grid;
+  gap: 14px;
+  box-shadow: 0 14px 32px rgba(6, 40, 29, 0.24);
+}}
+.ml-walk-hero-row {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}}
+.ml-walk-ring-wrap {{
+  position: relative;
+  width: 112px;
+  height: 112px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}}
+.ml-walk-ring-svg {{
+  width: 112px;
+  height: 112px;
+  transform: rotate(-90deg);
+}}
+.ml-walk-ring-center {{
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}}
+.ml-walk-ring-val {{
+  font-size: 20px;
+  font-weight: 850;
+  line-height: 1.05;
+  color: #FFFFFF;
+  font-variant-numeric: tabular-nums;
+}}
+.ml-walk-ring-cap {{
+  font-size: 10px;
+  font-weight: 700;
+  color: #A7F3D0;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}}
+.ml-walk-stats-col {{
+  flex: 1;
+  display: grid;
+  gap: 8px;
+}}
+.ml-walk-coin-val {{
+  margin: 0;
+  font-size: 28px;
+  font-weight: 850;
+  line-height: 1.08;
+  color: #FCE69C;
+  font-variant-numeric: tabular-nums;
+}}
+.ml-walk-coin-sub {{
+  font-size: 12px;
+  font-weight: 650;
+  color: rgba(248, 250, 252, 0.84);
+}}
+.ml-walk-kpi-grid {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}}
+.ml-walk-kpi-box {{
+  border-radius: 12px;
+  padding: 9px 10px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: grid;
+  gap: 2px;
+}}
+.ml-walk-kpi-box strong {{
+  font-size: 14px;
+  font-weight: 800;
+  color: #FFFFFF;
+  font-variant-numeric: tabular-nums;
+}}
+.ml-walk-kpi-box span {{
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(226, 232, 240, 0.82);
+}}
+.ml-walk-chart-card {{
+  display: grid;
+  gap: 12px;
+}}
+.ml-walk-chart-bars {{
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  align-items: end;
+  height: 124px;
+  padding-top: 12px;
+}}
+.ml-walk-bar-col {{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}}
+.ml-walk-bar-track {{
+  width: 100%;
+  max-width: 24px;
+  height: 90px;
+  border-radius: 999px;
+  background: #EFF4F8;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}}
+.ml-walk-bar-fill {{
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #10B981 0%, #0F766E 100%);
+  transition: height 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}}
+.ml-walk-bar-col.is-selected .ml-walk-bar-fill {{
+  background: linear-gradient(180deg, #F59E0B 0%, #B45309 100%);
+}}
+.ml-walk-bar-day {{
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}}
+.ml-walk-bar-col.is-selected .ml-walk-bar-day {{
+  color: var(--color-text-primary);
+  font-weight: 850;
+}}
+.ml-walk-date-strip {{
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}}
+.ml-walk-date-strip::-webkit-scrollbar {{ display: none; }}
+.ml-walk-date-pill {{
+  flex: 0 0 auto;
+  min-width: 68px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-surface);
+  display: grid;
+  gap: 2px;
+  text-align: center;
+  cursor: pointer;
+}}
+.ml-walk-date-pill.is-active {{
+  border-color: #0F766E;
+  background: #ECFDF5;
+}}
+.ml-walk-date-pill strong {{
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--color-text-primary);
+}}
+.ml-walk-date-pill span {{
+  font-size: 10.5px;
+  font-weight: 650;
+  color: #0F766E;
 }}
 
 /* Pull-to-refresh Indicator */

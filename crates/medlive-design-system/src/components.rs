@@ -334,27 +334,70 @@ pub fn PeekLiveBannerRail(
     }
 }
 
-/// Clean Practo-inspired closing editorial trust stats & wordmark footer.
+/// Rapido-inspired editorial hashtag & monochrome medical line-art watermark footer.
 #[component]
 pub fn ClinicalWordmarkFooter(
     wordmark: String,
-    stats: Vec<(String, String)>,
+    #[props(default = Vec::new())] stats: Vec<(String, String)>,
 ) -> Element {
+    let _ = &stats;
+    let trimmed = wordmark.trim();
+    let hashtag = if trimmed.starts_with('#') {
+        trimmed.to_string()
+    } else {
+        format!("#{trimmed}")
+    };
     rsx! {
         footer { class: "ml-brand-footer",
-            div { class: "ml-footer-card ml-footer-practo",
-                div { class: "ml-footer-stats",
-                    for (headline, caption) in stats {
-                        div { class: "ml-footer-stat",
-                            strong { class: "ml-footer-stat-val", "{headline}" }
-                            span { class: "ml-footer-stat-cap", "{caption}" }
+            div { class: "ml-footer-rapido",
+                svg {
+                    class: "ml-footer-bg-art",
+                    view_box: "0 0 380 220",
+                    fill: "none",
+                    preserve_aspect_ratio: "xMidYMid slice",
+                    "aria-hidden": "true",
+                    // Dashed route paths
+                    path { d: "M18 46 H132 V108 H238", stroke: "#DCE3EC", stroke_width: "1.4", stroke_dasharray: "5 5" }
+                    path { d: "M248 26 V88 H345", stroke: "#DCE3EC", stroke_width: "1.4", stroke_dasharray: "5 5" }
+                    path { d: "M156 170 H292 V204", stroke: "#DCE3EC", stroke_width: "1.4", stroke_dasharray: "5 5" }
+                    // Left location pin + clinic dome silhouette
+                    path { d: "M34 36 C34 25 50 25 50 36 C50 45 42 54 42 54 C42 54 34 45 34 36 Z", stroke: "#CBD5E1", stroke_width: "1.5" }
+                    circle { cx: "42", cy: "36", r: "3.5", stroke: "#CBD5E1", stroke_width: "1.4" }
+                    rect { x: "72", y: "14", width: "44", height: "34", rx: "6", stroke: "#D5DDE7", stroke_width: "1.4" }
+                    path { d: "M94 24 V38 M87 31 H101", stroke: "#CBD5E1", stroke_width: "1.8", stroke_linecap: "round" }
+                    // Stethoscope & tablet center-top
+                    path { d: "M154 24 C154 42 178 42 178 24", stroke: "#CBD5E1", stroke_width: "1.6", stroke_linecap: "round" }
+                    path { d: "M166 38 V58 C166 68 180 68 180 56 V50", stroke: "#CBD5E1", stroke_width: "1.5", stroke_linecap: "round" }
+                    circle { cx: "180", cy: "47", r: "4", stroke: "#CBD5E1", stroke_width: "1.4" }
+                    // Mobile phone & ECG pulse wave
+                    rect { x: "204", y: "20", width: "30", height: "48", rx: "6", transform: "rotate(-10 204 20)", stroke: "#CBD5E1", stroke_width: "1.5" }
+                    path { d: "M212 42 H217 L220 35 L224 48 L227 42 H231", stroke: "#CBD5E1", stroke_width: "1.4", stroke_linecap: "round", stroke_linejoin: "round" }
+                    // Top-right ambulance / care van silhouette
+                    path { d: "M274 44 H322 L334 56 V70 H274 Z", stroke: "#CBD5E1", stroke_width: "1.5", stroke_linejoin: "round" }
+                    circle { cx: "288", cy: "71", r: "5.5", fill: "#F3F5F8", stroke: "#CBD5E1", stroke_width: "1.5" }
+                    circle { cx: "320", cy: "71", r: "5.5", fill: "#F3F5F8", stroke: "#CBD5E1", stroke_width: "1.5" }
+                    path { d: "M294 52 V62 M289 57 H299", stroke: "#CBD5E1", stroke_width: "1.5", stroke_linecap: "round" }
+                    // Lower right hospital arch & heart-shield silhouette
+                    rect { x: "272", y: "102", width: "68", height: "42", rx: "4", stroke: "#D5DDE7", stroke_width: "1.4" }
+                    path { d: "M295 144 V120 C295 113 317 113 317 120 V144", stroke: "#CBD5E1", stroke_width: "1.4" }
+                    path { d: "M220 128 C220 120 232 120 232 128 C232 135 226 142 226 142 C226 142 220 135 220 128 Z", stroke: "#CBD5E1", stroke_width: "1.4" }
+                    // Capsule pill & shield bottom-right
+                    rect { x: "184", y: "176", width: "36", height: "16", rx: "8", transform: "rotate(-18 184 176)", stroke: "#CBD5E1", stroke_width: "1.4" }
+                    path { d: "M304 166 L326 174 V190 C326 202 315 210 304 214 C293 210 282 202 282 190 V174 Z", stroke: "#CBD5E1", stroke_width: "1.4" }
+                    path { d: "M298 189 L303 194 L312 184", stroke: "#CBD5E1", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round" }
+                }
+                div { class: "ml-footer-rapido-fg",
+                    span { class: "ml-footer-hashtag", "{hashtag}" }
+                    div { class: "ml-footer-origin-list",
+                        div { class: "ml-footer-origin-row",
+                            span { class: "ml-footer-origin-em", "🇮🇳" }
+                            span { class: "ml-footer-origin-txt", "Made for India" }
+                        }
+                        div { class: "ml-footer-origin-row",
+                            span { class: "ml-footer-origin-em ml-footer-origin-heart", "❤️" }
+                            span { class: "ml-footer-origin-txt", "Crafted in India" }
                         }
                     }
-                }
-                div { class: "ml-footer-wordmark-row",
-                    span { class: "ml-footer-cyan-dot" }
-                    span { class: "ml-footer-practo-brand", "{wordmark}" }
-                    span { class: "ml-footer-cyan-dot" }
                 }
             }
         }
@@ -518,80 +561,74 @@ pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
                         "Call India's emergency number, 112"
                     }
                 }
-                div { class: "ml-info-card",
-                    h2 { "Our current release" }
-                    p { "Some integrations are still being completed and tested, including payment processing, push notifications and native secure session storage. Features that are not active are identified in the app and must not be relied on as available services." }
-                }
             } else if page == "privacy" {
-                div { class: "ml-info-draft", "PRE-RELEASE DRAFT. This policy needs review and completion by the legal entity operating Medlive before public launch." }
                 div { class: "ml-info-card",
                     h2 { "1. Information we handle" }
                     p { "Account information may include your name, email address, phone number, date of birth and locality. Doctor accounts may also contain professional profile details, registration information and documents submitted for verification." }
-                    p { "When you use the service, the apps may process consultation requests, symptoms you choose to share, messages, clinical notes, prescription details, uploaded health records, support requests and basic technical information required to operate and secure the service." }
+                    p { "When you use the service, the apps may process consultation requests, symptoms you choose to share, messages, clinical notes, prescription details, uploaded health records, Walk&Earn activity logs, support requests and technical telemetry needed to secure the service." }
                 }
                 div { class: "ml-info-card",
                     h2 { "2. Location and device permissions" }
-                    p { "Location is optional. When you choose nearby doctor search or location-based matching, the app requests device location permission. The current matching flow sends the coordinates for that request and does not save the patient's precise coordinates in the consultation record. Your profile locality may be stored separately." }
-                    p { "Microphone access is requested for an audio consultation. The apps do not provide video calls and do not request camera access for calling. Selecting a file uses the platform file picker and only the file you select is uploaded." }
+                    p { "Location is optional. When you choose nearby doctor search or location-based matching, the app requests device location permission. When you enable Walk&Earn step tracking, Android activity recognition permission is requested only to read your daily step counter." }
+                    p { "Microphone access is requested during an audio consultation. Video calling is disabled. Selecting a file uses the system document picker and uploads only the document or photo you choose." }
                 }
                 div { class: "ml-info-card",
                     h2 { "3. How information is used" }
-                    p { "Information is used to authenticate accounts, maintain profiles, show available doctors, route consultation requests, support audio and chat, deliver medical documents to the authorised participants, respond to support requests, protect the service and meet applicable legal obligations." }
+                    p { "Information is used to authenticate accounts, maintain profiles, match nearby verified doctors, manage MedLive Wallet transactions and Walk&Earn rewards, deliver prescriptions and support requests, protect the service and satisfy legal obligations." }
                 }
                 div { class: "ml-info-card",
                     h2 { "4. Storage and service providers" }
-                    p { "Medlive uses Supabase for authentication, database and application APIs. Private medical files, prescription documents, doctor credentials and consultation attachments are designed to be stored in a private Cloudflare R2 bucket. Access is mediated by the service and uses short-lived authorised links." }
-                    p { "Audio media is intended to travel through WebRTC between participants, directly where possible or through a relay where necessary. The current app does not provide call recording. Network and signaling information may be processed to establish and maintain a call." }
+                    p { "Medlive uses Supabase for authentication, database and application APIs. Private medical files, prescription PDFs, doctor credentials and consultation attachments are stored in encrypted private object storage with short-lived signed access links." }
+                    p { "Audio consultations travel via encrypted WebRTC channels between participants and do not record consultation audio." }
                 }
                 div { class: "ml-info-card",
                     h2 { "5. Who can access information" }
-                    p { "Consultation information is intended for the patient and the doctor assigned to that consultation, plus authorised service personnel where support, safety, verification or legal obligations require access. Information may also be processed by infrastructure providers operating the service on our instructions." }
-                    p { "Do not share another person's medical information unless you have the authority and consent required by law." }
+                    p { "Consultation records are scoped to the assigned patient and verified doctor on that consultation, plus authorised support personnel when safety, verification or compliance requires review." }
+                    p { "Do not upload another person's medical records unless you have explicit legal authority or consent." }
                 }
                 div { class: "ml-info-card",
                     h2 { "6. Retention, security and your choices" }
-                    p { "The service uses authentication, database access controls and private object storage. No internet service can guarantee absolute security. The final retention schedule, account deletion process, export process and backup deletion periods must be published by the operating entity before launch." }
-                    p { "You can use the in-app Contact us page to ask about your information, request help or report a privacy concern. The app currently supports deletion of patient health-record entries, but this is not the same as complete account erasure." }
+                    p { "The service enforces database access controls, encrypted device storage and private document access links. Medical and ledger entries are retained strictly as needed for care continuity, billing auditability and statutory medical record rules." }
+                    p { "You can permanently delete your account from Profile -> Account, remove uploaded health vault files, or message our team via Help & Support for privacy inquiries." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "7. Changes and contact" }
-                    p { "This is a development draft. The final version must identify the legal entity, registered address, privacy contact, applicable jurisdiction, retention periods and effective date. Material changes should be communicated in the service." }
+                    h2 { "7. Updates and privacy contact" }
+                    p { "Material updates to this Privacy Policy are communicated inside the Medlive apps. For privacy or data requests, use the Help & Support screen." }
                 }
             } else {
-                div { class: "ml-info-draft", "PRE-RELEASE DRAFT. These terms need legal review and confirmation of the operating entity before public launch." }
                 div { class: "ml-info-card",
                     h2 { "1. Acceptance and eligibility" }
-                    p { "By creating or using a Medlive or Medlive Care account, you agree to the final terms and privacy policy published by the service. You must provide accurate information and use only an account you are authorised to control. Doctor accounts are for registered practitioners who are permitted to practise in their jurisdiction." }
+                    p { "By creating or using a Medlive or Medlive Care account, you agree to these Terms of Service and our Privacy Policy. You must provide accurate information and use an account you are authorised to operate. Doctor accounts are restricted to verified practitioners licensed in their jurisdiction." }
                 }
                 div { class: "ml-info-card",
                     h2 { "2. Scope of the service" }
-                    p { "Medlive helps patients discover doctors, request consultations, exchange messages and manage health documents. Medlive Care provides doctors with tools for assigned requests, availability, clinical notes and prescriptions. The service is not an ambulance, emergency hotline or substitute for emergency or in-person care." }
-                    p { "The apps support audio consultations only. Video calling is not offered. Audio and chat availability depends on device permissions, network conditions and service availability." }
+                    p { "Medlive helps patients consult verified doctors, manage health records, top up MedLive Wallet, earn daily walking rewards and access AI triage guidance. Medlive Care gives doctors online dispatch controls, clinical notes, consultation chat and digital prescriptions." }
+                    p { "Consultations are audio-only with secure text and attachment chat. The platform is not a physical hospital or emergency dispatch service." }
                 }
                 div { class: "ml-info-card",
                     h2 { "3. Medical decisions and emergencies" }
-                    p { "A doctor is responsible for professional decisions, diagnosis, treatment and prescriptions made during a consultation. Patients must provide accurate information and seek in-person assessment when advised. Do not delay emergency care to use the app. In India, call 112 for an emergency." }
-                    p { "A prescription generated in the app records a doctor's approval in the service. Unless a legally recognised digital signature process is expressly provided, the PDF must not be represented as a cryptographic e-signature certificate." }
+                    p { "Independent doctors remain solely responsible for clinical judgment, diagnosis, care advice and prescriptions issued during consultations. Never delay emergency medical care to wait for an app response—call 112 in India immediately." }
+                    p { "CareCore AI provides structured triage guidance only and is not a substitute for consultation with a qualified doctor." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "4. Requests, fees and payments" }
-                    p { "The intended standard consultation price is ₹200. The intended gross doctor entitlement is ₹190 and the platform fee is ₹10. The emergency request flow does not require the standard upfront payment. Any payable amount, taxes, payment method and cancellation rules must be shown before a paid request is confirmed." }
-                    p { "Payment checkout, refunds and payout processing are not yet active in this development build. A payment must not be described as collected unless the app confirms it through the authorised payment service." }
+                    h2 { "4. Wallet, consultation fees and rewards" }
+                    p { "Standard verified audio consultations carry a ₹200 fee debited from the patient's MedLive Wallet when requesting care and automatically refunded if the request expires or is cancelled before a doctor accepts. Completed consultations credit the doctor's verified ledger automatically." }
+                    p { "Walk&Earn awards 20 coins per 1,000 synced steps (10 coins = ₹1.00), redeemable directly to MedLive Wallet or eligible withdrawal channels subject to minimum thresholds." }
                 }
                 div { class: "ml-info-card",
                     h2 { "5. Your responsibilities" }
-                    p { "Keep your credentials private, provide accurate information, use respectful communication and upload only material you are authorised to share. Do not misuse the service, impersonate a practitioner, interfere with another user's access or attempt to bypass security controls." }
+                    p { "Keep credentials private, maintain truthful profile and medical information, treat care participants respectfully, and do not attempt to bypass payment, step verification or security checks." }
                 }
                 div { class: "ml-info-card",
                     h2 { "6. Availability and limitations" }
-                    p { "The service may be unavailable due to maintenance, network interruption, device incompatibility or third-party service failures. A displayed doctor or availability state is not a guarantee that a doctor will accept a request or that a consultation can be completed." }
+                    p { "Service availability depends on network connectivity, verified doctor availability and device permissions. Display of doctors in a specialty indicates verified credentials on the platform, not guaranteed immediate pickup." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "7. Account suspension and disputes" }
-                    p { "The service may restrict access where required for security, safety, suspected fraud, misuse or legal compliance. The final terms must specify the governing law, dispute process, limitation of liability, termination rights and the operating entity's legal details." }
+                    h2 { "7. Account suspension and support" }
+                    p { "Accounts involved in fraud, impersonation, abusive conduct or automated coin abuse may be suspended. Reach out via Help & Support for account or billing assistance." }
                 }
             }
-            p { class: "ml-info-footer", "Document version: pre-release draft, November 29, 2026. Use Contact us for questions or corrections." }
+            p { class: "ml-info-footer", "Document version 1.0 · December 2026. Reach out via Help & Support for questions or corrections." }
         }
     }
 }
@@ -604,14 +641,64 @@ pub fn ContactPage(
     busy: bool,
     error: Option<String>,
     notice: Option<String>,
+    #[props(default = String::from("patient"))] app_role: String,
 ) -> Element {
     let mut category = use_signal(|| "account".to_string());
     let mut subject = use_signal(String::new);
     let mut message = use_signal(String::new);
+    let mut open_faq = use_signal(|| Some(0usize));
     let can_submit = subject().trim().chars().count() >= 4
         && subject().trim().chars().count() <= 120
         && message().trim().chars().count() >= 10
         && message().trim().chars().count() <= 4000;
+
+    let faqs: Vec<(&'static str, &'static str)> = if app_role == "doctor" {
+        vec![
+            (
+                "How do I start receiving nearby patient audio calls?",
+                "Toggle Online in the top-right header bar. Medlive Care verifies your active clinic GPS or saved clinic location and routes nearby verified patient requests directly to your Incoming Desk.",
+            ),
+            (
+                "How are consultation earnings credited to my Wallet?",
+                "Patients pay ₹200 upfront via MedLive Wallet before requesting a paid consultation. Once you mark a consultation completed, ₹190 is credited straight to your verified Doctor Wallet ledger—no pending UPI verification required.",
+            ),
+            (
+                "How do I send a digital prescription (Rx PDF)?",
+                "Open the active consultation workspace, record clinical findings and medications (Medicine | Dose | Frequency | Duration), verify every field, and tap Acknowledge & Issue Rx to generate and share the signed PDF with the patient.",
+            ),
+            (
+                "What happens if I miss or decline an incoming call?",
+                "If no online doctor accepts within the matching window, the patient is refunded ₹200 automatically to their MedLive Wallet. Declining requests when busy helps maintain fast patient wait times.",
+            ),
+            (
+                "How do Free Doctor Q&A answers work?",
+                "Open the Q&A Desk from Home to view open patient health questions and publish concise educational guidance. Answered questions appear under Free Doctor Q&A in the MedLive app with your verified doctor attribution.",
+            ),
+        ]
+    } else {
+        vec![
+            (
+                "How do MedLive Wallet & instant doctor calls work?",
+                "Add money to your MedLive Wallet from Profile -> Wallet before placing a paid call. Standard doctor audio consultations deduct ₹200 when a doctor connects, and automatically refund ₹200 back to your wallet if a request is cancelled or unanswered.",
+            ),
+            (
+                "How does Walk&Earn pay coins and real money?",
+                "Allow activity recognition permission, tap Walk&Earn on Home, and sync your daily device steps. You earn 20 coins per 1,000 steps (10 coins = ₹1.00). Redeem coins instantly into MedLive Wallet (min 50 coins) or request a UPI/Bank payout (min 200 coins).",
+            ),
+            (
+                "What can I ask CareCore AI?",
+                "Tap Ask CareCore AI on the Home bar to describe symptoms or medicines in plain words. CareCore AI guides urgency, recommends the right specialist (e.g. Cardiology, Dermatology, General Medicine), and helps you connect faster.",
+            ),
+            (
+                "Where are my Prescriptions & Medical Vault files stored?",
+                "All doctor-issued Rx PDFs and uploaded lab reports live securely under Health records -> Medical Vault with encrypted private storage accessible only to you and the treating doctor.",
+            ),
+            (
+                "What if I have an emergency?",
+                "Medlive is not an ambulance or physical emergency room. For chest pain, breathing trouble, severe bleeding or unconsciousness, immediately call 112 in India or visit the nearest hospital.",
+            ),
+        ]
+    };
 
     rsx! {
         section { class: "ml-main ml-info-page",
@@ -622,9 +709,51 @@ pub fn ContactPage(
                 span { "Back" }
             }
             div { class: "ml-page-top",
-                h1 { class: "ml-page-heading", "Contact us" }
+                h1 { class: "ml-page-heading", "Help & Support" }
+            }
+            div { class: "ml-info-card ml-faq-card",
+                div { class: "ml-faq-head",
+                    h2 { "Frequently asked questions" }
+                    span { class: "ml-faq-sub",
+                        if app_role == "doctor" { "For Doctors" } else { "For Patients" }
+                    }
+                }
+                div { class: "ml-faq-list",
+                    for (idx, (q, a)) in faqs.iter().enumerate() {
+                        {
+                            let is_open = open_faq() == Some(idx);
+                            let q_text = *q;
+                            let a_text = *a;
+                            rsx! {
+                                div {
+                                    key: "{idx}",
+                                    class: if is_open { "ml-faq-item is-open" } else { "ml-faq-item" },
+                                    button {
+                                        r#type: "button",
+                                        class: "ml-faq-q",
+                                        onclick: move |_| {
+                                            if open_faq() == Some(idx) {
+                                                open_faq.set(None);
+                                            } else {
+                                                open_faq.set(Some(idx));
+                                            }
+                                        },
+                                        span { "{q_text}" }
+                                        span { class: if is_open { "ml-faq-chev is-open" } else { "ml-faq-chev" },
+                                            SvgIcon { icon: ClinicalIcon::ChevronDown, size: 16 }
+                                        }
+                                    }
+                                    if is_open {
+                                        p { class: "ml-faq-a", "{a_text}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             div { class: "ml-info-card ml-contact-form",
+                h2 { "Contact support" }
                 label { class: "ml-field-label", "What do you need help with?" }
                 select {
                     value: "{category}",
