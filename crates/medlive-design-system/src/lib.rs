@@ -24,6 +24,19 @@ pub const MOBILE_NAVIGATION_AND_PTR_JS: &str = r#"
 (() => {
   if (!window.__medliveBridgeInstalled) {
     window.__medliveBridgeInstalled = true;
+    // Load Google Fonts asynchronously after initial frame so cold launch never stalls on network font CSS.
+    if (!document.getElementById('ml-async-fonts')) {
+      setTimeout(() => {
+        if (document.getElementById('ml-async-fonts') || !document.head) return;
+        const link = document.createElement('link');
+        link.id = 'ml-async-fonts';
+        link.rel = 'stylesheet';
+        link.href = 'https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap';
+        link.media = 'print';
+        link.onload = () => { link.media = 'all'; };
+        document.head.appendChild(link);
+      }, 60);
+    }
     window.__medliveEventQueue = [];
     window.__medliveNotify = null;
     window.__medliveEmit = (type) => {

@@ -180,7 +180,7 @@ pub fn BentoHeroTile(
             if let Some(sub) = subtitle {
                 span { class: "ml-bento-hero-sub", "{sub}" }
             }
-            img { class: "ml-bento-hero-img", src: image, alt: "" }
+            img { class: "ml-bento-hero-img", src: image, alt: "", decoding: "async" }
         }
     }
 }
@@ -291,10 +291,10 @@ pub fn PeekLiveBannerRail(
                                 if slide.thumb_1.is_some() || slide.thumb_2.is_some() {
                                     div { class: "ml-banner-thumbs-row",
                                         if let Some(t1) = slide.thumb_1 {
-                                            img { class: "ml-banner-thumb", src: t1, alt: "" }
+                                            img { class: "ml-banner-thumb", src: t1, alt: "", decoding: "async" }
                                         }
                                         if let Some(t2) = slide.thumb_2 {
-                                            img { class: "ml-banner-thumb", src: t2, alt: "" }
+                                            img { class: "ml-banner-thumb", src: t2, alt: "", decoding: "async" }
                                         }
                                     }
                                 } else {
