@@ -1,5 +1,5 @@
-const API_BASE = (import.meta.env.VITE_ADMIN_API_BASE_URL ?? "").replace(/\\/+$/, "");
-const SUPABASE_URL = (import.meta.env.VITE_ADMIN_SUPABASE_URL ?? "").replace(/\\/+$/, "");
+const API_BASE = (import.meta.env.VITE_ADMIN_API_BASE_URL ?? "").replace(/\/+$/, "");
+const SUPABASE_URL = (import.meta.env.VITE_ADMIN_SUPABASE_URL ?? "").replace(/\/+$/, "");
 const SUPABASE_ANON_KEY = import.meta.env.VITE_ADMIN_SUPABASE_ANON_KEY ?? "";
 const SESSION_KEY = "medlive_admin_auth_session";
 
