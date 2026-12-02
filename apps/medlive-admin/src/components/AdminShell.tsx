@@ -12,6 +12,7 @@ import {
   HeadphonesIcon,
   LayoutDashboard,
   Lock,
+  LogOut,
   type LucideIcon,
   Megaphone,
   Menu,
@@ -78,6 +79,7 @@ interface AdminShellProps {
   onOpenDoctor: (id: string) => void;
   onOpenConsultation: (id: string) => void;
   onRefreshIdentity: () => void;
+  onLogout: () => void;
   children: React.ReactNode;
 }
 
@@ -89,6 +91,7 @@ export function AdminShell({
   onOpenDoctor,
   onOpenConsultation,
   onRefreshIdentity,
+  onLogout,
   children,
 }: AdminShellProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -332,6 +335,9 @@ export function AdminShell({
               <span className="num">{identity.pendingApprovalsCount}</span>
             </button>
 
+            <button type="button" className="icon-btn" onClick={onLogout} title="Sign out of Medlive Admin" aria-label="Sign out">
+              <LogOut size={15} />
+            </button>
             <button type="button" className="admin-pill" onClick={() => onSelectModule("profile")}>
               <span className="admin-avatar">
                 {(identity.admin.full_name || identity.admin.email).slice(0, 1).toUpperCase()}
