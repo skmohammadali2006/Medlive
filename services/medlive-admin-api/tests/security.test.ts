@@ -24,12 +24,12 @@ const baseEnv: Env = {
 
 describe("Medlive Admin Security & RBAC", () => {
   it("enforces least-privilege defaults across roles", () => {
-    expect(hasPermission("patient_support", "patients.view")).toBe(true);
-    expect(hasPermission("patient_support", "finance.payout_approve")).toBe(false);
-    expect(hasPermission("patient_support", "security.team_manage")).toBe(false);
-    expect(hasPermission("finance_admin", "finance.payout_approve")).toBe(true);
-    expect(hasPermission("finance_admin", "ai.config_change")).toBe(false);
-    expect(hasPermission("owner_root", "security.team_manage")).toBe(true);
+    expect(hasPermission(ROLE_PERMISSION_MATRIX.patient_support, "patients.view")).toBe(true);
+    expect(hasPermission(ROLE_PERMISSION_MATRIX.patient_support, "finance.payout_approve")).toBe(false);
+    expect(hasPermission(ROLE_PERMISSION_MATRIX.patient_support, "security.team_manage")).toBe(false);
+    expect(hasPermission(ROLE_PERMISSION_MATRIX.finance_admin, "finance.payout_approve")).toBe(true);
+    expect(hasPermission(ROLE_PERMISSION_MATRIX.finance_admin, "ai.config_change")).toBe(false);
+    expect(hasPermission(ROLE_PERMISSION_MATRIX.owner_root, "security.team_manage")).toBe(true);
     expect(ROLE_PERMISSION_MATRIX.analyst).not.toContain("records.view_restricted");
   });
 

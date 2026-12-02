@@ -98,11 +98,11 @@ consultationRoutes.get("/:id", async (c) => {
     doctor.select("consultation_offers", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "30" }).catch(() => []),
     doctor.select("doctor_ledger_entries", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
     doctor.select("patient_wallet_transactions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
-    doctor.select("audio_call_sessions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "10" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("audio_call_sessions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "10" }).catch(() => []),
     doctor.select("audio_call_signals", { consultation_id: cidEq, select: "id,sender_role,signal_type,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
     doctor.select("consultation_messages", { consultation_id: cidEq, select: "id,sender_role,message_type,body,attachment_path,created_at", order: "created_at.asc", limit: "100" }).catch(() => []),
     doctor.select("clinical_notes", { consultation_id: cidEq, select: "id,diagnosis,assessment,plan,follow_up,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
-    doctor.select("prescriptions", { consultation_id: cidEq, select: "id,medications,instructions,pdf_storage_path,signed_at,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("prescriptions", { consultation_id: cidEq, select: "id,medications,instructions,pdf_storage_path,signed_at,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
     admin.select("admin_audit_logs", { target_id: cidEq, select: "id,admin_email,admin_role,action,reason,result,created_at", order: "created_at.desc", limit: "30" }).catch(() => []),
   ]);
 

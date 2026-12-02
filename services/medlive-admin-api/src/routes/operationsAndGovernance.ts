@@ -44,7 +44,7 @@ walkEarnRoutes.get("/", async (c) => {
     patient.select("patient_walk_transactions", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
     patient.select("patient_walk_withdrawals", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
     admin.select("admin_walk_risk_flags", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
-    admin.select("admin_walk_reward_configs", { select: "*", order: "version_num.desc", limit: "15" }).catch(() => []),
+    admin.select<Record<string, unknown>>("admin_walk_reward_configs", { select: "*", order: "version_num.desc", limit: "15" }).catch(() => []),
   ]);
 
   const totalSteps = balances.reduce((sum, b) => sum + Number(b.lifetime_steps ?? 0), 0);
@@ -189,7 +189,7 @@ recordsRoutes.get("/", async (c) => {
     vault_documents: vaultDocs,
     prescriptions,
     clinical_notes: notes,
-    r2_binding_configured: Boolean(ctx.env.MEDLIVE_R2_BUCKET),
+    r2_binding_configured: Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID),
   });
 });
 
@@ -210,7 +210,7 @@ carecoreRoutes.get("/", async (c) => {
         limit: "100",
       },
     ).catch(() => []),
-    admin.select("admin_ai_prompt_versions", { select: "*", order: "version_num.desc", limit: "20" }).catch(() => []),
+    admin.select<Record<string, unknown>>("admin_ai_prompt_versions", { select: "*", order: "version_num.desc", limit: "20" }).catch(() => []),
     admin.select("admin_ai_safety_reviews", { select: "*", order: "created_at.desc", limit: "50" }).catch(() => []),
   ]);
 
@@ -428,7 +428,7 @@ supportRoutes.get("/", async (c) => {
     admin.select("admin_support_case_notes", { select: "*", order: "created_at.desc", limit: "100" }).catch(() => []),
   ]);
 
-  const unified = [
+  const unified: Array<Record<string, unknown> & { source_project: "patient" | "doctor" }> = [
     ...patientTickets.map((t) => ({ ...t, source_project: "patient" as const })),
     ...doctorTickets.map((t) => ({ ...t, source_project: "doctor" as const })),
   ].sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
@@ -741,10 +741,10 @@ infraRoutes.get("/health", async (c) => {
       {
         id: "r2_private_files",
         name: "Cloudflare R2 Bucket (medlive-private-files)",
-        configured: Boolean(ctx.env.MEDLIVE_R2_BUCKET),
-        ok: Boolean(ctx.env.MEDLIVE_R2_BUCKET),
+        configured: Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID),
+        ok: Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID),
         latencyMs: 0,
-        detail: ctx.env.MEDLIVE_R2_BUCKET ? "R2 Worker binding attached" : "Binding not attached in current environment",
+        detail: ctx.env.R2_BUCKET_NAME ? `Bucket ${ctx.env.R2_BUCKET_NAME} configured` : "R2 env vars not attached in current environment",
       },
       {
         id: "cloudflare_access",
