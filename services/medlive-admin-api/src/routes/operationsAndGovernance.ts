@@ -428,10 +428,11 @@ supportRoutes.get("/", async (c) => {
     admin.select("admin_support_case_notes", { select: "*", order: "created_at.desc", limit: "100" }).catch(() => []),
   ]);
 
-  const unified: Array<Record<string, unknown> & { source_project: "patient" | "doctor" }> = [
+  const combined: Array<Record<string, unknown> & { source_project: "patient" | "doctor" }> = [
     ...patientTickets.map((t) => ({ ...t, source_project: "patient" as const })),
     ...doctorTickets.map((t) => ({ ...t, source_project: "doctor" as const })),
-  ].sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
+  ];
+  const unified = combined.sort((a, b) => String(b["created_at"] ?? "").localeCompare(String(a["created_at"] ?? "")));
 
   return c.json({ tickets: unified, case_notes: caseNotes });
 });
