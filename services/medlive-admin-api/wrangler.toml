@@ -9,4 +9,7 @@ ALLOW_DEV_ACCESS_BYPASS = "false"
 CF_ACCESS_TEAM_DOMAIN = "medlive-team.cloudflareaccess.com"
 CF_ACCESS_AUD = "806d0fbec0bb0b26f5eb747fea4c26d8b8f0f19374ae5ae1c0958717dae44727"
 ALLOWED_ADMIN_ORIGINS = "https://medlive-admin-panel.pages.dev"
+ADMIN_SUPABASE_URL = "https://othheawauygfwsdghyph.supabase.co"
+PATIENT_SUPABASE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co"
+DOCTOR_SUPABASE_URL = "https://tmnweivuerlpjypoddsd.supabase.co"
 # Store ADMIN_SUPABASE_SERVICE_ROLE_KEY, PATIENT_SUPABASE_SERVICE_ROLE_KEY, DOCTOR_SUPABASE_SERVICE_ROLE_KEY strictly as Wrangler Secrets.
