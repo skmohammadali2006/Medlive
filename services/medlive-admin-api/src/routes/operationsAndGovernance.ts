@@ -854,12 +854,12 @@ infraRoutes.get("/health", async (c) => {
         detail: ctx.env.R2_BUCKET_NAME ? `Bucket ${ctx.env.R2_BUCKET_NAME} configured` : "R2 env vars not attached in current environment",
       },
       {
-        id: "cloudflare_access",
-        name: "Cloudflare Access JWKS Gate",
-        configured: Boolean(ctx.env.CF_ACCESS_TEAM_DOMAIN && ctx.env.CF_ACCESS_AUD),
-        ok: Boolean(ctx.env.CF_ACCESS_TEAM_DOMAIN && ctx.env.CF_ACCESS_AUD),
+        id: "admin_password_auth",
+        name: "Medlive Email & Password Authentication",
+        configured: Boolean(ctx.env.ADMIN_SUPABASE_URL && ctx.env.ADMIN_SUPABASE_SERVICE_ROLE_KEY),
+        ok: Boolean(ctx.env.ADMIN_SUPABASE_URL && ctx.env.ADMIN_SUPABASE_SERVICE_ROLE_KEY),
         latencyMs: 0,
-        detail: ctx.env.ALLOW_DEV_ACCESS_BYPASS === "true" && ctx.env.ENVIRONMENT !== "production" ? "Dev bypass enabled (non-prod)" : "Strict RS256 JWKS verification",
+        detail: "Supabase Auth verifies administrator passwords. The admin_users directory enforces active status and role permissions.",
       },
     ],
     secret_readiness: [
