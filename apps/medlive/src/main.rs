@@ -3378,7 +3378,7 @@ fn App() -> Element {
                                 h1 { class: "ml-wallet-balance", "{wallet_balance_display}" }
                                 div { class: "ml-wallet-meta-row",
                                     span { "Instant consultation credits" }
-                                    span { "{wallet_txs.len()} ledger entries" }
+                                    span { "{patient_wallet().map(|w| w.transactions.len()).unwrap_or(0)} ledger entries" }
                                 }
                             }
                             if let Some(msg) = wallet_error() {
