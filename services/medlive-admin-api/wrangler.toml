@@ -10,6 +10,7 @@ ALLOW_DEV_ACCESS_BYPASS = "false"
 CF_ACCESS_TEAM_DOMAIN = "medlive-team.cloudflareaccess.com"
 CF_ACCESS_AUD = "42e2858f3d70d12da0130d2afbf76bb87e6aaab33845d92d1718d4284c401959"
 CF_ACCESS_MFA_ENFORCED = "true"
+# Cloudflare Access enforces independent MFA on the protected Admin application.
 ALLOWED_ADMIN_ORIGINS = "https://medlive-admin-panel.pages.dev"
 ADMIN_SUPABASE_URL = "https://othheawauygfwsdghyph.supabase.co"
 PATIENT_SUPABASE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co"
