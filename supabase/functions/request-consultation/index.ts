@@ -203,6 +203,77 @@ async function updateTerminalRequestState(
     headers: adminHeaders(serviceRoleKey),
     body: JSON.stringify({ status: targetStatus, offer_expires_at: null }),
   });
+
+  if (targetStatus === "expired") {
+    const expiredRow = await readConsultation(doctorUrl, serviceRoleKey, requestId);
+    if (expiredRow?.patient_id) {
+      await sendPushNotification(doctorUrl, serviceRoleKey, {
+        app_target: "medlive_patient",
+        user_ids: [String(expiredRow.patient_id)],
+        notification_type: "consultation_expired",
+        channel: "medlive_updates",
+        title: "No doctor available right now",
+        body: `Your ${expiredRow.specialty || "consultation"} request expired and ₹200 has been refunded to your Medlive Wallet.`,
+        data: { consultation_id: requestId, status: "expired" },
+      });
+    }
+  }
+}
+
+async function sendPushNotification(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  payload: Record<string, unknown>,
+) {
+  try {
+    await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-medlive-internal-key": serviceRoleKey,
+      },
+      body: JSON.stringify({ action: "dispatch", ...payload }),
+      signal: AbortSignal.timeout(2500),
+    });
+  } catch (err) {
+    console.error("Consultation push dispatch warning:", err);
+  }
+}
+
+async function notifyDoctorIncomingOffer(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  requestId: string,
+  assignedDoctorId: string,
+  offer?: Record<string, unknown> | null,
+) {
+  const row = await readConsultation(doctorUrl, serviceRoleKey, requestId);
+  const specialty = String(offer?.matched_doctor_specialty ?? row?.specialty ?? "General Medicine");
+  const locality = typeof row?.patient_locality === "string" && row.patient_locality.trim()
+    ? row.patient_locality.trim()
+    : null;
+  const patientName = typeof row?.patient_display_name === "string" && row.patient_display_name.trim()
+    ? row.patient_display_name.trim()
+    : "A Medlive patient";
+  const expiresAt = typeof offer?.offer_expires_at === "string" ? offer.offer_expires_at : "";
+
+  await sendPushNotification(doctorUrl, serviceRoleKey, {
+    app_target: "medlive_doctor",
+    user_ids: [assignedDoctorId],
+    notification_type: "incoming_offer",
+    channel: "medlive_calls",
+    ttl_seconds: 45,
+    title: "Incoming Patient Consultation",
+    body: locality
+      ? `${patientName} requested ${specialty} (${locality}). Tap to accept.`
+      : `${patientName} requested ${specialty}. Tap to accept.`,
+    data: {
+      consultation_id: requestId,
+      specialty,
+      request_type: String(row?.request_type ?? "instant_call"),
+      expires_at: expiresAt,
+    },
+  });
 }
 
 async function offerNextDoctor(
@@ -228,8 +299,14 @@ async function offerNextDoctor(
 // Runs after the patient has received the request ID. Each online doctor gets a
 // strict lease window. Declines advance immediately; silence expires the lease.
 // The loop is bounded so one Edge Runtime invocation cannot run indefinitely.
-async function dispatchOfferRotation(doctorUrl: string, serviceRoleKey: string, requestId: string) {
+async function dispatchOfferRotation(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  requestId: string,
+  initialNotifiedDoctorId?: string,
+) {
   try {
+    let lastNotifiedDoctorId = initialNotifiedDoctorId ?? "";
     for (let attempt = 0; attempt < MAX_OFFER_ATTEMPTS; attempt++) {
       const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
       if (!offer?.assigned_doctor_id) {
@@ -240,6 +317,10 @@ async function dispatchOfferRotation(doctorUrl: string, serviceRoleKey: string, 
         return;
       }
       const assignedDoctorId = String(offer.assigned_doctor_id);
+      if (assignedDoctorId !== lastNotifiedDoctorId) {
+        lastNotifiedDoctorId = assignedDoctorId;
+        await notifyDoctorIncomingOffer(doctorUrl, serviceRoleKey, requestId, assignedDoctorId, offer);
+      }
       const expiresAt = Date.parse(String(offer.offer_expires_at ?? ""));
       const deadline = Number.isFinite(expiresAt) ? expiresAt : Date.now() + OFFER_LEASE_SECONDS * 1000;
 
@@ -328,6 +409,15 @@ Deno.serve(async (req: Request) => {
           offeredName = nextOffer.matched_doctor_name ?? null;
           offeredSpecialty = nextOffer.matched_doctor_specialty ?? null;
           offeredDistanceKm = typeof nextOffer.matched_distance_km === "number" ? nextOffer.matched_distance_km : null;
+          if (String(nextOffer.assigned_doctor_id) !== String(current.doctor_id ?? "")) {
+            await notifyDoctorIncomingOffer(
+              doctorUrl,
+              serviceRoleKey,
+              requestId,
+              String(nextOffer.assigned_doctor_id),
+              nextOffer,
+            );
+          }
         }
       } else {
         await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
@@ -373,7 +463,9 @@ Deno.serve(async (req: Request) => {
     }
     const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
     if (offer?.assigned_doctor_id) {
-      EdgeRuntime.waitUntil(dispatchOfferRotation(doctorUrl, serviceRoleKey, requestId));
+      const assignedId = String(offer.assigned_doctor_id);
+      await notifyDoctorIncomingOffer(doctorUrl, serviceRoleKey, requestId, assignedId, offer);
+      EdgeRuntime.waitUntil(dispatchOfferRotation(doctorUrl, serviceRoleKey, requestId, assignedId));
     }
     const updated = (await readConsultation(doctorUrl, serviceRoleKey, requestId)) ?? current;
     const matchedDoctor = updated.doctor_id
@@ -517,11 +609,20 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  const assignedFirstDoctorId = String(firstOffer.assigned_doctor_id);
+  await notifyDoctorIncomingOffer(
+    doctorUrl,
+    serviceRoleKey,
+    String(created.request_id),
+    assignedFirstDoctorId,
+    firstOffer,
+  );
+
   const [matchedDoctor, walletBalancePaise] = await Promise.all([
     readDoctorSummary(
       doctorUrl,
       serviceRoleKey,
-      String(firstOffer.assigned_doctor_id),
+      assignedFirstDoctorId,
       firstOffer.matched_doctor_name ?? null,
       firstOffer.matched_doctor_specialty ?? (specialty || null),
       typeof firstOffer.matched_distance_km === "number" ? firstOffer.matched_distance_km : null,
@@ -529,7 +630,9 @@ Deno.serve(async (req: Request) => {
     readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id)),
   ]);
 
-  EdgeRuntime.waitUntil(dispatchOfferRotation(doctorUrl, serviceRoleKey, String(created.request_id)));
+  EdgeRuntime.waitUntil(
+    dispatchOfferRotation(doctorUrl, serviceRoleKey, String(created.request_id), assignedFirstDoctorId),
+  );
 
   return reply(200, {
     request: {

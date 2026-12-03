@@ -170,6 +170,32 @@ Deno.serve(async (req: Request) => {
 
   const inserted = await insertResponse.json();
   const message = Array.isArray(inserted) ? inserted[0] : inserted;
+  try {
+    const recipientIsDoctor = participant.role === "patient";
+    const recipientId = recipientIsDoctor ? consultation.doctor_id : consultation.patient_id;
+    if (recipientId) {
+      await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-medlive-internal-key": serviceRoleKey,
+        },
+        body: JSON.stringify({
+          action: "dispatch",
+          app_target: recipientIsDoctor ? "medlive_doctor" : "medlive_patient",
+          user_ids: [String(recipientId)],
+          notification_type: "chat_attachment",
+          channel: "medlive_updates",
+          title: recipientIsDoctor ? "New medical attachment from patient" : "New attachment from your doctor",
+          body: `Shared ${fileName}`,
+          data: { consultation_id: consultationId, message_id: String(message?.id ?? "") },
+        }),
+        signal: AbortSignal.timeout(2500),
+      });
+    }
+  } catch (err) {
+    console.error("Attachment push dispatch warning:", err);
+  }
   const signedResponse = await fetch(`${doctorUrl}/storage/v1/object/sign/consultation-attachments/${objectPath}`, {
     method: "POST",
     headers: {

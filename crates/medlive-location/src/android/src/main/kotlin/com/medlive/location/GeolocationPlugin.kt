@@ -693,6 +693,8 @@ class GeolocationPlugin(private val activity: Activity) {
 
   fun installBackHandler(): Int {
     return try {
+      activeActivityRef = java.lang.ref.WeakReference(activity)
+      MedliveFirebaseMessagingService.ensureChannels(activity.applicationContext)
       activity.runOnUiThread {
         try {
           val window = activity.window ?: return@runOnUiThread
@@ -744,7 +746,150 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
+  fun checkNotificationPermissionJson(): String {
+    val appCtx = activity.applicationContext
+    MedliveFirebaseMessagingService.ensureChannels(appCtx)
+    val notificationsEnabled = androidx.core.app.NotificationManagerCompat.from(appCtx).areNotificationsEnabled()
+    val granted = if (android.os.Build.VERSION.SDK_INT >= 33) {
+      androidx.core.content.ContextCompat.checkSelfPermission(
+        appCtx,
+        android.Manifest.permission.POST_NOTIFICATIONS
+      ) == android.content.pm.PackageManager.PERMISSION_GRANTED && notificationsEnabled
+    } else {
+      notificationsEnabled
+    }
+    val json = JSONObject()
+    json.put("granted", granted)
+    json.put("status", if (granted) "granted" else "denied")
+    return json.toString()
+  }
+
+  fun requestNotificationPermissionJson(): String {
+    val appCtx = activity.applicationContext
+    MedliveFirebaseMessagingService.ensureChannels(appCtx)
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+      val already = androidx.core.content.ContextCompat.checkSelfPermission(
+        appCtx,
+        android.Manifest.permission.POST_NOTIFICATIONS
+      ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+      if (!already) {
+        activity.runOnUiThread {
+          try {
+            androidx.core.app.ActivityCompat.requestPermissions(
+              activity,
+              arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+              9411
+            )
+          } catch (_: Exception) {
+          }
+        }
+      }
+    }
+    return checkNotificationPermissionJson()
+  }
+
+  fun initFcmAndGetTokenJson(firebaseConfigJson: String?): String {
+    val appCtx = activity.applicationContext
+    activeActivityRef = java.lang.ref.WeakReference(activity)
+    MedliveFirebaseMessagingService.ensureChannels(appCtx)
+    val result = JSONObject()
+    try {
+      val cfg = try {
+        if (firebaseConfigJson.isNullOrBlank()) JSONObject() else JSONObject(firebaseConfigJson)
+      } catch (_: Exception) {
+        JSONObject()
+      }
+      val projectId = cfg.optString("projectId", "").trim()
+      val apiKey = cfg.optString("apiKey", "").trim()
+      val appId = cfg.optString("applicationId", "").trim()
+      val senderId = cfg.optString("messagingSenderId", "").trim()
+
+      if (com.google.firebase.FirebaseApp.getApps(appCtx).isEmpty()) {
+        if (projectId.isBlank() || apiKey.isBlank() || appId.isBlank() || senderId.isBlank()) {
+          result.put("configured", false)
+          result.put("token", "")
+          return result.toString()
+        }
+        val options = com.google.firebase.FirebaseOptions.Builder()
+          .setProjectId(projectId)
+          .setApiKey(apiKey)
+          .setApplicationId(appId)
+          .setGcmSenderId(senderId)
+          .build()
+        com.google.firebase.FirebaseApp.initializeApp(appCtx, options)
+      }
+
+      val token = com.google.android.gms.tasks.Tasks.await(
+        com.google.firebase.messaging.FirebaseMessaging.getInstance().token,
+        12L,
+        java.util.concurrent.TimeUnit.SECONDS
+      ).orEmpty()
+
+      if (token.isNotBlank()) {
+        appCtx.getSharedPreferences(MedliveNotificationTapActivity.PREFS_NAME, Activity.MODE_PRIVATE)
+          .edit()
+          .putString(MedliveNotificationTapActivity.KEY_LATEST_FCM_TOKEN, token)
+          .apply()
+      }
+      result.put("configured", true)
+      result.put("token", token)
+    } catch (err: Exception) {
+      val cached = appCtx.getSharedPreferences(MedliveNotificationTapActivity.PREFS_NAME, Activity.MODE_PRIVATE)
+        .getString(MedliveNotificationTapActivity.KEY_LATEST_FCM_TOKEN, "")
+        .orEmpty()
+      result.put("configured", true)
+      result.put("token", cached)
+      result.put("error", err.message ?: "FCM token retrieval failed")
+    }
+    return result.toString()
+  }
+
+  fun consumePendingPushIntentJson(): String {
+    return try {
+      val prefs = activity.applicationContext.getSharedPreferences(
+        MedliveNotificationTapActivity.PREFS_NAME,
+        Activity.MODE_PRIVATE
+      )
+      val payload = prefs.getString(MedliveNotificationTapActivity.KEY_PENDING_PUSH_JSON, "") ?: ""
+      if (payload.isNotBlank()) {
+        prefs.edit().remove(MedliveNotificationTapActivity.KEY_PENDING_PUSH_JSON).apply()
+      }
+      payload
+    } catch (_: Exception) {
+      ""
+    }
+  }
+
   companion object {
+    @Volatile
+    private var activeActivityRef: java.lang.ref.WeakReference<Activity>? = null
+
+    private fun findWebViewStatic(view: android.view.View?): WebView? {
+      if (view is WebView) return view
+      if (view is android.view.ViewGroup) {
+        for (i in 0 until view.childCount) {
+          val found = findWebViewStatic(view.getChildAt(i))
+          if (found != null) return found
+        }
+      }
+      return null
+    }
+
+    fun dispatchPushEventToWebView(payloadJson: String) {
+      val act = activeActivityRef?.get() ?: return
+      val webView = findWebViewStatic(act.window?.decorView) ?: return
+      val quoted = JSONObject.quote(payloadJson)
+      webView.post {
+        try {
+          webView.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('medlive-push', { detail: $quoted }));",
+            null
+          )
+        } catch (_: Exception) {
+        }
+      }
+    }
+
     private val installedBackActivities = java.util.Collections.newSetFromMap(
       java.util.WeakHashMap<Activity, Boolean>()
     )

@@ -19,4 +19,4 @@ ALLOWED_ADMIN_ORIGINS = "https://medlive-admin-panel.pages.dev"
 ADMIN_SUPABASE_URL = "https://othheawauygfwsdghyph.supabase.co"
 PATIENT_SUPABASE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co"
 DOCTOR_SUPABASE_URL = "https://tmnweivuerlpjypoddsd.supabase.co"
-# Store ADMIN_SUPABASE_SERVICE_ROLE_KEY, PATIENT_SUPABASE_SERVICE_ROLE_KEY, DOCTOR_SUPABASE_SERVICE_ROLE_KEY strictly as Wrangler Secrets.
+# Store ADMIN_SUPABASE_SERVICE_ROLE_KEY, PATIENT_SUPABASE_SERVICE_ROLE_KEY, DOCTOR_SUPABASE_SERVICE_ROLE_KEY, and FCM_SERVICE_ACCOUNT_JSON strictly as Wrangler Secrets.

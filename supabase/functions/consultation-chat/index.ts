@@ -179,5 +179,32 @@ Deno.serve(async (req: Request) => {
   if (!insertResponse.ok) return reply(502, { error: "The message could not be sent." });
   const inserted = await insertResponse.json();
   const message = Array.isArray(inserted) ? inserted[0] : inserted;
+  try {
+    const recipientIsDoctor = participant.role === "patient";
+    const recipientId = recipientIsDoctor ? consultation.doctor_id : consultation.patient_id;
+    if (recipientId) {
+      const preview = messageBody.length > 90 ? `${messageBody.slice(0, 87)}...` : messageBody;
+      await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-medlive-internal-key": serviceRoleKey,
+        },
+        body: JSON.stringify({
+          action: "dispatch",
+          app_target: recipientIsDoctor ? "medlive_doctor" : "medlive_patient",
+          user_ids: [String(recipientId)],
+          notification_type: "chat_message",
+          channel: "medlive_updates",
+          title: recipientIsDoctor ? "New message from patient" : "New message from your doctor",
+          body: preview,
+          data: { consultation_id: consultationId, message_id: String(message?.id ?? "") },
+        }),
+        signal: AbortSignal.timeout(2500),
+      });
+    }
+  } catch (err) {
+    console.error("Chat push dispatch warning:", err);
+  }
   return reply(201, { message: { ...message, attachment_url: null } });
 });

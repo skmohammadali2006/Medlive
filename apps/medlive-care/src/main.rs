@@ -615,6 +615,8 @@ fn App() -> Element {
     let mut support_error = use_signal(|| None::<String>);
     let mut support_notice = use_signal(|| None::<String>);
     let mut loading = use_signal(|| false);
+    let mut registered_push_user = use_signal(|| None::<String>);
+    let mut registered_fcm_token = use_signal(|| None::<String>);
     let mut request_action_busy = use_signal(|| false);
     let mut is_signup = use_signal(|| false);
     let mut consent_accepted = use_signal(|| false);
@@ -976,7 +978,165 @@ fn App() -> Element {
                             session.set(Some(active_session));
                         });
                     }
+                    other if other.starts_with("push:") => {
+                        let raw_json = other.strip_prefix("push:").unwrap_or("").to_string();
+                        let Some(push) = medlive_location::parse_push_event(&raw_json) else {
+                            continue;
+                        };
+                        let Some(c) = client.read().as_ref().cloned() else {
+                            continue;
+                        };
+                        let Some(mut active_session) = (*session.peek()).clone() else {
+                            continue;
+                        };
+                        let (doctor_url, doctor_key) = doctor_endpoint_config();
+                        spawn(async move {
+                            if push.notification_type == "fcm_token" && !push.fcm_token.trim().is_empty() {
+                                let token = push.fcm_token.trim().to_string();
+                                registered_fcm_token.set(Some(token.clone()));
+                                if let Ok(updated) = c
+                                    .register_push_token(
+                                        &active_session,
+                                        &doctor_url,
+                                        &doctor_key,
+                                        &token,
+                                        Some("medlive-care-android"),
+                                    )
+                                    .await
+                                {
+                                    session.set(Some(updated));
+                                }
+                                return;
+                            }
+
+                            if push.notification_type == "doctor_verification" {
+                                if let Ok((updated, doc_profile)) = c.get_doctor_profile(&active_session).await {
+                                    active_session = updated;
+                                    profile.set(doc_profile);
+                                }
+                            }
+
+                            if matches!(
+                                push.notification_type.as_str(),
+                                "incoming_offer" | "incoming_call" | "call_ended" | "chat_message" | "chat_attachment"
+                            ) {
+                                if let Ok((updated, rows)) = c.list_doctor_requests(&active_session).await {
+                                    active_session = updated;
+                                    requests.set(rows);
+                                }
+                            }
+
+                            let cid = push.consultation_id.trim().to_string();
+                            if push.notification_type == "incoming_offer" && push.tapped {
+                                selected.set(DoctorTab::Requests);
+                            }
+
+                            if !cid.is_empty() {
+                                let active_chat = active_consultation_id.peek().clone();
+                                if push.notification_type == "incoming_call"
+                                    || (push.tapped && matches!(push.notification_type.as_str(), "chat_message" | "chat_attachment"))
+                                {
+                                    selected.set(DoctorTab::Consultations);
+                                    active_consultation_id.set(Some(cid.clone()));
+                                }
+                                if push.notification_type == "incoming_call" {
+                                    if let Ok((updated, call)) = c
+                                        .get_active_audio_call(&active_session, &doctor_url, &doctor_key, &cid)
+                                        .await
+                                    {
+                                        active_session = updated;
+                                        active_audio_call.set(call);
+                                    }
+                                } else if push.notification_type == "call_ended" {
+                                    active_audio_call.set(None);
+                                }
+                                if active_chat.as_deref() == Some(cid.as_str())
+                                    || (push.tapped && matches!(push.notification_type.as_str(), "chat_message" | "chat_attachment"))
+                                {
+                                    if let Ok((updated, rows)) = c
+                                        .list_consultation_messages(&active_session, &doctor_url, &doctor_key, &cid)
+                                        .await
+                                    {
+                                        active_session = updated;
+                                        chat_messages.set(rows);
+                                    }
+                                }
+                            }
+
+                            if push.notification_type == "withdrawal_update" {
+                                if push.tapped {
+                                    selected.set(DoctorTab::Earnings);
+                                }
+                                if let Ok((updated, summary)) = c.get_doctor_wallet_summary(&active_session).await {
+                                    active_session = updated;
+                                    wallet.set(Some(summary));
+                                }
+                                if let Ok((updated, rows)) = c.list_doctor_withdrawals(&active_session).await {
+                                    active_session = updated;
+                                    withdrawals.set(rows);
+                                }
+                            }
+
+                            session.set(Some(active_session));
+                        });
+                    }
                     _ => {}
+                }
+            }
+        });
+    });
+
+    use_effect(move || {
+        let Some(active_session) = session() else {
+            return;
+        };
+        if profile().is_none() {
+            return;
+        }
+        let user_id = active_session.user.id.clone();
+        if registered_push_user.peek().as_deref() == Some(user_id.as_str()) {
+            return;
+        }
+        let Some(c) = client.read().as_ref().cloned() else {
+            return;
+        };
+        registered_push_user.set(Some(user_id.clone()));
+        let (doctor_url, doctor_key) = doctor_endpoint_config();
+        let project_id = option_env!("MEDLIVE_FIREBASE_PROJECT_ID").unwrap_or("");
+        let api_key = option_env!("MEDLIVE_FIREBASE_API_KEY").unwrap_or("");
+        let app_id = option_env!("MEDLIVE_DOCTOR_FIREBASE_APP_ID").unwrap_or("");
+        let sender_id = option_env!("MEDLIVE_FIREBASE_MESSAGING_SENDER_ID").unwrap_or("");
+        spawn(async move {
+            if !medlive_location::check_notification_permission_async().await {
+                let _ = medlive_location::request_notification_permission_async().await;
+            }
+            if let Ok(Some(fcm_token)) =
+                medlive_location::init_fcm_and_get_token_async(project_id, api_key, app_id, sender_id).await
+            {
+                registered_fcm_token.set(Some(fcm_token.clone()));
+                if let Ok(updated) = c
+                    .register_push_token(
+                        &active_session,
+                        &doctor_url,
+                        &doctor_key,
+                        &fcm_token,
+                        Some("medlive-care-android"),
+                    )
+                    .await
+                {
+                    session.set(Some(updated));
+                }
+            }
+            if let Some(pending_raw) = medlive_location::consume_pending_push_intent() {
+                if let Some(push) = medlive_location::parse_push_event(&pending_raw) {
+                    if push.notification_type == "incoming_offer" {
+                        selected.set(DoctorTab::Requests);
+                    } else if !push.consultation_id.trim().is_empty() {
+                        selected.set(DoctorTab::Consultations);
+                        active_consultation_id.set(Some(push.consultation_id));
+                    } else if push.notification_type == "withdrawal_update" {
+                        selected.set(DoctorTab::Earnings);
+                    }
                 }
             }
         });
@@ -3514,10 +3674,20 @@ fn App() -> Element {
                         disabled: loading(),
                         onclick: move |_| {
                             let c = client.read().as_ref().cloned(); let active_session = session();
+                            let fcm_token = registered_fcm_token.peek().clone();
                             loading.set(true);
                             error.set(String::new());
                             spawn(async move {
                                 if let (Some(c), Some(active_session)) = (c, active_session) {
+                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                    let _ = c
+                                        .unregister_push_token(
+                                            &active_session,
+                                            &doctor_url,
+                                            &doctor_key,
+                                            fcm_token.as_deref(),
+                                        )
+                                        .await;
                                     if let Err(err) = c.set_doctor_online(&active_session, false).await {
                                         error.set(format!("Could not confirm offline status before sign-out: {err}"));
                                     }
@@ -3525,6 +3695,8 @@ fn App() -> Element {
                                         error.set(format!("Sign-out request failed: {err}"));
                                     }
                                 }
+                                registered_push_user.set(None);
+                                registered_fcm_token.set(None);
                                 session.set(None);
                                 profile.set(None);
                                 requests.set(Vec::new());

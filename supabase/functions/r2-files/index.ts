@@ -799,6 +799,35 @@ Deno.serve(async (req: Request) => {
       if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
       const prescriptionId = typeof input.prescription_id === "string" ? input.prescription_id : "";
       const issued = await issuePrescription(r2, participant, prescriptionId);
+      const doctorUrl = Deno.env.get("SUPABASE_URL") ?? "";
+      const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+      if (doctorUrl && serviceKey && issued?.patient_id) {
+        try {
+          await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-medlive-internal-key": serviceKey,
+            },
+            body: JSON.stringify({
+              action: "dispatch",
+              app_target: "medlive_patient",
+              user_ids: [String(issued.patient_id)],
+              notification_type: "prescription_issued",
+              channel: "medlive_updates",
+              title: "Digital Prescription Ready",
+              body: `Your doctor signed your prescription${issued.diagnosis ? ` for ${String(issued.diagnosis).slice(0, 60)}` : ""}. Tap to open.`,
+              data: {
+                consultation_id: String(issued.consultation_id ?? ""),
+                prescription_id: String(issued.id ?? prescriptionId),
+              },
+            }),
+            signal: AbortSignal.timeout(2500),
+          });
+        } catch (err) {
+          console.error("Prescription push dispatch warning:", err);
+        }
+      }
       return response(200, { prescription: issued });
     }
 

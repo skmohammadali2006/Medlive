@@ -31,6 +31,7 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+    implementation("com.google.firebase:firebase-messaging:24.0.3")
 }
 
 tasks.withType<AbstractArchiveTask>().configureEach {

@@ -153,6 +153,26 @@ async function requireCallSession(sessionId: string, roomId: string, participant
   return { call, consultation };
 }
 
+async function sendPushNotification(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  payload: Record<string, unknown>,
+) {
+  try {
+    await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-medlive-internal-key": serviceRoleKey,
+      },
+      body: JSON.stringify({ action: "dispatch", ...payload }),
+      signal: AbortSignal.timeout(2500),
+    });
+  } catch (err) {
+    console.error("Audio call push dispatch warning:", err);
+  }
+}
+
 async function generateIceServers() {
   const keyId = Deno.env.get("TURN_KEY_ID");
   const keySecret = Deno.env.get("TURN_KEY_API_TOKEN");
@@ -259,6 +279,26 @@ Deno.serve(async (req: Request) => {
         }
       }
       if (!call?.id) throw new Error("The audio call could not be created.");
+      const calleeIsDoctor = participant.role === "patient";
+      const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+      if (serviceKey) {
+        await sendPushNotification(doctorUrl, serviceKey, {
+          app_target: calleeIsDoctor ? "medlive_doctor" : "medlive_patient",
+          user_ids: [String(calleeIsDoctor ? consultation.doctor_id : consultation.patient_id)],
+          notification_type: "incoming_call",
+          channel: "medlive_calls",
+          ttl_seconds: 45,
+          title: calleeIsDoctor ? "Incoming Patient Audio Call" : "Incoming Call from Doctor",
+          body: calleeIsDoctor
+            ? "Your patient started the consultation audio call. Tap to answer."
+            : "Your doctor is calling you for your consultation. Tap to answer.",
+          data: {
+            consultation_id: consultationId,
+            call_session_id: String(call.id),
+            room_id: String(call.room_id ?? roomId),
+          },
+        });
+      }
       return reply(201, { call, already_active: false });
     }
 
@@ -403,6 +443,23 @@ Deno.serve(async (req: Request) => {
         duration_seconds: duration,
         last_activity_at: endedAt.toISOString(),
       });
+      const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+      if (serviceKey) {
+        const peerIsDoctor = participant.role === "patient";
+        await sendPushNotification(doctorUrl, serviceKey, {
+          app_target: peerIsDoctor ? "medlive_doctor" : "medlive_patient",
+          user_ids: [String(peerIsDoctor ? call.doctor_id : call.patient_id)],
+          notification_type: "call_ended",
+          channel: "medlive_updates",
+          ttl_seconds: 30,
+          title: "Call ended",
+          body: action === "end" ? "The audio consultation call has ended." : "The audio call could not connect.",
+          data: {
+            consultation_id: String(call.consultation_id),
+            call_session_id: sessionId,
+          },
+        });
+      }
       return reply(200, { call: rows?.[0] ?? call });
     }
 
