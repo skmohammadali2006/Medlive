@@ -24,7 +24,6 @@ overviewRoutes.get("/overview", async (c) => {
     walkBalances,
     aiLogs,
     doctorProfiles,
-    doctorAvail,
     consultations,
     activeCalls,
     wallets,
