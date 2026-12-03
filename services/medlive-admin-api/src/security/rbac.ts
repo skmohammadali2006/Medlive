@@ -10,7 +10,7 @@ import {
 } from "@medlive/admin-shared";
 import type { ProjectClients } from "../clients/supabase";
 import type { Env } from "../env";
-import type { VerifiedAccessClaims } from "./cloudflareAccess";
+import { verifyCloudflareAccessAssertion, type VerifiedAccessClaims } from "./cloudflareAccess";
 
 export interface AdminRequestContext {
   env: Env;
@@ -127,12 +127,21 @@ export async function authenticateAdminRequest(
       jwtId: "local-dev-assertion",
     };
   } else {
-    if (!bearer) throw new AuthorizationError(401, "Sign in with your Medlive admin email and password.");
+    let accessClaims: VerifiedAccessClaims | null = null;
+    const accessAssertion = req.headers.get("Cf-Access-Jwt-Assertion")?.trim() ?? "";
+    if (isProd || accessAssertion) {
+      try {
+        accessClaims = await verifyCloudflareAccessAssertion(req, env);
+      } catch {
+        throw new AuthorizationError(401, "Cloudflare Access authentication or MFA verification failed. Sign in again.");
+      }
+    }
+    if (!bearer) throw new AuthorizationError(401, "A valid Medlive admin session is required.");
     if (!env.ADMIN_SUPABASE_URL || !env.ADMIN_SUPABASE_SERVICE_ROLE_KEY) {
       throw new AuthorizationError(503, "Medlive Admin authentication is not configured.");
     }
 
-    const userResponse = await fetch(`${env.ADMIN_SUPABASE_URL.replace(/\/+$/, "")}/auth/v1/user`, {
+    const userResponse = await fetch(`${env.ADMIN_SUPABASE_URL.replace(/\\/+$/, "")}/auth/v1/user`, {
       headers: {
         apikey: env.ADMIN_SUPABASE_SERVICE_ROLE_KEY,
         Authorization: `Bearer ${bearer}`,
@@ -147,15 +156,20 @@ export async function authenticateAdminRequest(
     if (!authUser.id || !email) {
       throw new AuthorizationError(401, "The authenticated account does not have a verified email.");
     }
-    claims = {
-      email,
-      sub: authUser.id,
-      authMethod: "email_password",
-      mfaVerified: false,
-      mfaAgeSeconds: null,
-      country: req.headers.get("CF-IPCountry") ?? null,
-      jwtId: null,
-    };
+    if (accessClaims && accessClaims.email !== email) {
+      throw new AuthorizationError(403, "Your Cloudflare Access identity does not match your Medlive admin account.");
+    }
+    claims = accessClaims
+      ? { ...accessClaims, email, sub: authUser.id }
+      : {
+          email,
+          sub: authUser.id,
+          authMethod: "email_password",
+          mfaVerified: false,
+          mfaAgeSeconds: null,
+          country: req.headers.get("CF-IPCountry") ?? null,
+          jwtId: null,
+        };
   }
 
   if (!clients.admin.isConfigured) {
@@ -184,8 +198,8 @@ export async function authenticateAdminRequest(
             authenticated: true,
             email: claims.email,
             authMethod: claims.authMethod,
-            mfaVerified: false,
-            mfaAgeSeconds: null,
+            mfaVerified: claims.mfaVerified,
+            mfaAgeSeconds: claims.mfaAgeSeconds,
             country: claims.country,
           },
           pendingApprovalsCount: 0,
@@ -270,8 +284,8 @@ export async function authenticateAdminRequest(
         authenticated: true,
         email: claims.email,
         authMethod: claims.authMethod,
-        mfaVerified: false,
-        mfaAgeSeconds: null,
+        mfaVerified: claims.mfaVerified,
+        mfaAgeSeconds: claims.mfaAgeSeconds,
         country: claims.country,
       },
       pendingApprovalsCount: pendingApprovals.length,
