@@ -18,6 +18,9 @@ on:
       - "services/medlive-admin-api/**"
       - "apps/medlive-admin/**"
       - "supabase/admin-sql/**"
+      - "supabase/sql/**"
+      - "crates/medlive-supabase/**"
+      - "apps/medlive/**"
       - ".github/workflows/admin-control-center.yml"
   pull_request:
     branches:
