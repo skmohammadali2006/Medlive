@@ -347,12 +347,11 @@ doctorRoutes.get("/", async (c) => {
   }
 
   const [doctors, availability, restrictions] = await Promise.all([
-    ctx.clients.doctor.select<{ id: string }>("doctor_profiles", query).catch(() => []),
-    ctx.clients.doctor.select<{ doctor_id: string; is_online: boolean }>("doctor_availability", { select: "doctor_id,is_online", limit: "500" }).catch(() => []),
+    ctx.clients.doctor.select<{ id: string; is_online: boolean }>("doctor_profiles", { ...query, select: "id,is_online" }).catch(() => []),
     ctx.clients.admin.select<{ user_id: string; status: string }>("admin_account_restrictions", { target_project: "eq.doctor", limit: "500" }).catch(() => []),
   ]);
 
-  const onlineSet = new Set(availability.filter((a) => a.is_online).map((a) => a.doctor_id));
+  const onlineSet = new Set(availability.filter((a) => a.is_online).map((a) => a.id));
   const restrMap = new Map(restrictions.map((r) => [r.user_id, r.status]));
 
   const rows = doctors
@@ -500,15 +499,10 @@ doctorRoutes.patch("/:id", async (c) => {
     patch.max_concurrent_consultations = Math.max(1, Math.min(20, Number(body.max_concurrent_consultations)));
   }
   if (typeof body.is_accepting_requests === "boolean") patch.is_accepting_requests = body.is_accepting_requests;
+  if (typeof body.is_online === "boolean") patch.is_online = body.is_online;
   if (typeof body.bio === "string") patch.bio = body.bio.trim();
 
   const updated = await ctx.clients.doctor.update("doctor_profiles", { id: `eq.${doctorId}` }, patch);
-
-  if (typeof body.is_online === "boolean") {
-    await ctx.clients.doctor
-      .update("doctor_availability", { doctor_id: `eq.${doctorId}` }, { is_online: body.is_online })
-      .catch(() => undefined);
-  }
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
@@ -552,7 +546,7 @@ doctorRoutes.post("/:id/verify", async (c) => {
   });
   if (body.status === "suspended") {
     await ctx.clients.doctor.setAuthUserBan(doctorId, "876000h");
-    await ctx.clients.doctor.update("doctor_availability", { doctor_id: `eq.${doctorId}` }, { is_online: false }).catch(() => undefined);
+    await ctx.clients.doctor.update("doctor_profiles", { id: `eq.${doctorId}` }, { is_online: false }).catch(() => undefined);
   } else if (body.status === "verified") {
     await ctx.clients.doctor.setAuthUserBan(doctorId, "none");
   }
