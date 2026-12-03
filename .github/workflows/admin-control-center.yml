@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -84,6 +84,21 @@ jobs:
       - name: Build Worker bundle without deploying
         working-directory: services/medlive-admin-api
         run: pnpm exec wrangler deploy --dry-run --outdir ../../worker-dist
+      - name: Publish bundle on isolated worker-build branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BUNDLE="$(find worker-dist -maxdepth 1 -type f -name '*.js' ! -name '*.map' | head -n 1)"
+          test -n "$BUNDLE"
+          cp "$BUNDLE" /tmp/medlive-admin-api.js
+          git checkout --orphan worker-build
+          git rm -rf . || true
+          cp /tmp/medlive-admin-api.js index.js
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.js
+          git commit -m "Worker bundle for $GITHUB_SHA"
+          git push --force origin HEAD:refs/heads/worker-build
       - name: Upload Worker bundle
         uses: actions/upload-artifact@v4
         with:
