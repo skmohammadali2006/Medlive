@@ -116,6 +116,9 @@ export async function verifyCloudflareAccessAssertion(
   if (typeof payload.exp !== "number" || payload.exp <= nowSec) {
     throw new Error("Cloudflare Access session has expired.");
   }
+  if (typeof payload.iat !== "number" || payload.iat > nowSec + 30) {
+    throw new Error("Cloudflare Access token has an invalid issued-at time.");
+  }
   if (typeof payload.nbf === "number" && payload.nbf > nowSec + 30) {
     throw new Error("Cloudflare Access token is not valid yet.");
   }
@@ -131,7 +134,7 @@ export async function verifyCloudflareAccessAssertion(
 
   const cleanDomain = teamDomain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
   const expectedIssuer = `https://${cleanDomain}`;
-  if (payload.iss && payload.iss.replace(/\/+$/, "") !== expectedIssuer) {
+  if (typeof payload.iss !== "string" || payload.iss.replace(/\/+$/, "") !== expectedIssuer) {
     throw new Error("Cloudflare Access issuer mismatch.");
   }
 
@@ -166,19 +169,24 @@ export async function verifyCloudflareAccessAssertion(
   }
 
   const amr = Array.isArray(payload.amr) ? payload.amr.map((v) => v.toLowerCase()) : [];
-  const hasPasskeyOrMfa =
-    amr.length === 0 ||
-    amr.some((m) => ["hwk", "fido", "webauthn", "mfa", "otp", "swk"].includes(m));
-  const mfaAgeSeconds = typeof payload.iat === "number" ? Math.max(0, nowSec - payload.iat) : null;
+  const hasIdpMfa = amr.some((m) =>
+    ["hwk", "fido", "webauthn", "mfa", "otp", "swk", "face", "fpt", "iris", "retina", "vbm"].includes(m),
+  );
+  const mfaEnforced = env.CF_ACCESS_MFA_ENFORCED === "true";
+  if (isProd && !mfaEnforced) {
+    throw new Error("Cloudflare Access independent MFA is not confirmed as enforced for this Worker.");
+  }
+  const mfaAgeSeconds = Math.max(0, nowSec - payload.iat);
 
   return {
     email,
     sub: payload.sub ?? email,
     authMethod: amr.find((m) => ["hwk", "fido", "webauthn"].includes(m))
       ? "passkey_webauthn"
-      : amr[0] ?? "cloudflare_access",
-    mfaVerified: hasPasskeyOrMfa,
-    mfaAgeSeconds,
+      : mfaEnforced
+        ? "cloudflare_access_independent_mfa"
+        : amr[0] ?? "cloudflare_access",
+    mfaVerified: mfaEnforced || hasIdpMfa,
     country: payload.country ?? null,
     jwtId: payload.jti ?? null,
   };
