@@ -233,6 +233,13 @@ export async function authenticateAdminRequest(
         },
       };
     }
+    if (admin.status === "invited") {
+      throw new AuthorizationError(
+        403,
+        "Administrator invitation is pending acceptance.",
+        "INVITATION_PENDING",
+      );
+    }
     throw new AuthorizationError(403, `Administrator account status is '${admin.status}'.`);
   }
 
