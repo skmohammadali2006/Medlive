@@ -1,4 +1,5 @@
 name = "medlive-admin-api"
+account_id = "663533a32afb02b55c77a6eda9aad9d4"
 main = "src/index.ts"
 compatibility_date = "2025-01-20"
 compatibility_flags = ["nodejs_compat"]
@@ -7,7 +8,8 @@ compatibility_flags = ["nodejs_compat"]
 ENVIRONMENT = "production"
 ALLOW_DEV_ACCESS_BYPASS = "false"
 CF_ACCESS_TEAM_DOMAIN = "medlive-team.cloudflareaccess.com"
-CF_ACCESS_AUD = "806d0fbec0bb0b26f5eb747fea4c26d8b8f0f19374ae5ae1c0958717dae44727"
+CF_ACCESS_AUD = "42e2858f3d70d12da0130d2afbf76bb87e6aaab33845d92d1718d4284c401959"
+CF_ACCESS_MFA_ENFORCED = "true"
 ALLOWED_ADMIN_ORIGINS = "https://medlive-admin-panel.pages.dev"
 ADMIN_SUPABASE_URL = "https://othheawauygfwsdghyph.supabase.co"
 PATIENT_SUPABASE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co"
