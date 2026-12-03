@@ -37,8 +37,7 @@ overviewRoutes.get("/overview", async (c) => {
     patient.select<{ id: string; created_at: string }>("patient_profiles", { select: "id,created_at", limit: "1000" }),
     patient.select<{ coin_balance: number; lifetime_coins_earned: number }>("patient_walk_balances", { select: "coin_balance,lifetime_coins_earned", limit: "1000" }).catch(() => []),
     patient.select<{ id: string; created_at: string; urgency_level: string }>("carecore_ai_logs", { select: "id,created_at,urgency_level", limit: "500" }).catch(() => []),
-    doctor.select<{ id: string; verification_status: string; is_accepting_requests: boolean }>("doctor_profiles", { select: "id,verification_status,is_accepting_requests", limit: "1000" }),
-    doctor.select<{ doctor_id: string; is_online: boolean }>("doctor_availability", { select: "doctor_id,is_online", limit: "1000" }).catch(() => []),
+    doctor.select<{ id: string; verification_status: string; is_accepting_requests: boolean; is_online: boolean }>("doctor_profiles", { select: "id,verification_status,is_accepting_requests,is_online", limit: "1000" }),
     doctor.select<{ id: string; status: string; payment_status: string; patient_price_paise: number; platform_fee_paise: number; request_type: string; specialty: string | null; created_at: string }>("consultation_requests", {
       select: "id,status,payment_status,patient_price_paise,platform_fee_paise,request_type,specialty,created_at",
       order: "created_at.desc",
@@ -67,7 +66,7 @@ overviewRoutes.get("/overview", async (c) => {
     consultations.filter((x) => now - new Date(x.created_at).getTime() <= dayMs).map((x) => x.id),
   ).size;
 
-  const onlineDoctorIds = new Set(doctorAvail.filter((d) => d.is_online).map((d) => d.doctor_id));
+  const onlineDoctorIds = new Set(doctorProfiles.filter((d) => d.is_online).map((d) => d.id));
   const verifiedDoctors = doctorProfiles.filter((d) => d.verification_status === "verified").length;
   const pendingDoctors = doctorProfiles.filter((d) => d.verification_status === "pending" || d.verification_status === "under_review").length;
   const rejectedDoctors = doctorProfiles.filter((d) => d.verification_status === "rejected").length;
