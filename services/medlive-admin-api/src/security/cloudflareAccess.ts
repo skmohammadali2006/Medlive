@@ -187,6 +187,7 @@ export async function verifyCloudflareAccessAssertion(
         ? "cloudflare_access_independent_mfa"
         : amr[0] ?? "cloudflare_access",
     mfaVerified: mfaEnforced || hasIdpMfa,
+    mfaAgeSeconds,
     country: payload.country ?? null,
     jwtId: payload.jti ?? null,
   };
