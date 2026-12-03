@@ -3290,7 +3290,7 @@ impl SupabaseClient {
 
     pub async fn submit_community_question(
         &self,
-        patient_id: Option<&str>,
+        session: Option<&AuthSession>,
         author_label: &str,
         specialty: &str,
         question: &str,
@@ -3299,10 +3299,15 @@ impl SupabaseClient {
         if clean_q.len() < 10 || clean_q.len() > 600 {
             return Err(SupabaseError::Api("Question must be between 10 and 600 characters.".into()));
         }
-        let response = self
-            .public_headers(self.http.post(self.rpc_url("submit_community_question")))
+        let request = self.http.post(self.rpc_url("submit_community_question"));
+        let request = match session {
+            Some(valid_session) => self.authenticated_headers(request, valid_session),
+            None => self.public_headers(request),
+        };
+        let response = request
             .json(&json!({
-                "p_patient_id": patient_id,
+                // The database ignores this compatibility argument and derives patient_id from auth.uid().
+                "p_patient_id": null,
                 "p_author_label": author_label.trim(),
                 "p_specialty": specialty.trim(),
                 "p_question": clean_q,
@@ -3314,7 +3319,6 @@ impl SupabaseClient {
         let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
         serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)
     }
-
     pub async fn answer_community_question(
         &self,
         session: &AuthSession,
