@@ -982,7 +982,7 @@ fn App() -> Element {
                             }
 
                             if push.notification_type == "community_qa_reply" {
-                                if let Some(dir_client) = doctor_directory_client.read().as_ref().cloned() {
+                                if let Some(dir_client) = doctor_directory_client.read().as_ref().ok().cloned() {
                                     if let Ok(qas) = dir_client.list_community_qa(20).await {
                                         qa_questions.set(qas);
                                     }
@@ -4739,7 +4739,7 @@ fn App() -> Element {
                                                 } else {
                                                     "Reminder Off".to_string()
                                                 };
-                                                let goal_val = w_sum.as_ref().map(|s| s.daily_goal as i32).unwrap_or(10000);
+                                                let goal_val = w_sum.as_ref().map(|s| s.daily_step_goal as i32).unwrap_or(10000);
                                                 rsx! {
                                                     button {
                                                         class: if rem.enabled { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
