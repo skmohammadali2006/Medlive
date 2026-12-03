@@ -4178,7 +4178,7 @@ fn App() -> Element {
                                     disabled: qa_busy() || qa_ask_text().trim().len() < 10,
                                     onclick: move |_| {
                                         let Some(dir_client) = doctor_directory_client.read().as_ref().ok().cloned() else { return; };
-                                        let p_id = session().map(|s| s.user.id);
+                                        let current_session = session();
                                         let author = if qa_ask_anonymous() {
                                             "Anonymous Patient".to_string()
                                         } else {
@@ -4190,7 +4190,7 @@ fn App() -> Element {
                                         qa_error.set(None);
                                         qa_notice.set(None);
                                         spawn(async move {
-                                            match dir_client.submit_community_question(p_id.as_deref(), &author, &spec, &text).await {
+                                            match dir_client.submit_community_question(current_session.as_ref(), &author, &spec, &text).await {
                                                 Ok(created) => {
                                                     let mut rows = qa_questions();
                                                     rows.insert(0, created);
