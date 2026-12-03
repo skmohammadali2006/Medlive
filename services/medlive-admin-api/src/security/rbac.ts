@@ -156,7 +156,16 @@ export async function authenticateAdminRequest(
     if (!authUser.id || !email) {
       throw new AuthorizationError(401, "The authenticated account does not have a verified email.");
     }
-    if (accessClaims && accessClaims.email !== email) {
+    const cloudflareIdentityEmail = (env.CF_ACCESS_IDENTITY_EMAIL ?? "").trim().toLowerCase();
+    const medliveAdminIdentityEmail = (env.ADMIN_IDENTITY_EMAIL ?? "").trim().toLowerCase();
+    const explicitlyMappedIdentity =
+      Boolean(cloudflareIdentityEmail && medliveAdminIdentityEmail) &&
+      accessClaims?.email === cloudflareIdentityEmail &&
+      email === medliveAdminIdentityEmail;
+
+    // Permit only the configured one-to-one Cloudflare-to-Medlive identity pair.
+    // All other cross-email combinations remain denied.
+    if (accessClaims && accessClaims.email !== email && !explicitlyMappedIdentity) {
       throw new AuthorizationError(403, "Your Cloudflare Access identity does not match your Medlive admin account.");
     }
     claims = accessClaims
