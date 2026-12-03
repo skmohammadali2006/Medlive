@@ -37,7 +37,7 @@ overviewRoutes.get("/overview", async (c) => {
     patient.select<{ id: string; created_at: string }>("patient_profiles", { select: "id,created_at", limit: "1000" }),
     patient.select<{ coin_balance: number; lifetime_coins_earned: number }>("patient_walk_balances", { select: "coin_balance,lifetime_coins_earned", limit: "1000" }).catch(() => []),
     patient.select<{ id: string; created_at: string; urgency_level: string }>("carecore_ai_logs", { select: "id,created_at,urgency_level", limit: "500" }).catch(() => []),
-    doctor.select<{ id: string; verification_status: string; is_accepting_requests: boolean; is_online: boolean }>("doctor_profiles", { select: "id,verification_status,is_accepting_requests,is_online", limit: "1000" }),
+    doctor.select<{ id: string; verification_status: string; is_accepting_requests: boolean; is_online: boolean }>("doctor_profiles", { select: "id,verification_status,is_accepting_requests,is_online:is_accepting_requests", limit: "1000" }),
     doctor.select<{ id: string; status: string; payment_status: string; patient_price_paise: number; platform_fee_paise: number; request_type: string; specialty: string | null; created_at: string }>("consultation_requests", {
       select: "id,status,payment_status,patient_price_paise,platform_fee_paise,request_type,specialty,created_at",
       order: "created_at.desc",
