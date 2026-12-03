@@ -612,7 +612,7 @@ analyticsRoutes.get("/", async (c) => {
     doctor.select<{ status: string; patient_price_paise?: number; platform_fee_paise?: number; specialty?: string; created_at: string }>("consultation_requests", { select: "id,status,patient_price_paise,platform_fee_paise,specialty,created_at", order: "created_at.desc", limit: "250" }).catch(() => []),
     doctor.select<{ id: string; created_at: string }>("prescriptions", { select: "id,created_at", limit: "250" }).catch(() => []),
     patient.select<{ id: string; urgency_level?: string; created_at: string }>("carecore_ai_logs", { select: "id,urgency_level,created_at", limit: "250" }).catch(() => []),
-    patient.select<{ activity_date: string; steps: number; coins_earned: number }>("patient_walk_daily_logs", { select: "activity_date,steps,coins_earned", order: "activity_date.desc", limit: "250" }).catch(() => []),
+    patient.select<{ activity_date: string; steps: number; coins_awarded: number }>("patient_walk_daily_logs", { select: "activity_date,steps,coins_awarded", order: "activity_date.desc", limit: "250" }).catch(() => []),
   ]);
 
   const byDay: Record<string, { date: string; consultations: number; completed: number; revenue_paise: number }> = {};
