@@ -346,18 +346,26 @@ doctorRoutes.get("/", async (c) => {
     query.or = `(full_name.ilike.*${clean}*,registration_number.ilike.*${clean}*,registration_council.ilike.*${clean}*)`;
   }
 
-  const [doctors, availability, restrictions] = await Promise.all([
-    ctx.clients.doctor.select<{ id: string; is_online: boolean }>("doctor_profiles", { ...query, select: "id,is_online:is_accepting_requests" }).catch(() => []),
-    ctx.clients.admin.select<{ user_id: string; status: string }>("admin_account_restrictions", { target_project: "eq.doctor", limit: "500" }).catch(() => []),
+  const [doctors, restrictions] = await Promise.all([
+    ctx.clients.doctor
+      .select<{ id: string; is_online: boolean }>("doctor_profiles", {
+        ...query,
+        select: "id,full_name,phone,years_experience,registration_number,registration_council,verification_status,is_online:is_accepting_requests,max_concurrent_consultations,created_at,updated_at",
+      })
+      .catch(() => []),
+    ctx.clients.admin
+      .select<{ user_id: string; status: string }>("admin_account_restrictions", {
+        target_project: "eq.doctor",
+        limit: "500",
+      })
+      .catch(() => []),
   ]);
 
-  const onlineSet = new Set(availability.filter((a) => a.is_online).map((a) => a.id));
   const restrMap = new Map(restrictions.map((r) => [r.user_id, r.status]));
 
   const rows = doctors
     .map((d) => ({
       ...d,
-      is_online: onlineSet.has(d.id),
       account_status: restrMap.get(d.id) ?? "active",
     }))
     .filter((d) => {
