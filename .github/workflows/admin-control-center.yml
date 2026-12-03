@@ -60,17 +60,14 @@ jobs:
       - name: Build Admin Web production bundle
         run: pnpm --filter @medlive/admin-web build
 
-  deploy:
-    name: Deploy Admin API Worker
+  build-worker:
+    name: Build Admin API Worker bundle
     needs: verify
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
-    env:
-      CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}"
-      CLOUDFLARE_ACCOUNT_ID: "663533a32afb02b55c77a6eda9aad9d4"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -81,7 +78,12 @@ jobs:
           node-version: "20"
       - name: Install workspace dependencies
         run: pnpm install --no-frozen-lockfile
-      - name: Confirm Cloudflare deployment credential exists
-        run: test -n "$CLOUDFLARE_API_TOKEN" || (echo "Missing GitHub Actions secret CLOUDFLARE_API_TOKEN" && exit 1)
-      - name: Deploy Admin API Worker
-        run: pnpm --filter @medlive/admin-api deploy
+      - name: Build Worker bundle without deploying
+        working-directory: services/medlive-admin-api
+        run: pnpm exec wrangler deploy --dry-run --outdir ../../worker-dist
+      - name: Upload Worker bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: medlive-admin-api-worker-bundle
+          path: worker-dist/
+          if-no-files-found: error
