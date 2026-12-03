@@ -635,6 +635,29 @@ mod android_bridge {
     ) -> std::result::Result<String, String> {
         call_string_method(plugin, "consumePendingPushIntentJson", None)
     }
+
+    #[allow(non_snake_case)]
+    pub(super) fn getWalkReminderSettingsJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "getWalkReminderSettingsJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn scheduleWalkReminderJson(
+        plugin: &GeolocationPlugin,
+        config_json: String,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "scheduleWalkReminderJson", Some(&config_json))
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn showLocalNotificationJson(
+        plugin: &GeolocationPlugin,
+        payload_json: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "showLocalNotificationJson", Some(&payload_json))
+    }
 }
 
 /// Live GPS position with human-readable locality label.
@@ -1057,7 +1080,133 @@ pub struct PushNotificationEvent {
     #[serde(default)]
     pub body: String,
     #[serde(default)]
+    pub deep_link: String,
+    #[serde(default)]
     pub tapped: bool,
+}
+
+/// Persisted daily Walk & Earn local reminder schedule settings.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WalkReminderSettings {
+    pub enabled: bool,
+    pub hour: i32,
+    pub minute: i32,
+}
+
+impl Default for WalkReminderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hour: 18,
+            minute: 30,
+        }
+    }
+}
+
+/// Reads the current daily Walk & Earn reminder schedule from Android preferences.
+pub async fn get_walk_reminder_settings_async() -> WalkReminderSettings {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-walk-rem-get".to_string())
+            .spawn(move || {
+                let settings = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::getWalkReminderSettingsJson(&p).ok())
+                    .and_then(|raw| serde_json::from_str::<WalkReminderSettings>(&raw).ok())
+                    .unwrap_or_default();
+                let _ = sender.send(settings);
+            })
+            .is_err()
+        {
+            return WalkReminderSettings::default();
+        }
+        receiver.await.unwrap_or_default()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        WalkReminderSettings::default()
+    }
+}
+
+/// Enables, disables, or reschedules the daily Walk & Earn step reminder notification.
+pub async fn schedule_walk_reminder_async(
+    enabled: bool,
+    hour: i32,
+    minute: i32,
+    daily_goal: i32,
+) -> WalkReminderSettings {
+    #[cfg(target_os = "android")]
+    {
+        let cfg = serde_json::json!({
+            "enabled": enabled,
+            "hour": hour,
+            "minute": minute,
+            "dailyGoal": daily_goal,
+        })
+        .to_string();
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-walk-rem-set".to_string())
+            .spawn(move || {
+                let settings = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::scheduleWalkReminderJson(&p, cfg).ok())
+                    .and_then(|raw| serde_json::from_str::<WalkReminderSettings>(&raw).ok())
+                    .unwrap_or(WalkReminderSettings { enabled, hour, minute });
+                let _ = sender.send(settings);
+            })
+            .is_err()
+        {
+            return WalkReminderSettings { enabled, hour, minute };
+        }
+        receiver.await.unwrap_or(WalkReminderSettings { enabled, hour, minute })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = daily_goal;
+        WalkReminderSettings { enabled, hour, minute }
+    }
+}
+
+/// Displays a local Android notification (e.g., Walk & Earn milestone or payout confirmation).
+pub async fn show_local_notification_async(
+    notification_type: &str,
+    title: &str,
+    body: &str,
+    deep_link: &str,
+) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let payload = serde_json::json!({
+            "notificationType": notification_type,
+            "title": title,
+            "body": body,
+            "deepLink": deep_link,
+        })
+        .to_string();
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-local-notif".to_string())
+            .spawn(move || {
+                let ok = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::showLocalNotificationJson(&p, payload).ok())
+                    == Some(1);
+                let _ = sender.send(ok);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (notification_type, title, body, deep_link);
+        false
+    }
 }
 
 /// Parses a JSON payload emitted by `MedliveFirebaseMessagingService` or `consume_pending_push_intent`.

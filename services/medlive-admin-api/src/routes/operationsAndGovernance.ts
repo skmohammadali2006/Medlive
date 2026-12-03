@@ -386,8 +386,12 @@ commsRoutes.post("/campaigns", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     title?: string;
     body?: string;
-    audience?: "all_patients" | "all_doctors" | "single_patient" | "single_doctor" | "emergency_broadcast";
+    audience?: "all_patients" | "all_doctors" | "both_apps" | "single_patient" | "single_doctor" | "emergency_broadcast";
     target_user_id?: string | null;
+    notification_type?: string;
+    custom_type_label?: string;
+    deep_link?: string;
+    priority?: "standard" | "urgent";
     mode?: "draft" | "send_now";
   };
 
@@ -395,6 +399,21 @@ commsRoutes.post("/campaigns", async (c) => {
   const messageBody = (body.body ?? "").trim();
   const audience = body.audience ?? "all_patients";
   const targetUserId = (body.target_user_id ?? "").trim();
+  const rawType = (body.notification_type ?? (audience === "emergency_broadcast" ? "emergency_broadcast" : "announcement")).trim().toLowerCase();
+  const customType = (body.custom_type_label ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 48);
+  const notificationType = rawType === "custom" && customType
+    ? `custom_${customType}`
+    : (rawType || "announcement").slice(0, 48);
+  const priority = body.priority === "urgent" || audience === "emergency_broadcast" || notificationType === "emergency_broadcast"
+    ? "urgent"
+    : "standard";
+  const deepLink = (body.deep_link ?? "").trim().slice(0, 64);
+
   if (title.length < 3 || messageBody.length < 5) {
     return c.json({ error: "Campaign title and body are required." }, 400);
   }
@@ -407,31 +426,54 @@ commsRoutes.post("/campaigns", async (c) => {
     const appTarget =
       audience === "all_doctors" || audience === "single_doctor"
         ? "medlive_doctor"
-        : audience === "emergency_broadcast"
+        : audience === "both_apps" || audience === "emergency_broadcast"
           ? "all"
           : "medlive_patient";
-    const broadcast = audience === "all_patients" || audience === "all_doctors" || audience === "emergency_broadcast";
+    const broadcast =
+      audience === "all_patients" ||
+      audience === "all_doctors" ||
+      audience === "both_apps" ||
+      audience === "emergency_broadcast";
     pushDelivery = await sendAdminFcmPush(ctx.env, ctx.clients, {
       appTarget,
       broadcast,
       userIds: broadcast ? undefined : [targetUserId],
-      notificationType: audience === "emergency_broadcast" ? "emergency_broadcast" : "admin_campaign",
-      channel: audience === "emergency_broadcast" ? "medlive_calls" : "medlive_updates",
+      notificationType,
+      channel: priority === "urgent" ? "medlive_calls" : "medlive_updates",
       title,
       body: messageBody,
-      data: { audience },
+      data: {
+        audience,
+        priority,
+        ...(deepLink ? { deep_link: deepLink } : {}),
+      },
     }).catch(() => ({ configured: false, targets: 0, sent: 0, failed: 0 }));
   }
 
-  const inserted = await ctx.clients.admin.insert<{ id: string }>("admin_notification_campaigns", {
+  const baseRecord = {
     title,
     body: messageBody,
     audience,
     target_user_id: targetUserId || null,
     status: body.mode === "send_now" ? "sent" : "draft",
     sent_count: body.mode === "send_now" ? pushDelivery.sent : 0,
+    failed_count: body.mode === "send_now" ? pushDelivery.failed : 0,
     created_by: ctx.identity.admin.id,
-  });
+  };
+  const inserted = await ctx.clients.admin
+    .insert<{ id: string }>("admin_notification_campaigns", {
+      ...baseRecord,
+      notification_type: notificationType,
+      deep_link: deepLink || null,
+      priority,
+    })
+    .catch(async () => {
+      const safeAudience = audience === "both_apps" ? "emergency_broadcast" : audience;
+      return ctx.clients.admin.insert<{ id: string }>("admin_notification_campaigns", {
+        ...baseRecord,
+        audience: safeAudience,
+      });
+    });
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
@@ -439,7 +481,15 @@ commsRoutes.post("/campaigns", async (c) => {
     moduleKey: "communication",
     targetProject: "admin",
     targetId: inserted[0]?.id ?? null,
-    newValue: { title, audience, mode: body.mode ?? "draft", push_delivery: pushDelivery },
+    newValue: {
+      title,
+      audience,
+      notification_type: notificationType,
+      deep_link: deepLink || null,
+      priority,
+      mode: body.mode ?? "draft",
+      push_delivery: pushDelivery,
+    },
     ipAddress: ctx.ipAddress,
     result: "success",
   });
@@ -606,7 +656,29 @@ supportRoutes.post("/:source/:id/note", async (c) => {
 
   if (body.ticket_status) {
     const client = source === "doctor" ? ctx.clients.doctor : ctx.clients.patient;
-    await client.update("support_requests", { id: `eq.${ticketId}` }, { status: body.ticket_status }).catch(() => undefined);
+    const updatedTickets = await client
+      .update<{ patient_id?: string; doctor_id?: string; user_id?: string; subject?: string }>(
+        "support_requests",
+        { id: `eq.${ticketId}` },
+        { status: body.ticket_status },
+      )
+      .catch(() => []);
+    const row = updatedTickets[0];
+    const targetUserId = row?.patient_id ?? row?.doctor_id ?? row?.user_id;
+    if (targetUserId) {
+      await sendAdminFcmPush(ctx.env, ctx.clients, {
+        appTarget: source === "doctor" ? "medlive_doctor" : "medlive_patient",
+        userIds: [String(targetUserId)],
+        notificationType: "support_update",
+        title: "Medlive Support Ticket Updated",
+        body: `Your support request${row?.subject ? ` ("${String(row.subject).slice(0, 60)}")` : ""} is now ${body.ticket_status}.`,
+        data: {
+          ticket_id: ticketId,
+          status: body.ticket_status,
+          deep_link: source === "doctor" ? "doctor_profile" : "profile",
+        },
+      }).catch(() => undefined);
+    }
   }
 
   await recordAuditLog(ctx.clients, {

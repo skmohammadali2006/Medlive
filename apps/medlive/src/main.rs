@@ -408,6 +408,7 @@ fn App() -> Element {
     let mut wallet_error = use_signal(|| None::<String>);
     let mut wallet_notice = use_signal(|| None::<String>);
     let mut walk_open = use_signal(|| false);
+    let mut walk_reminder = use_signal(medlive_location::WalkReminderSettings::default);
     let mut walk_summary = use_signal(|| None::<medlive_supabase::WalkSummary>);
     let mut walk_device = use_signal(medlive_location::DeviceStepSnapshot::default);
     let mut walk_busy = use_signal(|| false);
@@ -916,13 +917,13 @@ fn App() -> Element {
 
                             let cid = push.consultation_id.trim().to_string();
                             let active_chat = selected_chat_id.peek().clone();
+                            let should_navigate = push.tapped || push.notification_type == "incoming_call";
                             if !cid.is_empty() {
-                                if push.notification_type == "incoming_call"
-                                    || (push.tapped
-                                        && matches!(
-                                            push.notification_type.as_str(),
-                                            "consultation_accepted" | "chat_message" | "chat_attachment"
-                                        ))
+                                if should_navigate
+                                    && matches!(
+                                        push.notification_type.as_str(),
+                                        "incoming_call" | "consultation_accepted" | "chat_message" | "chat_attachment"
+                                    )
                                 {
                                     selected.set(UserTab::Activity);
                                     selected_chat_id.set(Some(cid.clone()));
@@ -960,16 +961,85 @@ fn App() -> Element {
                                 }
                             }
 
-                            if push.notification_type == "withdrawal_update" {
-                                if push.tapped {
-                                    wallet_open.set(true);
-                                }
+                            if matches!(
+                                push.notification_type.as_str(),
+                                "withdrawal_update" | "wallet_credit" | "walk_reward"
+                            ) {
                                 if let Ok((updated, summary)) = client
                                     .get_patient_wallet_summary(&active_session, &doctor_url, &doctor_key)
                                     .await
                                 {
                                     active_session = updated;
                                     patient_wallet.set(Some(summary));
+                                }
+                            }
+
+                            if matches!(push.notification_type.as_str(), "walk_reward" | "walk_reminder") {
+                                if let Ok((updated, w_sum)) = client.get_walk_summary(&active_session).await {
+                                    active_session = updated;
+                                    walk_summary.set(Some(w_sum));
+                                }
+                            }
+
+                            if push.notification_type == "community_qa_reply" {
+                                if let Some(dir_client) = doctor_directory_client.read().as_ref().cloned() {
+                                    if let Ok(qas) = dir_client.list_community_qa(20).await {
+                                        qa_questions.set(qas);
+                                    }
+                                }
+                            }
+
+                            if push.tapped {
+                                match push.deep_link.as_str() {
+                                    "walk_earn" => {
+                                        selected.set(UserTab::Home);
+                                        walk_open.set(true);
+                                    }
+                                    "wallet" => {
+                                        selected.set(UserTab::Home);
+                                        wallet_open.set(true);
+                                    }
+                                    "health_records" => {
+                                        selected.set(UserTab::Health);
+                                    }
+                                    "carecore_ai" => {
+                                        selected.set(UserTab::Home);
+                                        carecore_open.set(true);
+                                    }
+                                    "qa" => {
+                                        selected.set(UserTab::Home);
+                                        qa_open.set(true);
+                                    }
+                                    "activity" => {
+                                        selected.set(UserTab::Activity);
+                                    }
+                                    "call" => {
+                                        selected.set(UserTab::Call);
+                                    }
+                                    "profile" | "support" => {
+                                        selected.set(UserTab::Profile);
+                                    }
+                                    "home" => {
+                                        selected.set(UserTab::Home);
+                                    }
+                                    _ => match push.notification_type.as_str() {
+                                        "walk_reminder" | "walk_reward" => {
+                                            selected.set(UserTab::Home);
+                                            walk_open.set(true);
+                                        }
+                                        "wallet_credit" | "withdrawal_update" => {
+                                            selected.set(UserTab::Home);
+                                            wallet_open.set(true);
+                                        }
+                                        "community_qa_reply" => {
+                                            selected.set(UserTab::Home);
+                                            qa_open.set(true);
+                                        }
+                                        "support_update" => {
+                                            selected.set(UserTab::Profile);
+                                        }
+                                        _ => {}
+                                    },
                                 }
                             }
 
@@ -1023,13 +1093,64 @@ fn App() -> Element {
                     session.set(Some(updated));
                 }
             }
+            let current_reminder = medlive_location::get_walk_reminder_settings_async().await;
+            let synced_reminder = if current_reminder.enabled {
+                medlive_location::schedule_walk_reminder_async(
+                    true,
+                    current_reminder.hour,
+                    current_reminder.minute,
+                    10000,
+                )
+                .await
+            } else {
+                current_reminder
+            };
+            walk_reminder.set(synced_reminder);
+
             if let Some(pending_raw) = medlive_location::consume_pending_push_intent() {
                 if let Some(push) = medlive_location::parse_push_event(&pending_raw) {
                     if !push.consultation_id.trim().is_empty() {
                         selected.set(UserTab::Activity);
                         selected_chat_id.set(Some(push.consultation_id));
-                    } else if push.notification_type == "withdrawal_update" {
-                        wallet_open.set(true);
+                    } else {
+                        match push.deep_link.as_str() {
+                            "walk_earn" => {
+                                selected.set(UserTab::Home);
+                                walk_open.set(true);
+                            }
+                            "wallet" => {
+                                selected.set(UserTab::Home);
+                                wallet_open.set(true);
+                            }
+                            "health_records" => selected.set(UserTab::Health),
+                            "carecore_ai" => {
+                                selected.set(UserTab::Home);
+                                carecore_open.set(true);
+                            }
+                            "qa" => {
+                                selected.set(UserTab::Home);
+                                qa_open.set(true);
+                            }
+                            "activity" => selected.set(UserTab::Activity),
+                            "call" => selected.set(UserTab::Call),
+                            "profile" | "support" => selected.set(UserTab::Profile),
+                            _ => match push.notification_type.as_str() {
+                                "walk_reminder" | "walk_reward" => {
+                                    selected.set(UserTab::Home);
+                                    walk_open.set(true);
+                                }
+                                "wallet_credit" | "withdrawal_update" => {
+                                    selected.set(UserTab::Home);
+                                    wallet_open.set(true);
+                                }
+                                "community_qa_reply" => {
+                                    selected.set(UserTab::Home);
+                                    qa_open.set(true);
+                                }
+                                "support_update" => selected.set(UserTab::Profile),
+                                _ => {}
+                            },
+                        }
                     }
                 }
             }
@@ -4610,10 +4731,47 @@ fn App() -> Element {
                                             SvgIcon { icon: ClinicalIcon::Back, size: 15 }
                                             span { "Back" }
                                         }
-                                        div {
-                                            class: if sensor_ready { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
-                                            span { class: "ml-walk-sensor-dot" }
-                                            span { if sensor_ready { "Live Sensor" } else { "Permission Needed" } }
+                                        div { style: "display:flex;align-items:center;gap:6px;",
+                                            {
+                                                let rem = walk_reminder();
+                                                let rem_label = if rem.enabled {
+                                                    format!("Reminder {:02}:{:02}", rem.hour, rem.minute)
+                                                } else {
+                                                    "Reminder Off".to_string()
+                                                };
+                                                let goal_val = w_sum.as_ref().map(|s| s.daily_goal as i32).unwrap_or(10000);
+                                                rsx! {
+                                                    button {
+                                                        class: if rem.enabled { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
+                                                        title: "Toggle daily Walk & Earn step reminder",
+                                                        onclick: move |_| {
+                                                            let next_enabled = !walk_reminder.peek().enabled;
+                                                            let h = walk_reminder.peek().hour;
+                                                            let m = walk_reminder.peek().minute;
+                                                            spawn(async move {
+                                                                let updated = medlive_location::schedule_walk_reminder_async(
+                                                                    next_enabled,
+                                                                    h,
+                                                                    m,
+                                                                    goal_val,
+                                                                ).await;
+                                                                walk_reminder.set(updated.clone());
+                                                                walk_notice.set(Some(if updated.enabled {
+                                                                    format!("Daily Walk & Earn reminder active at {:02}:{:02}.", updated.hour, updated.minute)
+                                                                } else {
+                                                                    "Daily Walk & Earn reminders paused.".to_string()
+                                                                }));
+                                                            });
+                                                        },
+                                                        span { "{rem_label}" }
+                                                    }
+                                                }
+                                            }
+                                            div {
+                                                class: if sensor_ready { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
+                                                span { class: "ml-walk-sensor-dot" }
+                                                span { if sensor_ready { "Live Sensor" } else { "Permission Needed" } }
+                                            }
                                         }
                                     }
 
@@ -4794,6 +4952,12 @@ fn App() -> Element {
                                                                 walk_summary.set(Some(updated));
                                                                 if gained > 0 {
                                                                     walk_notice.set(Some(format!("Synced {latest_steps} steps and credited +{gained} coins!")));
+                                                                    let _ = medlive_location::show_local_notification_async(
+                                                                        "walk_reward",
+                                                                        "Walk & Earn Coins Earned!",
+                                                                        &format!("Synced {latest_steps} steps and credited +{gained} coins to your balance."),
+                                                                        "walk_earn",
+                                                                    ).await;
                                                                 } else {
                                                                     walk_notice.set(Some(format!("Synced {latest_steps} steps for today.")));
                                                                 }
@@ -5144,6 +5308,12 @@ fn App() -> Element {
                                                                     walk_withdraw_dest.set(String::new());
                                                                     let rs = format!("₹{:.2}", (coins as f64) * 0.10);
                                                                     walk_notice.set(Some(format!("Withdrawal request for {rs} ({coins} coins) submitted.")));
+                                                                    let _ = medlive_location::show_local_notification_async(
+                                                                        "walk_reward",
+                                                                        "Walk & Earn Payout Requested",
+                                                                        &format!("Your request for {rs} ({coins} coins) has been submitted for settlement."),
+                                                                        "walk_earn",
+                                                                    ).await;
                                                                 }
                                                                 Err(err) => walk_error.set(Some(err.to_string())),
                                                             }

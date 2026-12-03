@@ -24,6 +24,39 @@ function adminHeaders(serviceRoleKey: string) {
   };
 }
 
+async function sendPatientPush(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  patientId: string,
+  notificationType: string,
+  title: string,
+  body: string,
+  extraData: Record<string, string> = {},
+) {
+  try {
+    await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-medlive-internal-key": serviceRoleKey,
+      },
+      body: JSON.stringify({
+        action: "dispatch",
+        app_target: "medlive_patient",
+        user_ids: [patientId],
+        notification_type: notificationType,
+        channel: "medlive_updates",
+        title,
+        body,
+        data: { deep_link: "wallet", ...extraData },
+      }),
+      signal: AbortSignal.timeout(2500),
+    });
+  } catch (err) {
+    console.error("Wallet push warning:", err);
+  }
+}
+
 async function fetchWalletPayload(doctorUrl: string, serviceRoleKey: string, patientId: string) {
   const [summaryRes, txRes] = await Promise.all([
     fetch(`${doctorUrl}/rest/v1/rpc/get_patient_wallet_summary`, {
@@ -117,6 +150,15 @@ Deno.serve(async (req: Request) => {
         console.error("top_up_patient_wallet failed", detail.slice(0, 300));
         return reply(400, { error: "Could not add money to your wallet. Please try again." });
       }
+      await sendPatientPush(
+        doctorUrl,
+        serviceRoleKey,
+        String(user.id),
+        "wallet_credit",
+        "MedLive Wallet Credited",
+        `₹${(amountPaise / 100).toFixed(2)} added to your MedLive Wallet cleanly.`,
+        { amount_paise: String(amountPaise) },
+      );
       return reply(200, await fetchWalletPayload(doctorUrl, serviceRoleKey, String(user.id)));
     }
 
@@ -175,6 +217,16 @@ Deno.serve(async (req: Request) => {
         },
         body: JSON.stringify({ p_withdrawal_id: withdrawalId }),
       });
+
+      await sendPatientPush(
+        doctorUrl,
+        serviceRoleKey,
+        String(user.id),
+        "walk_reward",
+        "Walk & Earn Coins Redeemed!",
+        `${coinsSpent} coins (₹${(amountPaise / 100).toFixed(2)}) transferred to your MedLive Wallet.`,
+        { coins: String(coinsSpent), amount_paise: String(amountPaise), deep_link: "walk_earn" },
+      );
 
       const wallet = await fetchWalletPayload(doctorUrl, serviceRoleKey, String(user.id));
       return reply(200, {

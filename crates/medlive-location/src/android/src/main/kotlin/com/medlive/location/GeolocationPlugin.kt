@@ -860,6 +860,50 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
+  fun getWalkReminderSettingsJson(): String {
+    return try {
+      MedliveWalkReminderReceiver.readSettingsJson(activity.applicationContext)
+    } catch (_: Exception) {
+      """{"enabled":true,"hour":18,"minute":30}"""
+    }
+  }
+
+  fun scheduleWalkReminderJson(configJson: String?): String {
+    val appCtx = activity.applicationContext
+    return try {
+      val cfg = if (configJson.isNullOrBlank()) JSONObject() else JSONObject(configJson)
+      val enabled = cfg.optBoolean("enabled", true)
+      val hour = cfg.optInt("hour", MedliveWalkReminderReceiver.DEFAULT_HOUR)
+      val minute = cfg.optInt("minute", MedliveWalkReminderReceiver.DEFAULT_MINUTE)
+      val goal = cfg.optInt("dailyGoal", 10000)
+      MedliveWalkReminderReceiver.scheduleDailyReminder(appCtx, enabled, hour, minute, goal)
+      MedliveWalkReminderReceiver.readSettingsJson(appCtx)
+    } catch (_: Exception) {
+      MedliveWalkReminderReceiver.readSettingsJson(appCtx)
+    }
+  }
+
+  fun showLocalNotificationJson(payloadJson: String?): Int {
+    return try {
+      if (payloadJson.isNullOrBlank()) return 0
+      val cfg = JSONObject(payloadJson)
+      val type = cfg.optString("notificationType", "general")
+      val title = cfg.optString("title", "Medlive")
+      val body = cfg.optString("body", "")
+      val deepLink = cfg.optString("deepLink", "")
+      MedliveFirebaseMessagingService.postLocalNotification(
+        context = activity.applicationContext,
+        pushType = type,
+        title = title,
+        body = body,
+        deepLink = deepLink
+      )
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
   companion object {
     @Volatile
     private var activeActivityRef: java.lang.ref.WeakReference<Activity>? = null

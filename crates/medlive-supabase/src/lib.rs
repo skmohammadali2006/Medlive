@@ -3437,6 +3437,15 @@ impl SupabaseClient {
         let value: Value = Self::read_json(response).await?;
         let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
         let parsed: CommunityQaAnswer = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
+        let notify_url = format!("{}/functions/v1/push-tokens", self.base_url.trim_end_matches('/'));
+        let _ = self
+            .authenticated_headers(self.http.post(notify_url), &valid_session)
+            .json(&json!({
+                "action": "community_qa_reply",
+                "question_id": question_id,
+            }))
+            .send()
+            .await;
         Ok((valid_session, parsed))
     }
 

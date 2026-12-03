@@ -482,5 +482,51 @@ Deno.serve(async (req: Request) => {
     return reply(200, { ok: true, skipped: true });
   }
 
+  if (action === "community_qa_reply") {
+    if (participant.role !== "doctor") {
+      return reply(403, { error: "Only verified doctors can dispatch Q&A answer alerts." });
+    }
+    const questionId = typeof input.question_id === "string" ? input.question_id.trim() : "";
+    if (!/^[0-9a-f-]{36}$/i.test(questionId)) {
+      return reply(400, { error: "A valid question_id is required." });
+    }
+
+    const ansUrl = new URL(`${doctorUrl}/rest/v1/community_qa_answers`);
+    ansUrl.searchParams.set("select", "id,doctor_name,question_id");
+    ansUrl.searchParams.set("question_id", `eq.${questionId}`);
+    ansUrl.searchParams.set("doctor_id", `eq.${participant.id}`);
+    ansUrl.searchParams.set("order", "created_at.desc");
+    ansUrl.searchParams.set("limit", "1");
+    const ansRes = await fetch(ansUrl, { headers: adminHeaders(serviceRoleKey) });
+    const ansRows = ansRes.ok ? ((await ansRes.json()) as Array<{ doctor_name?: string }>) : [];
+    if (!ansRows?.[0]) {
+      return reply(403, { error: "No Q&A reply found from your doctor profile." });
+    }
+
+    const qUrl = new URL(`${doctorUrl}/rest/v1/community_qa_questions`);
+    qUrl.searchParams.set("select", "id,patient_id,specialty,question");
+    qUrl.searchParams.set("id", `eq.${questionId}`);
+    qUrl.searchParams.set("limit", "1");
+    const qRes = await fetch(qUrl, { headers: adminHeaders(serviceRoleKey) });
+    const qRows = qRes.ok
+      ? ((await qRes.json()) as Array<{ id: string; patient_id?: string | null; specialty?: string; question?: string }>)
+      : [];
+    const qRow = qRows?.[0];
+    if (!qRow?.patient_id) {
+      return reply(200, { ok: true, skipped: true, reason: "anonymous_question" });
+    }
+    const doctorName = ansRows[0].doctor_name?.trim() || "A Medlive Doctor";
+    const result = await dispatchFcmMessages(doctorUrl, serviceRoleKey, {
+      appTarget: "medlive_patient",
+      userIds: [String(qRow.patient_id)],
+      notificationType: "community_qa_reply",
+      channel: "medlive_updates",
+      title: `Dr. ${doctorName} answered your question`,
+      body: `Tap to read the clinical response to your ${qRow.specialty || "health"} question.`,
+      data: { question_id: questionId, deep_link: "qa" },
+    });
+    return reply(200, { ok: true, ...result });
+  }
+
   return reply(400, { error: "Unsupported push token action." });
 });

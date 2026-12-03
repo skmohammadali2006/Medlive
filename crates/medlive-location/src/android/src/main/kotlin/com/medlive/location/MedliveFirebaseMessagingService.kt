@@ -44,97 +44,131 @@ class MedliveFirebaseMessagingService : FirebaseMessagingService() {
     val consultationId = data["consultation_id"] ?: ""
     val callSessionId = data["call_session_id"] ?: ""
     val roomId = data["room_id"] ?: ""
+    val deepLink = data["deep_link"] ?: ""
+    val priorityOverride = data["priority"] ?: ""
+    val status = data["status"] ?: ""
     val title = data["title"] ?: remoteMessage.notification?.title ?: "Medlive"
     val body = data["body"] ?: remoteMessage.notification?.body ?: ""
 
-    val payloadJson = JSONObject().apply {
-      put("notification_type", pushType)
-      put("consultation_id", consultationId)
-      put("call_session_id", callSessionId)
-      put("room_id", roomId)
-      put("status", data["status"] ?: "")
-      put("title", title)
-      put("body", body)
-    }.toString()
-
-    // Forward live updates directly to the WebView if the app is running.
-    GeolocationPlugin.dispatchPushEventToWebView(payloadJson)
-
-    val manager = NotificationManagerCompat.from(applicationContext)
-    val notifId = stableNotificationId(pushType, consultationId, callSessionId)
-    if (pushType == "call_ended") {
-      if (consultationId.isNotBlank() || callSessionId.isNotBlank()) {
-        manager.cancel(stableNotificationId("incoming_call", consultationId, callSessionId))
-        manager.cancel(stableNotificationId("incoming_offer", consultationId, ""))
-      }
-      return
-    }
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-      ActivityCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) !=
-      PackageManager.PERMISSION_GRANTED
-    ) {
-      return
-    }
-
-    val isUrgentCall = pushType == "incoming_call" ||
-      pushType == "incoming_offer" ||
-      pushType == "emergency_broadcast"
-    val channelId = if (isUrgentCall) CHANNEL_CALLS else CHANNEL_UPDATES
-
-    val tapIntent = Intent(applicationContext, MedliveNotificationTapActivity::class.java).apply {
-      putExtra(MedliveNotificationTapActivity.EXTRA_PUSH_JSON, payloadJson)
-      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-    }
-    val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    val tapPendingIntent = PendingIntent.getActivity(applicationContext, notifId, tapIntent, pendingFlags)
-
-    val smallIcon = applicationContext.applicationInfo.icon
-    val accentColor = if (isUrgentCall) 0xFFB91C1C.toInt() else 0xFF0F172A.toInt()
-
-    val builder = NotificationCompat.Builder(applicationContext, channelId)
-      .setSmallIcon(if (smallIcon != 0) smallIcon else android.R.drawable.ic_dialog_info)
-      .setContentTitle(title)
-      .setContentText(body)
-      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-      .setColor(accentColor)
-      .setContentIntent(tapPendingIntent)
-      .setAutoCancel(true)
-      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-
-    if (isUrgentCall) {
-      builder
-        .setCategory(NotificationCompat.CATEGORY_CALL)
-        .setPriority(NotificationCompat.PRIORITY_MAX)
-        .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
-        .setTimeoutAfter(if (pushType == "emergency_broadcast") 300_000L else 45_000L)
-        .setFullScreenIntent(tapPendingIntent, true)
-    } else {
-      builder
-        .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-        .setPriority(NotificationCompat.PRIORITY_HIGH)
-    }
-
-    try {
-      manager.notify(notifId, builder.build())
-    } catch (_: SecurityException) {
-      // Ignored if notification permission was revoked concurrently.
-    }
-  }
-
-  private fun stableNotificationId(type: String, consultationId: String, callSessionId: String): Int {
-    val key = when {
-      callSessionId.isNotBlank() && type == "incoming_call" -> "call:$callSessionId"
-      consultationId.isNotBlank() && type == "incoming_offer" -> "offer:$consultationId"
-      consultationId.isNotBlank() -> "$type:$consultationId"
-      else -> "$type:${System.currentTimeMillis()}"
-    }
-    return key.hashCode()
+    postLocalNotification(
+      context = applicationContext,
+      pushType = pushType,
+      title = title,
+      body = body,
+      deepLink = deepLink,
+      consultationId = consultationId,
+      callSessionId = callSessionId,
+      roomId = roomId,
+      status = status,
+      urgentOverride = priorityOverride == "urgent" || data["channel"] == CHANNEL_CALLS
+    )
   }
 
   companion object {
     const val CHANNEL_CALLS = "medlive_calls"
     const val CHANNEL_UPDATES = "medlive_updates"
+
+    fun postLocalNotification(
+      context: Context,
+      pushType: String,
+      title: String,
+      body: String,
+      deepLink: String = "",
+      consultationId: String = "",
+      callSessionId: String = "",
+      roomId: String = "",
+      status: String = "",
+      urgentOverride: Boolean = false
+    ) {
+      ensureChannels(context)
+
+      val payloadJson = JSONObject().apply {
+        put("notification_type", pushType)
+        put("consultation_id", consultationId)
+        put("call_session_id", callSessionId)
+        put("room_id", roomId)
+        put("deep_link", deepLink)
+        put("status", status)
+        put("title", title)
+        put("body", body)
+      }.toString()
+
+      // Forward live updates directly to the WebView if the app is running.
+      GeolocationPlugin.dispatchPushEventToWebView(payloadJson)
+
+      val manager = NotificationManagerCompat.from(context)
+      val notifId = stableNotificationId(pushType, consultationId, callSessionId)
+      if (pushType == "call_ended") {
+        if (consultationId.isNotBlank() || callSessionId.isNotBlank()) {
+          manager.cancel(stableNotificationId("incoming_call", consultationId, callSessionId))
+          manager.cancel(stableNotificationId("incoming_offer", consultationId, ""))
+        }
+        return
+      }
+
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+        PackageManager.PERMISSION_GRANTED
+      ) {
+        return
+      }
+
+      val isUrgentCall = urgentOverride ||
+        pushType == "incoming_call" ||
+        pushType == "incoming_offer" ||
+        pushType == "emergency_broadcast"
+      val channelId = if (isUrgentCall) CHANNEL_CALLS else CHANNEL_UPDATES
+
+      val tapIntent = Intent(context, MedliveNotificationTapActivity::class.java).apply {
+        putExtra(MedliveNotificationTapActivity.EXTRA_PUSH_JSON, payloadJson)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      }
+      val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      val tapPendingIntent = PendingIntent.getActivity(context, notifId, tapIntent, pendingFlags)
+
+      val smallIcon = context.applicationInfo.icon
+      val accentColor = if (isUrgentCall) 0xFFB91C1C.toInt() else 0xFF0F172A.toInt()
+
+      val builder = NotificationCompat.Builder(context, channelId)
+        .setSmallIcon(if (smallIcon != 0) smallIcon else android.R.drawable.ic_dialog_info)
+        .setContentTitle(title)
+        .setContentText(body)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        .setColor(accentColor)
+        .setContentIntent(tapPendingIntent)
+        .setAutoCancel(true)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+
+      if (isUrgentCall) {
+        builder
+          .setCategory(NotificationCompat.CATEGORY_CALL)
+          .setPriority(NotificationCompat.PRIORITY_MAX)
+          .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
+          .setTimeoutAfter(if (pushType == "emergency_broadcast") 300_000L else 45_000L)
+          .setFullScreenIntent(tapPendingIntent, true)
+      } else {
+        builder
+          .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+          .setPriority(NotificationCompat.PRIORITY_HIGH)
+      }
+
+      try {
+        manager.notify(notifId, builder.build())
+      } catch (_: SecurityException) {
+        // Ignored if notification permission was revoked concurrently.
+      }
+    }
+
+    private fun stableNotificationId(type: String, consultationId: String, callSessionId: String): Int {
+      val key = when {
+        callSessionId.isNotBlank() && type == "incoming_call" -> "call:$callSessionId"
+        consultationId.isNotBlank() && type == "incoming_offer" -> "offer:$consultationId"
+        consultationId.isNotBlank() -> "$type:$consultationId"
+        type == "walk_reminder" -> "walk_reminder_daily"
+        else -> "$type:${System.currentTimeMillis()}"
+      }
+      return key.hashCode()
+    }
 
     fun ensureChannels(context: Context) {
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -152,7 +186,7 @@ class MedliveFirebaseMessagingService : FirebaseMessagingService() {
           "Incoming Calls & Consultations",
           NotificationManager.IMPORTANCE_HIGH
         ).apply {
-          description = "Urgent alerts for incoming audio calls and patient consultation offers."
+          description = "Urgent alerts for incoming audio calls, consultation offers, and emergency alerts."
           enableLights(true)
           enableVibration(true)
           vibrationPattern = longArrayOf(0L, 600L, 300L, 600L, 300L, 600L)
@@ -167,10 +201,10 @@ class MedliveFirebaseMessagingService : FirebaseMessagingService() {
       if (nm.getNotificationChannel(CHANNEL_UPDATES) == null) {
         val updatesChannel = NotificationChannel(
           CHANNEL_UPDATES,
-          "Messages, Prescriptions & Updates",
+          "Messages, Walk & Earn & Health Updates",
           NotificationManager.IMPORTANCE_HIGH
         ).apply {
-          description = "Instant updates for consultation chat, prescriptions, wallet, and announcements."
+          description = "Instant alerts for consultation chat, prescriptions, wallet, Walk & Earn reminders, and announcements."
           enableLights(true)
           enableVibration(true)
           lockscreenVisibility = Notification.VISIBILITY_PRIVATE

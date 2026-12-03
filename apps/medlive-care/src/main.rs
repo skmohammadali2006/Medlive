@@ -1077,6 +1077,18 @@ fn App() -> Element {
                                 }
                             }
 
+                            if push.tapped {
+                                match push.deep_link.as_str() {
+                                    "doctor_requests" => selected.set(DoctorTab::Requests),
+                                    "doctor_consultations" => selected.set(DoctorTab::Consultations),
+                                    "doctor_earnings" => selected.set(DoctorTab::Earnings),
+                                    "doctor_profile" => selected.set(DoctorTab::Profile),
+                                    "qa" => qa_desk_open.set(true),
+                                    "home" => selected.set(DoctorTab::Overview),
+                                    _ => {}
+                                }
+                            }
+
                             session.set(Some(active_session));
                         });
                     }
@@ -1134,8 +1146,18 @@ fn App() -> Element {
                     } else if !push.consultation_id.trim().is_empty() {
                         selected.set(DoctorTab::Consultations);
                         active_consultation_id.set(Some(push.consultation_id));
-                    } else if push.notification_type == "withdrawal_update" {
-                        selected.set(DoctorTab::Earnings);
+                    } else {
+                        match push.deep_link.as_str() {
+                            "doctor_requests" => selected.set(DoctorTab::Requests),
+                            "doctor_consultations" => selected.set(DoctorTab::Consultations),
+                            "doctor_earnings" => selected.set(DoctorTab::Earnings),
+                            "doctor_profile" => selected.set(DoctorTab::Profile),
+                            "qa" => qa_desk_open.set(true),
+                            "home" => selected.set(DoctorTab::Overview),
+                            _ => if push.notification_type == "withdrawal_update" {
+                                selected.set(DoctorTab::Earnings);
+                            },
+                        }
                     }
                 }
             }

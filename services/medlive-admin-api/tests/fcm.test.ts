@@ -188,4 +188,88 @@ describe("FCM Admin Dispatch", () => {
     expect(insertedSentCount).toBe(2);
     expect(payload.push_delivery?.sent).toBe(2);
   });
+
+  it("supports custom promotional and Walk&Earn reminder notifications with deep links across both apps", async () => {
+    const saJson = await generateEphemeralServiceAccountJson();
+    const env: Env = {
+      ENVIRONMENT: "development",
+      ALLOW_DEV_ACCESS_BYPASS: "true",
+      ADMIN_SUPABASE_URL: "https://admin.example.supabase.co",
+      ADMIN_SUPABASE_SERVICE_ROLE_KEY: "sb_secret_admin",
+      PATIENT_SUPABASE_URL: "https://patient.example.supabase.co",
+      PATIENT_SUPABASE_SERVICE_ROLE_KEY: "sb_secret_patient",
+      DOCTOR_SUPABASE_URL: "https://doctor.example.supabase.co",
+      DOCTOR_SUPABASE_SERVICE_ROLE_KEY: "sb_secret_doctor",
+      FCM_SERVICE_ACCOUNT_JSON: saJson,
+    };
+
+    const sentPayloads: Array<Record<string, string>> = [];
+    let savedCampaign: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(requestUrl(input as string | URL | Request));
+      if (url.pathname === "/rest/v1/admin_users") {
+        return Response.json([
+          {
+            id: "adm-owner",
+            email: "owner@medlive.in",
+            full_name: "Owner",
+            role_key: "owner_root",
+            status: "active",
+            passkey_enrolled: true,
+            mfa_enforced: true,
+            access_expires_at: null,
+            session_revoked_at: null,
+            last_login_at: null,
+            last_mfa_at: null,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      }
+      if (url.pathname === "/rest/v1/admin_permissions") return Response.json([]);
+      if (url.pathname === "/rest/v1/device_push_tokens") {
+        return Response.json([{ fcm_token: "pat_promo_1" }, { fcm_token: "doc_promo_1" }]);
+      }
+      if (url.hostname === "oauth2.googleapis.com") {
+        return Response.json({ access_token: "oauth_access_promo", expires_in: 3600 });
+      }
+      if (url.hostname === "fcm.googleapis.com") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { message?: { data?: Record<string, string> } };
+        if (parsed.message?.data) sentPayloads.push(parsed.message.data);
+        return Response.json({ name: "projects/medlive-test-proj/messages/promo" });
+      }
+      if (url.pathname === "/rest/v1/admin_notification_campaigns" && init?.method === "POST") {
+        savedCampaign = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        return Response.json([{ id: "camp-custom-1", ...savedCampaign }]);
+      }
+      return Response.json([]);
+    });
+
+    const res = await app.fetch(
+      new Request("https://localhost/api/communications/campaigns", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Medlive-Dev-Admin-Email": "owner@medlive.in",
+        },
+        body: JSON.stringify({
+          title: "Weekend Walk Challenge",
+          body: "Walk 5,000 steps today to unlock bonus Walk & Earn coins.",
+          audience: "both_apps",
+          notification_type: "custom",
+          custom_type_label: "Seasonal Challenge",
+          deep_link: "walk_earn",
+          priority: "standard",
+          mode: "send_now",
+        }),
+      }),
+      env,
+    );
+
+    expect(res.status).toBe(201);
+    expect(sentPayloads).toHaveLength(2);
+    expect(sentPayloads[0]?.notification_type).toBe("custom_seasonal_challenge");
+    expect(sentPayloads[0]?.deep_link).toBe("walk_earn");
+    expect(savedCampaign).not.toBeNull();
+    expect(savedCampaign?.["audience"]).toBe("both_apps");
+  });
 });
