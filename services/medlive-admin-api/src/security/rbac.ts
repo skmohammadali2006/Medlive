@@ -118,11 +118,13 @@ export async function authenticateAdminRequest(
     claims = {
       email: devEmail,
       sub: `dev-${devEmail}`,
-      authMethod: "local_dev",
-      mfaVerified: false,
-      mfaAgeSeconds: null,
+      // Match verifyCloudflareAccessAssertion's explicitly local-only dev fixture.
+      // This bypass is impossible in production because isProd must be false.
+      authMethod: "passkey_webauthn",
+      mfaVerified: true,
+      mfaAgeSeconds: 12,
       country: "IN",
-      jwtId: "local-dev-session",
+      jwtId: "local-dev-assertion",
     };
   } else {
     if (!bearer) throw new AuthorizationError(401, "Sign in with your Medlive admin email and password.");
