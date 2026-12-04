@@ -29,6 +29,7 @@ let localAudioElement = null;
 let pollTask = null;
 let commandTask = null;
 let reconnectTimer = null;
+let diagTimer = null;
 let reconnectAttempts = 0;
 const MAX_ICE_RESTARTS = 3;
 
@@ -36,8 +37,7 @@ let transcriptEnabled = cfg.transcriptEnabled !== false;
 let transcriptLanguage = ["en", "bn", "hi", "auto"].includes(cfg.languageMode) ? cfg.languageMode : "auto";
 let transcriptEndpoint = cfg.transcriptEndpoint || "";
 let txContext = null;
-let txTrack = null;
-let txStream = null;
+let txOwnsContext = false;
 let txProcessor = null;
 let txSource = null;
 let txZeroGain = null;
@@ -47,6 +47,11 @@ let txSpeechActive = false;
 let txWindowStartMs = 0;
 let txLastSpeechMs = 0;
 let txWarnedConfig = false;
+let txLatestRms = 0;
+let txUploads = 0;
+let txSaved = 0;
+let txLastOutcome = "idle";
+let unlockHandler = null;
 
 function audioElement() {
   if (!localAudioElement) {
@@ -246,6 +251,8 @@ function encodeWav16k(floatChunks, inputRate) {
 async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
   if (!transcriptEndpoint || !blob || blob.size < 2000) return;
   try {
+    txUploads += 1;
+    txLastOutcome = "uploading";
     const base64 = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onloadend = () => {
@@ -272,21 +279,31 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
+      txLastOutcome = `err-${response.status}`;
       if (!txWarnedConfig) {
         txWarnedConfig = true;
         emit("warning", { message: body.error || `Live transcript failed (${response.status})` });
       }
       return;
     }
-    if (body && body.configured === false && !txWarnedConfig) {
-      txWarnedConfig = true;
-      emit("warning", { message: "Live transcriber needs GEMINI_API_KEY configured in Doctor Supabase secrets." });
+    if (body && body.configured === false) {
+      txLastOutcome = "no-gemini-key";
+      if (!txWarnedConfig) {
+        txWarnedConfig = true;
+        emit("warning", { message: "Live transcriber needs GEMINI_API_KEY configured in Doctor Supabase secrets." });
+      }
       return;
     }
     if (body && body.segment) {
+      txSaved += 1;
+      txLastOutcome = "saved";
       emit("transcript-segment", { segment: body.segment });
+    } else {
+      txLastOutcome = "silence";
     }
-  } catch (_) {}
+  } catch (_) {
+    txLastOutcome = "net-err";
+  }
 }
 
 function flushSpeechBuffer(force = false) {
@@ -320,31 +337,45 @@ function stopTranscriptMonitor() {
   txProcessor = null;
   txSource = null;
   txZeroGain = null;
-  try { txTrack?.stop(); } catch (_) {}
-  txTrack = null;
-  txStream = null;
-  try { txContext?.close(); } catch (_) {}
+  if (txOwnsContext) {
+    try { txContext?.close(); } catch (_) {}
+  }
   txContext = null;
+  txOwnsContext = false;
 }
 
 function startTranscriptMonitor(rawStream) {
-  if (!transcriptEndpoint) return;
+  if (!transcriptEndpoint) {
+    txLastOutcome = "no-endpoint";
+    return;
+  }
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return;
+  if (!AudioCtx) {
+    txLastOutcome = "no-audioctx";
+    return;
+  }
 
   try {
     const rawTrack = rawStream?.getAudioTracks?.()?.[0];
-    if (!rawTrack) return;
-    // Clone so transcription never shares or stops WebRTC's live mic track.
-    txTrack = typeof rawTrack.clone === "function" ? rawTrack.clone() : rawTrack;
-    txStream = txTrack === rawTrack ? rawStream : new MediaStream([txTrack]);
+    if (!rawTrack) {
+      txLastOutcome = "no-mic-track";
+      return;
+    }
 
-    txContext = new AudioCtx();
+    // Reuse pre-unlocked AudioContext from click gesture when available so it starts "running".
+    if (window.__medliveAudioUnlockCtx && window.__medliveAudioUnlockCtx.state !== "closed") {
+      txContext = window.__medliveAudioUnlockCtx;
+      txOwnsContext = false;
+    } else {
+      txContext = new AudioCtx();
+      txOwnsContext = true;
+    }
     if (txContext.state === "suspended") {
       txContext.resume().catch(() => {});
     }
 
-    txSource = txContext.createMediaStreamSource(txStream);
+    // Tap rawStream read-only (cloning hardware mic tracks can yield silence on Android WebView).
+    txSource = txContext.createMediaStreamSource(rawStream);
     txProcessor = txContext.createScriptProcessor(4096, 1, 1);
     txZeroGain = txContext.createGain();
     txZeroGain.gain.value = 0;
@@ -363,9 +394,10 @@ function startTranscriptMonitor(rawStream) {
       let sumSq = 0;
       for (let i = 0; i < copy.length; i++) sumSq += copy[i] * copy[i];
       const rms = Math.sqrt(sumSq / copy.length);
+      txLatestRms = rms;
       const now = Date.now();
 
-      if (rms > 0.011) {
+      if (rms > 0.008) {
         if (!txSpeechActive) {
           txSpeechActive = true;
           txWindowStartMs = now;
@@ -390,14 +422,49 @@ function startTranscriptMonitor(rawStream) {
     txSource.connect(txProcessor);
     txProcessor.connect(txZeroGain);
     txZeroGain.connect(txContext.destination);
+    txLastOutcome = "listening";
   } catch (err) {
+    txLastOutcome = "init-err";
     emit("warning", { message: `Transcriber init note: ${err?.message || "audio monitor unavailable"}` });
   }
+}
+
+async function emitDiagnostics() {
+  if (stopped || !pc) return;
+  let bytesSent = 0;
+  let bytesRecv = 0;
+  try {
+    const stats = await pc.getStats();
+    stats.forEach((report) => {
+      if (report.type === "outbound-rtp" && report.kind === "audio") {
+        bytesSent += Number(report.bytesSent || 0);
+      } else if (report.type === "inbound-rtp" && report.kind === "audio") {
+        bytesRecv += Number(report.bytesReceived || 0);
+      }
+    });
+  } catch (_) {}
+  const ice = pc.iceConnectionState || "?";
+  const conn = pc.connectionState || "?";
+  const rTracks = remoteStream ? remoteStream.getAudioTracks().length : 0;
+  const ctxState = txContext ? txContext.state : "none";
+  const elState = localAudioElement ? (localAudioElement.paused ? "paused" : "playing") : "no-el";
+  emit("diag", {
+    text: `ICE:${ice} · Peer:${conn} · Out:${bytesSent}B · In:${bytesRecv}B (${rTracks}trk/${elState}) · Mic:${txLatestRms.toFixed(3)} · Ctx:${ctxState} · Tx:${txUploads}/${txSaved}/${txLastOutcome}`,
+  });
 }
 
 async function cleanup(finalState, notifyPeer = true) {
   if (stopped) return;
   stopped = true;
+  if (diagTimer) clearInterval(diagTimer);
+  diagTimer = null;
+  if (unlockHandler) {
+    try {
+      document.removeEventListener("pointerdown", unlockHandler, true);
+      document.removeEventListener("touchstart", unlockHandler, true);
+    } catch (_) {}
+    unlockHandler = null;
+  }
   stopTranscriptMonitor();
   try {
     if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -467,6 +534,7 @@ async function start() {
         emit("warning", { message: "Tap Speaker once to enable call audio playback." });
       }
       emit("status", { status: "remote-audio-connected" });
+      emitDiagnostics();
     };
 
     pc.onicecandidate = event => {
@@ -492,6 +560,7 @@ async function start() {
         scheduleIceRestart(state === "failed" ? 600 : 1800);
       }
       if (state === "closed") emit("status", { status: "closed" });
+      emitDiagnostics();
     };
 
     pc.oniceconnectionstatechange = () => {
@@ -506,11 +575,20 @@ async function start() {
       } else if (state === "disconnected") {
         scheduleIceRestart(1800);
       }
+      emitDiagnostics();
     };
+
+    unlockHandler = () => {
+      if (txContext?.state === "suspended") txContext.resume().catch(() => {});
+      ensureRemotePlayback().catch(() => {});
+    };
+    document.addEventListener("pointerdown", unlockHandler, true);
+    document.addEventListener("touchstart", unlockHandler, true);
 
     // Start receiving signals before sending an offer.
     pollTask = pollSignals();
     startTranscriptMonitor(localStream);
+    diagTimer = setInterval(emitDiagnostics, 2000);
 
     if (cfg.role === "initiator") {
       const offer = await pc.createOffer({ offerToReceiveAudio: true });
@@ -522,6 +600,7 @@ async function start() {
     }
 
     emit("ready", { role: cfg.role });
+    emitDiagnostics();
     commandTask = (async () => {
       while (!stopped) {
         let command;

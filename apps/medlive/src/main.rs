@@ -23,15 +23,22 @@ use crate::validation::{
 
 const TERMS_VERSION: &str = "medlive-terms-draft-v1";
 const PRIVACY_VERSION: &str = "medlive-privacy-draft-v1";
+const AUDIO_CTX_UNLOCK_JS: &str = r#"(() => { try { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; if (!window.__medliveAudioUnlockCtx || window.__medliveAudioUnlockCtx.state === 'closed') { window.__medliveAudioUnlockCtx = new C(); } if (window.__medliveAudioUnlockCtx.state === 'suspended') { window.__medliveAudioUnlockCtx.resume().catch(() => {}); } } catch (_) {} })();"#;
 static PATIENT_BANNER_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn human_patient_call_status(status: &str) -> &'static str {
     match status {
-        "connected" => "Live audio connected",
+        "connected" | "connection connected" => "Live audio connected",
+        "remote audio connected" => "Remote audio active",
+        "network connected" | "network completed" => "Audio network connected",
+        "network checking" | "connection connecting" => "Establishing audio link…",
+        "requesting microphone" => "Accessing microphone…",
+        "offer sent" | "waiting for offer" => "Negotiating audio room…",
+        "audio engine ready" => "Audio engine ready…",
         "ringing" => "Ringing…",
         "connecting" => "Connecting audio…",
         "reconnecting" => "Reconnecting…",
-        "failed" => "Audio connection failed",
+        "failed" | "call failed" => "Audio connection failed",
         "ended" | "call declined" => "Call ended",
         "not connected" => "Preparing audio room",
         _ => "Live audio consultation",
@@ -296,6 +303,7 @@ async fn connect_consultation_audio_call(
     mut audio_call_status: Signal<String>,
     mut audio_call_error: Signal<String>,
     audio_call_muted: Signal<bool>,
+    audio_call_diag: Signal<String>,
     mut live_call_stage: Signal<Option<String>>,
 ) {
     audio_call_loading.set(true);
@@ -363,12 +371,12 @@ async fn connect_consultation_audio_call(
                     active_audio_call.set(Some(call));
                     audio_call_status.set("connecting".to_string());
                     live_call_stage.set(None);
-                    let _ = medlive_location::set_audio_communication_mode_async(true, true).await;
                     medlive_audio::launch_audio_client(
                         &config,
                         audio_call_status,
                         audio_call_error,
                         audio_call_muted,
+                        audio_call_diag,
                     );
                 }
                 Err(err) => {
@@ -500,6 +508,7 @@ fn App() -> Element {
     let mut audio_call_error = use_signal(String::new);
     let mut audio_call_muted = use_signal(|| false);
     let mut audio_call_speaker = use_signal(|| true);
+    let mut audio_call_diag = use_signal(String::new);
     let mut transcript_consultation_id = use_signal(|| None::<String>);
     let mut transcript_segments = use_signal(Vec::<TranscriptSegment>::new);
     let mut transcript_summary = use_signal(|| None::<TranscriptSummary>);
@@ -1319,6 +1328,7 @@ fn App() -> Element {
                                     audio_call_status,
                                     audio_call_error,
                                     audio_call_muted,
+                                    audio_call_diag,
                                     live_call_stage,
                                 ).await;
                                 break;
@@ -1372,7 +1382,12 @@ fn App() -> Element {
 
     use_effect(move || {
         let current_status = audio_call_status();
-        if matches!(current_status.as_str(), "ended" | "failed" | "call declined") {
+        if matches!(current_status.as_str(), "connection connected" | "remote audio connected") {
+            let spk = *audio_call_speaker.peek();
+            spawn(async move {
+                let _ = medlive_location::set_audio_communication_mode_async(true, spk).await;
+            });
+        } else if matches!(current_status.as_str(), "ended" | "failed" | "call declined" | "call failed") {
             if active_audio_call.peek().is_some() {
                 active_audio_call.set(None);
             }
@@ -2353,7 +2368,7 @@ fn App() -> Element {
                                                             request_notice, error, consultation_error,
                                                             patient_wallet, wallet_open, wallet_error, wallet_notice,
                                                             active_audio_call, audio_call_loading, audio_call_status,
-                                                            audio_call_error, audio_call_muted,
+                                                            audio_call_error, audio_call_muted, audio_call_diag,
                                                         );
                                                     },
                                                     div { style: "display:flex;align-items:center;gap:10px;min-width:0;flex:1;",
@@ -2492,7 +2507,7 @@ fn App() -> Element {
                                     request_notice, error, consultation_error,
                                     patient_wallet, wallet_open, wallet_error, wallet_notice,
                                     active_audio_call, audio_call_loading, audio_call_status,
-                                    audio_call_error, audio_call_muted,
+                                    audio_call_error, audio_call_muted, audio_call_diag,
                                 );
                             },
                         }
@@ -2561,7 +2576,7 @@ fn App() -> Element {
                                         request_notice, error, consultation_error,
                                         patient_wallet, wallet_open, wallet_error, wallet_notice,
                                         active_audio_call, audio_call_loading, audio_call_status,
-                                        audio_call_error, audio_call_muted,
+                                        audio_call_error, audio_call_muted, audio_call_diag,
                                     );
                                 }
                             }
@@ -2612,7 +2627,7 @@ fn App() -> Element {
                                         request_notice, error, consultation_error,
                                         patient_wallet, wallet_open, wallet_error, wallet_notice,
                                         active_audio_call, audio_call_loading, audio_call_status,
-                                        audio_call_error, audio_call_muted,
+                                        audio_call_error, audio_call_muted, audio_call_diag,
                                     );
                                 },
                                 SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
@@ -2931,7 +2946,7 @@ fn App() -> Element {
                                 request_notice, error, consultation_error,
                                 patient_wallet, wallet_open, wallet_error, wallet_notice,
                                 active_audio_call, audio_call_loading, audio_call_status,
-                                audio_call_error, audio_call_muted,
+                                audio_call_error, audio_call_muted, audio_call_diag,
                             );
                         },
                         if wallet_balance_paise < 20_000 && patient_wallet().is_some() {
@@ -3342,6 +3357,7 @@ fn App() -> Element {
                                     class: "ml-button ml-button--primary ml-button--block",
                                     disabled: audio_call_loading() || !matches!(audio_call_status().as_str(), "not connected" | "ended" | "failed" | "call declined"),
                                     onclick: move |_| {
+                                        document::eval(AUDIO_CTX_UNLOCK_JS);
                                         let client = api.read().as_ref().ok().cloned();
                                         let (doctor_url, doctor_key) = doctor_endpoint_config();
                                         let active_session = session();
@@ -3362,6 +3378,7 @@ fn App() -> Element {
                                                     audio_call_status,
                                                     audio_call_error,
                                                     audio_call_muted,
+                                                    audio_call_diag,
                                                     live_call_stage,
                                                 ).await;
                                             } else {
@@ -3607,6 +3624,9 @@ fn App() -> Element {
                                 SvgIcon { icon: ClinicalIcon::PhoneOff, size: 16 }
                                 span { {crate::i18n::tr(&language(), "End call")} }
                             }
+                        }
+                        if !audio_call_diag().is_empty() {
+                            div { class: "ml-small ml-muted", style: "font-size:11px;line-height:1.35;word-break:break-word;opacity:0.82;", "{audio_call_diag()}" }
                         }
                         if !audio_call_error().is_empty() {
                             div { class: "ml-alert ml-alert--warning", "{audio_call_error()}" }
@@ -4646,7 +4666,7 @@ fn App() -> Element {
                                                                         request_notice, error, consultation_error,
                                                                         patient_wallet, wallet_open, wallet_error, wallet_notice,
                                                                         active_audio_call, audio_call_loading, audio_call_status,
-                                                                        audio_call_error, audio_call_muted,
+                                                                        audio_call_error, audio_call_muted, audio_call_diag,
                                                                     );
                                                                 },
                                                                 "Consult {spec}"
@@ -4802,7 +4822,7 @@ fn App() -> Element {
                                                             request_notice, error, consultation_error,
                                                             patient_wallet, wallet_open, wallet_error, wallet_notice,
                                                             active_audio_call, audio_call_loading, audio_call_status,
-                                                            audio_call_error, audio_call_muted,
+                                                            audio_call_error, audio_call_muted, audio_call_diag,
                                                         );
                                                     },
                                                     "Consult {item.specialty} →"
@@ -5936,10 +5956,12 @@ fn request_direct_doctor_call(
     audio_call_status: Signal<String>,
     audio_call_error: Signal<String>,
     audio_call_muted: Signal<bool>,
+    audio_call_diag: Signal<String>,
 ) {
     if *busy_signal.peek() || active_audio_call.peek().is_some() {
         return;
     }
+    document::eval(AUDIO_CTX_UNLOCK_JS);
     busy_signal.set(true);
     notice_signal.set(None);
     error_signal.set(None);
@@ -6063,6 +6085,7 @@ fn request_direct_doctor_call(
                                 audio_call_status,
                                 audio_call_error,
                                 audio_call_muted,
+                                audio_call_diag,
                                 live_call_stage,
                             ).await;
                             return;
