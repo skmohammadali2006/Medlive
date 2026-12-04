@@ -1001,7 +1001,7 @@ fn App() -> Element {
                                 audio_call_status.set("not connected".to_string());
                             } else if let Some(ref c_row) = call {
                                 active_audio_call.set(call.clone());
-                                if c_row.status == "connected" {
+                                if c_row.status == "connected" && matches!(audio_call_status.peek().as_str(), "not connected" | "ringing" | "incoming call" | "connecting") {
                                     audio_call_status.set("call active".to_string());
                                 }
                             }

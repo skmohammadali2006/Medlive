@@ -156,6 +156,24 @@ pub const MOBILE_NAVIGATION_AND_PTR_JS: &str = r#"
       lastScrollY = Math.max(0, y);
     };
     document.addEventListener('scroll', onAnyScroll, { passive: true, capture: true });
+
+    const unlockMedia = () => {
+      try {
+        const C = window.AudioContext || window.webkitAudioContext;
+        if (C) {
+          if (!window.__medliveAudioUnlockCtx || window.__medliveAudioUnlockCtx.state === 'closed') {
+            window.__medliveAudioUnlockCtx = new C();
+          }
+          if (window.__medliveAudioUnlockCtx.state === 'suspended') {
+            window.__medliveAudioUnlockCtx.resume().catch(() => {});
+          }
+        }
+        window.medliveAudio?.resume?.();
+      } catch (_) {}
+    };
+    document.addEventListener('pointerdown', unlockMedia, { capture: true, passive: true });
+    document.addEventListener('touchstart', unlockMedia, { capture: true, passive: true });
+    document.addEventListener('click', unlockMedia, { capture: true, passive: true });
   }
 
   (async () => {

@@ -32,6 +32,8 @@ let reconnectTimer = null;
 let diagTimer = null;
 let reconnectAttempts = 0;
 const MAX_ICE_RESTARTS = 3;
+let relayFallbackAttempted = false;
+let oneWaySeconds = 0;
 
 let transcriptEnabled = cfg.transcriptEnabled !== false;
 let transcriptLanguage = ["en", "bn", "hi", "auto"].includes(cfg.languageMode) ? cfg.languageMode : "auto";
@@ -41,6 +43,9 @@ let txOwnsContext = false;
 let txProcessor = null;
 let txSource = null;
 let txZeroGain = null;
+let txFallbackRecorder = null;
+let txFallbackChunks = [];
+let txFallbackStopTimer = null;
 let txSpeechChunks = [];
 let txPreRoll = [];
 let txSpeechActive = false;
@@ -144,9 +149,9 @@ async function handleSignal(signal) {
   }
 }
 
-async function restartIce() {
+async function restartIce(forceRelay = false) {
   if (stopped || !pc || cfg.role !== "initiator") return;
-  if (reconnectAttempts >= MAX_ICE_RESTARTS) {
+  if (reconnectAttempts >= MAX_ICE_RESTARTS && !forceRelay) {
     emit("warning", { message: "The audio connection could not recover. End the call and try again on a stable network." });
     return;
   }
@@ -157,8 +162,13 @@ async function restartIce() {
   reconnectAttempts += 1;
   try {
     emit("status", { status: "reconnecting" });
+    if (forceRelay && typeof pc.setConfiguration === "function") {
+      try {
+        pc.setConfiguration({ iceServers: cfg.iceServers, iceTransportPolicy: "relay" });
+      } catch (_) {}
+    }
     pc.restartIce();
-    const offer = await pc.createOffer({ iceRestart: true });
+    const offer = await pc.createOffer({ iceRestart: true, offerToReceiveAudio: true });
     await pc.setLocalDescription(offer);
     await sendSignal("offer", pc.localDescription.toJSON());
   } catch (error) {
@@ -172,7 +182,7 @@ function scheduleIceRestart(delay = 1800) {
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     if (!stopped && pc && ["disconnected", "failed"].includes(pc.iceConnectionState)) {
-      await restartIce();
+      await restartIce(false);
     }
   }, delay);
 }
@@ -272,7 +282,7 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
         consultation_id: consultationId,
         call_session_id: sessionId,
         audio_base64: base64,
-        mime_type: mimeType,
+        mime_type: mimeType.split(";")[0],
         language_mode: transcriptLanguage,
         started_at_ms: startedAtMs,
       }),
@@ -329,7 +339,71 @@ function flushSpeechBuffer(force = false) {
   }
 }
 
+function pickSupportedRecorderMime() {
+  if (typeof MediaRecorder === "undefined") return "";
+  for (const m of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"]) {
+    try {
+      if (MediaRecorder.isTypeSupported(m)) return m;
+    } catch (_) {}
+  }
+  return "";
+}
+
+function stopFallbackRecorder() {
+  if (txFallbackStopTimer) {
+    clearTimeout(txFallbackStopTimer);
+    txFallbackStopTimer = null;
+  }
+  try {
+    if (txFallbackRecorder && txFallbackRecorder.state !== "inactive") {
+      txFallbackRecorder.stop();
+    }
+  } catch (_) {}
+  txFallbackRecorder = null;
+  txFallbackChunks = [];
+}
+
+function startFallbackRecorderCycle(rawStream) {
+  if (stopped || !transcriptEnabled || !transcriptEndpoint) return;
+  if (txContext && txContext.state === "running") {
+    stopFallbackRecorder();
+    return;
+  }
+  const mime = pickSupportedRecorderMime();
+  if (!mime) return;
+  try {
+    txFallbackChunks = [];
+    const startedMs = Date.now();
+    const rec = new MediaRecorder(rawStream, { mimeType: mime });
+    rec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) txFallbackChunks.push(ev.data);
+    };
+    rec.onstop = () => {
+      const chunks = txFallbackChunks;
+      txFallbackChunks = [];
+      if (!isMuted && chunks.length > 0) {
+        const blob = new Blob(chunks, { type: mime });
+        if (blob.size > 3800) {
+          uploadSpeechBlob(blob, mime, startedMs);
+        }
+      }
+      if (!stopped && transcriptEnabled && localStream && (!txContext || txContext.state !== "running")) {
+        startFallbackRecorderCycle(localStream);
+      }
+    };
+    rec.start(500);
+    txFallbackRecorder = rec;
+    txLastOutcome = "rec-fallback";
+    txFallbackStopTimer = setTimeout(() => {
+      try {
+        if (rec.state !== "inactive") rec.stop();
+      } catch (_) {}
+    }, 3800);
+  } catch (_) {}
+}
+
 function stopTranscriptMonitor() {
+  stopFallbackRecorder();
   flushSpeechBuffer(true);
   try { txProcessor?.disconnect(); } catch (_) {}
   try { txSource?.disconnect(); } catch (_) {}
@@ -351,7 +425,7 @@ function startTranscriptMonitor(rawStream) {
   }
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) {
-    txLastOutcome = "no-audioctx";
+    startFallbackRecorderCycle(rawStream);
     return;
   }
 
@@ -362,7 +436,6 @@ function startTranscriptMonitor(rawStream) {
       return;
     }
 
-    // Reuse pre-unlocked AudioContext from click gesture when available so it starts "running".
     if (window.__medliveAudioUnlockCtx && window.__medliveAudioUnlockCtx.state !== "closed") {
       txContext = window.__medliveAudioUnlockCtx;
       txOwnsContext = false;
@@ -374,13 +447,13 @@ function startTranscriptMonitor(rawStream) {
       txContext.resume().catch(() => {});
     }
 
-    // Tap rawStream read-only (cloning hardware mic tracks can yield silence on Android WebView).
     txSource = txContext.createMediaStreamSource(rawStream);
     txProcessor = txContext.createScriptProcessor(4096, 1, 1);
     txZeroGain = txContext.createGain();
     txZeroGain.gain.value = 0;
 
     txProcessor.onaudioprocess = (ev) => {
+      if (txFallbackRecorder) stopFallbackRecorder();
       if (stopped || !transcriptEnabled || isMuted) {
         if (txSpeechActive) flushSpeechBuffer(true);
         return;
@@ -422,9 +495,17 @@ function startTranscriptMonitor(rawStream) {
     txSource.connect(txProcessor);
     txProcessor.connect(txZeroGain);
     txZeroGain.connect(txContext.destination);
-    txLastOutcome = "listening";
+    txLastOutcome = txContext.state === "running" ? "listening" : "ctx-wait";
+
+    // If AudioContext stays suspended (auto-joined without touch), run MediaRecorder fallback.
+    setTimeout(() => {
+      if (!stopped && transcriptEnabled && localStream && (!txContext || txContext.state !== "running") && !txFallbackRecorder) {
+        startFallbackRecorderCycle(localStream);
+      }
+    }, 1600);
   } catch (err) {
     txLastOutcome = "init-err";
+    startFallbackRecorderCycle(rawStream);
     emit("warning", { message: `Transcriber init note: ${err?.message || "audio monitor unavailable"}` });
   }
 }
@@ -433,23 +514,47 @@ async function emitDiagnostics() {
   if (stopped || !pc) return;
   let bytesSent = 0;
   let bytesRecv = 0;
+  let candPair = "none";
   try {
     const stats = await pc.getStats();
+    const candidates = new Map();
+    let nominatedPair = null;
     stats.forEach((report) => {
       if (report.type === "outbound-rtp" && report.kind === "audio") {
         bytesSent += Number(report.bytesSent || 0);
       } else if (report.type === "inbound-rtp" && report.kind === "audio") {
         bytesRecv += Number(report.bytesReceived || 0);
+      } else if (report.type === "local-candidate" || report.type === "remote-candidate") {
+        candidates.set(report.id, report);
+      } else if (report.type === "candidate-pair" && (report.nominated || report.state === "succeeded")) {
+        if (!nominatedPair || report.nominated) nominatedPair = report;
       }
     });
+    if (nominatedPair) {
+      const lc = candidates.get(nominatedPair.localCandidateId);
+      const rc = candidates.get(nominatedPair.remoteCandidateId);
+      candPair = `${lc?.candidateType || "?"}->${rc?.candidateType || "?"}`;
+    }
   } catch (_) {}
+
+  if (cfg.role === "initiator" && bytesSent > 1500 && bytesRecv === 0) {
+    oneWaySeconds += 2;
+    if (oneWaySeconds >= 6 && !relayFallbackAttempted) {
+      relayFallbackAttempted = true;
+      restartIce(true);
+    }
+  } else {
+    oneWaySeconds = 0;
+  }
+
   const ice = pc.iceConnectionState || "?";
-  const conn = pc.connectionState || "?";
+  const localTrack = localStream?.getAudioTracks?.()?.[0];
+  const micState = !localTrack ? "none" : (localTrack.muted ? "os-muted" : localTrack.readyState);
   const rTracks = remoteStream ? remoteStream.getAudioTracks().length : 0;
   const ctxState = txContext ? txContext.state : "none";
   const elState = localAudioElement ? (localAudioElement.paused ? "paused" : "playing") : "no-el";
   emit("diag", {
-    text: `ICE:${ice} · Peer:${conn} · Out:${bytesSent}B · In:${bytesRecv}B (${rTracks}trk/${elState}) · Mic:${txLatestRms.toFixed(3)} · Ctx:${ctxState} · Tx:${txUploads}/${txSaved}/${txLastOutcome}`,
+    text: `ICE:${ice}[${candPair}] · Out:${bytesSent}B · In:${bytesRecv}B (${rTracks}trk/${elState}) · Mic:${micState}/${txLatestRms.toFixed(3)} · Ctx:${ctxState} · Tx:${txUploads}/${txSaved}/${txLastOutcome}`,
   });
 }
 
@@ -585,7 +690,6 @@ async function start() {
     document.addEventListener("pointerdown", unlockHandler, true);
     document.addEventListener("touchstart", unlockHandler, true);
 
-    // Start receiving signals before sending an offer.
     pollTask = pollSignals();
     startTranscriptMonitor(localStream);
     diagTimer = setInterval(emitDiagnostics, 2000);
@@ -626,6 +730,10 @@ async function start() {
 }
 
 window.medliveAudio = {
+  resume() {
+    if (txContext?.state === "suspended") txContext.resume().catch(() => {});
+    ensureRemotePlayback().catch(() => {});
+  },
   mute(value) {
     isMuted = !!value;
     for (const track of localStream?.getAudioTracks?.() || []) track.enabled = !isMuted;
