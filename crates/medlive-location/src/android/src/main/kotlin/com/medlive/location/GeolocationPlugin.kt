@@ -698,6 +698,7 @@ class GeolocationPlugin(private val activity: Activity) {
       activity.runOnUiThread {
         try {
           val window = activity.window ?: return@runOnUiThread
+          configureAudioWebView(window.decorView, attempt = 0)
           val currentCallback = window.callback
           if (currentCallback != null && !installedBackActivities.contains(activity)) {
             installedBackActivities.add(activity)
@@ -904,9 +905,305 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
+  private fun configureAudioWebView(decorView: android.view.View?, attempt: Int) {
+    val webView = findWebViewStatic(decorView)
+    if (webView == null) {
+      if (attempt < 5 && decorView != null) {
+        decorView.postDelayed({ configureAudioWebView(decorView, attempt + 1) }, 350L)
+      }
+      return
+    }
+    try {
+      webView.settings.mediaPlaybackRequiresUserGesture = false
+      webView.settings.javaScriptCanOpenWindowsAutomatically = true
+    } catch (_: Exception) {
+    }
+    if (android.os.Build.VERSION.SDK_INT >= 26 && !configuredAudioWebViews.contains(webView)) {
+      try {
+        val delegate = webView.webChromeClient
+        configuredAudioWebViews.add(webView)
+        webView.webChromeClient = object : android.webkit.WebChromeClient() {
+          override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+            if (request == null) return
+            val wantsAudio = request.resources?.contains(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE) == true
+            if (wantsAudio) {
+              val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                activity.applicationContext,
+                android.Manifest.permission.RECORD_AUDIO
+              ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+              if (hasMic) {
+                try {
+                  request.grant(arrayOf(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                  return
+                } catch (_: Exception) {
+                }
+              } else {
+                try {
+                  androidx.core.app.ActivityCompat.requestPermissions(
+                    activity,
+                    arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                    9412
+                  )
+                } catch (_: Exception) {
+                }
+              }
+            }
+            if (delegate != null) {
+              delegate.onPermissionRequest(request)
+            } else {
+              super.onPermissionRequest(request)
+            }
+          }
+
+          override fun onPermissionRequestCanceled(request: android.webkit.PermissionRequest?) {
+            delegate?.onPermissionRequestCanceled(request) ?: super.onPermissionRequestCanceled(request)
+          }
+
+          override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
+            return delegate?.onConsoleMessage(consoleMessage) ?: super.onConsoleMessage(consoleMessage)
+          }
+
+          override fun onProgressChanged(view: WebView?, newProgress: Int) {
+            delegate?.onProgressChanged(view, newProgress) ?: super.onProgressChanged(view, newProgress)
+          }
+
+          override fun onReceivedTitle(view: WebView?, title: String?) {
+            delegate?.onReceivedTitle(view, title) ?: super.onReceivedTitle(view, title)
+          }
+
+          override fun onShowFileChooser(
+            webViewParam: WebView?,
+            filePathCallback: android.webkit.ValueCallback<Array<android.net.Uri>>?,
+            fileChooserParams: FileChooserParams?
+          ): Boolean {
+            return delegate?.onShowFileChooser(webViewParam, filePathCallback, fileChooserParams)
+              ?: super.onShowFileChooser(webViewParam, filePathCallback, fileChooserParams)
+          }
+
+          override fun onJsAlert(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            result: android.webkit.JsResult?
+          ): Boolean {
+            return delegate?.onJsAlert(view, url, message, result)
+              ?: super.onJsAlert(view, url, message, result)
+          }
+
+          override fun onJsConfirm(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            result: android.webkit.JsResult?
+          ): Boolean {
+            return delegate?.onJsConfirm(view, url, message, result)
+              ?: super.onJsConfirm(view, url, message, result)
+          }
+
+          override fun onJsPrompt(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            defaultValue: String?,
+            result: android.webkit.JsPromptResult?
+          ): Boolean {
+            return delegate?.onJsPrompt(view, url, message, defaultValue, result)
+              ?: super.onJsPrompt(view, url, message, defaultValue, result)
+          }
+
+          override fun onGeolocationPermissionsShowPrompt(
+            origin: String?,
+            callback: android.webkit.GeolocationPermissions.Callback?
+          ) {
+            if (delegate != null) {
+              delegate.onGeolocationPermissionsShowPrompt(origin, callback)
+            } else {
+              callback?.invoke(origin, true, false)
+            }
+          }
+        }
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  fun checkMicrophonePermissionJson(): String {
+    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+      activity.applicationContext,
+      android.Manifest.permission.RECORD_AUDIO
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    val json = JSONObject()
+    json.put("granted", granted)
+    json.put("status", if (granted) "granted" else "denied")
+    return json.toString()
+  }
+
+  fun requestMicrophonePermissionJson(): String {
+    val appCtx = activity.applicationContext
+    val already = androidx.core.content.ContextCompat.checkSelfPermission(
+      appCtx,
+      android.Manifest.permission.RECORD_AUDIO
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    if (!already) {
+      activity.runOnUiThread {
+        try {
+          androidx.core.app.ActivityCompat.requestPermissions(
+            activity,
+            arrayOf(android.Manifest.permission.RECORD_AUDIO),
+            9412
+          )
+        } catch (_: Exception) {
+        }
+      }
+    }
+    return checkMicrophonePermissionJson()
+  }
+
+  fun startNativeCallRingtoneJson(payloadJson: String?): Int {
+    val appCtx = activity.applicationContext
+    MedliveFirebaseMessagingService.ensureChannels(appCtx)
+    return try {
+      val cfg = try {
+        if (payloadJson.isNullOrBlank()) JSONObject() else JSONObject(payloadJson)
+      } catch (_: Exception) {
+        JSONObject()
+      }
+      val ringKey = cfg.optString("key", "active_ring")
+      val pushType = cfg.optString("notificationType", "incoming_call")
+      val title = cfg.optString("title", "")
+      val body = cfg.optString("body", "")
+      val consultationId = cfg.optString("consultationId", "")
+
+      synchronized(ringtoneLock) {
+        if (activeRingKey != ringKey || activeRingtone?.isPlaying != true) {
+          stopRingtoneInternal(appCtx)
+          val ringUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+            ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+          if (ringUri != null) {
+            val ringtone = android.media.RingtoneManager.getRingtone(appCtx, ringUri)
+            if (ringtone != null) {
+              ringtone.audioAttributes = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+              if (android.os.Build.VERSION.SDK_INT >= 28) {
+                ringtone.isLooping = true
+              }
+              ringtone.play()
+              activeRingtone = ringtone
+              activeRingKey = ringKey
+            }
+          }
+          startCallVibration(appCtx)
+        }
+      }
+
+      if (title.isNotBlank()) {
+        MedliveFirebaseMessagingService.postLocalNotification(
+          context = appCtx,
+          pushType = pushType,
+          title = title,
+          body = body,
+          consultationId = consultationId,
+          urgentOverride = true
+        )
+      }
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
+  fun stopNativeCallRingtoneJson(): Int {
+    return try {
+      synchronized(ringtoneLock) {
+        stopRingtoneInternal(activity.applicationContext)
+      }
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
+  fun setAudioCommunicationModeJson(configJson: String?): Int {
+    return try {
+      val cfg = if (configJson.isNullOrBlank()) JSONObject() else JSONObject(configJson)
+      val inCall = cfg.optBoolean("inCall", false)
+      val speakerOn = cfg.optBoolean("speakerOn", true)
+      val audioManager = activity.applicationContext.getSystemService(android.content.Context.AUDIO_SERVICE)
+        as? android.media.AudioManager ?: return 0
+      if (inCall) {
+        audioManager.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+        @Suppress("DEPRECATION")
+        audioManager.isSpeakerphoneOn = speakerOn
+      } else {
+        @Suppress("DEPRECATION")
+        audioManager.isSpeakerphoneOn = false
+        audioManager.mode = android.media.AudioManager.MODE_NORMAL
+      }
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
+  private fun stopRingtoneInternal(appCtx: android.content.Context) {
+    try {
+      activeRingtone?.stop()
+    } catch (_: Exception) {
+    }
+    activeRingtone = null
+    activeRingKey = null
+    stopCallVibration(appCtx)
+  }
+
+  @Suppress("DEPRECATION")
+  private fun startCallVibration(appCtx: android.content.Context) {
+    try {
+      val pattern = longArrayOf(0L, 600L, 350L, 600L, 700L)
+      val vibrator = if (android.os.Build.VERSION.SDK_INT >= 31) {
+        val vm = appCtx.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE)
+          as? android.os.VibratorManager
+        vm?.defaultVibrator
+      } else {
+        appCtx.getSystemService(android.content.Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+      } ?: return
+      if (!vibrator.hasVibrator()) return
+      if (android.os.Build.VERSION.SDK_INT >= 26) {
+        vibrator.vibrate(android.os.VibrationEffect.createWaveform(pattern, 0))
+      } else {
+        vibrator.vibrate(pattern, 0)
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun stopCallVibration(appCtx: android.content.Context) {
+    try {
+      val vibrator = if (android.os.Build.VERSION.SDK_INT >= 31) {
+        val vm = appCtx.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE)
+          as? android.os.VibratorManager
+        vm?.defaultVibrator
+      } else {
+        appCtx.getSystemService(android.content.Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+      }
+      vibrator?.cancel()
+    } catch (_: Exception) {
+    }
+  }
+
   companion object {
     @Volatile
     private var activeActivityRef: java.lang.ref.WeakReference<Activity>? = null
+    private val configuredAudioWebViews = java.util.Collections.newSetFromMap(
+      java.util.WeakHashMap<WebView, Boolean>()
+    )
+    private val ringtoneLock = Any()
+    @Volatile
+    private var activeRingtone: android.media.Ringtone? = null
+    @Volatile
+    private var activeRingKey: String? = null
 
     private fun findWebViewStatic(view: android.view.View?): WebView? {
       if (view is WebView) return view

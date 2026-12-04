@@ -658,6 +658,43 @@ mod android_bridge {
     ) -> std::result::Result<i32, String> {
         call_i32_method(plugin, "showLocalNotificationJson", Some(&payload_json))
     }
+
+    #[allow(non_snake_case)]
+    pub(super) fn checkMicrophonePermissionJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "checkMicrophonePermissionJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn requestMicrophonePermissionJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "requestMicrophonePermissionJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn startNativeCallRingtoneJson(
+        plugin: &GeolocationPlugin,
+        payload_json: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "startNativeCallRingtoneJson", Some(&payload_json))
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn stopNativeCallRingtoneJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "stopNativeCallRingtoneJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn setAudioCommunicationModeJson(
+        plugin: &GeolocationPlugin,
+        config_json: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "setAudioCommunicationModeJson", Some(&config_json))
+    }
 }
 
 /// Live GPS position with human-readable locality label.
@@ -1205,6 +1242,161 @@ pub async fn show_local_notification_async(
     #[cfg(not(target_os = "android"))]
     {
         let _ = (notification_type, title, body, deep_link);
+        false
+    }
+}
+
+/// Checks whether Android `RECORD_AUDIO` runtime permission is granted.
+pub async fn check_microphone_permission_async() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-mic-check".to_string())
+            .spawn(move || {
+                let granted = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::checkMicrophonePermissionJson(&p).ok())
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|v| v.get("granted").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false);
+                let _ = sender.send(granted);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+
+/// Requests Android `RECORD_AUDIO` runtime permission if not yet granted.
+pub async fn request_microphone_permission_async() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-mic-req".to_string())
+            .spawn(move || {
+                let granted = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::requestMicrophonePermissionJson(&p).ok())
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|v| v.get("granted").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false);
+                let _ = sender.send(granted);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+
+/// Plays the native Android ringtone and vibration (plus optional urgent call alert) bypassing WebView autoplay limits.
+pub async fn start_native_call_ringtone_async(
+    ring_key: &str,
+    notification_type: &str,
+    title: &str,
+    body: &str,
+    consultation_id: &str,
+) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let payload = serde_json::json!({
+            "key": ring_key,
+            "notificationType": notification_type,
+            "title": title,
+            "body": body,
+            "consultationId": consultation_id,
+        })
+        .to_string();
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-ring-start".to_string())
+            .spawn(move || {
+                let ok = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::startNativeCallRingtoneJson(&p, payload).ok())
+                    == Some(1);
+                let _ = sender.send(ok);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (ring_key, notification_type, title, body, consultation_id);
+        false
+    }
+}
+
+/// Stops any active native Android ringtone and vibration immediately.
+pub async fn stop_native_call_ringtone_async() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-ring-stop".to_string())
+            .spawn(move || {
+                let ok = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::stopNativeCallRingtoneJson(&p).ok())
+                    == Some(1);
+                let _ = sender.send(ok);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Configures Android audio routing for voice communication (`MODE_IN_COMMUNICATION`) during WebRTC calls.
+pub async fn set_audio_communication_mode_async(in_call: bool, speaker_on: bool) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let cfg = serde_json::json!({
+            "inCall": in_call,
+            "speakerOn": speaker_on,
+        })
+        .to_string();
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-audio-mode".to_string())
+            .spawn(move || {
+                let ok = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::setAudioCommunicationModeJson(&p, cfg).ok())
+                    == Some(1);
+                let _ = sender.send(ok);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (in_call, speaker_on);
         false
     }
 }

@@ -266,6 +266,10 @@ async fn connect_consultation_audio_call(
 ) {
     audio_call_loading.set(true);
     audio_call_error.set(String::new());
+    let _ = medlive_location::stop_native_call_ringtone_async().await;
+    if !medlive_location::check_microphone_permission_async().await {
+        let _ = medlive_location::request_microphone_permission_async().await;
+    }
     let (mut current_session, call_result) =
         match client.start_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
             Ok((next_session, call)) => (next_session, Ok(call)),
@@ -310,6 +314,7 @@ async fn connect_consultation_audio_call(
                     active_audio_call.set(Some(call));
                     audio_call_status.set("connecting".to_string());
                     live_call_stage.set(None);
+                    let _ = medlive_location::set_audio_communication_mode_async(true, true).await;
                     medlive_audio::launch_audio_client(
                         &config,
                         audio_call_status,
@@ -1075,6 +1080,8 @@ fn App() -> Element {
         spawn(async move {
             if !medlive_location::check_notification_permission_async().await {
                 let _ = medlive_location::request_notification_permission_async().await;
+            } else if !medlive_location::check_microphone_permission_async().await {
+                let _ = medlive_location::request_microphone_permission_async().await;
             }
             if let Ok(Some(fcm_token)) =
                 medlive_location::init_fcm_and_get_token_async(project_id, api_key, app_id, sender_id).await
@@ -1263,9 +1270,37 @@ fn App() -> Element {
 
     use_effect(move || {
         let current_status = audio_call_status();
-        if matches!(current_status.as_str(), "ended" | "failed" | "call declined") && active_audio_call.peek().is_some() {
-            active_audio_call.set(None);
+        if matches!(current_status.as_str(), "ended" | "failed" | "call declined") {
+            if active_audio_call.peek().is_some() {
+                active_audio_call.set(None);
+            }
+            spawn(async move {
+                let _ = medlive_location::stop_native_call_ringtone_async().await;
+                let _ = medlive_location::set_audio_communication_mode_async(false, false).await;
+            });
         }
+    });
+
+    use_effect(move || {
+        let current_uid = session().map(|s| s.user.id);
+        let ringing_call = active_audio_call().filter(|c| {
+            c.status == "ringing" && c.initiated_by.as_deref() != current_uid.as_deref()
+        });
+        spawn(async move {
+            if let Some(call) = ringing_call {
+                let key = format!("call:{}", call.id);
+                let _ = medlive_location::start_native_call_ringtone_async(
+                    &key,
+                    "incoming_call",
+                    "Incoming Call from Doctor",
+                    "Your Medlive doctor is calling you for your consultation. Tap to answer.",
+                    &call.consultation_id,
+                )
+                .await;
+            } else {
+                let _ = medlive_location::stop_native_call_ringtone_async().await;
+            }
+        });
     });
 
     let styles = use_memo(clinical_stylesheet);

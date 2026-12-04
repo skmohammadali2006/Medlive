@@ -1,0 +1,30 @@
+# Edge Function gateway configuration for the Medlive Doctor Supabase project.
+# All functions below accept authenticated Patient JWTs (issued by the Patient project)
+# or verified internal service-role keys, and perform strict auth verification inside Deno.
+
+[functions.push-tokens]
+verify_jwt = false
+
+[functions.request-consultation]
+verify_jwt = false
+
+[functions.audio-call]
+verify_jwt = false
+
+[functions.consultation-chat]
+verify_jwt = false
+
+[functions.consultation-attachment]
+verify_jwt = false
+
+[functions.r2-files]
+verify_jwt = false
+
+[functions.patient-wallet]
+verify_jwt = false
+
+[functions.my-consultations]
+verify_jwt = false
+
+[functions.review-doctor-withdrawal]
+verify_jwt = false

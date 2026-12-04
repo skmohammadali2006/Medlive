@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const MEDLIVE_URL = Deno.env.get("MEDLIVE_PATIENT_SUPABASE_URL") ?? "https://psfbuzkgbvusqmiogrmt.supabase.co";
 const MEDLIVE_PUBLISHABLE_KEY = Deno.env.get("MEDLIVE_PATIENT_SUPABASE_PUBLISHABLE_KEY") ?? "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
-const OFFER_LEASE_SECONDS = 25;
+const OFFER_LEASE_SECONDS = 30;
 const MAX_OFFER_ATTEMPTS = 10;
 
 const cors = {
@@ -62,7 +62,7 @@ async function readConsultation(doctorUrl: string, serviceRoleKey: string, reque
   const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
   url.searchParams.set(
     "select",
-    "id,patient_id,doctor_id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
+    "id,patient_id,doctor_id,patient_display_name,patient_locality,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
   );
   url.searchParams.set("id", `eq.${requestId}`);
   url.searchParams.set("limit", "1");
@@ -76,7 +76,7 @@ async function readLatestActivePatientConsultation(doctorUrl: string, serviceRol
   const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
   url.searchParams.set(
     "select",
-    "id,patient_id,doctor_id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
+    "id,patient_id,doctor_id,patient_display_name,patient_locality,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
   );
   url.searchParams.set("patient_id", `eq.${patientId}`);
   url.searchParams.set("status", "in.(payment_pending,pending,offered,accepted,in_progress)");
@@ -230,6 +230,8 @@ async function sendPushNotification(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "apikey": serviceRoleKey,
+        "Authorization": `Bearer ${serviceRoleKey}`,
         "x-medlive-internal-key": serviceRoleKey,
       },
       body: JSON.stringify({ action: "dispatch", ...payload }),

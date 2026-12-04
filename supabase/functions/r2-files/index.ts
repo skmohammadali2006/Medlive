@@ -807,6 +807,8 @@ Deno.serve(async (req: Request) => {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
+              "apikey": serviceKey,
+              "Authorization": `Bearer ${serviceKey}`,
               "x-medlive-internal-key": serviceKey,
             },
             body: JSON.stringify({
