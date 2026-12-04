@@ -53,6 +53,16 @@ pub const MOBILE_NAVIGATION_AND_PTR_JS: &str = r#"
       window.__medliveEmit('back');
     });
 
+    window.addEventListener('medlive-push', (e) => {
+      try {
+        const detail = e && e.detail ? e.detail : '';
+        const payload = typeof detail === 'string' ? detail : JSON.stringify(detail || {});
+        if (payload) {
+          window.__medliveEmit('push:' + payload);
+        }
+      } catch (_) {}
+    });
+
     let startY = 0;
     let pulling = false;
     let triggered = false;
@@ -218,6 +228,7 @@ mod tests {
         assert!(css.contains(".ml-modal-sheet"));
         assert!(css.contains(".ml-ptr-indicator"));
         assert!(MOBILE_NAVIGATION_AND_PTR_JS.contains("ml-walk-fab"));
+        assert!(MOBILE_NAVIGATION_AND_PTR_JS.contains("medlive-push"));
         assert!(css.contains("prefers-color-scheme: dark"));
     }
 

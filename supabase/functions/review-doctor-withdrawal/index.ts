@@ -99,6 +99,41 @@ Deno.serve(async (req: Request) => {
 
   const raw = await response.json();
   const row = Array.isArray(raw) ? raw[0] : raw;
+  if (row?.doctor_id) {
+    try {
+      const amountRupees = (Number(row.amount_paise ?? 0) / 100).toFixed(2);
+      const title = decision === "paid"
+        ? "Doctor Payout Settled"
+        : decision === "processing"
+          ? "Withdrawal Processing"
+          : "Withdrawal Request Update";
+      const body = decision === "paid"
+        ? `₹${amountRupees} has been settled to your account${reference ? ` (Ref: ${reference})` : ""}.`
+        : decision === "processing"
+          ? `Your ₹${amountRupees} withdrawal request is being processed.`
+          : `Your ₹${amountRupees} withdrawal request was declined${note ? `: ${note}` : ". Funds remain in your available balance."}`;
+      await fetch(`${base}/functions/v1/push-tokens`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-medlive-internal-key": serviceKey,
+        },
+        body: JSON.stringify({
+          action: "dispatch",
+          app_target: "medlive_doctor",
+          user_ids: [String(row.doctor_id)],
+          notification_type: "withdrawal_update",
+          channel: "medlive_updates",
+          title,
+          body,
+          data: { withdrawal_id: String(row.id ?? withdrawalId), status: String(row.status ?? decision) },
+        }),
+        signal: AbortSignal.timeout(2500),
+      });
+    } catch (err) {
+      console.error("Withdrawal push dispatch warning:", err);
+    }
+  }
   return reply(200, {
     withdrawal_id: row?.id ?? withdrawalId,
     doctor_id: row?.doctor_id,

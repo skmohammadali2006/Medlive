@@ -23,4 +23,5 @@ export interface Env {
   R2_ACCESS_KEY_ID?: string;
   R2_BUCKET_NAME?: string;
   PAYMENT_PROVIDER_WEBHOOK_SECRET?: string;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
 }

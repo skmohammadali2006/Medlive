@@ -408,6 +408,7 @@ fn App() -> Element {
     let mut wallet_error = use_signal(|| None::<String>);
     let mut wallet_notice = use_signal(|| None::<String>);
     let mut walk_open = use_signal(|| false);
+    let mut walk_reminder = use_signal(medlive_location::WalkReminderSettings::default);
     let mut walk_summary = use_signal(|| None::<medlive_supabase::WalkSummary>);
     let mut walk_device = use_signal(medlive_location::DeviceStepSnapshot::default);
     let mut walk_busy = use_signal(|| false);
@@ -460,6 +461,8 @@ fn App() -> Element {
     let mut request_notice = use_signal(|| None::<String>);
     let mut is_new_profile = use_signal(|| true);
     let mut is_loading = use_signal(|| false);
+    let mut registered_push_user = use_signal(|| None::<String>);
+    let mut registered_fcm_token = use_signal(|| None::<String>);
     let mut delete_modal_open = use_signal(|| false);
     let mut delete_confirmed = use_signal(|| false);
     let mut delete_busy = use_signal(|| false);
@@ -867,7 +870,288 @@ fn App() -> Element {
                             session.set(Some(active_session));
                         });
                     }
+                    other if other.starts_with("push:") => {
+                        let raw_json = other.strip_prefix("push:").unwrap_or("").to_string();
+                        let Some(push) = medlive_location::parse_push_event(&raw_json) else {
+                            continue;
+                        };
+                        let Some(client) = api.read().as_ref().ok().cloned() else {
+                            continue;
+                        };
+                        let Some(mut active_session) = (*session.peek()).clone() else {
+                            continue;
+                        };
+                        let (doctor_url, doctor_key) = doctor_endpoint_config();
+                        spawn(async move {
+                            if push.notification_type == "fcm_token" && !push.fcm_token.trim().is_empty() {
+                                let token = push.fcm_token.trim().to_string();
+                                registered_fcm_token.set(Some(token.clone()));
+                                if let Ok(updated) = client
+                                    .register_push_token(
+                                        &active_session,
+                                        &doctor_url,
+                                        &doctor_key,
+                                        &token,
+                                        Some("medlive-android"),
+                                    )
+                                    .await
+                                {
+                                    session.set(Some(updated));
+                                }
+                                return;
+                            }
+
+                            if matches!(
+                                push.notification_type.as_str(),
+                                "incoming_call" | "consultation_accepted" | "chat_message" | "chat_attachment" | "prescription_issued" | "consultation_completed" | "consultation_expired"
+                            ) {
+                                if let Ok((updated, rows)) = client
+                                    .list_patient_consultations(&active_session, &doctor_url, &doctor_key)
+                                    .await
+                                {
+                                    active_session = updated;
+                                    consultations.set(rows);
+                                    consultation_error.set(None);
+                                }
+                            }
+
+                            let cid = push.consultation_id.trim().to_string();
+                            let active_chat = selected_chat_id.peek().clone();
+                            let should_navigate = push.tapped || push.notification_type == "incoming_call";
+                            if !cid.is_empty() {
+                                if should_navigate
+                                    && matches!(
+                                        push.notification_type.as_str(),
+                                        "incoming_call" | "consultation_accepted" | "chat_message" | "chat_attachment"
+                                    )
+                                {
+                                    selected.set(UserTab::Activity);
+                                    selected_chat_id.set(Some(cid.clone()));
+                                }
+                                if active_chat.as_deref() == Some(cid.as_str())
+                                    || (push.tapped && matches!(push.notification_type.as_str(), "chat_message" | "chat_attachment"))
+                                {
+                                    if let Ok((updated, messages)) = client
+                                        .list_consultation_messages(&active_session, &doctor_url, &doctor_key, &cid)
+                                        .await
+                                    {
+                                        active_session = updated;
+                                        chat_messages.set(messages);
+                                    }
+                                }
+                                if push.notification_type == "incoming_call" {
+                                    if let Ok((updated, call)) = client
+                                        .get_active_audio_call(&active_session, &doctor_url, &doctor_key, &cid)
+                                        .await
+                                    {
+                                        active_session = updated;
+                                        active_audio_call.set(call);
+                                    }
+                                } else if push.notification_type == "prescription_issued" {
+                                    if push.tapped {
+                                        selected.set(UserTab::Activity);
+                                    }
+                                    if let Ok((updated, rx)) = client
+                                        .list_patient_prescriptions(&active_session, &doctor_url, &doctor_key)
+                                        .await
+                                    {
+                                        active_session = updated;
+                                        patient_prescriptions.set(rx);
+                                    }
+                                }
+                            }
+
+                            if matches!(
+                                push.notification_type.as_str(),
+                                "withdrawal_update" | "wallet_credit" | "walk_reward"
+                            ) {
+                                if let Ok((updated, summary)) = client
+                                    .get_patient_wallet_summary(&active_session, &doctor_url, &doctor_key)
+                                    .await
+                                {
+                                    active_session = updated;
+                                    patient_wallet.set(Some(summary));
+                                }
+                            }
+
+                            if matches!(push.notification_type.as_str(), "walk_reward" | "walk_reminder") {
+                                if let Ok((updated, w_sum)) = client.get_walk_summary(&active_session).await {
+                                    active_session = updated;
+                                    walk_summary.set(Some(w_sum));
+                                }
+                            }
+
+                            if push.notification_type == "community_qa_reply" {
+                                if let Some(dir_client) = doctor_directory_client.read().as_ref().ok().cloned() {
+                                    if let Ok(qas) = dir_client.list_community_qa(20).await {
+                                        qa_questions.set(qas);
+                                    }
+                                }
+                            }
+
+                            if push.tapped {
+                                match push.deep_link.as_str() {
+                                    "walk_earn" => {
+                                        selected.set(UserTab::Home);
+                                        walk_open.set(true);
+                                    }
+                                    "wallet" => {
+                                        selected.set(UserTab::Home);
+                                        wallet_open.set(true);
+                                    }
+                                    "health_records" => {
+                                        selected.set(UserTab::Health);
+                                    }
+                                    "carecore_ai" => {
+                                        selected.set(UserTab::Home);
+                                        carecore_open.set(true);
+                                    }
+                                    "qa" => {
+                                        selected.set(UserTab::Home);
+                                        qa_open.set(true);
+                                    }
+                                    "activity" => {
+                                        selected.set(UserTab::Activity);
+                                    }
+                                    "call" => {
+                                        selected.set(UserTab::Call);
+                                    }
+                                    "profile" | "support" => {
+                                        selected.set(UserTab::Profile);
+                                    }
+                                    "home" => {
+                                        selected.set(UserTab::Home);
+                                    }
+                                    _ => match push.notification_type.as_str() {
+                                        "walk_reminder" | "walk_reward" => {
+                                            selected.set(UserTab::Home);
+                                            walk_open.set(true);
+                                        }
+                                        "wallet_credit" | "withdrawal_update" => {
+                                            selected.set(UserTab::Home);
+                                            wallet_open.set(true);
+                                        }
+                                        "community_qa_reply" => {
+                                            selected.set(UserTab::Home);
+                                            qa_open.set(true);
+                                        }
+                                        "support_update" => {
+                                            selected.set(UserTab::Profile);
+                                        }
+                                        _ => {}
+                                    },
+                                }
+                            }
+
+                            session.set(Some(active_session));
+                        });
+                    }
                     _ => {}
+                }
+            }
+        });
+    });
+
+    use_effect(move || {
+        if screen() != Screen::Main {
+            return;
+        }
+        let Some(active_session) = session() else {
+            return;
+        };
+        let user_id = active_session.user.id.clone();
+        if registered_push_user.peek().as_deref() == Some(user_id.as_str()) {
+            return;
+        }
+        let Some(client) = api.read().as_ref().ok().cloned() else {
+            return;
+        };
+        registered_push_user.set(Some(user_id.clone()));
+        let (doctor_url, doctor_key) = doctor_endpoint_config();
+        let project_id = option_env!("MEDLIVE_FIREBASE_PROJECT_ID").unwrap_or("");
+        let api_key = option_env!("MEDLIVE_FIREBASE_API_KEY").unwrap_or("");
+        let app_id = option_env!("MEDLIVE_PATIENT_FIREBASE_APP_ID").unwrap_or("");
+        let sender_id = option_env!("MEDLIVE_FIREBASE_MESSAGING_SENDER_ID").unwrap_or("");
+        spawn(async move {
+            if !medlive_location::check_notification_permission_async().await {
+                let _ = medlive_location::request_notification_permission_async().await;
+            }
+            if let Ok(Some(fcm_token)) =
+                medlive_location::init_fcm_and_get_token_async(project_id, api_key, app_id, sender_id).await
+            {
+                registered_fcm_token.set(Some(fcm_token.clone()));
+                if let Ok(updated) = client
+                    .register_push_token(
+                        &active_session,
+                        &doctor_url,
+                        &doctor_key,
+                        &fcm_token,
+                        Some("medlive-android"),
+                    )
+                    .await
+                {
+                    session.set(Some(updated));
+                }
+            }
+            let current_reminder = medlive_location::get_walk_reminder_settings_async().await;
+            let synced_reminder = if current_reminder.enabled {
+                medlive_location::schedule_walk_reminder_async(
+                    true,
+                    current_reminder.hour,
+                    current_reminder.minute,
+                    10000,
+                )
+                .await
+            } else {
+                current_reminder
+            };
+            walk_reminder.set(synced_reminder);
+
+            if let Some(pending_raw) = medlive_location::consume_pending_push_intent() {
+                if let Some(push) = medlive_location::parse_push_event(&pending_raw) {
+                    if !push.consultation_id.trim().is_empty() {
+                        selected.set(UserTab::Activity);
+                        selected_chat_id.set(Some(push.consultation_id));
+                    } else {
+                        match push.deep_link.as_str() {
+                            "walk_earn" => {
+                                selected.set(UserTab::Home);
+                                walk_open.set(true);
+                            }
+                            "wallet" => {
+                                selected.set(UserTab::Home);
+                                wallet_open.set(true);
+                            }
+                            "health_records" => selected.set(UserTab::Health),
+                            "carecore_ai" => {
+                                selected.set(UserTab::Home);
+                                carecore_open.set(true);
+                            }
+                            "qa" => {
+                                selected.set(UserTab::Home);
+                                qa_open.set(true);
+                            }
+                            "activity" => selected.set(UserTab::Activity),
+                            "call" => selected.set(UserTab::Call),
+                            "profile" | "support" => selected.set(UserTab::Profile),
+                            _ => match push.notification_type.as_str() {
+                                "walk_reminder" | "walk_reward" => {
+                                    selected.set(UserTab::Home);
+                                    walk_open.set(true);
+                                }
+                                "wallet_credit" | "withdrawal_update" => {
+                                    selected.set(UserTab::Home);
+                                    wallet_open.set(true);
+                                }
+                                "community_qa_reply" => {
+                                    selected.set(UserTab::Home);
+                                    qa_open.set(true);
+                                }
+                                "support_update" => selected.set(UserTab::Profile),
+                                _ => {}
+                            },
+                        }
+                    }
                 }
             }
         });
@@ -3640,11 +3924,23 @@ fn App() -> Element {
                         onclick: move |_| {
                             let active_session = session();
                             let api_client = api.read().clone();
+                            let fcm_token = registered_fcm_token.peek().clone();
                             is_loading.set(true);
                             spawn(async move {
                                 if let (Some(active_session), Ok(client)) = (active_session, api_client) {
+                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                    let _ = client
+                                        .unregister_push_token(
+                                            &active_session,
+                                            &doctor_url,
+                                            &doctor_key,
+                                            fcm_token.as_deref(),
+                                        )
+                                        .await;
                                     let _ = client.sign_out(&active_session).await;
                                 }
+                                registered_push_user.set(None);
+                                registered_fcm_token.set(None);
                                 session.set(None);
                                 profile.set(None);
                                 password.set(String::new());
@@ -4435,10 +4731,47 @@ fn App() -> Element {
                                             SvgIcon { icon: ClinicalIcon::Back, size: 15 }
                                             span { "Back" }
                                         }
-                                        div {
-                                            class: if sensor_ready { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
-                                            span { class: "ml-walk-sensor-dot" }
-                                            span { if sensor_ready { "Live Sensor" } else { "Permission Needed" } }
+                                        div { style: "display:flex;align-items:center;gap:6px;",
+                                            {
+                                                let rem = walk_reminder();
+                                                let rem_label = if rem.enabled {
+                                                    format!("Reminder {:02}:{:02}", rem.hour, rem.minute)
+                                                } else {
+                                                    "Reminder Off".to_string()
+                                                };
+                                                let goal_val = w_sum.as_ref().map(|s| s.daily_step_goal as i32).unwrap_or(10000);
+                                                rsx! {
+                                                    button {
+                                                        class: if rem.enabled { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
+                                                        title: "Toggle daily Walk & Earn step reminder",
+                                                        onclick: move |_| {
+                                                            let next_enabled = !walk_reminder.peek().enabled;
+                                                            let h = walk_reminder.peek().hour;
+                                                            let m = walk_reminder.peek().minute;
+                                                            spawn(async move {
+                                                                let updated = medlive_location::schedule_walk_reminder_async(
+                                                                    next_enabled,
+                                                                    h,
+                                                                    m,
+                                                                    goal_val,
+                                                                ).await;
+                                                                walk_reminder.set(updated.clone());
+                                                                walk_notice.set(Some(if updated.enabled {
+                                                                    format!("Daily Walk & Earn reminder active at {:02}:{:02}.", updated.hour, updated.minute)
+                                                                } else {
+                                                                    "Daily Walk & Earn reminders paused.".to_string()
+                                                                }));
+                                                            });
+                                                        },
+                                                        span { "{rem_label}" }
+                                                    }
+                                                }
+                                            }
+                                            div {
+                                                class: if sensor_ready { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
+                                                span { class: "ml-walk-sensor-dot" }
+                                                span { if sensor_ready { "Live Sensor" } else { "Permission Needed" } }
+                                            }
                                         }
                                     }
 
@@ -4619,6 +4952,12 @@ fn App() -> Element {
                                                                 walk_summary.set(Some(updated));
                                                                 if gained > 0 {
                                                                     walk_notice.set(Some(format!("Synced {latest_steps} steps and credited +{gained} coins!")));
+                                                                    let _ = medlive_location::show_local_notification_async(
+                                                                        "walk_reward",
+                                                                        "Walk & Earn Coins Earned!",
+                                                                        &format!("Synced {latest_steps} steps and credited +{gained} coins to your balance."),
+                                                                        "walk_earn",
+                                                                    ).await;
                                                                 } else {
                                                                     walk_notice.set(Some(format!("Synced {latest_steps} steps for today.")));
                                                                 }
@@ -4969,6 +5308,12 @@ fn App() -> Element {
                                                                     walk_withdraw_dest.set(String::new());
                                                                     let rs = format!("₹{:.2}", (coins as f64) * 0.10);
                                                                     walk_notice.set(Some(format!("Withdrawal request for {rs} ({coins} coins) submitted.")));
+                                                                    let _ = medlive_location::show_local_notification_async(
+                                                                        "walk_reward",
+                                                                        "Walk & Earn Payout Requested",
+                                                                        &format!("Your request for {rs} ({coins} coins) has been submitted for settlement."),
+                                                                        "walk_earn",
+                                                                    ).await;
                                                                 }
                                                                 Err(err) => walk_error.set(Some(err.to_string())),
                                                             }

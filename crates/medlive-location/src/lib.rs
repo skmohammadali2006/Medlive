@@ -606,6 +606,58 @@ mod android_bridge {
     ) -> std::result::Result<String, String> {
         call_string_method(plugin, "readDeviceTodayStepsJson", None)
     }
+
+    #[allow(non_snake_case)]
+    pub(super) fn checkNotificationPermissionJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "checkNotificationPermissionJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn requestNotificationPermissionJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "requestNotificationPermissionJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn initFcmAndGetTokenJson(
+        plugin: &GeolocationPlugin,
+        firebase_config_json: String,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "initFcmAndGetTokenJson", Some(&firebase_config_json))
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn consumePendingPushIntentJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "consumePendingPushIntentJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn getWalkReminderSettingsJson(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "getWalkReminderSettingsJson", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn scheduleWalkReminderJson(
+        plugin: &GeolocationPlugin,
+        config_json: String,
+    ) -> std::result::Result<String, String> {
+        call_string_method(plugin, "scheduleWalkReminderJson", Some(&config_json))
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn showLocalNotificationJson(
+        plugin: &GeolocationPlugin,
+        payload_json: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "showLocalNotificationJson", Some(&payload_json))
+    }
 }
 
 /// Live GPS position with human-readable locality label.
@@ -900,6 +952,291 @@ pub async fn read_device_today_steps_async() -> Result<DeviceStepSnapshot> {
     }
 }
 
+/// Checks whether Android notification delivery (`POST_NOTIFICATIONS`) is granted.
+pub async fn check_notification_permission_async() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-notif-check".to_string())
+            .spawn(move || {
+                let granted = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::checkNotificationPermissionJson(&p).ok())
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|v| v.get("granted").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false);
+                let _ = sender.send(granted);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Requests Android `POST_NOTIFICATIONS` runtime permission on Android 13+ (no-op on older versions).
+pub async fn request_notification_permission_async() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-notif-req".to_string())
+            .spawn(move || {
+                let granted = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::requestNotificationPermissionJson(&p).ok())
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|v| v.get("granted").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false);
+                let _ = sender.send(granted);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Initializes Firebase Messaging with build/runtime options and returns the FCM device token (`Ok(None)` if unconfigured).
+pub async fn init_fcm_and_get_token_async(
+    project_id: &str,
+    api_key: &str,
+    application_id: &str,
+    messaging_sender_id: &str,
+) -> Result<Option<String>> {
+    #[cfg(target_os = "android")]
+    {
+        let cfg = serde_json::json!({
+            "projectId": project_id,
+            "apiKey": api_key,
+            "applicationId": application_id,
+            "messagingSenderId": messaging_sender_id,
+        })
+        .to_string();
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("medlive-fcm-init".to_string())
+            .spawn(move || {
+                let res = (|| -> Result<Option<String>> {
+                    let plugin = GeolocationPlugin::new()?;
+                    let raw = android_bridge::initFcmAndGetTokenJson(&plugin, cfg)?;
+                    let val: serde_json::Value = serde_json::from_str(&raw)?;
+                    let token = val
+                        .get("token")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if token.is_none() {
+                        if let Some(err) = val.get("error").and_then(serde_json::Value::as_str) {
+                            return Err(LocationError::Bridge(err.to_string()));
+                        }
+                    }
+                    Ok(token)
+                })();
+                let _ = sender.send(res);
+            })
+            .map_err(|err| LocationError::Bridge(format!("Unable to initialize push notifications: {err}")))?;
+
+        receiver
+            .await
+            .map_err(|_| LocationError::Bridge("FCM initialization interrupted.".to_string()))?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (project_id, api_key, application_id, messaging_sender_id);
+        Ok(None)
+    }
+}
+
+/// Parsed push event delivered via native FCM background service or foreground JS bridge.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct PushNotificationEvent {
+    #[serde(default)]
+    pub notification_type: String,
+    #[serde(default)]
+    pub consultation_id: String,
+    #[serde(default)]
+    pub call_session_id: String,
+    #[serde(default)]
+    pub room_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub fcm_token: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub deep_link: String,
+    #[serde(default)]
+    pub tapped: bool,
+}
+
+/// Persisted daily Walk & Earn local reminder schedule settings.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WalkReminderSettings {
+    pub enabled: bool,
+    pub hour: i32,
+    pub minute: i32,
+}
+
+impl Default for WalkReminderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hour: 18,
+            minute: 30,
+        }
+    }
+}
+
+/// Reads the current daily Walk & Earn reminder schedule from Android preferences.
+pub async fn get_walk_reminder_settings_async() -> WalkReminderSettings {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-walk-rem-get".to_string())
+            .spawn(move || {
+                let settings = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::getWalkReminderSettingsJson(&p).ok())
+                    .and_then(|raw| serde_json::from_str::<WalkReminderSettings>(&raw).ok())
+                    .unwrap_or_default();
+                let _ = sender.send(settings);
+            })
+            .is_err()
+        {
+            return WalkReminderSettings::default();
+        }
+        receiver.await.unwrap_or_default()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        WalkReminderSettings::default()
+    }
+}
+
+/// Enables, disables, or reschedules the daily Walk & Earn step reminder notification.
+pub async fn schedule_walk_reminder_async(
+    enabled: bool,
+    hour: i32,
+    minute: i32,
+    daily_goal: i32,
+) -> WalkReminderSettings {
+    #[cfg(target_os = "android")]
+    {
+        let cfg = serde_json::json!({
+            "enabled": enabled,
+            "hour": hour,
+            "minute": minute,
+            "dailyGoal": daily_goal,
+        })
+        .to_string();
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-walk-rem-set".to_string())
+            .spawn(move || {
+                let settings = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::scheduleWalkReminderJson(&p, cfg).ok())
+                    .and_then(|raw| serde_json::from_str::<WalkReminderSettings>(&raw).ok())
+                    .unwrap_or(WalkReminderSettings { enabled, hour, minute });
+                let _ = sender.send(settings);
+            })
+            .is_err()
+        {
+            return WalkReminderSettings { enabled, hour, minute };
+        }
+        receiver.await.unwrap_or(WalkReminderSettings { enabled, hour, minute })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = daily_goal;
+        WalkReminderSettings { enabled, hour, minute }
+    }
+}
+
+/// Displays a local Android notification (e.g., Walk & Earn milestone or payout confirmation).
+pub async fn show_local_notification_async(
+    notification_type: &str,
+    title: &str,
+    body: &str,
+    deep_link: &str,
+) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let payload = serde_json::json!({
+            "notificationType": notification_type,
+            "title": title,
+            "body": body,
+            "deepLink": deep_link,
+        })
+        .to_string();
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-local-notif".to_string())
+            .spawn(move || {
+                let ok = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::showLocalNotificationJson(&p, payload).ok())
+                    == Some(1);
+                let _ = sender.send(ok);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (notification_type, title, body, deep_link);
+        false
+    }
+}
+
+/// Parses a JSON payload emitted by `MedliveFirebaseMessagingService` or `consume_pending_push_intent`.
+pub fn parse_push_event(raw: &str) -> Option<PushNotificationEvent> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<PushNotificationEvent>(trimmed).ok()
+}
+
+/// Consumes any pending notification payload saved when the user tapped a notification to launch the app.
+pub fn consume_pending_push_intent() -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        let plugin = GeolocationPlugin::new().ok()?;
+        let raw = android_bridge::consumePendingPushIntentJson(&plugin).ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
 #[cfg(target_os = "android")]
 pub use android_bridge::GeolocationPlugin;
 
@@ -997,5 +1334,26 @@ mod tests {
         assert_eq!(snap.permission, PermissionState::Granted);
         assert_eq!(snap.today_steps, 3450);
         assert_eq!(snap.hardware_total, 182340);
+    }
+
+    #[test]
+    fn parses_fcm_push_event_payloads() {
+        let live = parse_push_event(
+            r#"{"notification_type":"incoming_offer","consultation_id":"abc-123","title":"Incoming","body":"Patient waiting"}"#,
+        )
+        .unwrap();
+        assert_eq!(live.notification_type, "incoming_offer");
+        assert_eq!(live.consultation_id, "abc-123");
+        assert!(!live.tapped);
+
+        let tapped = parse_push_event(
+            r#"{"notification_type":"incoming_call","consultation_id":"abc-456","call_session_id":"c-1","tapped":true}"#,
+        )
+        .unwrap();
+        assert_eq!(tapped.notification_type, "incoming_call");
+        assert_eq!(tapped.call_session_id, "c-1");
+        assert!(tapped.tapped);
+
+        assert!(parse_push_event("   ").is_none());
     }
 }

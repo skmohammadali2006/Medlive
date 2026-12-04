@@ -2918,7 +2918,9 @@ impl SupabaseClient {
         request_id: &str,
     ) -> Result<AuthSession, SupabaseError> {
         let accepted_session = self.update_doctor_request_status(session, request_id, "accepted").await?;
-        self.update_doctor_request_status(&accepted_session, request_id, "in_progress").await
+        let started_session = self.update_doctor_request_status(&accepted_session, request_id, "in_progress").await?;
+        let _ = self.notify_consultation_status_push(&started_session, request_id).await;
+        Ok(started_session)
     }
 
     pub async fn update_doctor_request_status(
@@ -2950,8 +2952,98 @@ impl SupabaseClient {
                 &valid_session,
             ).json(&patch).send().await.map_err(|_| SupabaseError::Network)?;
             Self::expect_success(response).await?;
+            if status == "completed" {
+                let _ = self.notify_consultation_status_push(&valid_session, request_id).await;
+            }
         }
         Ok(valid_session)
+    }
+
+    /// Registers an Android FCM token for instant notifications in either app.
+    pub async fn register_push_token(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        fcm_token: &str,
+        device_label: Option<&str>,
+    ) -> Result<AuthSession, SupabaseError> {
+        let trimmed_token = fcm_token.trim();
+        if trimmed_token.is_empty() {
+            return Ok(session.clone());
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = doctor_project_url.trim().trim_end_matches('/');
+        if base.is_empty() || doctor_publishable_key.trim().is_empty() {
+            return Ok(valid_session);
+        }
+        let url = format!("{base}/functions/v1/push-tokens");
+        let response = self
+            .http
+            .post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "action": "register",
+                "fcm_token": trimmed_token,
+                "platform": "android",
+                "device_label": device_label,
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    /// Unregisters the user's FCM token(s) on sign-out.
+    pub async fn unregister_push_token(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        fcm_token: Option<&str>,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = doctor_project_url.trim().trim_end_matches('/');
+        if base.is_empty() || doctor_publishable_key.trim().is_empty() {
+            return Ok(valid_session);
+        }
+        let url = format!("{base}/functions/v1/push-tokens");
+        let response = self
+            .http
+            .post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "action": "unregister",
+                "fcm_token": fcm_token.unwrap_or(""),
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(valid_session)
+    }
+
+    /// Triggers a server-verified consultation status notification to the patient from the assigned doctor's project.
+    pub async fn notify_consultation_status_push(
+        &self,
+        session: &AuthSession,
+        consultation_id: &str,
+    ) -> Result<(), SupabaseError> {
+        let url = format!("{}/functions/v1/push-tokens", self.base_url.trim_end_matches('/'));
+        let response = self
+            .authenticated_headers(self.http.post(url), session)
+            .json(&json!({
+                "action": "consultation_status",
+                "consultation_id": consultation_id,
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
+        Ok(())
     }
 
     pub async fn list_doctor_ledger(
@@ -3345,6 +3437,15 @@ impl SupabaseClient {
         let value: Value = Self::read_json(response).await?;
         let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
         let parsed: CommunityQaAnswer = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
+        let notify_url = format!("{}/functions/v1/push-tokens", self.base_url.trim_end_matches('/'));
+        let _ = self
+            .authenticated_headers(self.http.post(notify_url), &valid_session)
+            .json(&json!({
+                "action": "community_qa_reply",
+                "question_id": question_id,
+            }))
+            .send()
+            .await;
         Ok((valid_session, parsed))
     }
 

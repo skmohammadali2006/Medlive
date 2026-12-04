@@ -621,9 +621,69 @@ export function CareCoreAiPage({ identity }: { identity: AdminIdentity }) {
  * 9) Communication & Moderation (Section I — Preview Modal + History)
  * ========================================================================== */
 const CAMPAIGN_TEMPLATES = [
-  { label: "Custom Message", title: "", body: "" },
-  { label: "Scheduled Maintenance", title: "Scheduled Medlive Maintenance", body: "Medlive audio consultations will undergo planned maintenance tonight from 02:00 to 02:30 IST." },
-  { label: "Emergency Service Advisory", title: "Urgent Medical Desk Active", body: "For life-threatening emergencies please call 112 immediately. Verified physicians are online on Medlive." },
+  {
+    label: "Custom Notification",
+    type: "custom",
+    audience: "all_patients",
+    deepLink: "home",
+    priority: "standard",
+    title: "",
+    body: "",
+  },
+  {
+    label: "Walk & Earn Daily Step Reminder",
+    type: "walk_earn",
+    audience: "all_patients",
+    deepLink: "walk_earn",
+    priority: "standard",
+    title: "Don't miss today's Walk & Earn coins!",
+    body: "Sync your steps in Medlive Walk & Earn before midnight to claim your daily coins and redeem them toward consultations.",
+  },
+  {
+    label: "Promotional Wallet & Consult Offer",
+    type: "promotional",
+    audience: "all_patients",
+    deepLink: "wallet",
+    priority: "standard",
+    title: "Instant Verified Doctor Consultations at ₹200",
+    body: "Top up your MedLive Wallet or use your Walk & Earn coins to connect with verified specialists in under 60 seconds.",
+  },
+  {
+    label: "Health Checkup & Records Reminder",
+    type: "reminder",
+    audience: "all_patients",
+    deepLink: "health_records",
+    priority: "standard",
+    title: "Keep your Health Records ready",
+    body: "Upload your recent lab reports and past prescriptions in Medlive so your doctor can review them instantly on audio calls.",
+  },
+  {
+    label: "Doctor Availability Reminder",
+    type: "reminder",
+    audience: "all_doctors",
+    deepLink: "doctor_requests",
+    priority: "standard",
+    title: "Patients are looking for consultations now",
+    body: "Switch your Medlive Care status to Online to receive instant patient audio consultation requests.",
+  },
+  {
+    label: "Scheduled Maintenance",
+    type: "announcement",
+    audience: "both_apps",
+    deepLink: "home",
+    priority: "standard",
+    title: "Scheduled Medlive Maintenance",
+    body: "Medlive audio consultations will undergo planned maintenance tonight from 02:00 to 02:30 IST.",
+  },
+  {
+    label: "Emergency Service Advisory",
+    type: "emergency_broadcast",
+    audience: "emergency_broadcast",
+    deepLink: "home",
+    priority: "urgent",
+    title: "Urgent Medical Desk Active",
+    body: "For life-threatening emergencies please call 112 immediately. Verified physicians are online on Medlive.",
+  },
 ];
 
 export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
@@ -631,6 +691,10 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [audience, setAudience] = useState("all_patients");
+  const [notificationType, setNotificationType] = useState("promotional");
+  const [customTypeLabel, setCustomTypeLabel] = useState("");
+  const [priority, setPriority] = useState<"standard" | "urgent">("standard");
+  const [deepLink, setDeepLink] = useState("home");
   const [targetUserId, setTargetUserId] = useState("");
   const [previewOpen, setPreviewOpen] = useState(false);
   const [modModal, setModModal] = useState<{ id: string; status: "warned" | "blocked" | "dismissed" } | null>(null);
@@ -646,19 +710,34 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
   }, []);
 
   const sendCampaign = async (mode: "draft" | "send_now") => {
-    await apiRequest("/api/communications/campaigns", {
+    const res = await apiRequest<{
+      ok: boolean;
+      push_delivery?: { configured: boolean; targets: number; sent: number; failed: number };
+    }>("/api/communications/campaigns", {
       method: "POST",
       body: JSON.stringify({
         title,
         body,
         audience,
+        notification_type: notificationType,
+        custom_type_label: notificationType === "custom" ? customTypeLabel : undefined,
+        deep_link: deepLink,
+        priority,
         target_user_id: audience.startsWith("single_") ? targetUserId.trim() || null : null,
         mode,
       }),
     });
-    setNotice(mode === "send_now" ? "Campaign recorded & dispatched cleanly." : "Campaign draft saved.");
+    const delivery = res.push_delivery;
+    setNotice(
+      mode === "send_now"
+        ? delivery
+          ? `Dispatched (${delivery.sent}/${delivery.targets} devices delivered${delivery.configured ? "" : "; FCM secret not yet configured"}).`
+          : "Campaign recorded & dispatched cleanly."
+        : "Campaign draft saved.",
+    );
     setTitle("");
     setBody("");
+    setCustomTypeLabel("");
     setTargetUserId("");
     setPreviewOpen(false);
     await load();
@@ -682,8 +761,8 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Communication &amp; Moderation</h1>
-          <p className="page-subtitle">Targeted push notifications, emergency banners, delivery history &amp; abuse moderation</p>
+          <h1 className="page-title">Communication &amp; Custom Push Studio</h1>
+          <p className="page-subtitle">Send promotional, reminder, Walk &amp; Earn, announcement, urgent, or custom notifications across both apps</p>
         </div>
       </div>
       {notice ? <div className="banner success">{notice}</div> : null}
@@ -696,23 +775,67 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
               className="select"
               onChange={(e) => {
                 const tpl = CAMPAIGN_TEMPLATES.find((t) => t.label === e.target.value);
-                if (tpl && tpl.title) {
-                  setTitle(tpl.title);
-                  setBody(tpl.body);
+                if (tpl) {
+                  setNotificationType(tpl.type);
+                  setAudience(tpl.audience);
+                  setDeepLink(tpl.deepLink);
+                  setPriority(tpl.priority as "standard" | "urgent");
+                  if (tpl.title) {
+                    setTitle(tpl.title);
+                    setBody(tpl.body);
+                  }
                 }
               }}
             >
               {CAMPAIGN_TEMPLATES.map((t) => (
-                <option key={t.label} value={t.label}>Template: {t.label}</option>
+                <option key={t.label} value={t.label}>Preset: {t.label}</option>
               ))}
             </select>
-            <select className="select" value={audience} onChange={(e) => setAudience(e.target.value)}>
-              <option value="all_patients">All Patients</option>
-              <option value="all_doctors">All Doctors</option>
-              <option value="single_patient">Single Patient (by ID)</option>
-              <option value="single_doctor">Single Doctor (by ID)</option>
-              <option value="emergency_broadcast">Emergency Broadcast</option>
-            </select>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <select className="select" value={notificationType} onChange={(e) => setNotificationType(e.target.value)}>
+                <option value="promotional">Type: Promotional</option>
+                <option value="reminder">Type: Reminder</option>
+                <option value="walk_earn">Type: Walk &amp; Earn</option>
+                <option value="announcement">Type: Announcement</option>
+                <option value="alert">Type: Health / Account Alert</option>
+                <option value="emergency_broadcast">Type: Emergency Broadcast</option>
+                <option value="custom">Type: Custom...</option>
+              </select>
+              <select className="select" value={priority} onChange={(e) => setPriority(e.target.value as "standard" | "urgent")}>
+                <option value="standard">Channel: Standard Updates</option>
+                <option value="urgent">Channel: Urgent Ringtone Alert</option>
+              </select>
+            </div>
+            {notificationType === "custom" ? (
+              <input
+                className="input"
+                placeholder="Custom notification type slug (e.g. seasonal_camp, lab_discount)..."
+                value={customTypeLabel}
+                onChange={(e) => setCustomTypeLabel(e.target.value)}
+              />
+            ) : null}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <select className="select" value={audience} onChange={(e) => setAudience(e.target.value)}>
+                <option value="all_patients">Audience: All Patients</option>
+                <option value="all_doctors">Audience: All Doctors</option>
+                <option value="both_apps">Audience: Both Apps (Patients &amp; Doctors)</option>
+                <option value="single_patient">Audience: Single Patient (UUID)</option>
+                <option value="single_doctor">Audience: Single Doctor (UUID)</option>
+                <option value="emergency_broadcast">Audience: Emergency Broadcast</option>
+              </select>
+              <select className="select" value={deepLink} onChange={(e) => setDeepLink(e.target.value)}>
+                <option value="home">Open on Tap: App Home</option>
+                <option value="walk_earn">Open on Tap: Walk &amp; Earn</option>
+                <option value="wallet">Open on Tap: MedLive Wallet</option>
+                <option value="activity">Open on Tap: Consultation Activity</option>
+                <option value="health_records">Open on Tap: Health Records</option>
+                <option value="carecore_ai">Open on Tap: CareCore AI</option>
+                <option value="qa">Open on Tap: Community Q&amp;A</option>
+                <option value="doctor_requests">Open on Tap: Doctor Requests</option>
+                <option value="doctor_earnings">Open on Tap: Doctor Earnings</option>
+                <option value="doctor_profile">Open on Tap: Doctor Profile</option>
+              </select>
+            </div>
             {audience.startsWith("single_") ? (
               <input className="input" placeholder="Target User UUID..." value={targetUserId} onChange={(e) => setTargetUserId(e.target.value)} />
             ) : null}

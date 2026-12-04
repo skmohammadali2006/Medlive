@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { AdminRequestContext } from "../security/rbac";
 import { createApprovalRequest, enforcePermission, recordAuditLog } from "../security/rbac";
 import type { Env } from "../env";
+import { sendAdminFcmPush } from "../clients/fcm";
 
 export const patientRoutes = new Hono<{
   Bindings: Env;
@@ -589,6 +590,27 @@ doctorRoutes.post("/:id/verify", async (c) => {
     ipAddress: ctx.ipAddress,
     result: "success",
   });
+
+  const verificationTitle =
+    body.status === "verified"
+      ? "Medlive Doctor Profile Verified"
+      : body.status === "suspended"
+        ? "Doctor Account Suspended"
+        : body.status === "rejected"
+          ? "Verification Application Update"
+          : "Profile Under Review";
+  const verificationBody =
+    body.status === "verified"
+      ? "Congratulations! Your clinical profile is verified. Go online to receive instant consultations."
+      : body.reason.trim();
+  await sendAdminFcmPush(ctx.env, ctx.clients, {
+    appTarget: "medlive_doctor",
+    userIds: [doctorId],
+    notificationType: "doctor_verification",
+    title: verificationTitle,
+    body: verificationBody,
+    data: { verification_status: body.status },
+  }).catch(() => undefined);
 
   return c.json({ doctor: updated[0] ?? null });
 });
