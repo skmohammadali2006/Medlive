@@ -3051,34 +3051,32 @@ fn App() -> Element {
                                             is_live: false,
                                             is_paused: false,
                                             summarizing: transcript_summarizing(),
-                                            on_select_language: None,
-                                            on_toggle_pause: None,
-                                            on_summarize: (!detail.transcript_segments.is_empty()).then(|| {
-                                                EventHandler::new(move |_| {
-                                                    let cid_for_sum = detail_cid.clone();
-                                                    let client_opt = api.read().as_ref().ok().cloned();
-                                                    let sess_opt = session();
-                                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
-                                                    transcript_summarizing.set(true);
-                                                    spawn(async move {
-                                                        if let (Some(c), Some(s)) = (client_opt, sess_opt) {
-                                                            if let Ok((updated_session, sum)) = c
-                                                                .summarize_consultation_transcript(&s, &doctor_url, &doctor_key, &cid_for_sum)
-                                                                .await
-                                                            {
-                                                                session.set(Some(updated_session));
-                                                                transcript_summary.set(sum.clone());
-                                                                consultation_detail.with_mut(|det_opt| {
-                                                                    if let Some(det) = det_opt {
-                                                                        det.transcript_summary = sum.clone();
-                                                                    }
-                                                                });
-                                                            }
+                                            show_language_controls: false,
+                                            can_summarize: !detail.transcript_segments.is_empty(),
+                                            on_summarize: move |_| {
+                                                let cid_for_sum = detail_cid.clone();
+                                                let client_opt = api.read().as_ref().ok().cloned();
+                                                let sess_opt = session();
+                                                let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                transcript_summarizing.set(true);
+                                                spawn(async move {
+                                                    if let (Some(c), Some(s)) = (client_opt, sess_opt) {
+                                                        if let Ok((updated_session, sum)) = c
+                                                            .summarize_consultation_transcript(&s, &doctor_url, &doctor_key, &cid_for_sum)
+                                                            .await
+                                                        {
+                                                            session.set(Some(updated_session));
+                                                            transcript_summary.set(sum.clone());
+                                                            consultation_detail.with_mut(|det_opt| {
+                                                                if let Some(det) = det_opt {
+                                                                    det.transcript_summary = sum.clone();
+                                                                }
+                                                            });
                                                         }
-                                                        transcript_summarizing.set(false);
-                                                    });
-                                                })
-                                            }),
+                                                    }
+                                                    transcript_summarizing.set(false);
+                                                });
+                                            },
                                         }
                                     }
                                 }
@@ -3596,39 +3594,39 @@ fn App() -> Element {
                                     is_live: true,
                                     is_paused: transcript_paused(),
                                     summarizing: transcript_summarizing(),
-                                    on_select_language: Some(EventHandler::new(move |code: String| {
+                                    show_language_controls: true,
+                                    can_summarize: !transcript_segments().is_empty(),
+                                    on_select_language: move |code: String| {
                                         document::eval(&format!("window.medliveAudio?.setTranscriptLanguage('{code}');"));
                                         transcript_language.set(code);
-                                    })),
-                                    on_toggle_pause: Some(EventHandler::new(move |_| {
+                                    },
+                                    on_toggle_pause: move |_| {
                                         let next_paused = !transcript_paused();
                                         document::eval(&format!(
                                             "window.medliveAudio?.setTranscriptEnabled({});",
                                             if next_paused { "false" } else { "true" }
                                         ));
                                         transcript_paused.set(next_paused);
-                                    })),
-                                    on_summarize: (!transcript_segments().is_empty()).then(|| {
-                                        EventHandler::new(move |_| {
-                                            let cid_for_sum = live_cid.clone();
-                                            let client_opt = api.read().as_ref().ok().cloned();
-                                            let sess_opt = session();
-                                            let (doctor_url, doctor_key) = doctor_endpoint_config();
-                                            transcript_summarizing.set(true);
-                                            spawn(async move {
-                                                if let (Some(c), Some(s)) = (client_opt, sess_opt) {
-                                                    if let Ok((updated_session, sum)) = c
-                                                        .summarize_consultation_transcript(&s, &doctor_url, &doctor_key, &cid_for_sum)
-                                                        .await
-                                                    {
-                                                        session.set(Some(updated_session));
-                                                        transcript_summary.set(sum);
-                                                    }
+                                    },
+                                    on_summarize: move |_| {
+                                        let cid_for_sum = live_cid.clone();
+                                        let client_opt = api.read().as_ref().ok().cloned();
+                                        let sess_opt = session();
+                                        let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                        transcript_summarizing.set(true);
+                                        spawn(async move {
+                                            if let (Some(c), Some(s)) = (client_opt, sess_opt) {
+                                                if let Ok((updated_session, sum)) = c
+                                                    .summarize_consultation_transcript(&s, &doctor_url, &doctor_key, &cid_for_sum)
+                                                    .await
+                                                {
+                                                    session.set(Some(updated_session));
+                                                    transcript_summary.set(sum);
                                                 }
-                                                transcript_summarizing.set(false);
-                                            });
-                                        })
-                                    }),
+                                            }
+                                            transcript_summarizing.set(false);
+                                        });
+                                    },
                                 }
                             }
                         }

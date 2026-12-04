@@ -2872,41 +2872,39 @@ fn App() -> Element {
                                     is_live: tx_is_live,
                                     is_paused: transcript_paused(),
                                     summarizing: transcript_summarizing(),
-                                    on_select_language: Some(EventHandler::new(move |code: String| {
+                                    show_language_controls: tx_is_live,
+                                    can_summarize: can_summarize,
+                                    on_select_language: move |code: String| {
                                         document::eval(&format!("window.medliveAudio?.setTranscriptLanguage('{code}');"));
                                         transcript_language.set(code);
-                                    })),
-                                    on_toggle_pause: tx_is_live.then(|| {
-                                        EventHandler::new(move |_| {
-                                            let next_paused = !transcript_paused();
-                                            document::eval(&format!(
-                                                "window.medliveAudio?.setTranscriptEnabled({});",
-                                                if next_paused { "false" } else { "true" }
-                                            ));
-                                            transcript_paused.set(next_paused);
-                                        })
-                                    }),
-                                    on_summarize: can_summarize.then(|| {
-                                        EventHandler::new(move |_| {
-                                            let cid_for_sum = tx_cid.clone();
-                                            let c_opt = client.read().as_ref().cloned();
-                                            let s_opt = session();
-                                            let (doctor_url, doctor_key) = doctor_endpoint_config();
-                                            transcript_summarizing.set(true);
-                                            spawn(async move {
-                                                if let (Some(c), Some(s)) = (c_opt, s_opt) {
-                                                    if let Ok((updated_session, sum)) = c
-                                                        .summarize_consultation_transcript(&s, &doctor_url, &doctor_key, &cid_for_sum)
-                                                        .await
-                                                    {
-                                                        session.set(Some(updated_session));
-                                                        transcript_summary.set(sum);
-                                                    }
+                                    },
+                                    on_toggle_pause: move |_| {
+                                        let next_paused = !transcript_paused();
+                                        document::eval(&format!(
+                                            "window.medliveAudio?.setTranscriptEnabled({});",
+                                            if next_paused { "false" } else { "true" }
+                                        ));
+                                        transcript_paused.set(next_paused);
+                                    },
+                                    on_summarize: move |_| {
+                                        let cid_for_sum = tx_cid.clone();
+                                        let c_opt = client.read().as_ref().cloned();
+                                        let s_opt = session();
+                                        let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                        transcript_summarizing.set(true);
+                                        spawn(async move {
+                                            if let (Some(c), Some(s)) = (c_opt, s_opt) {
+                                                if let Ok((updated_session, sum)) = c
+                                                    .summarize_consultation_transcript(&s, &doctor_url, &doctor_key, &cid_for_sum)
+                                                    .await
+                                                {
+                                                    session.set(Some(updated_session));
+                                                    transcript_summary.set(sum);
                                                 }
-                                                transcript_summarizing.set(false);
-                                            });
-                                        })
-                                    }),
+                                            }
+                                            transcript_summarizing.set(false);
+                                        });
+                                    },
                                 }
                             }
                         }

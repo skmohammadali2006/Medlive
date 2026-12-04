@@ -669,6 +669,8 @@ pub fn LiveAudioTranscriberCard(
     is_live: bool,
     is_paused: bool,
     summarizing: bool,
+    #[props(default = false)] show_language_controls: bool,
+    #[props(default = false)] can_summarize: bool,
     on_select_language: Option<EventHandler<String>>,
     on_toggle_pause: Option<EventHandler<()>>,
     on_summarize: Option<EventHandler<()>>,
@@ -684,7 +686,7 @@ pub fn LiveAudioTranscriberCard(
         div { class: "ml-tx-card",
             div { class: "ml-tx-header",
                 div { class: "ml-tx-title-wrap",
-                    SvgIcon { icon: ClinicalIcon::Message, size: 16 }
+                    SvgIcon { icon: ClinicalIcon::Chat, size: 16 }
                     strong { style: "font-size:13px;", "Live Audio Transcriber" }
                 }
                 div { style: "display:flex;align-items:center;gap:6px;",
@@ -708,18 +710,20 @@ pub fn LiveAudioTranscriberCard(
                 }
             }
 
-            if let Some(on_lang) = on_select_language {
-                div { class: "ml-tx-lang-row",
-                    for (code, label) in lang_options {
-                        {
-                            let code_s = code.to_string();
-                            let active = language_mode == code;
-                            rsx! {
-                                button {
-                                    key: "{code}",
-                                    class: if active { "ml-tx-lang-btn is-active" } else { "ml-tx-lang-btn" },
-                                    onclick: move |_| on_lang.call(code_s.clone()),
-                                    "{label}"
+            if show_language_controls {
+                if let Some(on_lang) = on_select_language {
+                    div { class: "ml-tx-lang-row",
+                        for (code, label) in lang_options {
+                            {
+                                let code_s = code.to_string();
+                                let active = language_mode == code;
+                                rsx! {
+                                    button {
+                                        key: "{code}",
+                                        class: if active { "ml-tx-lang-btn is-active" } else { "ml-tx-lang-btn" },
+                                        onclick: move |_| on_lang.call(code_s.clone()),
+                                        "{label}"
+                                    }
                                 }
                             }
                         }
@@ -784,13 +788,15 @@ pub fn LiveAudioTranscriberCard(
                         }
                     }
                 }
-            } else if let Some(summarize_cb) = on_summarize {
-                if has_turns {
-                    button {
-                        class: "ml-button ml-button--secondary",
-                        disabled: summarizing,
-                        onclick: move |_| summarize_cb.call(()),
-                        if summarizing { "Summarizing conversation…" } else { "Generate Conversation Summary" }
+            } else if can_summarize {
+                if let Some(summarize_cb) = on_summarize {
+                    if has_turns {
+                        button {
+                            class: "ml-button ml-button--secondary",
+                            disabled: summarizing,
+                            onclick: move |_| summarize_cb.call(()),
+                            if summarizing { "Summarizing conversation…" } else { "Generate Conversation Summary" }
+                        }
                     }
                 }
             }
