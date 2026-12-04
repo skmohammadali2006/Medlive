@@ -303,6 +303,18 @@ async fn connect_consultation_audio_call(
     let _ = medlive_location::stop_native_call_ringtone_async().await;
     if !medlive_location::check_microphone_permission_async().await {
         let _ = medlive_location::request_microphone_permission_async().await;
+        for _ in 0..35 {
+            futures_timer::Delay::new(std::time::Duration::from_millis(350)).await;
+            if medlive_location::check_microphone_permission_async().await {
+                break;
+            }
+        }
+        if !medlive_location::check_microphone_permission_async().await {
+            audio_call_error.set("Microphone permission is required for live audio calls. Allow Microphone access and try again.".to_string());
+            audio_call_loading.set(false);
+            live_call_stage.set(None);
+            return;
+        }
     }
     let (mut current_session, call_result) =
         match client.start_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
@@ -487,6 +499,7 @@ fn App() -> Element {
     let mut audio_call_status = use_signal(|| "not connected".to_string());
     let mut audio_call_error = use_signal(String::new);
     let mut audio_call_muted = use_signal(|| false);
+    let mut audio_call_speaker = use_signal(|| true);
     let mut transcript_consultation_id = use_signal(|| None::<String>);
     let mut transcript_segments = use_signal(Vec::<TranscriptSegment>::new);
     let mut transcript_summary = use_signal(|| None::<TranscriptSummary>);
@@ -3570,12 +3583,26 @@ fn App() -> Element {
                                 span { if audio_call_muted() { {crate::i18n::tr(&language(), "Unmute")} } else { {crate::i18n::tr(&language(), "Mute")} } }
                             }
                             button {
+                                class: if audio_call_speaker() { "ml-call-control" } else { "ml-call-control is-muted" },
+                                onclick: move |_| {
+                                    let next = !audio_call_speaker();
+                                    document::eval(&format!("window.medliveAudio?.speaker({});", if next { "true" } else { "false" }));
+                                    audio_call_speaker.set(next);
+                                    spawn(async move {
+                                        let _ = medlive_location::set_audio_communication_mode_async(true, next).await;
+                                    });
+                                },
+                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 16 }
+                                span { if audio_call_speaker() { "Speaker" } else { "Earpiece" } }
+                            }
+                            button {
                                 class: "ml-call-control ml-call-control--danger",
                                 onclick: move |_| {
                                     document::eval("window.medliveAudio?.hangup();");
                                     active_audio_call.set(None);
                                     audio_call_status.set("ended".to_string());
                                     audio_call_muted.set(false);
+                                    audio_call_speaker.set(true);
                                 },
                                 SvgIcon { icon: ClinicalIcon::PhoneOff, size: 16 }
                                 span { {crate::i18n::tr(&language(), "End call")} }

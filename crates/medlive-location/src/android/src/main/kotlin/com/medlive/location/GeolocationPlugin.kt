@@ -1044,8 +1044,13 @@ class GeolocationPlugin(private val activity: Activity) {
       appCtx,
       android.Manifest.permission.RECORD_AUDIO
     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    if (!already) {
+    if (already) {
       activity.runOnUiThread {
+        configureAudioWebView(activity.window?.decorView, attempt = 0)
+      }
+    } else {
+      activity.runOnUiThread {
+        configureAudioWebView(activity.window?.decorView, attempt = 0)
         try {
           androidx.core.app.ActivityCompat.requestPermissions(
             activity,
@@ -1130,20 +1135,101 @@ class GeolocationPlugin(private val activity: Activity) {
       val cfg = if (configJson.isNullOrBlank()) JSONObject() else JSONObject(configJson)
       val inCall = cfg.optBoolean("inCall", false)
       val speakerOn = cfg.optBoolean("speakerOn", true)
-      val audioManager = activity.applicationContext.getSystemService(android.content.Context.AUDIO_SERVICE)
+      val appCtx = activity.applicationContext
+      val audioManager = appCtx.getSystemService(android.content.Context.AUDIO_SERVICE)
         as? android.media.AudioManager ?: return 0
+
       if (inCall) {
+        activity.runOnUiThread {
+          configureAudioWebView(activity.window?.decorView, attempt = 0)
+        }
+        requestCallAudioFocus(audioManager)
         audioManager.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+        try {
+          val maxVoice = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL)
+          if (maxVoice > 0 && audioManager.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL) == 0) {
+            audioManager.setStreamVolume(
+              android.media.AudioManager.STREAM_VOICE_CALL,
+              kotlin.math.max(1, (maxVoice * 3) / 4),
+              0
+            )
+          }
+        } catch (_: Exception) {
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+          try {
+            if (speakerOn) {
+              val speaker = audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+              }
+              if (speaker != null) {
+                audioManager.setCommunicationDevice(speaker)
+              }
+            } else {
+              audioManager.clearCommunicationDevice()
+            }
+          } catch (_: Exception) {
+          }
+        }
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = speakerOn
       } else {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+          try {
+            audioManager.clearCommunicationDevice()
+          } catch (_: Exception) {
+          }
+        }
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = false
         audioManager.mode = android.media.AudioManager.MODE_NORMAL
+        abandonCallAudioFocus(audioManager)
       }
       1
     } catch (_: Exception) {
       0
+    }
+  }
+
+  private fun requestCallAudioFocus(audioManager: android.media.AudioManager) {
+    try {
+      if (android.os.Build.VERSION.SDK_INT >= 26) {
+        if (activeAudioFocusRequest != null) return
+        val attrs = android.media.AudioAttributes.Builder()
+          .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+          .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+          .build()
+        val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+          .setAudioAttributes(attrs)
+          .setOnAudioFocusChangeListener(callAudioFocusListener)
+          .build()
+        audioManager.requestAudioFocus(req)
+        activeAudioFocusRequest = req
+      } else {
+        @Suppress("DEPRECATION")
+        audioManager.requestAudioFocus(
+          callAudioFocusListener,
+          android.media.AudioManager.STREAM_VOICE_CALL,
+          android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        )
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun abandonCallAudioFocus(audioManager: android.media.AudioManager) {
+    try {
+      if (android.os.Build.VERSION.SDK_INT >= 26) {
+        val req = activeAudioFocusRequest as? android.media.AudioFocusRequest
+        if (req != null) {
+          audioManager.abandonAudioFocusRequest(req)
+        }
+        activeAudioFocusRequest = null
+      } else {
+        @Suppress("DEPRECATION")
+        audioManager.abandonAudioFocus(callAudioFocusListener)
+      }
+    } catch (_: Exception) {
     }
   }
 
@@ -1204,6 +1290,9 @@ class GeolocationPlugin(private val activity: Activity) {
     private var activeRingtone: android.media.Ringtone? = null
     @Volatile
     private var activeRingKey: String? = null
+    @Volatile
+    private var activeAudioFocusRequest: Any? = null
+    private val callAudioFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { }
 
     private fun findWebViewStatic(view: android.view.View?): WebView? {
       if (view is WebView) return view

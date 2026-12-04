@@ -20,6 +20,7 @@ let pc = null;
 let localStream = null;
 let remoteStream = null;
 let isMuted = false;
+let isSpeaker = true;
 let pollCursor = 0;
 let stopped = false;
 let pendingIce = [];
@@ -30,27 +31,54 @@ let commandTask = null;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
 const MAX_ICE_RESTARTS = 3;
+
 let transcriptEnabled = cfg.transcriptEnabled !== false;
 let transcriptLanguage = ["en", "bn", "hi", "auto"].includes(cfg.languageMode) ? cfg.languageMode : "auto";
 let transcriptEndpoint = cfg.transcriptEndpoint || "";
-let txTimer = null;
 let txContext = null;
-let txRecorder = null;
-let txChunks = [];
-let txWindowStartMs = Date.now();
-let txHasSpeech = false;
+let txTrack = null;
+let txStream = null;
+let txProcessor = null;
+let txSource = null;
+let txZeroGain = null;
+let txSpeechChunks = [];
+let txPreRoll = [];
+let txSpeechActive = false;
+let txWindowStartMs = 0;
 let txLastSpeechMs = 0;
+let txWarnedConfig = false;
 
 function audioElement() {
   if (!localAudioElement) {
     localAudioElement = document.createElement("audio");
     localAudioElement.autoplay = true;
     localAudioElement.playsInline = true;
+    localAudioElement.muted = false;
+    localAudioElement.volume = isSpeaker ? 1.0 : 0.7;
     localAudioElement.setAttribute("playsinline", "true");
-    localAudioElement.style.display = "none";
+    // Keep element renderable on Android WebView (display:none can stall audio output).
+    localAudioElement.style.position = "fixed";
+    localAudioElement.style.left = "-9999px";
+    localAudioElement.style.top = "-9999px";
+    localAudioElement.style.width = "1px";
+    localAudioElement.style.height = "1px";
+    localAudioElement.style.opacity = "0.01";
+    localAudioElement.style.pointerEvents = "none";
     document.body.appendChild(localAudioElement);
   }
   return localAudioElement;
+}
+
+async function ensureRemotePlayback() {
+  const el = audioElement();
+  if (!el.srcObject && remoteStream && remoteStream.getAudioTracks().length > 0) {
+    el.srcObject = remoteStream;
+  }
+  el.muted = false;
+  el.volume = isSpeaker ? 1.0 : 0.7;
+  if (el.srcObject) {
+    await el.play();
+  }
 }
 
 async function broker(payload) {
@@ -74,7 +102,7 @@ async function flushPendingIce() {
   pendingIce = [];
   for (const candidate of items) {
     try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); }
-    catch (error) { emit("warning", { message: "An audio network candidate could not be applied." }); }
+    catch (_) { emit("warning", { message: "An audio network candidate could not be applied." }); }
   }
 }
 
@@ -167,8 +195,56 @@ async function pollSignals() {
   }
 }
 
+function encodeWav16k(floatChunks, inputRate) {
+  let totalLen = 0;
+  for (const c of floatChunks) totalLen += c.length;
+  if (totalLen === 0) return null;
+
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (const c of floatChunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+
+  const targetRate = 16000;
+  const ratio = Math.max(1, inputRate / targetRate);
+  const outLen = Math.max(1, Math.floor(merged.length / ratio));
+  const buffer = new ArrayBuffer(44 + outLen * 2);
+  const view = new DataView(buffer);
+
+  const writeStr = (pos, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + outLen * 2, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, outLen * 2, true);
+
+  let pos = 44;
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(merged.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    let acc = 0;
+    for (let j = start; j < end; j++) acc += merged[j];
+    const sample = Math.max(-1, Math.min(1, acc / (end - start)));
+    view.setInt16(pos, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    pos += 2;
+  }
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
 async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
-  if (!transcriptEndpoint || !blob || blob.size < 1400) return;
+  if (!transcriptEndpoint || !blob || blob.size < 2000) return;
   try {
     const base64 = await new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -195,125 +271,128 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
       }),
     });
     const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (!txWarnedConfig) {
+        txWarnedConfig = true;
+        emit("warning", { message: body.error || `Live transcript failed (${response.status})` });
+      }
+      return;
+    }
+    if (body && body.configured === false && !txWarnedConfig) {
+      txWarnedConfig = true;
+      emit("warning", { message: "Live transcriber needs GEMINI_API_KEY configured in Doctor Supabase secrets." });
+      return;
+    }
     if (body && body.segment) {
       emit("transcript-segment", { segment: body.segment });
     }
   } catch (_) {}
 }
 
-function pickSupportedRecorderMime() {
-  if (typeof MediaRecorder === "undefined") return "";
-  const candidates = [
-    "audio/webm;codecs=opus",
-    "audio/webm",
-    "audio/mp4",
-    "audio/ogg;codecs=opus",
-  ];
-  for (const m of candidates) {
-    try {
-      if (MediaRecorder.isTypeSupported(m)) return m;
-    } catch (_) {}
+function flushSpeechBuffer(force = false) {
+  if (!txSpeechChunks.length) {
+    txSpeechActive = false;
+    return;
   }
-  return "";
-}
+  const chunks = txSpeechChunks;
+  const startedAtMs = txWindowStartMs || Date.now();
+  const inputRate = txContext?.sampleRate || 48000;
+  txSpeechChunks = [];
+  txSpeechActive = false;
+  txWindowStartMs = 0;
 
-function startTranscriptRecorderCycle(stream) {
-  if (stopped || !transcriptEnabled || !transcriptEndpoint || typeof MediaRecorder === "undefined") return;
-  const mime = pickSupportedRecorderMime();
-  if (!mime) return;
-  try {
-    txChunks = [];
-    txWindowStartMs = Date.now();
-    txHasSpeech = false;
-    txLastSpeechMs = 0;
-    const recorder = new MediaRecorder(stream, { mimeType: mime });
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) txChunks.push(ev.data);
-    };
-    recorder.onstop = () => {
-      const shouldUpload = txHasSpeech && !isMuted && txChunks.length > 0;
-      const chunks = txChunks;
-      const startMs = txWindowStartMs;
-      txChunks = [];
-      if (shouldUpload) {
-        const blob = new Blob(chunks, { type: mime });
-        uploadSpeechBlob(blob, mime, startMs);
-      }
-      if (!stopped && transcriptEnabled && localStream) {
-        startTranscriptRecorderCycle(localStream);
-      }
-    };
-    recorder.start(500);
-    txRecorder = recorder;
-  } catch (_) {}
+  let samples = 0;
+  for (const c of chunks) samples += c.length;
+  if (!force && samples < Math.floor(inputRate * 0.45)) return;
+  if (force && samples < Math.floor(inputRate * 0.3)) return;
+
+  const wavBlob = encodeWav16k(chunks, inputRate);
+  if (wavBlob) {
+    uploadSpeechBlob(wavBlob, "audio/wav", startedAtMs);
+  }
 }
 
 function stopTranscriptMonitor() {
-  if (txTimer) {
-    clearInterval(txTimer);
-    txTimer = null;
-  }
-  try {
-    if (txRecorder && txRecorder.state !== "inactive") txRecorder.stop();
-  } catch (_) {}
-  txRecorder = null;
+  flushSpeechBuffer(true);
+  try { txProcessor?.disconnect(); } catch (_) {}
+  try { txSource?.disconnect(); } catch (_) {}
+  try { txZeroGain?.disconnect(); } catch (_) {}
+  txProcessor = null;
+  txSource = null;
+  txZeroGain = null;
+  try { txTrack?.stop(); } catch (_) {}
+  txTrack = null;
+  txStream = null;
   try { txContext?.close(); } catch (_) {}
   txContext = null;
 }
 
-function startTranscriptMonitor(stream) {
-  if (!transcriptEndpoint || typeof MediaRecorder === "undefined") return;
+function startTranscriptMonitor(rawStream) {
+  if (!transcriptEndpoint) return;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+
   try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    let analyser = null;
-    let dataBuf = null;
-    if (AudioCtx) {
-      txContext = new AudioCtx();
-      if (txContext.state === "suspended") txContext.resume().catch(() => {});
-      const src = txContext.createMediaStreamSource(stream);
-      analyser = txContext.createAnalyser();
-      analyser.fftSize = 512;
-      src.connect(analyser);
-      dataBuf = new Uint8Array(analyser.fftSize);
+    const rawTrack = rawStream?.getAudioTracks?.()?.[0];
+    if (!rawTrack) return;
+    // Clone so transcription never shares or stops WebRTC's live mic track.
+    txTrack = typeof rawTrack.clone === "function" ? rawTrack.clone() : rawTrack;
+    txStream = txTrack === rawTrack ? rawStream : new MediaStream([txTrack]);
+
+    txContext = new AudioCtx();
+    if (txContext.state === "suspended") {
+      txContext.resume().catch(() => {});
     }
-    if (transcriptEnabled) {
-      startTranscriptRecorderCycle(stream);
-    }
-    txTimer = setInterval(() => {
-      if (stopped || !transcriptEnabled || isMuted) return;
+
+    txSource = txContext.createMediaStreamSource(txStream);
+    txProcessor = txContext.createScriptProcessor(4096, 1, 1);
+    txZeroGain = txContext.createGain();
+    txZeroGain.gain.value = 0;
+
+    txProcessor.onaudioprocess = (ev) => {
+      if (stopped || !transcriptEnabled || isMuted) {
+        if (txSpeechActive) flushSpeechBuffer(true);
+        return;
+      }
+      const input = ev.inputBuffer.getChannelData(0);
+      if (!input || input.length === 0) return;
+
+      const copy = new Float32Array(input.length);
+      copy.set(input);
+
+      let sumSq = 0;
+      for (let i = 0; i < copy.length; i++) sumSq += copy[i] * copy[i];
+      const rms = Math.sqrt(sumSq / copy.length);
       const now = Date.now();
-      if (analyser && dataBuf) {
-        analyser.getByteTimeDomainData(dataBuf);
-        let sumSq = 0;
-        for (let i = 0; i < dataBuf.length; i++) {
-          const norm = (dataBuf[i] - 128) / 128;
-          sumSq += norm * norm;
+
+      if (rms > 0.011) {
+        if (!txSpeechActive) {
+          txSpeechActive = true;
+          txWindowStartMs = now;
+          txSpeechChunks = [...txPreRoll];
         }
-        const rms = Math.sqrt(sumSq / dataBuf.length);
-        if (rms > 0.015) {
-          txHasSpeech = true;
-          txLastSpeechMs = now;
-        }
-      } else {
-        txHasSpeech = true;
         txLastSpeechMs = now;
       }
 
-      if (txRecorder && txRecorder.state === "recording") {
+      if (txSpeechActive) {
+        txSpeechChunks.push(copy);
         const elapsed = now - txWindowStartMs;
-        const quietMs = txLastSpeechMs > 0 ? now - txLastSpeechMs : 0;
-        const endOfUtterance = txHasSpeech && elapsed >= 1700 && quietMs >= 950;
-        const maxWindowReached = elapsed >= 4800;
-        if (endOfUtterance || maxWindowReached) {
-          if (!txHasSpeech) {
-            // Discard pure silence window cleanly without uploading
-            txWindowStartMs = now;
-          }
-          try { txRecorder.stop(); } catch (_) {}
+        const quietMs = now - txLastSpeechMs;
+        if ((elapsed >= 1500 && quietMs >= 850) || elapsed >= 4400) {
+          flushSpeechBuffer(false);
         }
+      } else {
+        txPreRoll.push(copy);
+        if (txPreRoll.length > 3) txPreRoll.shift();
       }
-    }, 180);
-  } catch (_) {}
+    };
+
+    txSource.connect(txProcessor);
+    txProcessor.connect(txZeroGain);
+    txZeroGain.connect(txContext.destination);
+  } catch (err) {
+    emit("warning", { message: `Transcriber init note: ${err?.message || "audio monitor unavailable"}` });
+  }
 }
 
 async function cleanup(finalState, notifyPeer = true) {
@@ -357,12 +436,15 @@ async function start() {
       video: false,
     });
 
+    for (const track of localStream.getAudioTracks()) {
+      track.enabled = true;
+    }
+
     if (!Array.isArray(cfg.iceServers) || cfg.iceServers.length === 0) {
       throw new Error("The audio relay configuration is missing. Check TURN setup.");
     }
     pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
     remoteStream = new MediaStream();
-    audioElement().srcObject = remoteStream;
 
     for (const track of localStream.getAudioTracks()) {
       pc.addTrack(track, localStream);
@@ -370,10 +452,20 @@ async function start() {
 
     pc.ontrack = async event => {
       for (const track of event.streams?.[0]?.getAudioTracks?.() || [event.track]) {
-        if (!remoteStream.getTracks().some(t => t.id === track.id)) remoteStream.addTrack(track);
+        if (track && !remoteStream.getTracks().some(t => t.id === track.id)) {
+          track.enabled = true;
+          remoteStream.addTrack(track);
+        }
       }
-      try { await audioElement().play(); }
-      catch (_) { emit("warning", { message: "Tap the call audio button once to enable speaker playback." }); }
+      const el = audioElement();
+      el.srcObject = event.streams?.[0] || remoteStream;
+      el.muted = false;
+      el.volume = isSpeaker ? 1.0 : 0.7;
+      try {
+        await el.play();
+      } catch (_) {
+        emit("warning", { message: "Tap Speaker once to enable call audio playback." });
+      }
       emit("status", { status: "remote-audio-connected" });
     };
 
@@ -392,6 +484,7 @@ async function start() {
         reconnectAttempts = 0;
         if (reconnectTimer) clearTimeout(reconnectTimer);
         reconnectTimer = null;
+        ensureRemotePlayback().catch(() => {});
         emit("status", { status: "connected" });
       }
       if (state === "failed" || state === "disconnected") {
@@ -420,7 +513,7 @@ async function start() {
     startTranscriptMonitor(localStream);
 
     if (cfg.role === "initiator") {
-      const offer = await pc.createOffer();
+      const offer = await pc.createOffer({ offerToReceiveAudio: true });
       await pc.setLocalDescription(offer);
       await sendSignal("offer", pc.localDescription.toJSON());
       emit("status", { status: "offer-sent" });
@@ -442,10 +535,8 @@ async function start() {
           await cleanup("ended", true);
           break;
         } else if (command.type === "speaker") {
-          try {
-            audioElement().volume = command.value ? 1 : 0.35;
-            await audioElement().play();
-          } catch (_) {}
+          isSpeaker = !!command.value;
+          try { await ensureRemotePlayback(); } catch (_) {}
         }
       }
     })();
@@ -459,26 +550,27 @@ window.medliveAudio = {
   mute(value) {
     isMuted = !!value;
     for (const track of localStream?.getAudioTracks?.() || []) track.enabled = !isMuted;
+    if (txContext?.state === "suspended") txContext.resume().catch(() => {});
+    ensureRemotePlayback().catch(() => {});
     emit("muted", { value: isMuted });
   },
   async hangup() { await cleanup("ended", true); },
   async speaker(value) {
-    try {
-      audioElement().volume = value ? 1 : 0.35;
-      await audioElement().play();
-    } catch (_) {}
+    isSpeaker = !!value;
+    if (txContext?.state === "suspended") txContext.resume().catch(() => {});
+    try { await ensureRemotePlayback(); } catch (_) {}
   },
   setTranscriptLanguage(lang) {
     if (["en", "bn", "hi", "auto"].includes(lang)) {
       transcriptLanguage = lang;
     }
+    if (txContext?.state === "suspended") txContext.resume().catch(() => {});
   },
   setTranscriptEnabled(enabled) {
     transcriptEnabled = !!enabled;
-    if (!transcriptEnabled && txRecorder && txRecorder.state !== "inactive") {
-      try { txRecorder.stop(); } catch (_) {}
-    } else if (transcriptEnabled && localStream && (!txRecorder || txRecorder.state === "inactive")) {
-      startTranscriptRecorderCycle(localStream);
+    if (txContext?.state === "suspended") txContext.resume().catch(() => {});
+    if (!transcriptEnabled && txSpeechActive) {
+      flushSpeechBuffer(true);
     }
   },
 };
