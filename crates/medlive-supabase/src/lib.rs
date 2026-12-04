@@ -840,6 +840,42 @@ pub struct PatientClinicalNote {
     pub updated_at: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptSegment {
+    pub id: String,
+    #[serde(default)]
+    pub seq: i64,
+    pub speaker_role: String,
+    pub speaker_name: String,
+    #[serde(default)]
+    pub language_mode: String,
+    #[serde(default)]
+    pub detected_language: String,
+    pub transcript_text: String,
+    #[serde(default)]
+    pub english_translation: Option<String>,
+    #[serde(default)]
+    pub started_at_ms: i64,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptSummary {
+    pub consultation_id: String,
+    #[serde(default)]
+    pub chief_complaint: Option<String>,
+    pub summary_text: String,
+    #[serde(default)]
+    pub key_points: Vec<String>,
+    #[serde(default)]
+    pub languages_used: Vec<String>,
+    #[serde(default)]
+    pub segment_count: i64,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct PatientConsultationDetail {
     pub consultation: PatientConsultation,
@@ -851,6 +887,10 @@ pub struct PatientConsultationDetail {
     pub prescriptions: Vec<PatientPrescription>,
     #[serde(default)]
     pub messages: Vec<ConsultationMessage>,
+    #[serde(default)]
+    pub transcript_segments: Vec<TranscriptSegment>,
+    #[serde(default)]
+    pub transcript_summary: Option<TranscriptSummary>,
 }
 
 #[derive(Deserialize)]
@@ -2007,6 +2047,73 @@ impl SupabaseClient {
         Ok((valid_session, detail))
     }
 
+    pub async fn list_consultation_transcript(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+        after_seq: Option<i64>,
+    ) -> Result<(AuthSession, Vec<TranscriptSegment>, Option<TranscriptSummary>), SupabaseError> {
+        #[derive(Deserialize)]
+        struct TranscriptEnvelope {
+            #[serde(default)]
+            segments: Vec<TranscriptSegment>,
+            #[serde(default)]
+            summary: Option<TranscriptSummary>,
+        }
+
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "consultation-transcript")?;
+        let mut req = self
+            .http
+            .get(url)
+            .query(&[("consultation_id", consultation_id.trim())]);
+        if let Some(cursor) = after_seq {
+            let cursor_str = cursor.to_string();
+            req = req.query(&[("after_seq", cursor_str.as_str())]);
+        }
+        let response = req
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let env: TranscriptEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, env.segments, env.summary))
+    }
+
+    pub async fn summarize_consultation_transcript(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, Option<TranscriptSummary>), SupabaseError> {
+        #[derive(Deserialize)]
+        struct SummaryEnvelope {
+            #[serde(default)]
+            summary: Option<TranscriptSummary>,
+        }
+
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "consultation-transcript")?;
+        let response = self
+            .http
+            .post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "action": "summarize",
+                "consultation_id": consultation_id.trim(),
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+        let env: SummaryEnvelope = Self::read_json(response).await?;
+        Ok((valid_session, env.summary))
+    }
+
     fn doctor_function_url(
         doctor_project_url: &str,
         doctor_publishable_key: &str,
@@ -2954,6 +3061,15 @@ impl SupabaseClient {
             Self::expect_success(response).await?;
             if status == "completed" {
                 let _ = self.notify_consultation_status_push(&valid_session, request_id).await;
+                let tx_url = format!("{}/functions/v1/consultation-transcript", self.base_url.trim_end_matches('/'));
+                let _ = self
+                    .authenticated_headers(self.http.post(tx_url), &valid_session)
+                    .json(&json!({
+                        "action": "summarize",
+                        "consultation_id": request_id,
+                    }))
+                    .send()
+                    .await;
             }
         }
         Ok(valid_session)

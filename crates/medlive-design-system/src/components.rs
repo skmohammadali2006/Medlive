@@ -634,6 +634,176 @@ pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
 }
 
 /// Shared, accessible support form used by both mobile applications.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TranscriptTurnView {
+    pub id: String,
+    pub speaker_role: String,
+    pub speaker_name: String,
+    pub detected_language: String,
+    pub transcript_text: String,
+    pub english_translation: Option<String>,
+    pub time_label: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct TranscriptSummaryView {
+    pub chief_complaint: Option<String>,
+    pub summary_text: String,
+    pub key_points: Vec<String>,
+}
+
+fn lang_badge_label(code: &str) -> &'static str {
+    match code {
+        "bn" => "বাংলা",
+        "hi" => "हिन्दी",
+        _ => "EN",
+    }
+}
+
+/// Shared live multilingual (English, Bengali, Hindi) audio transcriber & conversation summary card.
+#[component]
+pub fn LiveAudioTranscriberCard(
+    turns: Vec<TranscriptTurnView>,
+    summary: Option<TranscriptSummaryView>,
+    language_mode: String,
+    is_live: bool,
+    is_paused: bool,
+    summarizing: bool,
+    #[props(default = false)] show_language_controls: bool,
+    #[props(default = false)] can_summarize: bool,
+    on_select_language: Option<EventHandler<String>>,
+    on_toggle_pause: Option<EventHandler<()>>,
+    on_summarize: Option<EventHandler<()>>,
+) -> Element {
+    let lang_options = [
+        ("auto", "Auto · EN/বাং/हिं"),
+        ("en", "English"),
+        ("bn", "বাংলা"),
+        ("hi", "हिन्दी"),
+    ];
+    let has_turns = !turns.is_empty();
+    rsx! {
+        div { class: "ml-tx-card",
+            div { class: "ml-tx-header",
+                div { class: "ml-tx-title-wrap",
+                    SvgIcon { icon: ClinicalIcon::Chat, size: 16 }
+                    strong { style: "font-size:13px;", "Live Audio Transcriber" }
+                }
+                div { style: "display:flex;align-items:center;gap:6px;",
+                    if is_live {
+                        span { class: if is_paused { "ml-tx-live-badge is-paused" } else { "ml-tx-live-badge" },
+                            if !is_paused { span { class: "ml-tx-live-dot" } }
+                            span { if is_paused { "Paused" } else { "Listening" } }
+                        }
+                    } else {
+                        StatusPill { label: format!("{} turns", turns.len()), tone: Some("info".to_string()) }
+                    }
+                    if let Some(toggle) = on_toggle_pause {
+                        if is_live {
+                            button {
+                                class: "ml-tx-lang-btn",
+                                onclick: move |_| toggle.call(()),
+                                if is_paused { "Resume" } else { "Pause" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if show_language_controls {
+                if let Some(on_lang) = on_select_language {
+                    div { class: "ml-tx-lang-row",
+                        for (code, label) in lang_options {
+                            {
+                                let code_s = code.to_string();
+                                let active = language_mode == code;
+                                rsx! {
+                                    button {
+                                        key: "{code}",
+                                        class: if active { "ml-tx-lang-btn is-active" } else { "ml-tx-lang-btn" },
+                                        onclick: move |_| on_lang.call(code_s.clone()),
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if has_turns {
+                div { class: "ml-tx-stream",
+                    for turn in turns {
+                        {
+                            let turn_cls = if turn.speaker_role == "doctor" {
+                                "ml-tx-turn ml-tx-turn--doctor"
+                            } else {
+                                "ml-tx-turn ml-tx-turn--patient"
+                            };
+                            let lang_tag = lang_badge_label(&turn.detected_language);
+                            rsx! {
+                                div { key: "{turn.id}", class: "{turn_cls}",
+                                    div { class: "ml-tx-turn-meta",
+                                        span { class: "ml-tx-role-pill", "{turn.speaker_name}" }
+                                        div { style: "display:flex;align-items:center;gap:6px;",
+                                            span { class: "ml-tx-lang-tag", "{lang_tag}" }
+                                            if !turn.time_label.is_empty() {
+                                                span { class: "ml-muted", "{turn.time_label}" }
+                                            }
+                                        }
+                                    }
+                                    p { class: "ml-tx-text", "{turn.transcript_text}" }
+                                    if let Some(gloss) = turn.english_translation {
+                                        p { class: "ml-tx-gloss", "EN: {gloss}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                p { class: "ml-small ml-muted", style: "margin:2px 0;",
+                    if is_live {
+                        "Speak naturally in English, বাংলা, or हिन्दी. Each doctor and patient sentence appears here cleanly in real time."
+                    } else {
+                        "No live audio speech segments were recorded during this consultation."
+                    }
+                }
+            }
+
+            if let Some(sum) = summary {
+                div { class: "ml-tx-summary-card",
+                    div { class: "ml-tx-summary-title", "Conversation Summary" }
+                    if let Some(cc) = sum.chief_complaint {
+                        if !cc.trim().is_empty() {
+                            p { class: "ml-small", style: "margin:0;font-weight:700;", "Chief Concern: {cc}" }
+                        }
+                    }
+                    p { class: "ml-small", style: "margin:0;", "{sum.summary_text}" }
+                    if !sum.key_points.is_empty() {
+                        ul { class: "ml-tx-summary-list",
+                            for pt in sum.key_points {
+                                li { "{pt}" }
+                            }
+                        }
+                    }
+                }
+            } else if can_summarize {
+                if let Some(summarize_cb) = on_summarize {
+                    if has_turns {
+                        button {
+                            class: "ml-button ml-button--secondary",
+                            disabled: summarizing,
+                            onclick: move |_| summarize_cb.call(()),
+                            if summarizing { "Summarizing conversation…" } else { "Generate Conversation Summary" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn ContactPage(
     on_back: EventHandler<()>,

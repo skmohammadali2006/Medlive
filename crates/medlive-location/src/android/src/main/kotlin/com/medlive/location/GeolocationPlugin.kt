@@ -1028,6 +1028,9 @@ class GeolocationPlugin(private val activity: Activity) {
   }
 
   fun checkMicrophonePermissionJson(): String {
+    activity.runOnUiThread {
+      configureAudioWebView(activity.window?.decorView, attempt = 0)
+    }
     val granted = androidx.core.content.ContextCompat.checkSelfPermission(
       activity.applicationContext,
       android.Manifest.permission.RECORD_AUDIO
@@ -1044,8 +1047,13 @@ class GeolocationPlugin(private val activity: Activity) {
       appCtx,
       android.Manifest.permission.RECORD_AUDIO
     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    if (!already) {
+    if (already) {
       activity.runOnUiThread {
+        configureAudioWebView(activity.window?.decorView, attempt = 0)
+      }
+    } else {
+      activity.runOnUiThread {
+        configureAudioWebView(activity.window?.decorView, attempt = 0)
         try {
           androidx.core.app.ActivityCompat.requestPermissions(
             activity,
@@ -1130,13 +1138,50 @@ class GeolocationPlugin(private val activity: Activity) {
       val cfg = if (configJson.isNullOrBlank()) JSONObject() else JSONObject(configJson)
       val inCall = cfg.optBoolean("inCall", false)
       val speakerOn = cfg.optBoolean("speakerOn", true)
-      val audioManager = activity.applicationContext.getSystemService(android.content.Context.AUDIO_SERVICE)
+      val appCtx = activity.applicationContext
+      val audioManager = appCtx.getSystemService(android.content.Context.AUDIO_SERVICE)
         as? android.media.AudioManager ?: return 0
+
       if (inCall) {
+        activity.runOnUiThread {
+          configureAudioWebView(activity.window?.decorView, attempt = 0)
+        }
         audioManager.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+        try {
+          val maxVoice = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL)
+          if (maxVoice > 0 && audioManager.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL) == 0) {
+            audioManager.setStreamVolume(
+              android.media.AudioManager.STREAM_VOICE_CALL,
+              kotlin.math.max(1, (maxVoice * 3) / 4),
+              0
+            )
+          }
+        } catch (_: Exception) {
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+          try {
+            if (speakerOn) {
+              val speaker = audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+              }
+              if (speaker != null) {
+                audioManager.setCommunicationDevice(speaker)
+              }
+            } else {
+              audioManager.clearCommunicationDevice()
+            }
+          } catch (_: Exception) {
+          }
+        }
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = speakerOn
       } else {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+          try {
+            audioManager.clearCommunicationDevice()
+          } catch (_: Exception) {
+          }
+        }
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = false
         audioManager.mode = android.media.AudioManager.MODE_NORMAL

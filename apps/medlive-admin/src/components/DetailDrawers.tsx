@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { AdminIdentity } from "@medlive/admin-shared";
-import { Lock, RefreshCw, ShieldAlert, UserCog, X } from "lucide-react";
+import { Download, Lock, RefreshCw, ShieldAlert, UserCog, X } from "lucide-react";
 import { apiRequest, badgeTone, formatDateTime, formatInr, shortId } from "../api/client";
 import { DataTable, KeyValueCard, ReasonActionModal, TimelineList } from "./UiPrimitives";
 
@@ -670,7 +670,7 @@ export function DoctorDetailDrawer({
 }
 
 /* ============================================================================
- * 3) Consultation Detail Drawer (11 Complete Operational Tabs + Reassign)
+ * 3) Consultation Detail Drawer (12 Complete Operational Tabs + Reassign + Transcript)
  * ========================================================================== */
 const CONSULT_TABS = [
   "Request",
@@ -680,11 +680,52 @@ const CONSULT_TABS = [
   "Payment",
   "Call Session",
   "Messages",
+  "Transcript & Summary",
   "Clinical Notes",
   "Prescription",
   "Timeline",
   "Audit",
 ] as const;
+
+function RestrictedRecordUnlock({
+  title,
+  description,
+  unlockReason,
+  setUnlockReason,
+  canUnlock,
+  onUnlock,
+}: {
+  title: string;
+  description: string;
+  unlockReason: string;
+  setUnlockReason: (val: string) => void;
+  canUnlock: boolean;
+  onUnlock: () => void;
+}) {
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+        <Lock size={16} />
+        <strong>{title}</strong>
+      </div>
+      <p className="kpi-meta" style={{ marginTop: 0 }}>
+        {description} (<span className="mono">records.view_restricted</span>, fresh Passkey MFA &le; 15m, and documented reason).
+      </p>
+      <div style={{ display: "flex", gap: 8 }}>
+        <input
+          className="input"
+          style={{ flex: 1 }}
+          placeholder="Clinical reason for unlocking (min 5 chars)..."
+          value={unlockReason}
+          onChange={(e) => setUnlockReason(e.target.value)}
+        />
+        <button type="button" className="btn btn-primary" disabled={!canUnlock} onClick={onUnlock}>
+          Unlock &amp; Audit
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function ConsultationDetailDrawer({
   consultationId,
@@ -751,6 +792,82 @@ export function ConsultationDetailDrawer({
     timestamp: x.timestamp,
     detail: x.detail,
   }));
+  const transcriptSegments = (tabs.transcript_segments as Array<Record<string, unknown>> | undefined) ?? [];
+  const transcriptSummary = (tabs.transcript_summary as Record<string, unknown> | null | undefined) ?? null;
+  const clinicalNotesList = (tabs.clinical_notes as Array<Record<string, unknown>> | undefined) ?? [];
+  const prescriptionsList = (tabs.prescriptions as Array<Record<string, unknown>> | undefined) ?? [];
+  const canUnlockRestricted = identity.effectivePermissions.includes("records.view_restricted");
+
+  const downloadConsultationDossier = () => {
+    const patientObj = (tabs.patient as Record<string, unknown> | null | undefined) ?? {};
+    const doctorObj = (tabs.doctor as Record<string, unknown> | null | undefined) ?? {};
+    const lines: string[] = [
+      `MEDLIVE CLINICAL CONSULTATION DOSSIER`,
+      `Consultation ID: ${consultationId}`,
+      `Status: ${String(cReq.status ?? "—")}`,
+      `Specialty: ${String(cReq.specialty ?? "General Medicine")}`,
+      `Created At: ${formatDateTime(String(cReq.created_at ?? ""))}`,
+      `Patient: ${String(patientObj.full_name ?? "—")} (${String(patientObj.locality ?? "—")})`,
+      `Doctor: ${String(doctorObj.full_name ?? "—")} (Reg: ${String(doctorObj.registration_number ?? "—")})`,
+      "",
+      "=== CONVERSATION SUMMARY ===",
+    ];
+    if (transcriptSummary) {
+      if (transcriptSummary.chief_complaint) lines.push(`Chief Complaint: ${String(transcriptSummary.chief_complaint)}`);
+      lines.push(String(transcriptSummary.summary_text ?? ""));
+      const kps = Array.isArray(transcriptSummary.key_points) ? transcriptSummary.key_points : [];
+      if (kps.length) {
+        lines.push("Key Discussion Points:");
+        for (const p of kps) lines.push(`  - ${String(p)}`);
+      }
+    } else {
+      lines.push("No summary generated.");
+    }
+    lines.push("", "=== DOCTOR <-> PATIENT CONVERSATION TRANSCRIPT ===");
+    if (transcriptSegments.length) {
+      for (const seg of transcriptSegments) {
+        const who = `${String(seg.speaker_name ?? seg.speaker_role ?? "Speaker")} [${String(seg.detected_language ?? "en").toUpperCase()}]`;
+        lines.push(`${who}: ${String(seg.transcript_text ?? "")}`);
+        if (seg.english_translation) lines.push(`   (English): ${String(seg.english_translation)}`);
+      }
+    } else {
+      lines.push("No spoken transcript segments saved.");
+    }
+    lines.push("", "=== CLINICAL NOTES (SOAP) ===");
+    if (clinicalNotesList.length) {
+      for (const note of clinicalNotesList) {
+        if (note.subjective) lines.push(`Subjective: ${String(note.subjective)}`);
+        if (note.objective) lines.push(`Objective: ${String(note.objective)}`);
+        if (note.assessment) lines.push(`Assessment / Diagnosis: ${String(note.assessment)}`);
+        if (note.plan) lines.push(`Plan: ${String(note.plan)}`);
+        lines.push("---");
+      }
+    } else {
+      lines.push("No clinical notes recorded.");
+    }
+    lines.push("", "=== PRESCRIPTIONS ===");
+    if (prescriptionsList.length) {
+      for (const rx of prescriptionsList) {
+        lines.push(`Diagnosis: ${String(rx.diagnosis ?? "—")} | Status: ${String(rx.status ?? "draft")}`);
+        const meds = Array.isArray(rx.medicines) ? rx.medicines : [];
+        for (const med of meds as Array<Record<string, unknown>>) {
+          lines.push(`  * ${String(med.name ?? "Medicine")} — ${String(med.dose ?? "")} | ${String(med.frequency ?? "")} | ${String(med.duration ?? "")}`);
+        }
+        if (rx.instructions) lines.push(`Instructions: ${String(rx.instructions)}`);
+        if (rx.follow_up_on) lines.push(`Follow-up Date: ${String(rx.follow_up_on)}`);
+        lines.push("---");
+      }
+    } else {
+      lines.push("No prescriptions issued.");
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `medlive-consultation-${consultationId.slice(0, 8)}-dossier.txt`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
@@ -841,65 +958,169 @@ export function ConsultationDetailDrawer({
                   <DataTable rows={(tabs.messages as Array<Record<string, unknown>>) ?? []} empty="No in-call messages." />
                 </div>
               )}
+              {tab === "Transcript & Summary" && (
+                <div className="card">
+                  {payload.records_locked ? (
+                    <RestrictedRecordUnlock
+                      title="Protected Spoken Consultation Transcript & Summary"
+                      description="Viewing doctor-patient voice conversation transcripts and clinical summaries requires"
+                      unlockReason={unlockReason}
+                      setUnlockReason={setUnlockReason}
+                      canUnlock={canUnlockRestricted}
+                      onUnlock={() => load(true)}
+                    />
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                        <div>
+                          <div className="kpi-label">Conversation Summary &amp; Full Dialogue</div>
+                          <div className="kpi-meta">{transcriptSegments.length} turn{transcriptSegments.length === 1 ? "" : "s"} recorded (English / বাংলা / हिन्दी)</div>
+                        </div>
+                        <button type="button" className="btn btn-primary" onClick={downloadConsultationDossier}>
+                          <Download size={14} /> Download Full Dossier (.txt)
+                        </button>
+                      </div>
+
+                      {transcriptSummary ? (
+                        <div style={{ padding: 14, borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface-muted, rgba(15, 23, 42, 0.03))", display: "flex", flexDirection: "column", gap: 6 }}>
+                          <div className="kpi-label">Clinical Conversation Summary</div>
+                          {transcriptSummary.chief_complaint ? (
+                            <div style={{ fontSize: 13 }}><strong>Chief Complaint:</strong> {String(transcriptSummary.chief_complaint)}</div>
+                          ) : null}
+                          <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5 }}>{String(transcriptSummary.summary_text ?? "")}</p>
+                          {Array.isArray(transcriptSummary.key_points) && transcriptSummary.key_points.length > 0 ? (
+                            <ul style={{ margin: "4px 0 0 18px", padding: 0, fontSize: 12.5, display: "flex", flexDirection: "column", gap: 3 }}>
+                              {transcriptSummary.key_points.map((pt, idx) => (
+                                <li key={idx}>{String(pt)}</li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="kpi-meta">No conversation summary generated yet.</div>
+                      )}
+
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        <div className="kpi-label">Doctor &harr; Patient Dialogue</div>
+                        {transcriptSegments.length === 0 ? (
+                          <div className="kpi-meta">No live audio transcript segments were recorded for this consultation.</div>
+                        ) : (
+                          transcriptSegments.map((seg, idx) => {
+                            const isDoctor = String(seg.speaker_role ?? "") === "doctor";
+                            const lang = String(seg.detected_language ?? "en").toUpperCase();
+                            return (
+                              <div
+                                key={String(seg.id ?? idx)}
+                                style={{
+                                  padding: "10px 12px",
+                                  borderRadius: 12,
+                                  border: isDoctor ? "1px solid rgba(15, 118, 110, 0.25)" : "1px solid rgba(37, 99, 235, 0.22)",
+                                  background: isDoctor ? "rgba(15, 118, 110, 0.06)" : "rgba(37, 99, 235, 0.05)",
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 4,
+                                }}
+                              >
+                                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
+                                  <strong>{String(seg.speaker_name ?? (isDoctor ? "Doctor" : "Patient"))}</strong>
+                                  <span className="kpi-meta">{lang} &bull; {formatDateTime(String(seg.created_at ?? ""))}</span>
+                                </div>
+                                <div style={{ fontSize: 13.5, lineHeight: 1.45 }}>{String(seg.transcript_text ?? "")}</div>
+                                {seg.english_translation ? (
+                                  <div className="kpi-meta" style={{ fontSize: 12 }}>English: {String(seg.english_translation)}</div>
+                                ) : null}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               {tab === "Clinical Notes" && (
                 <div className="card">
                   {payload.records_locked ? (
-                    <div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                        <Lock size={16} />
-                        <strong>Protected Consultation Clinical Notes</strong>
-                      </div>
-                      <p className="kpi-meta" style={{ marginTop: 0 }}>
-                        Diagnoses, assessments, and plans require <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
-                      </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input className="input" style={{ flex: 1 }} placeholder="Clinical reason for unlocking (min 5 chars)..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={!identity.effectivePermissions.includes("records.view_restricted")}
-                          onClick={() => load(true)}
-                        >
-                          Unlock &amp; Audit
+                    <RestrictedRecordUnlock
+                      title="Protected Consultation Clinical Notes"
+                      description="Diagnoses, assessments, and plans require"
+                      unlockReason={unlockReason}
+                      setUnlockReason={setUnlockReason}
+                      canUnlock={canUnlockRestricted}
+                      onUnlock={() => load(true)}
+                    />
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div className="kpi-label">Clinical Notes (SOAP)</div>
+                        <button type="button" className="btn" onClick={downloadConsultationDossier}>
+                          <Download size={14} /> Export Dossier (.txt)
                         </button>
                       </div>
+                      {clinicalNotesList.length === 0 ? (
+                        <div className="kpi-meta">No clinical notes.</div>
+                      ) : (
+                        clinicalNotesList.map((note, idx) => (
+                          <div key={String(note.id ?? idx)} style={{ padding: 12, borderRadius: 10, border: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: 6 }}>
+                            <div className="kpi-meta">Recorded {formatDateTime(String(note.created_at ?? ""))} {note.approved_at ? `• Approved ${formatDateTime(String(note.approved_at))}` : ""}</div>
+                            {note.subjective ? <div style={{ fontSize: 13 }}><strong>Subjective:</strong> {String(note.subjective)}</div> : null}
+                            {note.objective ? <div style={{ fontSize: 13 }}><strong>Objective:</strong> {String(note.objective)}</div> : null}
+                            {note.assessment ? <div style={{ fontSize: 13 }}><strong>Assessment / Diagnosis:</strong> {String(note.assessment)}</div> : null}
+                            {note.plan ? <div style={{ fontSize: 13 }}><strong>Plan:</strong> {String(note.plan)}</div> : null}
+                          </div>
+                        ))
+                      )}
                     </div>
-                  ) : (
-                    <>
-                      <div className="kpi-label" style={{ marginBottom: 8 }}>Clinical Notes (SOAP)</div>
-                      <DataTable rows={(tabs.clinical_notes as Array<Record<string, unknown>>) ?? []} empty="No clinical notes." />
-                    </>
                   )}
                 </div>
               )}
               {tab === "Prescription" && (
                 <div className="card">
                   {payload.records_locked ? (
-                    <div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                        <Lock size={16} />
-                        <strong>Protected Consultation Prescription</strong>
-                      </div>
-                      <p className="kpi-meta" style={{ marginTop: 0 }}>
-                        Viewing prescribed medications requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
-                      </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input className="input" style={{ flex: 1 }} placeholder="Clinical reason for unlocking (min 5 chars)..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={!identity.effectivePermissions.includes("records.view_restricted")}
-                          onClick={() => load(true)}
-                        >
-                          Unlock &amp; Audit
+                    <RestrictedRecordUnlock
+                      title="Protected Consultation Prescription"
+                      description="Viewing prescribed medications requires"
+                      unlockReason={unlockReason}
+                      setUnlockReason={setUnlockReason}
+                      canUnlock={canUnlockRestricted}
+                      onUnlock={() => load(true)}
+                    />
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div className="kpi-label">Prescriptions</div>
+                        <button type="button" className="btn" onClick={downloadConsultationDossier}>
+                          <Download size={14} /> Export Dossier (.txt)
                         </button>
                       </div>
+                      {prescriptionsList.length === 0 ? (
+                        <div className="kpi-meta">No prescriptions generated.</div>
+                      ) : (
+                        prescriptionsList.map((rx, idx) => {
+                          const meds = Array.isArray(rx.medicines) ? (rx.medicines as Array<Record<string, unknown>>) : [];
+                          return (
+                            <div key={String(rx.id ?? idx)} style={{ padding: 12, borderRadius: 10, border: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: 8 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+                                <strong>{String(rx.diagnosis || "Issued Prescription")}</strong>
+                                <span className={`badge ${badgeTone(String(rx.status ?? "draft"))}`}>{String(rx.status ?? "draft").toUpperCase()}</span>
+                              </div>
+                              {meds.length > 0 ? (
+                                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                  {meds.map((med, mIdx) => (
+                                    <div key={mIdx} style={{ fontSize: 13, padding: "6px 10px", borderRadius: 8, background: "rgba(15, 23, 42, 0.03)" }}>
+                                      <strong>{String(med.name ?? "Medicine")}</strong> — {String(med.dose ?? "")} &bull; {String(med.frequency ?? "")} &bull; {String(med.duration ?? "")}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {rx.instructions ? <div style={{ fontSize: 13 }}><strong>Instructions:</strong> {String(rx.instructions)}</div> : null}
+                              {rx.follow_up_on ? <div className="kpi-meta">Follow-up Date: {String(rx.follow_up_on)}</div> : null}
+                              <div className="kpi-meta">Created {formatDateTime(String(rx.created_at ?? ""))} {rx.signed_at ? `• Signed ${formatDateTime(String(rx.signed_at))}` : ""}</div>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
-                  ) : (
-                    <>
-                      <div className="kpi-label" style={{ marginBottom: 8 }}>Prescriptions</div>
-                      <DataTable rows={(tabs.prescriptions as Array<Record<string, unknown>>) ?? []} empty="No prescriptions generated." />
-                    </>
                   )}
                 </div>
               )}

@@ -10,7 +10,9 @@ pub fn launch_audio_client(
     mut status: Signal<String>,
     mut error: Signal<String>,
     mut muted: Signal<bool>,
+    mut diag: Signal<String>,
 ) {
+    diag.set(String::new());
     let mut eval = document::eval(AUDIO_CALL_SCRIPT);
     let serialized = match serde_json::to_string(config) {
         Ok(config) => config,
@@ -50,6 +52,11 @@ pub fn launch_audio_client(
                 "ice" => {
                     if let Some(value) = event.get("state").and_then(Value::as_str) {
                         status.set(format!("network {value}"));
+                    }
+                }
+                "diag" => {
+                    if let Some(value) = event.get("text").and_then(Value::as_str) {
+                        diag.set(value.to_string());
                     }
                 }
                 "muted" => {

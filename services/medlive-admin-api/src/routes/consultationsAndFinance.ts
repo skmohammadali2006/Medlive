@@ -62,6 +62,8 @@ consultationRoutes.get("/:id", async (c) => {
 
   let clinicalNotes: unknown[] = [];
   let prescriptions: Record<string, unknown>[] = [];
+  let transcriptSegments: Record<string, unknown>[] = [];
+  let transcriptSummary: Record<string, unknown> | null = null;
   if (includeClinicalRecords) {
     await enforcePermission(ctx, "records.view_restricted", {
       action: "consultations.clinical_records_unlock",
@@ -72,10 +74,16 @@ consultationRoutes.get("/:id", async (c) => {
     if (reason.length < 5) {
       return c.json({ error: "A documented clinical reason (>= 5 chars) is required to unlock clinical notes and prescriptions." }, 400);
     }
-    [clinicalNotes, prescriptions] = await Promise.all([
-      doctor.select("clinical_notes", { consultation_id: cidEq, select: "id,diagnosis,assessment,plan,follow_up,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
-      doctor.select<Record<string, unknown>>("prescriptions", { consultation_id: cidEq, select: "id,medications,instructions,pdf_storage_path,signed_at,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
+    const [notesRows, rxRows, segmentRows, summaryRows] = await Promise.all([
+      doctor.select("clinical_notes", { consultation_id: cidEq, select: "id,consultation_id,subjective,objective,assessment,plan,approved_at,created_at,updated_at", order: "created_at.desc", limit: "10" }).catch(() => []),
+      doctor.select<Record<string, unknown>>("prescriptions", { consultation_id: cidEq, select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,pdf_storage_path,signed_at,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
+      doctor.select<Record<string, unknown>>("consultation_transcript_segments", { consultation_id: cidEq, select: "id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at", order: "started_at_ms.asc,seq.asc", limit: "500" }).catch(() => []),
+      doctor.select<Record<string, unknown>>("consultation_transcript_summaries", { consultation_id: cidEq, select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at", limit: "1" }).catch(() => []),
     ]);
+    clinicalNotes = notesRows;
+    prescriptions = rxRows;
+    transcriptSegments = segmentRows;
+    transcriptSummary = summaryRows[0] ?? null;
     await recordAuditLog(ctx.clients, {
       admin: ctx.identity.admin,
       action: "consultations.clinical_records_viewed",
@@ -145,6 +153,13 @@ consultationRoutes.get("/:id", async (c) => {
       timestamp: rx.created_at ?? null,
       detail: rx.pdf_storage_path ? "Signed PDF generated" : "Draft Rx",
     })),
+    ...(transcriptSummary
+      ? [{
+          label: "Conversation Transcript Summarized",
+          timestamp: transcriptSummary.updated_at ?? null,
+          detail: `${String(transcriptSummary.segment_count ?? transcriptSegments.length)} utterances saved`,
+        }]
+      : []),
   ];
 
   return c.json({
@@ -160,6 +175,8 @@ consultationRoutes.get("/:id", async (c) => {
       messages,
       clinical_notes: clinicalNotes,
       prescriptions,
+      transcript_segments: transcriptSegments,
+      transcript_summary: transcriptSummary,
       timeline,
       audit_trail: auditTrail,
     },

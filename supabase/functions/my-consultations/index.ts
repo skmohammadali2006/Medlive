@@ -58,7 +58,7 @@ Deno.serve(async (req: Request) => {
     const doctorId = consultation.doctor_id ? String(consultation.doctor_id) : "";
     const cid = encodeURIComponent(consultationId);
 
-    const [docRes, noteRes, rxRes, msgRes] = await Promise.all([
+    const [docRes, noteRes, rxRes, msgRes, txRes, txSumRes] = await Promise.all([
       doctorId
         ? fetch(
             `${doctorUrl}/rest/v1/doctor_profiles?id=eq.${encodeURIComponent(doctorId)}&select=id,full_name,years_experience,registration_number,registration_council&limit=1`,
@@ -77,12 +77,22 @@ Deno.serve(async (req: Request) => {
         `${doctorUrl}/rest/v1/consultation_messages?consultation_id=eq.${cid}&select=id,consultation_id,sender_id,message_type,body,storage_path,created_at&order=created_at.asc&limit=100`,
         { headers },
       ).catch(() => null),
+      fetch(
+        `${doctorUrl}/rest/v1/consultation_transcript_segments?consultation_id=eq.${cid}&select=id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at&order=started_at_ms.asc,seq.asc&limit=500`,
+        { headers },
+      ).catch(() => null),
+      fetch(
+        `${doctorUrl}/rest/v1/consultation_transcript_summaries?consultation_id=eq.${cid}&select=consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at&limit=1`,
+        { headers },
+      ).catch(() => null),
     ]);
 
     const docRows = docRes && docRes.ok ? await docRes.json() : [];
     const noteRows = noteRes && noteRes.ok ? await noteRes.json() : [];
     const prescriptions = rxRes && rxRes.ok ? await rxRes.json() : [];
     const messages = msgRes && msgRes.ok ? await msgRes.json() : [];
+    const transcriptSegments = txRes && txRes.ok ? await txRes.json() : [];
+    const txSummaryRows = txSumRes && txSumRes.ok ? await txSumRes.json() : [];
 
     return reply(200, {
       consultation,
@@ -90,6 +100,8 @@ Deno.serve(async (req: Request) => {
       clinical_note: Array.isArray(noteRows) ? (noteRows[0] ?? null) : null,
       prescriptions: Array.isArray(prescriptions) ? prescriptions : [],
       messages: Array.isArray(messages) ? messages : [],
+      transcript_segments: Array.isArray(transcriptSegments) ? transcriptSegments : [],
+      transcript_summary: Array.isArray(txSummaryRows) ? (txSummaryRows[0] ?? null) : null,
     });
   }
 
