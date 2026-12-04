@@ -3312,6 +3312,160 @@ input[type="file"] {{
   background: #334155;
 }}
 
+/* Live Multilingual Audio Transcriber & Conversation Summary */
+.ml-tx-card {{
+  border-radius: 18px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-surface);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.05);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}}
+.ml-tx-header {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}}
+.ml-tx-title-wrap {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}}
+.ml-tx-live-badge {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}}
+.ml-tx-live-badge.is-paused {{
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--color-text-secondary);
+}}
+.ml-tx-live-dot {{
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #10B981;
+  animation: ml-pulse 1.5s ease-in-out infinite;
+}}
+.ml-tx-lang-row {{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}}
+.ml-tx-lang-btn {{
+  border: 1px solid var(--color-border);
+  background: var(--color-background-subtle);
+  color: var(--color-text-secondary);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 140ms ease;
+}}
+.ml-tx-lang-btn.is-active {{
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #FFFFFF;
+}}
+.ml-tx-stream {{
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px 2px;
+}}
+.ml-tx-turn {{
+  border-radius: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}}
+.ml-tx-turn--doctor {{
+  border-left: 3px solid #23338E;
+  background: rgba(35, 51, 142, 0.045);
+}}
+.ml-tx-turn--patient {{
+  border-left: 3px solid #0F766E;
+  background: rgba(15, 118, 110, 0.045);
+}}
+.ml-tx-turn-meta {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}}
+.ml-tx-role-pill {{
+  font-weight: 800;
+  color: var(--color-text-primary);
+}}
+.ml-tx-turn--doctor .ml-tx-role-pill {{ color: #23338E; }}
+.ml-tx-turn--patient .ml-tx-role-pill {{ color: #0F766E; }}
+.ml-tx-lang-tag {{
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--color-text-secondary);
+}}
+.ml-tx-text {{
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-text-primary);
+}}
+.ml-tx-gloss {{
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+  font-style: italic;
+}}
+.ml-tx-summary-card {{
+  border-radius: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(35, 51, 142, 0.16);
+  background: rgba(35, 51, 142, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}}
+.ml-tx-summary-title {{
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-primary);
+}}
+.ml-tx-summary-list {{
+  margin: 2px 0 0 16px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}}
+[data-theme="dark"] .ml-tx-turn--doctor .ml-tx-role-pill {{ color: #93C5FD; }}
+[data-theme="dark"] .ml-tx-turn--patient .ml-tx-role-pill {{ color: #5EEAD4; }}
+[data-theme="dark"] .ml-tx-summary-card {{ background: rgba(30, 58, 138, 0.18); border-color: rgba(147, 197, 253, 0.22); }}
+
 /* Pull-to-refresh Indicator */
 .ml-ptr-indicator {{
   position: fixed;

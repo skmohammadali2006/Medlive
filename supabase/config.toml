@@ -28,3 +28,6 @@ verify_jwt = false
 
 [functions.review-doctor-withdrawal]
 verify_jwt = false
+
+[functions.consultation-transcript]
+verify_jwt = false

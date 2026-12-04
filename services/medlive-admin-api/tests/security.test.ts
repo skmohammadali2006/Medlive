@@ -144,7 +144,12 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       if (url.includes("/rest/v1/consultation_requests")) {
         return Response.json([{ id: "c-1", patient_id: "p-1", doctor_id: "d-1", status: "completed" }]);
       }
-      if (url.includes("/rest/v1/clinical_notes") || url.includes("/rest/v1/prescriptions")) {
+      if (
+        url.includes("/rest/v1/clinical_notes") ||
+        url.includes("/rest/v1/prescriptions") ||
+        url.includes("/rest/v1/consultation_transcript_segments") ||
+        url.includes("/rest/v1/consultation_transcript_summaries")
+      ) {
         throw new Error("Unexpected unrestricted clinical fetch!");
       }
       return Response.json([]);
@@ -159,11 +164,18 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
     expect(lockedRes.status).toBe(200);
     const lockedBody = (await lockedRes.json()) as {
       records_locked: boolean;
-      tabs: { clinical_notes: unknown[]; prescriptions: unknown[] };
+      tabs: {
+        clinical_notes: unknown[];
+        prescriptions: unknown[];
+        transcript_segments: unknown[];
+        transcript_summary: unknown;
+      };
     };
     expect(lockedBody.records_locked).toBe(true);
     expect(lockedBody.tabs.clinical_notes).toEqual([]);
     expect(lockedBody.tabs.prescriptions).toEqual([]);
+    expect(lockedBody.tabs.transcript_segments).toEqual([]);
+    expect(lockedBody.tabs.transcript_summary).toBeNull();
 
     const deniedUnlockRes = await app.fetch(
       new Request("https://localhost/api/consultations/c-1?unlock_records=true&reason=investigating+ticket", {
@@ -172,6 +184,101 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       devEnv,
     );
     expect(deniedUnlockRes.status).toBe(403);
+  });
+
+  it("unlocks consultation transcript segments, summary, SOAP notes, and prescriptions for clinical_admin", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("/rest/v1/admin_users")) {
+        return Response.json([
+          {
+            id: "clin-1",
+            email: "clinical@medlive.in",
+            full_name: "Clinical Reviewer",
+            role_key: "clinical_admin",
+            status: "active",
+            passkey_enrolled: true,
+            mfa_enforced: true,
+            access_expires_at: null,
+            session_revoked_at: null,
+            last_login_at: null,
+            last_mfa_at: new Date().toISOString(),
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      }
+      if (url.includes("/rest/v1/consultation_requests")) {
+        return Response.json([{ id: "c-2", patient_id: "p-2", doctor_id: "d-2", status: "completed" }]);
+      }
+      if (url.includes("/rest/v1/clinical_notes")) {
+        expect(url).toContain("subjective");
+        expect(url).toContain("objective");
+        return Response.json([{ id: "n-1", subjective: "Fever", assessment: "Viral URI", plan: "Rest & fluids" }]);
+      }
+      if (url.includes("/rest/v1/prescriptions")) {
+        expect(url).toContain("medicines");
+        return Response.json([{ id: "rx-1", diagnosis: "Viral URI", medicines: [{ name: "Paracetamol" }], status: "signed" }]);
+      }
+      if (url.includes("/rest/v1/consultation_transcript_segments")) {
+        return Response.json([
+          {
+            id: "seg-1",
+            seq: 1,
+            speaker_role: "doctor",
+            speaker_name: "Dr. Sen",
+            detected_language: "bn",
+            transcript_text: "আপনার কতদিন ধরে জ্বর?",
+            english_translation: "How long have you had a fever?",
+          },
+          {
+            id: "seg-2",
+            seq: 2,
+            speaker_role: "patient",
+            speaker_name: "Patient",
+            detected_language: "hi",
+            transcript_text: "दो दिन से हल्का बुखार है।",
+            english_translation: "I have had mild fever for two days.",
+          },
+        ]);
+      }
+      if (url.includes("/rest/v1/consultation_transcript_summaries")) {
+        return Response.json([
+          {
+            consultation_id: "c-2",
+            chief_complaint: "2-day mild fever",
+            summary_text: "Doctor and patient discussed 2-day fever across Bengali and Hindi.",
+            key_points: ["Fever for 2 days"],
+            segment_count: 2,
+          },
+        ]);
+      }
+      return Response.json([]);
+    });
+
+    const res = await app.fetch(
+      new Request("https://localhost/api/consultations/c-2?unlock_records=true&reason=quality+audit", {
+        headers: { "X-Medlive-Dev-Admin-Email": "clinical@medlive.in" },
+      }),
+      devEnv,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      records_locked: boolean;
+      tabs: {
+        clinical_notes: Array<{ assessment: string }>;
+        prescriptions: Array<{ diagnosis: string }>;
+        transcript_segments: Array<{ speaker_role: string; detected_language: string }>;
+        transcript_summary: { summary_text: string } | null;
+      };
+    };
+    expect(body.records_locked).toBe(false);
+    expect(body.tabs.clinical_notes[0]?.assessment).toBe("Viral URI");
+    expect(body.tabs.prescriptions[0]?.diagnosis).toBe("Viral URI");
+    expect(body.tabs.transcript_segments.map((s) => `${s.speaker_role}:${s.detected_language}`)).toEqual([
+      "doctor:bn",
+      "patient:hi",
+    ]);
+    expect(body.tabs.transcript_summary?.summary_text).toContain("Bengali and Hindi");
   });
 
   it("atomically claims pending approvals so concurrent co-approvers cannot double-execute", async () => {

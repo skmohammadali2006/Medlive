@@ -1,9 +1,10 @@
 use dioxus::prelude::*;
 use medlive_design_system::{
     clinical_stylesheet, BentoHeroTile, BentoSubTile, BottomTabButton, ChatBubble, ClinicalIcon,
-    ClinicalWordmarkFooter, ContactPage, ContactRequestData, InformationPage, MetricCard,
-    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading,
-    StatusPill, SvgIcon,
+    ClinicalWordmarkFooter, ContactPage, ContactRequestData, InformationPage,
+    LiveAudioTranscriberCard, MetricCard, PeekBannerItem, PeekBannerTone, PeekLiveBannerRail,
+    AccountMenuRow, SectionHeading, StatusPill, SvgIcon, TranscriptSummaryView,
+    TranscriptTurnView,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::AudioCallSession;
@@ -15,7 +16,8 @@ use medlive_supabase::{
     DoctorBankPayoutDetails, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry,
     DoctorProfile, DoctorProfileInput, DoctorRequest, DoctorServiceArea, DoctorServiceAreaInput,
     DoctorSignatureUpload, DoctorWalletSummary, DoctorWithdrawalRequest, Prescription,
-    PrescriptionInput, SignUpOutcome, SupabaseClient, SupabaseError,
+    PrescriptionInput, SignUpOutcome, SupabaseClient, SupabaseError, TranscriptSegment,
+    TranscriptSummary,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,6 +165,39 @@ fn doctor_ringtone_eval(start: bool) -> String {
     )
 }
 
+fn format_transcript_time_label(created_at: &str) -> String {
+    created_at
+        .get(11..16)
+        .filter(|s| s.contains(':'))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn to_transcript_turns(segments: &[TranscriptSegment]) -> Vec<TranscriptTurnView> {
+    segments
+        .iter()
+        .map(|seg| TranscriptTurnView {
+            id: seg.id.clone(),
+            speaker_role: seg.speaker_role.clone(),
+            speaker_name: seg.speaker_name.clone(),
+            detected_language: seg.detected_language.clone(),
+            transcript_text: seg.transcript_text.clone(),
+            english_translation: seg.english_translation.clone(),
+            time_label: format_transcript_time_label(&seg.created_at),
+        })
+        .collect()
+}
+
+fn to_transcript_summary_view(
+    summary: Option<&TranscriptSummary>,
+) -> Option<TranscriptSummaryView> {
+    summary.map(|s| TranscriptSummaryView {
+        chief_complaint: s.chief_complaint.clone(),
+        summary_text: s.summary_text.clone(),
+        key_points: s.key_points.clone(),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn connect_doctor_audio_call(
     c: SupabaseClient,
@@ -219,11 +254,14 @@ async fn connect_doctor_audio_call(
                     }
                     let config = serde_json::json!({
                         "endpoint": format!("{}/functions/v1/audio-call", doctor_url.trim_end_matches('/')),
+                        "transcriptEndpoint": format!("{}/functions/v1/consultation-transcript", doctor_url.trim_end_matches('/')),
                         "publishableKey": doctor_key,
                         "accessToken": access_token,
                         "call": call.clone(),
                         "role": role,
                         "iceServers": ice_servers,
+                        "languageMode": "auto",
+                        "transcriptEnabled": true,
                     });
                     active_audio_call.set(Some(call));
                     audio_call_status.set("connecting".to_string());
@@ -577,6 +615,12 @@ fn App() -> Element {
     let mut audio_call_status = use_signal(|| "not connected".to_string());
     let mut audio_call_error = use_signal(String::new);
     let mut audio_call_muted = use_signal(|| false);
+    let mut transcript_consultation_id = use_signal(|| None::<String>);
+    let mut transcript_segments = use_signal(Vec::<TranscriptSegment>::new);
+    let mut transcript_summary = use_signal(|| None::<TranscriptSummary>);
+    let mut transcript_language = use_signal(|| "auto".to_string());
+    let mut transcript_paused = use_signal(|| false);
+    let mut transcript_summarizing = use_signal(|| false);
     let mut ringing_offer_id = use_signal(|| None::<String>);
     let mut clinical_note = use_signal(|| None::<ClinicalNote>);
     let mut prescriptions = use_signal(Vec::<Prescription>::new);
@@ -816,6 +860,15 @@ fn App() -> Element {
                         }
                         Err(err) => error.set(err.to_string()),
                     }
+                    match client.list_consultation_transcript(&latest_session, &doctor_url, &doctor_key, &consultation_id, None).await {
+                        Ok((updated_session, segs, summ)) => {
+                            latest_session = updated_session;
+                            transcript_consultation_id.set(Some(consultation_id.clone()));
+                            transcript_segments.set(segs);
+                            transcript_summary.set(summ);
+                        }
+                        Err(_) => {}
+                    }
                     // Persist a rotated token once at the end. An unchanged token
                     // must not retrigger this session-dependent loader indefinitely.
                     if latest_session.access_token != active_session.access_token {
@@ -827,6 +880,55 @@ fn App() -> Element {
             clinical_note.set(None);
             prescriptions.set(Vec::new());
             chat_messages.set(Vec::new());
+            transcript_consultation_id.set(None);
+            transcript_segments.set(Vec::new());
+            transcript_summary.set(None);
+        }
+    });
+
+    use_effect(move || {
+        let Some(call) = active_audio_call() else {
+            return;
+        };
+        let cid = call.consultation_id.clone();
+        if transcript_consultation_id.peek().as_deref() != Some(cid.as_str()) {
+            transcript_consultation_id.set(Some(cid.clone()));
+            transcript_segments.set(Vec::new());
+            transcript_summary.set(None);
+        }
+        let lang = transcript_language.peek().clone();
+        let enabled = !*transcript_paused.peek();
+        document::eval(&format!(
+            "window.medliveAudio?.setTranscriptLanguage('{lang}');window.medliveAudio?.setTranscriptEnabled({});",
+            if enabled { "true" } else { "false" }
+        ));
+        let doctor_client = client.read().as_ref().cloned();
+        let current_session = session();
+        let (doctor_url, doctor_key) = doctor_endpoint_config();
+        if let (Some(c), Some(mut active_session)) = (doctor_client, current_session) {
+            spawn(async move {
+                loop {
+                    if let Ok((updated_session, segs, summ)) = c
+                        .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, None)
+                        .await
+                    {
+                        if updated_session.access_token != active_session.access_token {
+                            session.set(Some(updated_session.clone()));
+                        }
+                        active_session = updated_session;
+                        transcript_segments.set(segs);
+                        transcript_summary.set(summ);
+                    }
+                    futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
+                    if active_audio_call
+                        .peek()
+                        .as_ref()
+                        .is_none_or(|c| c.consultation_id != cid)
+                    {
+                        break;
+                    }
+                }
+            });
         }
     });
 
@@ -2751,6 +2853,60 @@ fn App() -> Element {
                                 }
                                 if !audio_call_error().is_empty() {
                                     div { class: "ml-alert ml-alert--warning", "{audio_call_error()}" }
+                                }
+                            }
+                        }
+                        {
+                            let tx_cid = request.id.clone();
+                            let tx_is_live = active_audio_call()
+                                .as_ref()
+                                .is_some_and(|c| c.consultation_id == tx_cid);
+                            let tx_turns = to_transcript_turns(&transcript_segments());
+                            let tx_summary = to_transcript_summary_view(transcript_summary().as_ref());
+                            let can_summarize = !tx_turns.is_empty();
+                            rsx! {
+                                LiveAudioTranscriberCard {
+                                    turns: tx_turns,
+                                    summary: tx_summary,
+                                    language_mode: transcript_language(),
+                                    is_live: tx_is_live,
+                                    is_paused: transcript_paused(),
+                                    summarizing: transcript_summarizing(),
+                                    on_select_language: Some(EventHandler::new(move |code: String| {
+                                        document::eval(&format!("window.medliveAudio?.setTranscriptLanguage('{code}');"));
+                                        transcript_language.set(code);
+                                    })),
+                                    on_toggle_pause: tx_is_live.then(|| {
+                                        EventHandler::new(move |_| {
+                                            let next_paused = !transcript_paused();
+                                            document::eval(&format!(
+                                                "window.medliveAudio?.setTranscriptEnabled({});",
+                                                if next_paused { "false" } else { "true" }
+                                            ));
+                                            transcript_paused.set(next_paused);
+                                        })
+                                    }),
+                                    on_summarize: can_summarize.then(|| {
+                                        EventHandler::new(move |_| {
+                                            let cid_for_sum = tx_cid.clone();
+                                            let c_opt = client.read().as_ref().cloned();
+                                            let s_opt = session();
+                                            let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                            transcript_summarizing.set(true);
+                                            spawn(async move {
+                                                if let (Some(c), Some(s)) = (c_opt, s_opt) {
+                                                    if let Ok((updated_session, sum)) = c
+                                                        .summarize_consultation_transcript(&s, &doctor_url, &doctor_key, &cid_for_sum)
+                                                        .await
+                                                    {
+                                                        session.set(Some(updated_session));
+                                                        transcript_summary.set(sum);
+                                                    }
+                                                }
+                                                transcript_summarizing.set(false);
+                                            });
+                                        })
+                                    }),
                                 }
                             }
                         }

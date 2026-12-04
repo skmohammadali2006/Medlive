@@ -6,15 +6,16 @@ use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
     BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading,
-    StatusPill, SvgIcon, CLINICAL_CONCERNS,
+    LiveAudioTranscriberCard, PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow,
+    SectionHeading, StatusPill, SvgIcon, TranscriptSummaryView, TranscriptTurnView,
+    CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
     AudioCallSession, AuthSession, CareCoreAiLog, CommunityQaQuestion, ConsultationMessage,
     ConsultationRequestInput, MatchedDoctorSummary, PatientConsultation, PatientHealthRecord,
     PatientHealthRecordUpload, PatientProfile, PatientProfileInput, SignUpOutcome, SupabaseClient,
-    SupabaseError, VerifiedDoctor,
+    SupabaseError, TranscriptSegment, TranscriptSummary, VerifiedDoctor,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -248,6 +249,39 @@ fn format_doctor_ringing_label(doctor: Option<&MatchedDoctorSummary>) -> String 
     }
 }
 
+fn format_transcript_time_label(created_at: &str) -> String {
+    created_at
+        .get(11..16)
+        .filter(|s| s.contains(':'))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn to_transcript_turns(segments: &[TranscriptSegment]) -> Vec<TranscriptTurnView> {
+    segments
+        .iter()
+        .map(|seg| TranscriptTurnView {
+            id: seg.id.clone(),
+            speaker_role: seg.speaker_role.clone(),
+            speaker_name: seg.speaker_name.clone(),
+            detected_language: seg.detected_language.clone(),
+            transcript_text: seg.transcript_text.clone(),
+            english_translation: seg.english_translation.clone(),
+            time_label: format_transcript_time_label(&seg.created_at),
+        })
+        .collect()
+}
+
+fn to_transcript_summary_view(
+    summary: Option<&TranscriptSummary>,
+) -> Option<TranscriptSummaryView> {
+    summary.map(|s| TranscriptSummaryView {
+        chief_complaint: s.chief_complaint.clone(),
+        summary_text: s.summary_text.clone(),
+        key_points: s.key_points.clone(),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn connect_consultation_audio_call(
     client: SupabaseClient,
@@ -305,11 +339,14 @@ async fn connect_consultation_audio_call(
                     }
                     let config = serde_json::json!({
                         "endpoint": format!("{}/functions/v1/audio-call", doctor_url.trim_end_matches('/')),
+                        "transcriptEndpoint": format!("{}/functions/v1/consultation-transcript", doctor_url.trim_end_matches('/')),
                         "publishableKey": doctor_key,
                         "accessToken": access_token,
                         "call": call.clone(),
                         "role": role,
                         "iceServers": ice_servers,
+                        "languageMode": "auto",
+                        "transcriptEnabled": true,
                     });
                     active_audio_call.set(Some(call));
                     audio_call_status.set("connecting".to_string());
@@ -450,6 +487,12 @@ fn App() -> Element {
     let mut audio_call_status = use_signal(|| "not connected".to_string());
     let mut audio_call_error = use_signal(String::new);
     let mut audio_call_muted = use_signal(|| false);
+    let mut transcript_consultation_id = use_signal(|| None::<String>);
+    let mut transcript_segments = use_signal(Vec::<TranscriptSegment>::new);
+    let mut transcript_summary = use_signal(|| None::<TranscriptSummary>);
+    let mut transcript_language = use_signal(|| "auto".to_string());
+    let mut transcript_paused = use_signal(|| false);
+    let mut transcript_summarizing = use_signal(|| false);
     let mut selected_chat_id = use_signal(|| None::<String>);
     let mut selected_detail_id = use_signal(|| None::<String>);
     let mut consultation_detail = use_signal(|| None::<medlive_supabase::PatientConsultationDetail>);
@@ -791,6 +834,52 @@ fn App() -> Element {
                             consultation_error.set(None);
                         }
                         Err(err) => consultation_error.set(Some(err.to_string())),
+                    }
+                }
+            });
+        }
+    });
+
+    use_effect(move || {
+        let Some(call) = active_audio_call() else {
+            return;
+        };
+        let cid = call.consultation_id.clone();
+        if transcript_consultation_id.peek().as_deref() != Some(cid.as_str()) {
+            transcript_consultation_id.set(Some(cid.clone()));
+            transcript_segments.set(Vec::new());
+            transcript_summary.set(None);
+        }
+        let lang = transcript_language.peek().clone();
+        let enabled = !*transcript_paused.peek();
+        document::eval(&format!(
+            "window.medliveAudio?.setTranscriptLanguage('{lang}');window.medliveAudio?.setTranscriptEnabled({});",
+            if enabled { "true" } else { "false" }
+        ));
+        let patient_client = api.read().as_ref().ok().cloned();
+        let current_session = session();
+        let (doctor_url, doctor_key) = doctor_endpoint_config();
+        if let (Some(client), Some(mut active_session)) = (patient_client, current_session) {
+            spawn(async move {
+                loop {
+                    if let Ok((updated_session, segs, summ)) = client
+                        .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, None)
+                        .await
+                    {
+                        if updated_session.access_token != active_session.access_token {
+                            session.set(Some(updated_session.clone()));
+                        }
+                        active_session = updated_session;
+                        transcript_segments.set(segs);
+                        transcript_summary.set(summ);
+                    }
+                    futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
+                    if active_audio_call
+                        .peek()
+                        .as_ref()
+                        .is_none_or(|c| c.consultation_id != cid)
+                    {
+                        break;
                     }
                 }
             });
@@ -2949,7 +3038,52 @@ fn App() -> Element {
                                     }
                                 }
 
-                                // 2. Clinical Notes & Doctor Assessment
+                                // 2. Live Conversation Transcript & AI Clinical Summary
+                                {
+                                    let detail_cid = req.id.clone();
+                                    let detail_turns = to_transcript_turns(&detail.transcript_segments);
+                                    let detail_summary = to_transcript_summary_view(detail.transcript_summary.as_ref());
+                                    rsx! {
+                                        LiveAudioTranscriberCard {
+                                            turns: detail_turns,
+                                            summary: detail_summary,
+                                            language_mode: transcript_language(),
+                                            is_live: false,
+                                            is_paused: false,
+                                            summarizing: transcript_summarizing(),
+                                            on_select_language: None,
+                                            on_toggle_pause: None,
+                                            on_summarize: (!detail.transcript_segments.is_empty()).then(|| {
+                                                EventHandler::new(move |_| {
+                                                    let cid_for_sum = detail_cid.clone();
+                                                    let client_opt = api.read().as_ref().ok().cloned();
+                                                    let sess_opt = session();
+                                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                    transcript_summarizing.set(true);
+                                                    spawn(async move {
+                                                        if let (Some(c), Some(s)) = (client_opt, sess_opt) {
+                                                            if let Ok((updated_session, sum)) = c
+                                                                .summarize_consultation_transcript(&s, &doctor_url, &doctor_key, &cid_for_sum)
+                                                                .await
+                                                            {
+                                                                session.set(Some(updated_session));
+                                                                transcript_summary.set(sum.clone());
+                                                                consultation_detail.with_mut(|det_opt| {
+                                                                    if let Some(det) = det_opt {
+                                                                        det.transcript_summary = sum.clone();
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                        transcript_summarizing.set(false);
+                                                    });
+                                                })
+                                            }),
+                                        }
+                                    }
+                                }
+
+                                // 3. Clinical Notes & Doctor Assessment
                                 div { class: "ml-card ml-list",
                                     h2 { class: "ml-section-title", "Clinical Findings & Plan" }
                                     if let Some(note) = detail.clinical_note.clone() {
@@ -3451,6 +3585,52 @@ fn App() -> Element {
                         }
                         if !audio_call_error().is_empty() {
                             div { class: "ml-alert ml-alert--warning", "{audio_call_error()}" }
+                        }
+                        {
+                            let live_cid = _call.consultation_id.clone();
+                            rsx! {
+                                LiveAudioTranscriberCard {
+                                    turns: to_transcript_turns(&transcript_segments()),
+                                    summary: to_transcript_summary_view(transcript_summary().as_ref()),
+                                    language_mode: transcript_language(),
+                                    is_live: true,
+                                    is_paused: transcript_paused(),
+                                    summarizing: transcript_summarizing(),
+                                    on_select_language: Some(EventHandler::new(move |code: String| {
+                                        document::eval(&format!("window.medliveAudio?.setTranscriptLanguage('{code}');"));
+                                        transcript_language.set(code);
+                                    })),
+                                    on_toggle_pause: Some(EventHandler::new(move |_| {
+                                        let next_paused = !transcript_paused();
+                                        document::eval(&format!(
+                                            "window.medliveAudio?.setTranscriptEnabled({});",
+                                            if next_paused { "false" } else { "true" }
+                                        ));
+                                        transcript_paused.set(next_paused);
+                                    })),
+                                    on_summarize: (!transcript_segments().is_empty()).then(|| {
+                                        EventHandler::new(move |_| {
+                                            let cid_for_sum = live_cid.clone();
+                                            let client_opt = api.read().as_ref().ok().cloned();
+                                            let sess_opt = session();
+                                            let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                            transcript_summarizing.set(true);
+                                            spawn(async move {
+                                                if let (Some(c), Some(s)) = (client_opt, sess_opt) {
+                                                    if let Ok((updated_session, sum)) = c
+                                                        .summarize_consultation_transcript(&s, &doctor_url, &doctor_key, &cid_for_sum)
+                                                        .await
+                                                    {
+                                                        session.set(Some(updated_session));
+                                                        transcript_summary.set(sum);
+                                                    }
+                                                }
+                                                transcript_summarizing.set(false);
+                                            });
+                                        })
+                                    }),
+                                }
+                            }
                         }
                     }
                 }

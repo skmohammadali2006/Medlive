@@ -448,19 +448,35 @@ Deno.serve(async (req: Request) => {
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
       if (serviceKey) {
         const peerIsDoctor = participant.role === "patient";
-        await sendPushNotification(doctorUrl, serviceKey, {
-          app_target: peerIsDoctor ? "medlive_doctor" : "medlive_patient",
-          user_ids: [String(peerIsDoctor ? call.doctor_id : call.patient_id)],
-          notification_type: "call_ended",
-          channel: "medlive_updates",
-          ttl_seconds: 30,
-          title: "Call ended",
-          body: action === "end" ? "The audio consultation call has ended." : "The audio call could not connect.",
-          data: {
-            consultation_id: String(call.consultation_id),
-            call_session_id: sessionId,
-          },
-        });
+        await Promise.all([
+          sendPushNotification(doctorUrl, serviceKey, {
+            app_target: peerIsDoctor ? "medlive_doctor" : "medlive_patient",
+            user_ids: [String(peerIsDoctor ? call.doctor_id : call.patient_id)],
+            notification_type: "call_ended",
+            channel: "medlive_updates",
+            ttl_seconds: 30,
+            title: "Call ended",
+            body: action === "end" ? "The audio consultation call has ended." : "The audio call could not connect.",
+            data: {
+              consultation_id: String(call.consultation_id),
+              call_session_id: sessionId,
+            },
+          }),
+          fetch(`${doctorUrl}/functions/v1/consultation-transcript`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "apikey": serviceKey,
+              "Authorization": `Bearer ${serviceKey}`,
+              "x-medlive-internal-key": serviceKey,
+            },
+            body: JSON.stringify({
+              action: "summarize",
+              consultation_id: String(call.consultation_id),
+            }),
+            signal: AbortSignal.timeout(4000),
+          }).catch(() => undefined),
+        ]);
       }
       return reply(200, { call: rows?.[0] ?? call });
     }

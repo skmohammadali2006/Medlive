@@ -8,9 +8,9 @@ pub const BRAND_NAME: &str = "Medlive";
 pub use components::{
     BentoHeroTile, BentoSubTile, BottomTabButton, CareShortcutTile, ChatBubble,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, DocumentRow, Emergency112Banner,
-    EmptyState, InformationPage, InlineAlert, MetricCard, PeekBannerItem, PeekBannerTone,
-    PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill, SymptomTriageChip,
-    TrustStrip,
+    EmptyState, InformationPage, InlineAlert, LiveAudioTranscriberCard, MetricCard, PeekBannerItem,
+    PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill,
+    SymptomTriageChip, TranscriptSummaryView, TranscriptTurnView, TrustStrip,
 };
 pub use icons::{ClinicalIcon, ConcernArtwork, SvgIcon};
 pub use tokens::{
