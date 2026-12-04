@@ -180,6 +180,11 @@ async fn connect_doctor_audio_call(
 ) {
     audio_call_loading.set(true);
     audio_call_error.set(String::new());
+    document::eval(&doctor_ringtone_eval(false));
+    let _ = medlive_location::stop_native_call_ringtone_async().await;
+    if !medlive_location::check_microphone_permission_async().await {
+        let _ = medlive_location::request_microphone_permission_async().await;
+    }
     let (mut current_session, call_result) =
         match c.start_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
             Ok((next_session, call)) => (next_session, Ok(call)),
@@ -222,6 +227,7 @@ async fn connect_doctor_audio_call(
                     });
                     active_audio_call.set(Some(call));
                     audio_call_status.set("connecting".to_string());
+                    let _ = medlive_location::set_audio_communication_mode_async(true, true).await;
                     medlive_audio::launch_audio_client(
                         &config,
                         audio_call_status,
@@ -261,6 +267,7 @@ async fn accept_and_answer_offer(
     request_action_busy.set(true);
     error.set(String::new());
     document::eval(&doctor_ringtone_eval(false));
+    let _ = medlive_location::stop_native_call_ringtone_async().await;
     let (doctor_url, doctor_key) = doctor_endpoint_config();
     if let (Some(c), Some(active_session)) = (c, active_session) {
         match c.accept_and_start_doctor_request(&active_session, &id).await {
@@ -837,7 +844,6 @@ fn App() -> Element {
         };
         spawn(async move {
             loop {
-                futures_timer::Delay::new(std::time::Duration::from_secs(2)).await;
                 if poll_doctor_id.peek().as_deref() != Some(verified_doctor_id.as_str()) {
                     break;
                 }
@@ -851,24 +857,67 @@ fn App() -> Element {
                     if *requests.peek() != rows {
                         requests.set(rows.clone());
                     }
-                    if let Some(cid) = active_consultation_id.peek().clone() {
-                        let is_in_progress = rows.iter().any(|r| r.id == cid && r.status == "in_progress");
-                        if is_in_progress && active_audio_call.peek().is_none() {
-                            let (doctor_url, doctor_key) = doctor_endpoint_config();
-                            if let Ok((updated_session, call)) = request_client.get_active_audio_call(&latest_session, &doctor_url, &doctor_key, &cid).await {
+                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                    let current_ringing_cid = active_audio_call
+                        .peek()
+                        .as_ref()
+                        .filter(|c| c.status == "ringing")
+                        .map(|c| c.consultation_id.clone());
+
+                    if let Some(ring_cid) = current_ringing_cid {
+                        if let Ok((updated_session, call)) = request_client
+                            .get_active_audio_call(&latest_session, &doctor_url, &doctor_key, &ring_cid)
+                            .await
+                        {
+                            latest_session = updated_session;
+                            if call.is_none() {
+                                active_audio_call.set(None);
+                                audio_call_status.set("not connected".to_string());
+                            } else if let Some(ref c_row) = call {
+                                active_audio_call.set(call.clone());
+                                if c_row.status == "connected" {
+                                    audio_call_status.set("call active".to_string());
+                                }
+                            }
+                        }
+                    } else if active_audio_call.peek().is_none() {
+                        // Scan active in-progress consultations globally so incoming calls appear on ANY tab.
+                        let mut candidate_ids: Vec<String> = Vec::new();
+                        if let Some(cid) = active_consultation_id.peek().clone() {
+                            if rows.iter().any(|r| r.id == cid && r.status == "in_progress") {
+                                candidate_ids.push(cid);
+                            }
+                        }
+                        for r in rows.iter().filter(|r| r.status == "in_progress").take(4) {
+                            if !candidate_ids.contains(&r.id) {
+                                candidate_ids.push(r.id.clone());
+                            }
+                        }
+                        for cid in candidate_ids {
+                            if let Ok((updated_session, call)) = request_client
+                                .get_active_audio_call(&latest_session, &doctor_url, &doctor_key, &cid)
+                                .await
+                            {
                                 latest_session = updated_session;
-                                let state = call.as_ref().map(|active| {
-                                    if active.status == "ringing" && active.initiated_by.as_deref() != Some(verified_doctor_id.as_str()) {
-                                        "incoming call"
-                                    } else if active.status == "connected" {
-                                        "call active"
-                                    } else {
-                                        "not connected"
+                                if let Some(active) = call {
+                                    let incoming_from_patient = active.status == "ringing"
+                                        && active.initiated_by.as_deref() != Some(verified_doctor_id.as_str());
+                                    let is_selected = active_consultation_id.peek().as_deref() == Some(cid.as_str());
+                                    if incoming_from_patient || is_selected {
+                                        let state = if incoming_from_patient {
+                                            if active_consultation_id.peek().is_none() {
+                                                active_consultation_id.set(Some(cid.clone()));
+                                            }
+                                            "incoming call"
+                                        } else if active.status == "connected" {
+                                            "call active"
+                                        } else {
+                                            "not connected"
+                                        };
+                                        active_audio_call.set(Some(active));
+                                        audio_call_status.set(state.to_string());
+                                        break;
                                     }
-                                }).unwrap_or("not connected");
-                                if active_audio_call.peek().is_none() && call.is_some() {
-                                    active_audio_call.set(call);
-                                    audio_call_status.set(state.to_string());
                                 }
                             }
                         }
@@ -877,14 +926,21 @@ fn App() -> Element {
                         session.set(Some(latest_session));
                     }
                 }
+                futures_timer::Delay::new(std::time::Duration::from_secs(2)).await;
             }
         });
     });
 
     use_effect(move || {
         let st = audio_call_status();
-        if matches!(st.as_str(), "ended" | "failed" | "call declined") && active_audio_call.peek().is_some() {
-            active_audio_call.set(None);
+        if matches!(st.as_str(), "ended" | "failed" | "call declined") {
+            if active_audio_call.peek().is_some() {
+                active_audio_call.set(None);
+            }
+            spawn(async move {
+                let _ = medlive_location::stop_native_call_ringtone_async().await;
+                let _ = medlive_location::set_audio_communication_mode_async(false, false).await;
+            });
         }
     });
 
@@ -893,17 +949,59 @@ fn App() -> Element {
     });
 
     use_effect(move || {
-        let is_verified = session().is_some()
+        let current_doc = session().map(|s| s.user.id);
+        let is_verified = current_doc.is_some()
             && profile().as_ref().is_some_and(|p| p.verification_status == "verified");
-        let next_offer_id = if is_verified {
-            requests().into_iter().find(|r| r.status == "offered").map(|r| r.id)
+        let next_offer = if is_verified {
+            requests().into_iter().find(|r| r.status == "offered")
         } else {
             None
         };
+        let next_call = if is_verified {
+            active_audio_call().filter(|c| {
+                c.status == "ringing" && c.initiated_by.as_deref() != current_doc.as_deref()
+            })
+        } else {
+            None
+        };
+
+        let next_ring: Option<(String, String, String, String, String)> = if let Some(offer) = next_offer {
+            let pat = offer.patient_display_name.unwrap_or_else(|| "Medlive patient".to_string());
+            let spec = offer.specialty.unwrap_or_else(|| "General consultation".to_string());
+            Some((
+                format!("offer:{}", offer.id),
+                "incoming_offer".to_string(),
+                "Incoming Patient Consultation".to_string(),
+                format!("{pat} requested {spec}. Tap to accept."),
+                offer.id,
+            ))
+        } else {
+            next_call.map(|call| {
+                (
+                    format!("call:{}", call.id),
+                    "incoming_call".to_string(),
+                    "Incoming Patient Audio Call".to_string(),
+                    "Your patient is calling on the encrypted audio room. Tap to answer.".to_string(),
+                    call.consultation_id,
+                )
+            })
+        };
+
+        let next_key = next_ring.as_ref().map(|r| r.0.clone());
         let current_ring = ringing_offer_id.peek().clone();
-        if next_offer_id != current_ring {
-            ringing_offer_id.set(next_offer_id.clone());
-            document::eval(&doctor_ringtone_eval(next_offer_id.is_some()));
+        if next_key != current_ring {
+            ringing_offer_id.set(next_key);
+            document::eval(&doctor_ringtone_eval(next_ring.is_some()));
+            spawn(async move {
+                if let Some((key, push_type, title, body, cid)) = next_ring {
+                    let _ = medlive_location::start_native_call_ringtone_async(
+                        &key, &push_type, &title, &body, &cid,
+                    )
+                    .await;
+                } else {
+                    let _ = medlive_location::stop_native_call_ringtone_async().await;
+                }
+            });
         }
     });
 
@@ -1121,6 +1219,8 @@ fn App() -> Element {
         spawn(async move {
             if !medlive_location::check_notification_permission_async().await {
                 let _ = medlive_location::request_notification_permission_async().await;
+            } else if !medlive_location::check_microphone_permission_async().await {
+                let _ = medlive_location::request_microphone_permission_async().await;
             }
             if let Ok(Some(fcm_token)) =
                 medlive_location::init_fcm_and_get_token_async(project_id, api_key, app_id, sender_id).await
@@ -1752,6 +1852,101 @@ fn App() -> Element {
             }
         }
     });
+
+    let incoming_audio_call_banner = if incoming_offer_banner.is_none() {
+        active_audio_call()
+            .filter(|c| c.status == "ringing" && c.initiated_by.as_deref() != Some(current_profile.id.as_str()))
+            .map(|call| {
+                let answer_cid = call.consultation_id.clone();
+                let caller_name = request_rows
+                    .iter()
+                    .find(|r| r.id == call.consultation_id)
+                    .and_then(|r| r.patient_display_name.clone())
+                    .unwrap_or_else(|| "Patient".to_string());
+                let doctor_id_copy = current_profile.id.clone();
+                let decline_call = call.clone();
+                rsx! {
+                    div { class: "ml-call-panel ml-call-panel--ringing", role: "alert",
+                        div { class: "ml-call-top",
+                            span { class: "ml-call-pill-live",
+                                span { class: "ml-live-dot" }
+                                span { "Incoming audio call" }
+                            }
+                            span { class: "ml-pill ml-pill--info", "Private Voice" }
+                        }
+                        div { class: "ml-call-hero-row",
+                            div { class: "ml-call-icon-orb",
+                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 22 }
+                            }
+                            div { style: "min-width:0;flex:1;",
+                                h2 { class: "ml-section-title", "{caller_name}" }
+                                p { class: "ml-small ml-muted", "Patient is calling you inside your active consultation." }
+                            }
+                        }
+                        div { class: "ml-call-controls",
+                            button {
+                                class: "ml-call-control ml-call-control--accept",
+                                disabled: audio_call_loading(),
+                                onclick: move |_| {
+                                    let c = client.read().as_ref().cloned();
+                                    let active_session = session();
+                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                    let cid = answer_cid.clone();
+                                    let doctor_id = doctor_id_copy.clone();
+                                    active_consultation_id.set(Some(cid.clone()));
+                                    selected.set(DoctorTab::Consultations);
+                                    spawn(async move {
+                                        if let (Some(c), Some(s)) = (c, active_session) {
+                                            connect_doctor_audio_call(
+                                                c,
+                                                s,
+                                                doctor_url,
+                                                doctor_key,
+                                                cid,
+                                                doctor_id,
+                                                session,
+                                                active_audio_call,
+                                                audio_call_loading,
+                                                audio_call_status,
+                                                audio_call_error,
+                                                audio_call_muted,
+                                            ).await;
+                                        }
+                                    });
+                                },
+                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 16 }
+                                span { if audio_call_loading() { "Connecting…" } else { "Answer Call" } }
+                            }
+                            button {
+                                class: "ml-call-control ml-call-control--soft-danger",
+                                disabled: audio_call_loading(),
+                                onclick: move |_| {
+                                    let c = client.read().as_ref().cloned();
+                                    let active_session = session();
+                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                    let call_for_action = decline_call.clone();
+                                    audio_call_loading.set(true);
+                                    document::eval(&doctor_ringtone_eval(false));
+                                    spawn(async move {
+                                        let _ = medlive_location::stop_native_call_ringtone_async().await;
+                                        if let (Some(c), Some(s)) = (c, active_session) {
+                                            let _ = c.end_audio_call(&s, &doctor_url, &doctor_key, &call_for_action, true).await;
+                                        }
+                                        active_audio_call.set(None);
+                                        audio_call_status.set("call declined".to_string());
+                                        audio_call_loading.set(false);
+                                    });
+                                },
+                                SvgIcon { icon: ClinicalIcon::PhoneOff, size: 16 }
+                                span { "Decline" }
+                            }
+                        }
+                    }
+                }
+            })
+    } else {
+        None
+    };
 
     let active_cases_count = request_rows.iter().filter(|r| matches!(r.status.as_str(), "accepted" | "in_progress")).count();
     let clinic_locality = detected_locality()
@@ -3820,9 +4015,18 @@ fn App() -> Element {
                                     spawn(async move {
                                         if let (Some(c), Some(s)) = (c, s) {
                                             match c.set_doctor_online(&s, next).await {
-                                                Ok(s) => {
-                                                    session.set(Some(s));
+                                                Ok(updated_s) => {
+                                                    session.set(Some(updated_s.clone()));
                                                     if let Some(mut p) = profile() { p.is_accepting_requests = next; profile.set(Some(p)); }
+                                                    if next {
+                                                        if !medlive_location::check_microphone_permission_async().await {
+                                                            let _ = medlive_location::request_microphone_permission_async().await;
+                                                        }
+                                                        if let Ok((next_s, rows)) = c.list_doctor_requests(&updated_s).await {
+                                                            session.set(Some(next_s));
+                                                            requests.set(rows);
+                                                        }
+                                                    }
                                                 }
                                                 Err(err) => error.set(err.to_string()),
                                             }
@@ -3921,6 +4125,12 @@ fn App() -> Element {
                 } else {
                     if let Some(banner) = incoming_offer_banner {
                         {banner}
+                    }
+                    if let Some(call_banner) = incoming_audio_call_banner {
+                        {call_banner}
+                    }
+                    if !audio_call_error().is_empty() {
+                        div { class: "ml-alert ml-alert--warning", role: "alert", "{audio_call_error()}" }
                     }
                     {page}
                 }
