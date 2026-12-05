@@ -112,7 +112,7 @@ async function flushPendingIce() {
   pendingIce = [];
   for (const candidate of items) {
     try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); }
-    catch (_) { emit("warning", { message: "An audio network candidate could not be applied." }); }
+    catch (_) {}
   }
 }
 
@@ -140,7 +140,7 @@ async function handleSignal(signal) {
     if (!remoteDescriptionReady) pendingIce.push(payload);
     else {
       try { await pc.addIceCandidate(new RTCIceCandidate(payload)); }
-      catch (_) { emit("warning", { message: "An audio network candidate was rejected." }); }
+      catch (_) {}
     }
   } else if (type === "peer-state") {
     if (payload.state === "ended" || payload.state === "failed") {
@@ -172,7 +172,6 @@ async function restartIce(forceRelay = false) {
     await pc.setLocalDescription(offer);
     await sendSignal("offer", pc.localDescription.toJSON());
   } catch (error) {
-    emit("warning", { message: error.message || "The audio network restart failed." });
     scheduleIceRestart(2500);
   }
 }
@@ -204,7 +203,7 @@ async function pollSignals() {
       emit("warning", { message: error.message || "Audio signaling temporarily unavailable." });
     }
     const connected = pc && pc.connectionState === "connected";
-    const interval = connected || fastPolls >= 28 ? 1000 : 350;
+    const interval = connected || fastPolls >= 35 ? 900 : 130;
     fastPolls += 1;
     await new Promise(resolve => setTimeout(resolve, interval));
   }
@@ -290,18 +289,12 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       txLastOutcome = `err-${response.status}`;
-      if (!txWarnedConfig) {
-        txWarnedConfig = true;
-        emit("warning", { message: body.error || `Live transcript failed (${response.status})` });
-      }
+      emit("tx-status", { message: body.error || `Live transcript unavailable (${response.status})` });
       return;
     }
     if (body && body.configured === false) {
       txLastOutcome = "no-gemini-key";
-      if (!txWarnedConfig) {
-        txWarnedConfig = true;
-        emit("warning", { message: "Live transcriber needs GEMINI_API_KEY configured in Doctor Supabase secrets." });
-      }
+      emit("tx-status", { message: "Add GEMINI_API_KEY secret in Doctor Supabase to activate transcription." });
       return;
     }
     if (body && body.segment) {
@@ -364,17 +357,22 @@ function stopFallbackRecorder() {
 }
 
 function startFallbackRecorderCycle(rawStream) {
-  if (stopped || !transcriptEnabled || !transcriptEndpoint) return;
+  if (stopped || !transcriptEnabled || !transcriptEndpoint || typeof MediaRecorder === "undefined") return;
   if (txContext && txContext.state === "running") {
     stopFallbackRecorder();
     return;
   }
   const mime = pickSupportedRecorderMime();
-  if (!mime) return;
   try {
     txFallbackChunks = [];
     const startedMs = Date.now();
-    const rec = new MediaRecorder(rawStream, { mimeType: mime });
+    let rec;
+    try {
+      rec = mime ? new MediaRecorder(rawStream, { mimeType: mime }) : new MediaRecorder(rawStream);
+    } catch (_) {
+      rec = new MediaRecorder(rawStream);
+    }
+    const effectiveMime = rec.mimeType || mime || "audio/webm";
     rec.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) txFallbackChunks.push(ev.data);
     };
@@ -382,9 +380,9 @@ function startFallbackRecorderCycle(rawStream) {
       const chunks = txFallbackChunks;
       txFallbackChunks = [];
       if (!isMuted && chunks.length > 0) {
-        const blob = new Blob(chunks, { type: mime });
-        if (blob.size > 3800) {
-          uploadSpeechBlob(blob, mime, startedMs);
+        const blob = new Blob(chunks, { type: effectiveMime });
+        if (blob.size > 1100) {
+          uploadSpeechBlob(blob, effectiveMime, startedMs);
         }
       }
       if (!stopped && transcriptEnabled && localStream && (!txContext || txContext.state !== "running")) {
@@ -398,7 +396,7 @@ function startFallbackRecorderCycle(rawStream) {
       try {
         if (rec.state !== "inactive") rec.stop();
       } catch (_) {}
-    }, 3800);
+    }, 3400);
   } catch (_) {}
 }
 
@@ -497,16 +495,16 @@ function startTranscriptMonitor(rawStream) {
     txZeroGain.connect(txContext.destination);
     txLastOutcome = txContext.state === "running" ? "listening" : "ctx-wait";
 
-    // If AudioContext stays suspended (auto-joined without touch), run MediaRecorder fallback.
+    // If AudioContext stays suspended (auto-joined without touch), run MediaRecorder fallback right away.
     setTimeout(() => {
       if (!stopped && transcriptEnabled && localStream && (!txContext || txContext.state !== "running") && !txFallbackRecorder) {
         startFallbackRecorderCycle(localStream);
       }
-    }, 1600);
+    }, 450);
   } catch (err) {
     txLastOutcome = "init-err";
     startFallbackRecorderCycle(rawStream);
-    emit("warning", { message: `Transcriber init note: ${err?.message || "audio monitor unavailable"}` });
+    emit("tx-status", { message: `Transcriber note: ${err?.message || "audio monitor unavailable"}` });
   }
 }
 

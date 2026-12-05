@@ -1160,6 +1160,30 @@ export function AnalyticsPage({ identity }: { identity: AdminIdentity }) {
 /* ============================================================================
  * 12) App Config & Remote Controls (Section K — Structured Controls + Rollback)
  * ========================================================================== */
+interface LiveBannerFormRow {
+  title: string;
+  cta_label: string;
+  footer: string;
+  tone: "blue" | "purple" | "teal";
+  is_live: boolean;
+  live_label: string;
+}
+
+function defaultLiveBannersForTarget(target: "medlive_patient" | "medlive_doctor"): LiveBannerFormRow[] {
+  if (target === "medlive_doctor") {
+    return [
+      { title: "Listening for\nNearby Calls", cta_label: "Open Queue", footer: "Ready for nearby patient requests", tone: "blue", is_live: false, live_label: "LIVE" },
+      { title: "Active\nConsultation Desk", cta_label: "Clinical Desk", footer: "Audio & digital Rx workspace", tone: "purple", is_live: false, live_label: "LIVE" },
+      { title: "Wallet &\nPayouts", cta_label: "Earnings", footer: "Credited directly from patient wallet", tone: "teal", is_live: false, live_label: "LIVE" },
+    ];
+  }
+  return [
+    { title: "Talk to a Verified\nDoctor Now", cta_label: "Consult Now", footer: "Flat ₹200 wallet · Live audio & digital Rx", tone: "blue", is_live: true, live_label: "24/7 LIVE" },
+    { title: "CareCore AI\nSymptom Triage", cta_label: "Ask CareCore AI", footer: "Instant guidance in English, বাংলা & हिन्दी", tone: "purple", is_live: false, live_label: "AI" },
+    { title: "Emergency Medical\nSupport", cta_label: "Call 112", footer: "Direct ambulance & emergency response", tone: "teal", is_live: false, live_label: "SOS" },
+  ];
+}
+
 export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
   const [data, setData] = useState<{ medlive_patient: Array<Record<string, unknown>>; medlive_doctor: Array<Record<string, unknown>> } | null>(null);
   const [targetApp, setTargetApp] = useState<"medlive_patient" | "medlive_doctor">("medlive_patient");
@@ -1172,6 +1196,7 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
   const [doctorOnboardingOpen, setDoctorOnboardingOpen] = useState(true);
   const [feePaise, setFeePaise] = useState("20000");
   const [payoutPct, setPayoutPct] = useState("80");
+  const [liveBanners, setLiveBanners] = useState<LiveBannerFormRow[]>(defaultLiveBannersForTarget("medlive_patient"));
   const [summary, setSummary] = useState("");
   const [rollbackVer, setRollbackVer] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1191,6 +1216,24 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
     setDoctorOnboardingOpen(cfg.doctor_onboarding_open !== false);
     if (cfg.consultation_fee_paise !== undefined) setFeePaise(String(cfg.consultation_fee_paise));
     if (cfg.doctor_payout_pct !== undefined) setPayoutPct(String(cfg.doctor_payout_pct));
+    if (Array.isArray(cfg.live_banners) && cfg.live_banners.length > 0) {
+      setLiveBanners(
+        cfg.live_banners.map((raw) => {
+          const b = (raw ?? {}) as Record<string, unknown>;
+          const toneRaw = String(b.tone ?? "blue").toLowerCase();
+          return {
+            title: String(b.title ?? ""),
+            cta_label: String(b.cta_label ?? "Open"),
+            footer: String(b.footer ?? ""),
+            tone: toneRaw === "purple" || toneRaw === "teal" ? toneRaw : "blue",
+            is_live: Boolean(b.is_live),
+            live_label: String(b.live_label ?? "LIVE"),
+          };
+        }),
+      );
+    } else {
+      setLiveBanners(defaultLiveBannersForTarget(targetApp));
+    }
   };
 
   useEffect(() => {
@@ -1201,6 +1244,16 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
     e.preventDefault();
     setNotice(null);
     setError(null);
+    const cleanedBanners = liveBanners
+      .map((b) => ({
+        title: b.title.trim(),
+        cta_label: b.cta_label.trim() || "Open",
+        footer: b.footer.trim(),
+        tone: b.tone,
+        is_live: b.is_live,
+        live_label: b.is_live ? (b.live_label.trim() || "LIVE") : null,
+      }))
+      .filter((b) => b.title.length > 0);
     const configPayload: Record<string, unknown> = {
       maintenance_mode: maintenanceMode,
       emergency_banner: emergencyBanner.trim(),
@@ -1208,6 +1261,7 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
       carecore_ai_enabled: aiEnabled,
       consultation_fee_paise: Number(feePaise),
       doctor_payout_pct: Number(payoutPct),
+      live_banners: cleanedBanners,
       ...(targetApp === "medlive_patient"
         ? { walk_and_earn_enabled: walkEnabled }
         : { doctor_onboarding_open: doctorOnboardingOpen }),
@@ -1291,6 +1345,91 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
               </label>
             </div>
             <input className="input" placeholder="Emergency / announcement banner text..." value={emergencyBanner} onChange={(e) => setEmergencyBanner(e.target.value)} />
+            <div style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <strong style={{ fontSize: 13 }}>Home Live Carousel Banners ({targetApp})</strong>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setLiveBanners((prev) => [...prev, { title: "New Health\nCampaign", cta_label: "Explore", footer: "MedLive instant care", tone: "blue", is_live: false, live_label: "LIVE" }])}
+                  >
+                    + Add Slide
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setLiveBanners(defaultLiveBannersForTarget(targetApp))}
+                  >
+                    Reset Defaults
+                  </button>
+                </div>
+              </div>
+              {liveBanners.map((banner, idx) => (
+                <div key={idx} style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span className="kpi-meta">Slide #{idx + 1}</span>
+                    {liveBanners.length > 1 ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setLiveBanners((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        Remove
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="grid-2">
+                    <input
+                      className="input"
+                      placeholder="Banner Title"
+                      value={banner.title}
+                      onChange={(e) => setLiveBanners((prev) => prev.map((row, i) => (i === idx ? { ...row, title: e.target.value } : row)))}
+                    />
+                    <input
+                      className="input"
+                      placeholder="Button Label (e.g. Consult Now)"
+                      value={banner.cta_label}
+                      onChange={(e) => setLiveBanners((prev) => prev.map((row, i) => (i === idx ? { ...row, cta_label: e.target.value } : row)))}
+                    />
+                  </div>
+                  <input
+                    className="input"
+                    placeholder="Footer subtitle..."
+                    value={banner.footer}
+                    onChange={(e) => setLiveBanners((prev) => prev.map((row, i) => (i === idx ? { ...row, footer: e.target.value } : row)))}
+                  />
+                  <div className="grid-2" style={{ alignItems: "center" }}>
+                    <select
+                      className="select"
+                      value={banner.tone}
+                      onChange={(e) => setLiveBanners((prev) => prev.map((row, i) => (i === idx ? { ...row, tone: e.target.value as "blue" | "purple" | "teal" } : row)))}
+                    >
+                      <option value="blue">Blue Gradient</option>
+                      <option value="purple">Purple Gradient</option>
+                      <option value="teal">Teal Gradient</option>
+                    </select>
+                    <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={banner.is_live}
+                        onChange={(e) => setLiveBanners((prev) => prev.map((row, i) => (i === idx ? { ...row, is_live: e.target.checked } : row)))}
+                      />
+                      Show LIVE Pill
+                      {banner.is_live ? (
+                        <input
+                          className="input"
+                          style={{ width: 96 }}
+                          placeholder="LIVE"
+                          value={banner.live_label}
+                          onChange={(e) => setLiveBanners((prev) => prev.map((row, i) => (i === idx ? { ...row, live_label: e.target.value } : row)))}
+                        />
+                      ) : null}
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
             <input className="input" placeholder="Change summary (min 5 chars)..." value={summary} onChange={(e) => setSummary(e.target.value)} required />
             <button type="submit" className="btn btn-primary" disabled={!canUpdate}>Publish Configuration Version</button>
           </form>

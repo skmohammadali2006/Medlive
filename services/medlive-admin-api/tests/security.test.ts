@@ -616,4 +616,101 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
     );
     expect(postMe.status).toBe(200);
   });
+
+  it("publishes config updates with live_banners and mirrors them to doctor app_remote_configs", async () => {
+    const captured: {
+      adminConfig?: Record<string, unknown>;
+      remoteConfig?: Record<string, unknown>;
+    } = {};
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(requestUrl(input));
+      const method = init?.method ?? "GET";
+      const bodyText = typeof init?.body === "string" ? init.body : "";
+      const bodyObj = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
+
+      if (url.pathname === "/rest/v1/admin_users") {
+        return Response.json([
+          {
+            id: "owner-1",
+            email: "owner@medlive.in",
+            full_name: "Owner",
+            role_key: "owner_root",
+            status: "active",
+            passkey_enrolled: true,
+            mfa_enforced: true,
+            access_expires_at: null,
+            session_revoked_at: null,
+            last_login_at: null,
+            last_mfa_at: new Date().toISOString(),
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      }
+
+      if (url.pathname === "/rest/v1/admin_app_configs" && method === "GET") {
+        return Response.json([
+          {
+            version_num: 1,
+            is_active: true,
+            config: {
+              consultation_fee_paise: 20000,
+              doctor_payout_pct: 80,
+              live_banners: [],
+            },
+          },
+        ]);
+      }
+
+      if (url.pathname === "/rest/v1/admin_app_configs" && method === "POST") {
+        captured.adminConfig = bodyObj;
+        return Response.json([{ id: "cfg-2", ...bodyObj }]);
+      }
+
+      if (url.pathname === "/rest/v1/app_remote_configs" && method === "POST") {
+        captured.remoteConfig = bodyObj;
+        return Response.json([bodyObj]);
+      }
+
+      return Response.json([]);
+    });
+
+    const banners = [
+      {
+        title: "Monsoon Fever Clinic",
+        cta_label: "Consult Now",
+        footer: "Instant audio doctor in 30s",
+        tone: "teal",
+        is_live: true,
+        live_label: "LIVE",
+      },
+    ];
+
+    const res = await app.fetch(
+      new Request("https://localhost/api/config/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Medlive-Dev-Admin-Email": "owner@medlive.in" },
+        body: JSON.stringify({
+          app_target: "medlive_patient",
+          change_summary: "Update home live banner",
+          config: {
+            maintenance_mode: false,
+            emergency_banner: "",
+            min_supported_version: "1.0.0",
+            carecore_ai_enabled: true,
+            walk_and_earn_enabled: true,
+            consultation_fee_paise: 20000,
+            doctor_payout_pct: 80,
+            live_banners: banners,
+          },
+        }),
+      }),
+      devEnv,
+    );
+
+    expect(res.status).toBe(200);
+    expect((captured.adminConfig?.config as { live_banners?: unknown })?.live_banners).toEqual(banners);
+    expect(captured.remoteConfig?.app_target).toBe("medlive_patient");
+    expect((captured.remoteConfig?.config as { live_banners?: unknown })?.live_banners).toEqual(banners);
+  });
 });

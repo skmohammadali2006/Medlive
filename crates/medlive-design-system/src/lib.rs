@@ -209,12 +209,30 @@ pub fn scroll_carousel_to_js(index: usize, force: bool) -> String {
     }}
     const slides = rail.children;
     if (!slides || slides.length === 0) return;
-    const idx = {index} % slides.length;
-    const slide = slides[idx];
-    if (!slide) return;
+    const realCount = Number(rail.dataset.realCount || slides.length);
+    const prevIdx = Number(rail.dataset.lastIdx ?? -1);
+    const idx = {index} % realCount;
+    const isForwardWrap = !{force} && realCount > 1 && prevIdx === realCount - 1 && idx === 0 && slides.length > realCount;
+    const targetSlide = isForwardWrap ? slides[realCount] : slides[idx];
+    if (!targetSlide) return;
     const maxLeft = Math.max(0, rail.scrollWidth - rail.clientWidth);
-    const left = idx === slides.length - 1 ? maxLeft : Math.max(0, Math.min(maxLeft, slide.offsetLeft));
+    const left = Math.max(0, Math.min(maxLeft, targetSlide.offsetLeft));
+    if (rail.__wrapResetTimer) {{
+      clearTimeout(rail.__wrapResetTimer);
+      rail.__wrapResetTimer = null;
+    }}
     rail.scrollTo({{ left, behavior: 'smooth' }});
+    rail.dataset.lastIdx = String(idx);
+    if (isForwardWrap) {{
+      rail.__wrapResetTimer = setTimeout(() => {{
+        rail.__wrapResetTimer = null;
+        if (rail.dataset.userTouchedUntil && Date.now() < Number(rail.dataset.userTouchedUntil)) return;
+        const prevSnap = rail.style.scrollSnapType;
+        rail.style.scrollSnapType = 'none';
+        rail.scrollLeft = 0;
+        requestAnimationFrame(() => {{ rail.style.scrollSnapType = prevSnap || ''; }});
+      }}, 460);
+    }}
   }});
 }})();"#,
         force = if force { "true" } else { "false" },

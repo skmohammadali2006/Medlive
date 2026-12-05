@@ -351,7 +351,11 @@ async fn connect_consultation_audio_call(
             } else {
                 "answerer"
             };
-            match client.get_audio_ice_servers(&current_session, &doctor_url, &doctor_key, &call).await {
+            let ice_result = match call.ice_servers.take() {
+                Some(pre_ice) => Ok((current_session.clone(), pre_ice)),
+                None => client.get_audio_ice_servers(&current_session, &doctor_url, &doctor_key, &call).await,
+            };
+            match ice_result {
                 Ok((updated_session, ice_servers)) => {
                     let access_token = updated_session.access_token.clone();
                     if updated_session.access_token != active_session.access_token {
@@ -516,7 +520,9 @@ fn App() -> Element {
     let mut transcript_paused = use_signal(|| false);
     let mut transcript_summarizing = use_signal(|| false);
     let mut selected_chat_id = use_signal(|| None::<String>);
+    let mut loaded_chat_id = use_signal(|| None::<String>);
     let mut selected_detail_id = use_signal(|| None::<String>);
+    let mut remote_app_config = use_signal(|| None::<medlive_supabase::AppRemoteConfig>);
     let mut consultation_detail = use_signal(|| None::<medlive_supabase::PatientConsultationDetail>);
     let mut consultation_detail_loading = use_signal(|| false);
     let mut consultation_detail_error = use_signal(|| None::<String>);
@@ -720,6 +726,7 @@ fn App() -> Element {
     use_effect(move || {
         if let Some(active_session) = session() {
             let patient_client = api.read().as_ref().ok().cloned();
+            let (doctor_url, doctor_key) = doctor_endpoint_config();
             if let Some(client) = patient_client {
                 spawn(async move {
                     if let Ok((updated_session, logs)) = client.list_carecore_ai_logs(&active_session).await {
@@ -728,44 +735,67 @@ fn App() -> Element {
                         }
                         carecore_logs.set(logs);
                     }
+                    if let Some(cfg) = client.get_app_remote_config(&doctor_url, &doctor_key, "medlive_patient").await {
+                        remote_app_config.set(Some(cfg));
+                    }
                 });
             }
         } else {
             carecore_logs.set(Vec::new());
+            remote_app_config.set(None);
+        }
+    });
+
+    use_effect(move || {
+        let _tab = selected();
+        error.set(None);
+        request_notice.set(None);
+        if active_audio_call.peek().is_none() {
+            audio_call_error.set(String::new());
         }
     });
 
     use_effect(move || {
         let selected_id = selected_chat_id();
-        let active_session = session();
-        let consultation_is_active = selected_id.as_ref().is_some_and(|id| {
-            consultations().iter().any(|item| &item.id == id && item.status == "in_progress")
+        let active_session = session.peek().clone();
+        let consultation_openable = selected_id.as_ref().is_some_and(|id| {
+            consultations.peek().iter().any(|item| {
+                &item.id == id && matches!(item.status.as_str(), "in_progress" | "accepted" | "completed")
+            })
         });
         if let (Some(consultation_id), Some(active_session)) = (selected_id, active_session) {
+            if !consultation_openable {
+                loaded_chat_id.set(None);
+                chat_messages.set(Vec::new());
+                return;
+            }
+            if loaded_chat_id.peek().as_deref() == Some(consultation_id.as_str()) {
+                return;
+            }
+            loaded_chat_id.set(Some(consultation_id.clone()));
             let client = api.read().as_ref().ok().cloned();
             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-            if consultation_is_active {
-                if let Some(client) = client {
-                    chat_loading.set(true);
-                    spawn(async move {
-                        match client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
-                            Ok((updated_session, rows)) => {
-                                if updated_session.access_token != active_session.access_token {
-                                    session.set(Some(updated_session));
-                                }
-                                chat_messages.set(rows);
-                                consultation_error.set(None);
+            if let Some(client) = client {
+                chat_loading.set(true);
+                spawn(async move {
+                    match client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                        Ok((updated_session, rows)) => {
+                            if updated_session.access_token != active_session.access_token {
+                                session.set(Some(updated_session));
                             }
-                            Err(err) => consultation_error.set(Some(err.to_string())),
+                            if selected_chat_id.peek().as_deref() == Some(consultation_id.as_str()) {
+                                chat_messages.set(rows);
+                            }
+                            consultation_error.set(None);
                         }
-                        chat_loading.set(false);
-                    });
-                }
-            } else {
-                chat_messages.set(Vec::new());
+                        Err(err) => consultation_error.set(Some(err.to_string())),
+                    }
+                    chat_loading.set(false);
+                });
             }
         } else {
+            loaded_chat_id.set(None);
             chat_messages.set(Vec::new());
         }
     });
@@ -958,6 +988,7 @@ fn App() -> Element {
                         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                         let chat_id = (*selected_chat_id.peek()).clone();
+                        let initial_token = active_session.access_token.clone();
                         spawn(async move {
                             if let Ok((updated_session, rows)) = client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
                                 active_session = updated_session;
@@ -983,7 +1014,12 @@ fn App() -> Element {
                                 active_session = updated_session;
                                 patient_wallet.set(Some(summary));
                             }
-                            session.set(Some(active_session));
+                            if let Some(cfg) = client.get_app_remote_config(&doctor_url, &doctor_key, "medlive_patient").await {
+                                remote_app_config.set(Some(cfg));
+                            }
+                            if active_session.access_token != initial_token {
+                                session.set(Some(active_session));
+                            }
                         });
                     }
                     other if other.starts_with("push:") => {
@@ -1282,7 +1318,7 @@ fn App() -> Element {
         spawn(async move {
             let mut consecutive_errors = 0u8;
             loop {
-                futures_timer::Delay::new(std::time::Duration::from_millis(800)).await;
+                futures_timer::Delay::new(std::time::Duration::from_millis(350)).await;
                 if live_call_request_id.peek().as_deref() != Some(tracked_id.as_str()) {
                     break;
                 }
@@ -1383,6 +1419,9 @@ fn App() -> Element {
     use_effect(move || {
         let current_status = audio_call_status();
         if matches!(current_status.as_str(), "connection connected" | "remote audio connected") {
+            if !audio_call_error.peek().is_empty() {
+                audio_call_error.set(String::new());
+            }
             let spk = *audio_call_speaker.peek();
             spawn(async move {
                 let _ = medlive_location::set_audio_communication_mode_async(true, spk).await;
@@ -1391,6 +1430,7 @@ fn App() -> Element {
             if active_audio_call.peek().is_some() {
                 active_audio_call.set(None);
             }
+            audio_call_error.set(String::new());
             spawn(async move {
                 let _ = medlive_location::stop_native_call_ringtone_async().await;
                 let _ = medlive_location::set_audio_communication_mode_async(false, false).await;
@@ -2140,7 +2180,15 @@ fn App() -> Element {
                 if *screen.peek() != Screen::Main || *selected.peek() != UserTab::Home {
                     break;
                 }
-                let next = (*home_banner_idx.peek() + 1) % 3;
+                let slide_count = remote_app_config
+                    .peek()
+                    .as_ref()
+                    .filter(|_| active_audio_call.peek().is_none() && live_call_request_id.peek().is_none())
+                    .map(|c| c.live_banners.len())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(3)
+                    .max(1);
+                let next = (*home_banner_idx.peek() + 1) % slide_count;
                 home_banner_idx.set(next);
                 document::eval(&medlive_design_system::scroll_carousel_to_js(next, false));
             }
@@ -2227,8 +2275,8 @@ fn App() -> Element {
                 icon: ClinicalIcon::PhoneCall,
             }
         };
-        vec![
-            first_slide,
+        let default_slides = vec![
+            first_slide.clone(),
             PeekBannerItem {
                 title: "Prescriptions &\nHealth Locker".to_string(),
                 cta_label: "Open Vault".to_string(),
@@ -2251,7 +2299,38 @@ fn App() -> Element {
                 thumb_2: None,
                 icon: ClinicalIcon::Emergency,
             },
-        ]
+        ];
+        if let Some(cfg) = remote_app_config() {
+            if !cfg.live_banners.is_empty() && active_call.is_none() && active_req.is_none() {
+                cfg.live_banners
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, b)| {
+                        let tone = match b.tone.to_ascii_lowercase().as_str() {
+                            "purple" => PeekBannerTone::Purple,
+                            "teal" => PeekBannerTone::Teal,
+                            _ => PeekBannerTone::Blue,
+                        };
+                        let template = default_slides.get(i % default_slides.len());
+                        PeekBannerItem {
+                            title: b.title,
+                            cta_label: if b.cta_label.trim().is_empty() { "Open".to_string() } else { b.cta_label },
+                            footer: b.footer,
+                            tone,
+                            is_live: b.is_live,
+                            live_label: b.live_label,
+                            thumb_1: template.and_then(|t| t.thumb_1),
+                            thumb_2: template.and_then(|t| t.thumb_2),
+                            icon: template.map(|t| t.icon).unwrap_or(ClinicalIcon::Sparkles),
+                        }
+                    })
+                    .collect()
+            } else {
+                default_slides
+            }
+        } else {
+            default_slides
+        }
     };
 
     let main_page = match selected() {
@@ -2315,9 +2394,13 @@ fn App() -> Element {
                                         carecore_input.set(q_ask.clone());
                                         carecore_open.set(true);
                                         if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
+                                            let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                            let lang_now = language();
+                                            let hist_now = carecore_logs();
                                             carecore_busy.set(true);
+                                            error.set(None);
                                             spawn(async move {
-                                                match c.ask_carecore_ai(&s, &q_ask).await {
+                                                match c.ask_carecore_ai(&s, &doctor_url, &doctor_key, &q_ask, &lang_now, &hist_now).await {
                                                     Ok((next_s, log, _)) => {
                                                         session.set(Some(next_s));
                                                         let mut rows = carecore_logs();
@@ -2464,10 +2547,7 @@ fn App() -> Element {
                 if active_audio_call().is_some() {
                     div { class: "ml-audio-dock",
                         div { class: "ml-call-top",
-                            span { class: "ml-call-pill-live",
-                                span { class: "ml-live-dot" }
-                                span { "Audio call active" }
-                            }
+                            span { class: "ml-small", style: "font-weight:700;color:var(--color-text-secondary);", "Audio call" }
                             button {
                                 class: "ml-button ml-button--primary",
                                 style: "width:auto; min-height:34px; padding:0 14px; font-size:12.5px;",
@@ -2639,7 +2719,10 @@ fn App() -> Element {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
                 }
                 if let Some(message) = error() {
-                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                    div { class: "ml-alert ml-alert--error", role: "alert", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                        span { "{message}" }
+                        button { class: "ml-section-link", onclick: move |_| error.set(None), "×" }
+                    }
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
@@ -2962,7 +3045,10 @@ fn App() -> Element {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
                 }
                 if let Some(message) = error() {
-                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                    div { class: "ml-alert ml-alert--error", role: "alert", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                        span { "{message}" }
+                        button { class: "ml-section-link", onclick: move |_| error.set(None), "×" }
+                    }
                 }
                 section { class: "ml-section",
                     Emergency112Banner {
@@ -2983,7 +3069,10 @@ fn App() -> Element {
                     div { class: "ml-alert ml-alert--success", role: "status", "{message}" }
                 }
                 if let Some(message) = error() {
-                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                    div { class: "ml-alert ml-alert--error", role: "alert", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                        span { "{message}" }
+                        button { class: "ml-section-link", onclick: move |_| error.set(None), "×" }
+                    }
                 }
                 if let Some(message) = consultation_error() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
@@ -3437,13 +3526,14 @@ fn App() -> Element {
                             p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No messages yet. Start the conversation with your doctor.")} }
                         } else {
                             {chat_messages().into_iter().map(|message| {
+                                let msg_key = message.id.clone();
                                 let body = message.body.clone().unwrap_or_default();
                                 let attachment_url = message.attachment_url.clone();
                                 let message_type = message.message_type.clone();
                                 let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
                                 rsx! {
-                                ChatBubble { body: body_display, own: own_message, attachment_url }
+                                ChatBubble { key: "{msg_key}", body: body_display, own: own_message, attachment_url }
                                 }
                             })}
                         }
@@ -3573,9 +3663,8 @@ fn App() -> Element {
                 if let Some(_call) = active_audio_call() {
                     div { class: "ml-audio-dock",
                         div { class: "ml-call-top",
-                            span { class: "ml-call-pill-live",
-                                span { class: "ml-live-dot" }
-                                span { {human_patient_call_status(&audio_call_status())} }
+                            span { class: "ml-small", style: "font-weight:700;color:var(--color-text-secondary);",
+                                if audio_call_muted() { "Muted" } else { "Encrypted private audio" }
                             }
                             SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 }
                         }
@@ -3625,11 +3714,11 @@ fn App() -> Element {
                                 span { {crate::i18n::tr(&language(), "End call")} }
                             }
                         }
-                        if !audio_call_diag().is_empty() {
-                            div { class: "ml-small ml-muted", style: "font-size:11px;line-height:1.35;word-break:break-word;opacity:0.82;", "{audio_call_diag()}" }
-                        }
                         if !audio_call_error().is_empty() {
-                            div { class: "ml-alert ml-alert--warning", "{audio_call_error()}" }
+                            div { class: "ml-alert ml-alert--warning", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                                span { "{audio_call_error()}" }
+                                button { class: "ml-section-link", onclick: move |_| audio_call_error.set(String::new()), "×" }
+                            }
                         }
                         {
                             let live_cid = _call.consultation_id.clone();
@@ -4355,6 +4444,18 @@ fn App() -> Element {
                                     wallet_open.set(false);
                                     info_page.set(None);
                                     carecore_open.set(true);
+                                    if carecore_logs.peek().is_empty() {
+                                        if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
+                                            spawn(async move {
+                                                if let Ok((next_s, logs)) = c.list_carecore_ai_logs(&s).await {
+                                                    if next_s.access_token != s.access_token {
+                                                        session.set(Some(next_s));
+                                                    }
+                                                    carecore_logs.set(logs);
+                                                }
+                                            });
+                                        }
+                                    }
                                 },
                                 div { class: "ml-ai-ask-top",
                                     SvgIcon { icon: ClinicalIcon::Sparkles, size: 11 }
@@ -4576,9 +4677,13 @@ fn App() -> Element {
                                             onclick: move |_| {
                                                 let prompt = quick_chip.to_string();
                                                 if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
+                                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                    let lang_now = language();
+                                                    let hist_now = carecore_logs();
                                                     carecore_busy.set(true);
+                                                    error.set(None);
                                                     spawn(async move {
-                                                        match c.ask_carecore_ai(&s, &prompt).await {
+                                                        match c.ask_carecore_ai(&s, &doctor_url, &doctor_key, &prompt, &lang_now, &hist_now).await {
                                                             Ok((next_s, log, _logged)) => {
                                                                 session.set(Some(next_s));
                                                                 let mut rows = carecore_logs();
@@ -4595,12 +4700,44 @@ fn App() -> Element {
                                         }
                                     }
                                 }
+                                if let Some(message) = error() {
+                                    div { class: "ml-alert ml-alert--error", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                                        span { "{message}" }
+                                        button { class: "ml-section-link", onclick: move |_| error.set(None), "×" }
+                                    }
+                                }
                                 div { class: "ml-chat-composer",
                                     input {
                                         class: "ml-input",
                                         value: "{carecore_input}",
-                                        placeholder: "Describe symptoms or ask a health query…",
+                                        placeholder: "Describe symptoms or ask any health question…",
                                         oninput: move |e| carecore_input.set(e.value()),
+                                        onkeydown: move |evt| {
+                                            if evt.key() == Key::Enter && !carecore_busy() {
+                                                let prompt = carecore_input().trim().to_string();
+                                                if prompt.is_empty() { return; }
+                                                if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
+                                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                    let lang_now = language();
+                                                    let hist_now = carecore_logs();
+                                                    carecore_busy.set(true);
+                                                    error.set(None);
+                                                    spawn(async move {
+                                                        match c.ask_carecore_ai(&s, &doctor_url, &doctor_key, &prompt, &lang_now, &hist_now).await {
+                                                            Ok((next_s, log, _)) => {
+                                                                session.set(Some(next_s));
+                                                                let mut rows = carecore_logs();
+                                                                rows.insert(0, log);
+                                                                carecore_logs.set(rows);
+                                                                carecore_input.set(String::new());
+                                                            }
+                                                            Err(err) => error.set(Some(err.to_string())),
+                                                        }
+                                                        carecore_busy.set(false);
+                                                    });
+                                                }
+                                            }
+                                        },
                                     }
                                     button {
                                         class: "ml-button ml-button--primary",
@@ -4609,9 +4746,13 @@ fn App() -> Element {
                                             let prompt = carecore_input().trim().to_string();
                                             if prompt.is_empty() { return; }
                                             if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
+                                                let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                let lang_now = language();
+                                                let hist_now = carecore_logs();
                                                 carecore_busy.set(true);
+                                                error.set(None);
                                                 spawn(async move {
-                                                    match c.ask_carecore_ai(&s, &prompt).await {
+                                                    match c.ask_carecore_ai(&s, &doctor_url, &doctor_key, &prompt, &lang_now, &hist_now).await {
                                                         Ok((next_s, log, _)) => {
                                                             session.set(Some(next_s));
                                                             let mut rows = carecore_logs();
@@ -6008,7 +6149,10 @@ fn request_direct_doctor_call(
                 return;
             }
 
-            live_call_stage.set(Some("Checking your live location…".to_string()));
+            live_call_stage.set(Some("Preparing audio & location…".to_string()));
+            if !medlive_location::check_microphone_permission_async().await {
+                let _ = medlive_location::request_microphone_permission_async().await;
+            }
             let position = match Geolocation::get_current_position_with_permission_request_async(PositionOptions {
                 enable_high_accuracy: true,
                 timeout: 12_000,

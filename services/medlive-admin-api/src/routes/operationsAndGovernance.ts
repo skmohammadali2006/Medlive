@@ -793,6 +793,24 @@ analyticsRoutes.get("/export", async (c) => {
 /* ============================================================================
  * 7) Versioned App Config & Feature Flags
  * ========================================================================== */
+async function syncAppConfigToDoctor(
+  ctx: { clients: { doctor: { upsert: <T>(table: string, payload: Record<string, unknown>, onConflict?: string) => Promise<T[]> } } },
+  appTarget: string,
+  config: Record<string, unknown>,
+): Promise<void> {
+  await ctx.clients.doctor
+    .upsert(
+      "app_remote_configs",
+      {
+        app_target: appTarget,
+        config,
+        updated_at: new Date().toISOString(),
+      },
+      "app_target",
+    )
+    .catch(() => []);
+}
+
 configRoutes.get("/", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "config.view", { action: "config.view", moduleKey: "app_config" });
@@ -876,6 +894,8 @@ configRoutes.post("/update", async (c) => {
     created_by: ctx.identity.admin.id,
   });
 
+  await syncAppConfigToDoctor(ctx, body.app_target, body.config);
+
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
     action: "config.version_published",
@@ -902,11 +922,15 @@ configRoutes.post("/rollback", async (c) => {
   }
 
   await ctx.clients.admin.update("admin_app_configs", { app_target: `eq.${body.app_target}` }, { is_active: false });
-  const updated = await ctx.clients.admin.update(
+  const updated = await ctx.clients.admin.update<{ config?: Record<string, unknown> }>(
     "admin_app_configs",
     { app_target: `eq.${body.app_target}`, version_num: `eq.${body.version_num}` },
     { is_active: true },
   );
+
+  if (updated[0]?.config && typeof updated[0].config === "object") {
+    await syncAppConfigToDoctor(ctx, body.app_target, updated[0].config);
+  }
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
@@ -1522,6 +1546,7 @@ async function executeApprovedAction(
         approval_id: approval.id,
         created_by: approval.requested_by,
       });
+      await syncAppConfigToDoctor(ctx, appTarget, (p.config ?? {}) as Record<string, unknown>);
       return { app_target: appTarget, version_num: nextVer };
     }
 
