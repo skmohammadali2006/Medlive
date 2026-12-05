@@ -2814,7 +2814,9 @@ fn App() -> Element {
                             if let Some(sym) = request.symptoms_summary.as_ref().filter(|s| !s.trim().is_empty()) {
                                 p { class: "ml-small", "Symptoms: {sym}" }
                             }
-                            p { class: "ml-small ml-muted", "Entitlement: ₹{:.0} · {request.request_type}", f64::from(request.doctor_entitlement_paise) / 100.0 }
+                            p { class: "ml-small ml-muted",
+                                {format!("Entitlement: ₹{:.0} · {}", f64::from(request.doctor_entitlement_paise) / 100.0, request.request_type)}
+                            }
                         }
                     }
                     if is_completed_record || active_emr_tab == "call" {
