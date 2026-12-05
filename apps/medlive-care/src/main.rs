@@ -2796,7 +2796,14 @@ fn App() -> Element {
                                 let request_id = item.id.clone();
                                 let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                                 let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
-                                let when_label = item.completed_at.as_deref().unwrap_or(&item.requested_at).get(..10).unwrap_or("").to_string();
+                                let when_label = item
+                                    .completed_at
+                                    .as_deref()
+                                    .or(item.created_at.as_deref())
+                                    .unwrap_or("")
+                                    .get(..10)
+                                    .unwrap_or("")
+                                    .to_string();
                                 rsx! {
                                     div { key: "{request_id}", class: "ml-request-card",
                                         div { class: "ml-request-head",
