@@ -65,8 +65,11 @@ function formatDoctorSpeakerName(name?: string | null): string {
 
 function sanitizeAudioMime(mime: unknown): string {
   const raw = typeof mime === "string" ? mime.split(";")[0].trim().toLowerCase() : "";
-  if (raw === "audio/mp4" || raw === "audio/ogg" || raw === "audio/wav" || raw === "audio/mpeg" || raw === "audio/webm") {
+  if (raw === "audio/mp4" || raw === "audio/ogg" || raw === "audio/wav" || raw === "audio/mpeg" || raw === "audio/webm" || raw === "audio/aac" || raw === "audio/flac" || raw === "audio/3gpp") {
     return raw;
+  }
+  if (raw === "audio/x-matroska" || raw === "video/webm") {
+    return "audio/webm";
   }
   return "audio/webm";
 }
@@ -88,6 +91,7 @@ async function transcribeWithGemini(
   spokenText: string;
   detectedLanguage: "en" | "bn" | "hi";
   englishTranslation: string | null;
+  errorReason?: string;
 }> {
   const apiKey = Deno.env.get("GEMINI_API_KEY")?.trim();
   if (!apiKey) {
@@ -139,7 +143,13 @@ async function transcribeWithGemini(
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     console.error("Gemini transcribe error:", res.status, errText.slice(0, 240));
-    return { configured: true, spokenText: "", detectedLanguage: "en", englishTranslation: null };
+    return {
+      configured: true,
+      spokenText: "",
+      detectedLanguage: "en",
+      englishTranslation: null,
+      errorReason: `Gemini API ${res.status}`,
+    };
   }
 
   const payload = await res.json();
@@ -474,13 +484,14 @@ Deno.serve(async (req: Request) => {
     let detectedLanguage: "en" | "bn" | "hi" = languageMode === "auto" ? "en" : languageMode;
     let englishTranslation: string | null = null;
     let configured = true;
+    let errorReason: string | undefined;
 
     if (action === "ingest-text") {
       spokenText = typeof input.text === "string" ? input.text.trim().slice(0, 3900) : "";
       if (!spokenText) return reply(200, { skipped: true, segment: null });
     } else {
       const audioBase64 = typeof input.audio_base64 === "string" ? input.audio_base64.trim() : "";
-      if (audioBase64.length < 180 || audioBase64.length > 1_800_000) {
+      if (audioBase64.length < 120 || audioBase64.length > 1_800_000) {
         return reply(200, { skipped: true, segment: null });
       }
       const mimeType = sanitizeAudioMime(input.mime_type);
@@ -489,8 +500,9 @@ Deno.serve(async (req: Request) => {
       spokenText = tx.spokenText;
       detectedLanguage = tx.detectedLanguage;
       englishTranslation = tx.englishTranslation;
+      errorReason = tx.errorReason;
       if (!spokenText) {
-        return reply(200, { configured, skipped: true, segment: null });
+        return reply(200, { configured, skipped: true, segment: null, error_reason: errorReason ?? null });
       }
     }
 

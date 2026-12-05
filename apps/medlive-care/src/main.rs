@@ -35,13 +35,12 @@ const AUDIO_CTX_UNLOCK_JS: &str = r#"(() => { try { const C = window.AudioContex
 
 fn human_doctor_call_status(status: &str) -> &'static str {
     match status {
-        "connected" | "connection connected" => "Live audio connected",
-        "remote audio connected" => "Remote audio active",
-        "network connected" | "network completed" => "Audio network connected",
-        "network checking" | "connection connecting" => "Establishing audio link…",
+        "connected" | "connection connected" | "remote audio connected" => "On call",
+        "network connected" | "network completed" => "Audio connected",
+        "network checking" | "connection connecting" => "Connecting…",
         "requesting microphone" => "Accessing microphone…",
-        "offer sent" | "waiting for offer" => "Negotiating audio room…",
-        "audio engine ready" => "Audio engine ready…",
+        "offer sent" | "waiting for offer" => "Connecting audio room…",
+        "audio engine ready" => "Ready",
         "ringing" => "Ringing…",
         "incoming call" => "Incoming patient call",
         "connecting" => "Connecting audio…",
@@ -49,7 +48,7 @@ fn human_doctor_call_status(status: &str) -> &'static str {
         "failed" | "call failed" => "Audio connection failed",
         "ended" | "call declined" => "Call ended",
         "not connected" => "Ready to connect audio",
-        _ => "Live audio consultation",
+        _ => "Audio consultation",
     }
 }
 
@@ -348,6 +347,7 @@ async fn accept_and_answer_offer(
                 }
                 active_consultation_id.set(Some(id.clone()));
                 selected.set(DoctorTab::Consultations);
+                document::eval("window.scrollTo({top:0,behavior:'smooth'});");
                 request_action_busy.set(false);
                 let bg_client = c.clone();
                 let bg_session = updated_session.clone();
@@ -653,6 +653,7 @@ fn App() -> Element {
     let mut ringing_offer_id = use_signal(|| None::<String>);
     let mut clinical_note = use_signal(|| None::<ClinicalNote>);
     let mut prescriptions = use_signal(Vec::<Prescription>::new);
+    let mut detail_pdf_url = use_signal(|| None::<String>);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
     let mut loaded_doctor_chat_id = use_signal(|| None::<String>);
     let mut remote_app_config = use_signal(|| None::<medlive_supabase::AppRemoteConfig>);
@@ -866,6 +867,7 @@ fn App() -> Element {
                 .any(|request| &request.id == id && matches!(request.status.as_str(), "accepted" | "in_progress" | "completed"))
         });
         if let Some(consultation_id) = selected_id {
+            detail_pdf_url.set(None);
             let client = client.read().as_ref().cloned();
             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
@@ -944,6 +946,7 @@ fn App() -> Element {
             });
         } else {
             loaded_doctor_chat_id.set(None);
+            detail_pdf_url.set(None);
             clinical_note.set(None);
             prescriptions.set(Vec::new());
             chat_messages.set(Vec::new());
@@ -1834,6 +1837,7 @@ fn App() -> Element {
                         class: "ml-button ml-button--primary ml-button--block",
                         disabled: loading(),
                         onclick: move |_| {
+                            document::eval(AUDIO_CTX_UNLOCK_JS);
                             let c = client.read().as_ref().cloned(); let s = session();
                             let input = DoctorProfileInput {
                                 full_name: full_name().trim().to_string(),
@@ -1953,8 +1957,8 @@ fn App() -> Element {
         rsx! {
             div { class: "ml-call-panel ml-call-panel--ringing", role: "alert",
                 div { class: "ml-call-top",
-                    span { class: "ml-pill ml-pill--info", "Incoming patient call" }
-                    span { class: if offer.request_type == "emergency" { "ml-pill ml-pill--danger" } else { "ml-pill ml-pill--info" },
+                    span { class: "ml-small ml-muted", style: "font-weight:700;", "Incoming patient call" }
+                    span { class: "ml-small ml-muted", style: "font-weight:700;",
                         if offer.request_type == "emergency" { "Emergency" } else { "₹190" }
                     }
                 }
@@ -1978,6 +1982,7 @@ fn App() -> Element {
                         class: "ml-call-control ml-call-control--accept",
                         disabled: request_action_busy() || !is_online || current_profile.verification_status != "verified",
                         onclick: move |_| {
+                            document::eval(AUDIO_CTX_UNLOCK_JS);
                             let c = client.read().as_ref().cloned();
                             let active_session = session();
                             let id = accept_id.clone();
@@ -2010,6 +2015,7 @@ fn App() -> Element {
                         class: "ml-call-control ml-call-control--soft-danger",
                         disabled: request_action_busy(),
                         onclick: move |_| {
+                            document::eval(AUDIO_CTX_UNLOCK_JS);
                             let c = client.read().as_ref().cloned();
                             let active_session = session();
                             let id = decline_id.clone();
@@ -2054,8 +2060,7 @@ fn App() -> Element {
                 rsx! {
                     div { class: "ml-call-panel ml-call-panel--ringing", role: "alert",
                         div { class: "ml-call-top",
-                            span { class: "ml-pill ml-pill--info", "Incoming audio call" }
-                            span { class: "ml-pill ml-pill--info", "Private Voice" }
+                            span { class: "ml-small ml-muted", style: "font-weight:700;", "Incoming audio call" }
                         }
                         div { class: "ml-call-hero-row",
                             div { class: "ml-call-icon-orb",
@@ -2421,10 +2426,10 @@ fn App() -> Element {
                         h2 { class: "ml-section-title", "Practice summary" }
                     }
                     div { class: "ml-stat-grid",
-                        MetricCard { label: "Open requests".to_string(), value: pending_count.to_string(), helper: Some("Assigned to you".to_string()) }
-                        MetricCard { label: "Completed".to_string(), value: completed_count.to_string(), helper: Some("From your request history".to_string()) }
-                        MetricCard { label: "Available wallet".to_string(), value: wallet_available_display.clone(), helper: Some("Ready for withdrawal".to_string()) }
-                        MetricCard { label: "Withdrawal payouts".to_string(), value: withdrawal_rows.len().to_string(), helper: Some("Processed payouts".to_string()) }
+                        MetricCard { label: "Open requests".to_string(), value: pending_count.to_string(), helper: None }
+                        MetricCard { label: "Completed".to_string(), value: completed_count.to_string(), helper: None }
+                        MetricCard { label: "Available wallet".to_string(), value: wallet_available_display.clone(), helper: None }
+                        MetricCard { label: "Withdrawal payouts".to_string(), value: withdrawal_rows.len().to_string(), helper: None }
                     }
                 }
                 section { class: "ml-section",
@@ -2648,6 +2653,7 @@ fn App() -> Element {
                                     class: "ml-button ml-button--primary",
                                     disabled: request_action_busy() || !is_online || current_profile.verification_status != "verified",
                                     onclick: move |_| {
+                                        document::eval(AUDIO_CTX_UNLOCK_JS);
                                         let c = client.read().as_ref().cloned();
                                         let active_session = session();
                                         let id = accept_request_id.clone();
@@ -2722,111 +2728,7 @@ fn App() -> Element {
         DoctorTab::Consultations => rsx! {
             section { class: "ml-care-main is-subtab",
                 SectionHeading { title: "Clinical workspace".to_string(), subtitle: None }
-                if active_request.is_none() {
-                    div { class: "ml-card",
-                        h2 { class: "ml-section-title", "Choose an active consultation" }
-                        p { class: "ml-subtitle", "Open an accepted or in-progress request to record findings and prepare a prescription." }
-                    }
-                }
-                {request_rows.iter().filter(|r| r.status == "accepted" || r.status == "in_progress").map(|item| {
-                    let request_id = item.id.clone();
-                    let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
-                    let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
-                                let start_id = item.id.clone();
-                    rsx! {
-                    div { class: "ml-request-card",
-                        div { class: "ml-request-head",
-                            div {
-                                strong { "{patient_name}" }
-                                p { class: "ml-small ml-muted", "{specialty}" }
-                            }
-                            StatusPill { label: item.status.to_uppercase(), tone: Some("success".to_string()) }
-                        }
-                                    div { class: "ml-request-actions",
-                                        button {
-                                            class: "ml-button ml-button--primary",
-                                            onclick: move |_| active_consultation_id.set(Some(request_id.clone())),
-                                            "Open clinical record"
-                                        }
-                                        if item.status == "accepted" {
-                                            button {
-                                                class: "ml-button ml-button--secondary",
-                                                disabled: request_action_busy(),
-                                                onclick: move |_| {
-                                                    let c = client.read().as_ref().cloned();
-                                                    let active_session = session();
-                                                    let id = start_id.clone();
-                                                    request_action_busy.set(true);
-                                                    error.set(String::new());
-                                                    spawn(async move {
-                                                        if let (Some(c), Some(active_session)) = (c, active_session) {
-                                                            match c.update_doctor_request_status(&active_session, &id, "in_progress").await {
-                                                                Ok(updated_session) => {
-                                                                    session.set(Some(updated_session.clone()));
-                                                                    match c.list_doctor_requests(&updated_session).await {
-                                                                        Ok((refreshed, rows)) => {
-                                                                            session.set(Some(refreshed));
-                                                                            requests.set(rows);
-                                                                            notice.set("Consultation marked as started.".to_string());
-                                                                        }
-                                                                        Err(err) => error.set(format!("Care started, but request queue refresh failed: {err}")),
-                                                                    }
-                                                                }
-                                                                Err(err) => error.set(err.to_string()),
-                                                            }
-                                                        } else {
-                                                            error.set("Sign in again before starting care.".to_string());
-                                                        }
-                                                        request_action_busy.set(false);
-                                                    });
-                                                },
-                                                if request_action_busy() { "Starting care…" } else { "Mark care started" }
-                                            }
-                                        }
-                                    }
-                                }
-                    }
-                })}
-                {
-                    let completed_items: Vec<_> = request_rows.iter().filter(|r| r.status == "completed").cloned().collect();
-                    rsx! {
-                        if !completed_items.is_empty() {
-                            SectionHeading { title: "Completed consultations".to_string(), subtitle: Some("View transcript, summary, SOAP notes & prescriptions".to_string()) }
-                            {completed_items.into_iter().map(|item| {
-                                let request_id = item.id.clone();
-                                let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
-                                let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
-                                let when_label = item
-                                    .completed_at
-                                    .as_deref()
-                                    .or(item.created_at.as_deref())
-                                    .unwrap_or("")
-                                    .get(..10)
-                                    .unwrap_or("")
-                                    .to_string();
-                                rsx! {
-                                    div { key: "{request_id}", class: "ml-request-card",
-                                        div { class: "ml-request-head",
-                                            div {
-                                                strong { "{patient_name}" }
-                                                p { class: "ml-small ml-muted", "{specialty} · {when_label}" }
-                                            }
-                                            StatusPill { label: "COMPLETED".to_string(), tone: Some("info".to_string()) }
-                                        }
-                                        div { class: "ml-request-actions",
-                                            button {
-                                                class: "ml-button ml-button--secondary",
-                                                onclick: move |_| active_consultation_id.set(Some(request_id.clone())),
-                                                "View full details & transcript"
-                                            }
-                                        }
-                                    }
-                                }
-                            })}
-                        }
-                    }
-                }
-                {active_request.map(|request| {
+                {active_request.clone().map(|request| {
                     let note_consultation_id = request.id.clone();
                     let completion_consultation_id = request.id.clone();
                     let completion_patient_name = active_patient_name.clone();
@@ -2844,6 +2746,7 @@ fn App() -> Element {
                         .map(|ch| ch.to_ascii_uppercase().to_string())
                         .unwrap_or_else(|| "P".to_string());
                     let req_specialty = request.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
+                    let is_completed_record = request.status == "completed";
                     let parsed_medicines: Vec<(usize, String, String, String, String)> = prescription_medicines()
                         .lines()
                         .enumerate()
@@ -2872,26 +2775,49 @@ fn App() -> Element {
                                 p { class: "ml-small ml-muted", "{req_specialty}" }
                             }
                         }
-                        StatusPill { label: request.status.to_uppercase(), tone: Some("success".to_string()) }
-                    }
-                    div { class: "ml-segmented",
                         button {
-                            class: if active_emr_tab == "call" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
-                            onclick: move |_| emr_tab.set("call".to_string()),
-                            "Call & Chat"
-                        }
-                        button {
-                            class: if active_emr_tab == "soap" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
-                            onclick: move |_| emr_tab.set("soap".to_string()),
-                            "Clinical Notes"
-                        }
-                        button {
-                            class: if active_emr_tab == "rx" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
-                            onclick: move |_| emr_tab.set("rx".to_string()),
-                            "Rx Pad"
+                            class: "ml-button ml-button--secondary",
+                            style: "width:auto;min-height:34px;padding:0 12px;font-size:12px;",
+                            onclick: move |_| {
+                                active_consultation_id.set(None);
+                                detail_pdf_url.set(None);
+                            },
+                            "← All"
                         }
                     }
-                    if active_emr_tab == "call" {
+                    if !is_completed_record {
+                        div { class: "ml-segmented",
+                            button {
+                                class: if active_emr_tab == "call" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                onclick: move |_| emr_tab.set("call".to_string()),
+                                "Call & Chat"
+                            }
+                            button {
+                                class: if active_emr_tab == "soap" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                onclick: move |_| emr_tab.set("soap".to_string()),
+                                "Clinical Notes"
+                            }
+                            button {
+                                class: if active_emr_tab == "rx" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                onclick: move |_| emr_tab.set("rx".to_string()),
+                                "Rx Pad"
+                            }
+                        }
+                    } else {
+                        div { class: "ml-card ml-list",
+                            div { class: "ml-request-head",
+                                strong { "Completed Consultation Record" }
+                                span { class: "ml-small ml-muted",
+                                    {request.completed_at.as_deref().or(request.created_at.as_deref()).unwrap_or("").get(..16).unwrap_or("").replace('T', " · ")}
+                                }
+                            }
+                            if let Some(sym) = request.symptoms_summary.as_ref().filter(|s| !s.trim().is_empty()) {
+                                p { class: "ml-small", "Symptoms: {sym}" }
+                            }
+                            p { class: "ml-small ml-muted", "Entitlement: ₹{:.0} · {request.request_type}", f64::from(request.doctor_entitlement_paise) / 100.0 }
+                        }
+                    }
+                    if is_completed_record || active_emr_tab == "call" {
                         if request.status == "in_progress" {
                             button {
                                 class: "ml-button ml-button--primary ml-button--block",
@@ -3052,6 +2978,7 @@ fn App() -> Element {
                                     summarizing: transcript_summarizing(),
                                     show_language_controls: tx_is_live,
                                     can_summarize: can_summarize,
+                                    status_note: if tx_is_live { audio_call_diag() } else { String::new() },
                                     on_select_language: move |code: String| {
                                         document::eval(&format!("window.medliveAudio?.setTranscriptLanguage('{code}');"));
                                         transcript_language.set(code);
@@ -3083,6 +3010,102 @@ fn App() -> Element {
                                             transcript_summarizing.set(false);
                                         });
                                     },
+                                }
+                            }
+                        }
+                        if is_completed_record {
+                            div { class: "ml-card ml-list",
+                                h3 { class: "ml-section-title", "Clinical Notes (SOAP)" }
+                                if let Some(note) = clinical_note() {
+                                    if let Some(v) = note.subjective.filter(|s| !s.trim().is_empty()) { p { class: "ml-small", strong { "Subjective: " } "{v}" } }
+                                    if let Some(v) = note.objective.filter(|s| !s.trim().is_empty()) { p { class: "ml-small", strong { "Objective: " } "{v}" } }
+                                    if let Some(v) = note.assessment.filter(|s| !s.trim().is_empty()) { p { class: "ml-small", strong { "Assessment: " } "{v}" } }
+                                    if let Some(v) = note.plan.filter(|s| !s.trim().is_empty()) { p { class: "ml-small", strong { "Plan: " } "{v}" } }
+                                } else {
+                                    p { class: "ml-small ml-muted", "No clinical findings note saved for this consultation." }
+                                }
+                            }
+                            div { class: "ml-card ml-list",
+                                h3 { class: "ml-section-title", "Prescriptions & Medicines" }
+                                if prescription_rows.is_empty() {
+                                    p { class: "ml-small ml-muted", "No digital prescription was issued for this consultation." }
+                                } else {
+                                    for rx in prescription_rows.iter() {
+                                        {
+                                            let rx_id = rx.id.clone();
+                                            let rx_status = rx.status.clone();
+                                            let meds = rx.medicines.as_array().cloned().unwrap_or_default();
+                                            rsx! {
+                                                div { key: "{rx.id}", class: "ml-list", style: "padding:10px 12px;border:1px solid var(--color-border);border-radius:14px;",
+                                                    div { class: "ml-request-head",
+                                                        strong { class: "ml-small", {rx.diagnosis.clone().unwrap_or_else(|| "Prescription".to_string())} }
+                                                        StatusPill { label: rx_status.to_uppercase(), tone: Some(if rx_status == "signed" { "success" } else { "warning" }.to_string()) }
+                                                    }
+                                                    if !meds.is_empty() {
+                                                        for (m_idx, med) in meds.iter().enumerate() {
+                                                            {
+                                                                let m_name = med.get("name").and_then(|v| v.as_str()).unwrap_or("Medicine");
+                                                                let m_dose = med.get("dose").and_then(|v| v.as_str()).unwrap_or("");
+                                                                let m_freq = med.get("frequency").and_then(|v| v.as_str()).unwrap_or("");
+                                                                let m_dur = med.get("duration").and_then(|v| v.as_str()).unwrap_or("");
+                                                                rsx! {
+                                                                    div { key: "{rx.id}-m-{m_idx}", class: "ml-wallet-bar",
+                                                                        div { style: "display:grid;gap:2px;",
+                                                                            strong { class: "ml-small", "{m_name}" }
+                                                                            span { class: "ml-small ml-muted", "{m_dose} · {m_freq} · {m_dur}" }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if let Some(instr) = rx.instructions.as_ref().filter(|s| !s.trim().is_empty()) {
+                                                        p { class: "ml-small", "Advice: {instr}" }
+                                                    }
+                                                    if let Some(fu) = rx.follow_up_on.as_ref().filter(|s| !s.trim().is_empty()) {
+                                                        p { class: "ml-small ml-muted", "Follow-up: {fu}" }
+                                                    }
+                                                    if rx.status == "signed" {
+                                                        button {
+                                                            class: "ml-button ml-button--primary ml-button--block",
+                                                            onclick: move |_| {
+                                                                let c = client.read().as_ref().cloned();
+                                                                let s = session();
+                                                                let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                                let pid = rx_id.clone();
+                                                                error.set(String::new());
+                                                                spawn(async move {
+                                                                    if let (Some(c), Some(s)) = (c, s) {
+                                                                        match c.signed_prescription_url(&s, &doctor_url, &doctor_key, &pid).await {
+                                                                            Ok((updated_session, url)) => {
+                                                                                session.set(Some(updated_session));
+                                                                                detail_pdf_url.set(Some(url));
+                                                                            }
+                                                                            Err(err) => error.set(err.to_string()),
+                                                                        }
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Open Prescription PDF"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some(pdf_url) = detail_pdf_url() {
+                                        div { class: "ml-wallet-bar",
+                                            span { class: "ml-small ml-muted", "Signed Rx link ready (5 min)" }
+                                            a {
+                                                class: "ml-button ml-button--secondary",
+                                                style: "width:auto;padding:0 14px;",
+                                                href: "{pdf_url}",
+                                                target: "_blank",
+                                                rel: "noopener",
+                                                "Download / Open PDF"
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3551,6 +3574,128 @@ fn App() -> Element {
                     if !notice().is_empty() { div { class: "ml-alert ml-alert--success", "{notice}" } }
                     }
                 })}
+                {
+                    let mut active_items: Vec<_> = request_rows
+                        .iter()
+                        .filter(|r| r.status == "accepted" || r.status == "in_progress")
+                        .cloned()
+                        .collect();
+                    active_items.sort_by(|a, b| {
+                        let a_live = a.status == "in_progress";
+                        let b_live = b.status == "in_progress";
+                        b_live.cmp(&a_live).then_with(|| b.created_at.cmp(&a.created_at))
+                    });
+                    let completed_items: Vec<_> = request_rows.iter().filter(|r| r.status == "completed").cloned().collect();
+                    rsx! {
+                        if !active_items.is_empty() {
+                            SectionHeading { title: "Active & ongoing calls".to_string(), subtitle: None }
+                            {active_items.into_iter().map(|item| {
+                                let request_id = item.id.clone();
+                                let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
+                                let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
+                                let start_id = item.id.clone();
+                                rsx! {
+                                    div { key: "{request_id}", class: "ml-request-card",
+                                        div { class: "ml-request-head",
+                                            div {
+                                                strong { "{patient_name}" }
+                                                p { class: "ml-small ml-muted", "{specialty}" }
+                                            }
+                                            StatusPill { label: item.status.to_uppercase(), tone: Some("success".to_string()) }
+                                        }
+                                        div { class: "ml-request-actions",
+                                            button {
+                                                class: "ml-button ml-button--primary",
+                                                onclick: move |_| {
+                                                    active_consultation_id.set(Some(request_id.clone()));
+                                                    document::eval("window.scrollTo({top:0,behavior:'smooth'});");
+                                                },
+                                                "Open clinical record"
+                                            }
+                                            if item.status == "accepted" {
+                                                button {
+                                                    class: "ml-button ml-button--secondary",
+                                                    disabled: request_action_busy(),
+                                                    onclick: move |_| {
+                                                        let c = client.read().as_ref().cloned();
+                                                        let active_session = session();
+                                                        let id = start_id.clone();
+                                                        request_action_busy.set(true);
+                                                        error.set(String::new());
+                                                        spawn(async move {
+                                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                                match c.update_doctor_request_status(&active_session, &id, "in_progress").await {
+                                                                    Ok(updated_session) => {
+                                                                        session.set(Some(updated_session.clone()));
+                                                                        match c.list_doctor_requests(&updated_session).await {
+                                                                            Ok((refreshed, rows)) => {
+                                                                                session.set(Some(refreshed));
+                                                                                requests.set(rows);
+                                                                                notice.set("Consultation marked as started.".to_string());
+                                                                            }
+                                                                            Err(err) => error.set(format!("Care started, but request queue refresh failed: {err}")),
+                                                                        }
+                                                                    }
+                                                                    Err(err) => error.set(err.to_string()),
+                                                                }
+                                                            } else {
+                                                                error.set("Sign in again before starting care.".to_string());
+                                                            }
+                                                            request_action_busy.set(false);
+                                                        });
+                                                    },
+                                                    if request_action_busy() { "Starting care…" } else { "Mark care started" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            })}
+                        } else if active_request.is_none() {
+                            div { class: "ml-card",
+                                h2 { class: "ml-section-title", "Choose an active consultation" }
+                                p { class: "ml-subtitle", "Open an accepted or in-progress request to record findings and prepare a prescription." }
+                            }
+                        }
+                        if !completed_items.is_empty() {
+                            SectionHeading { title: "Completed consultations".to_string(), subtitle: Some("View transcript, summary, SOAP notes & prescriptions".to_string()) }
+                            {completed_items.into_iter().map(|item| {
+                                let request_id = item.id.clone();
+                                let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
+                                let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
+                                let when_label = item
+                                    .completed_at
+                                    .as_deref()
+                                    .or(item.created_at.as_deref())
+                                    .unwrap_or("")
+                                    .get(..10)
+                                    .unwrap_or("")
+                                    .to_string();
+                                rsx! {
+                                    div { key: "{request_id}", class: "ml-request-card",
+                                        div { class: "ml-request-head",
+                                            div {
+                                                strong { "{patient_name}" }
+                                                p { class: "ml-small ml-muted", "{specialty} · {when_label}" }
+                                            }
+                                            StatusPill { label: "COMPLETED".to_string(), tone: Some("info".to_string()) }
+                                        }
+                                        div { class: "ml-request-actions",
+                                            button {
+                                                class: "ml-button ml-button--secondary",
+                                                onclick: move |_| {
+                                                    active_consultation_id.set(Some(request_id.clone()));
+                                                    document::eval("window.scrollTo({top:0,behavior:'smooth'});");
+                                                },
+                                                "View full details & transcript"
+                                            }
+                                        }
+                                    }
+                                }
+                            })}
+                        }
+                    }
+                }
             }
         },
         DoctorTab::Earnings => rsx! {
@@ -3589,6 +3734,7 @@ fn App() -> Element {
                     if !withdrawal_notice().is_empty() { div { class: "ml-alert ml-alert--success", role: "status", "{withdrawal_notice}" } }
                     button { class: "ml-button ml-button--primary ml-button--block", disabled: withdrawal_busy(),
                         onclick: move |_| {
+                            document::eval(AUDIO_CTX_UNLOCK_JS);
                             let c = client.read().as_ref().cloned();
                             let active_session = session();
                             let amount = withdrawal_amount().trim().parse::<f64>().ok()
@@ -4256,6 +4402,7 @@ fn App() -> Element {
                         class: "ml-acct-logout",
                         disabled: loading(),
                         onclick: move |_| {
+                            document::eval(AUDIO_CTX_UNLOCK_JS);
                             let c = client.read().as_ref().cloned(); let active_session = session();
                             let fcm_token = registered_fcm_token.peek().clone();
                             loading.set(true);

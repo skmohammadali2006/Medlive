@@ -730,6 +730,7 @@ pub fn LiveAudioTranscriberCard(
     summarizing: bool,
     #[props(default = false)] show_language_controls: bool,
     #[props(default = false)] can_summarize: bool,
+    #[props(default = String::new())] status_note: String,
     on_select_language: Option<EventHandler<String>>,
     on_toggle_pause: Option<EventHandler<()>>,
     on_summarize: Option<EventHandler<()>>,
@@ -749,13 +750,6 @@ pub fn LiveAudioTranscriberCard(
                     strong { style: "font-size:13px;", "Live Audio Transcriber" }
                 }
                 div { style: "display:flex;align-items:center;gap:6px;",
-                    if is_live {
-                        span { class: "ml-small ml-muted", style: "font-size:11.5px;font-weight:700;",
-                            if is_paused { "Paused" } else { "Auto · EN/বাং/हिं" }
-                        }
-                    } else {
-                        StatusPill { label: format!("{} turns", turns.len()), tone: Some("info".to_string()) }
-                    }
                     if let Some(toggle) = on_toggle_pause {
                         if is_live {
                             button {
@@ -820,11 +814,16 @@ pub fn LiveAudioTranscriberCard(
                     }
                 }
             } else {
-                p { class: "ml-small ml-muted", style: "margin:2px 0;",
-                    if is_live {
-                        "Speak naturally in English, বাংলা, or हिन्दी. Each doctor and patient sentence appears here cleanly in real time."
-                    } else {
-                        "No live audio speech segments were recorded during this consultation."
+                div { style: "display:grid;gap:4px;",
+                    p { class: "ml-small ml-muted", style: "margin:2px 0;",
+                        if is_live {
+                            "Speak naturally in English, বাংলা, or हिन्दी. Each doctor and patient sentence appears here in real time."
+                        } else {
+                            "No live audio speech segments were recorded during this consultation."
+                        }
+                    }
+                    if is_live && !status_note.trim().is_empty() {
+                        p { class: "ml-small ml-muted", style: "margin:0;font-size:11.5px;opacity:0.85;", "{status_note}" }
                     }
                 }
             }

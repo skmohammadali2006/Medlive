@@ -69,11 +69,7 @@ pub fn launch_audio_client(
                         diag.set(value.to_string());
                     }
                 }
-                "diag" => {
-                    if let Some(value) = event.get("text").and_then(Value::as_str) {
-                        diag.set(value.to_string());
-                    }
-                }
+                "diag" => {}
                 "muted" => {
                     muted.set(event.get("value").and_then(Value::as_bool).unwrap_or(false));
                 }
