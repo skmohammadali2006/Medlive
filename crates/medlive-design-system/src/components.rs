@@ -318,9 +318,10 @@ pub fn PeekLiveBannerRail(
                         PeekBannerTone::Purple => "ml-peek-banner is-purple",
                         PeekBannerTone::Teal => "ml-peek-banner is-teal",
                     };
+                    let clone_key = format!("clone-{real_count}");
                     rsx! {
                         div {
-                            key: "clone-0",
+                            key: "{clone_key}",
                             class: "{cls}",
                             aria_hidden: "true",
                             onclick: move |_| {
