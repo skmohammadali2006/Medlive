@@ -120,6 +120,9 @@ export async function authenticateAdminRequest(
       sub: `dev-${devEmail}`,
       // Match verifyCloudflareAccessAssertion's explicitly local-only dev fixture.
       // This bypass is impossible in production because isProd must be false.
+      accessSub: `dev-${devEmail}`,
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
       authMethod: "passkey_webauthn",
       mfaVerified: true,
       mfaAgeSeconds: 12,
@@ -151,7 +154,7 @@ export async function authenticateAdminRequest(
     if (!userResponse.ok) {
       throw new AuthorizationError(401, "Your Medlive session is invalid or expired. Sign in again.");
     }
-    const authUser = (await userResponse.json()) as { id?: string; email?: string };
+    const authUser = (await userResponse.json()) as { id?: string; email?: string; last_sign_in_at?: string | null };
     const email = (authUser.email ?? "").trim().toLowerCase();
     if (!authUser.id || !email) {
       throw new AuthorizationError(401, "The authenticated account does not have a verified email.");
@@ -173,6 +176,9 @@ export async function authenticateAdminRequest(
       : {
           email,
           sub: authUser.id,
+              accessSub: "",
+          issuedAt: "",
+          expiresAt: "",
           authMethod: "email_password",
           mfaVerified: false,
           mfaAgeSeconds: null,
@@ -269,6 +275,76 @@ export async function authenticateAdminRequest(
   const nowMs = Date.now();
   if (admin.access_expires_at && new Date(admin.access_expires_at).getTime() <= nowMs) {
     throw new AuthorizationError(403, "Temporary administrator access has expired.");
+  }
+
+  if (isProd) {
+    if (!claims.mfaVerified || !claims.jwtId || !claims.accessSub || !claims.issuedAt || !claims.expiresAt) {
+      throw new AuthorizationError(401, "A fresh Cloudflare biometric session is required. Sign in again.");
+    }
+
+    if (admin.cf_access_sub && admin.cf_access_sub !== claims.accessSub) {
+      throw new AuthorizationError(403, "This Cloudflare identity is not bound to the assigned Medlive staff account.");
+    }
+
+    const revokedAtMs = admin.session_revoked_at ? new Date(admin.session_revoked_at).getTime() : null;
+    if (revokedAtMs !== null) {
+      const passwordSignInMs = authUser.last_sign_in_at ? new Date(authUser.last_sign_in_at).getTime() : 0;
+      const biometricSignInMs = new Date(claims.issuedAt).getTime();
+      if (!Number.isFinite(passwordSignInMs) || passwordSignInMs <= revokedAtMs || biometricSignInMs <= revokedAtMs) {
+        throw new AuthorizationError(401, "All previous sessions were revoked. Sign in again with your Medlive password and biometric verification.");
+      }
+    }
+
+    const existingSessions = await clients.admin.select<{
+      id: string;
+      expires_at: string;
+      revoked_at: string | null;
+    }>("admin_sessions", {
+      cf_access_jwt_id: `eq.${claims.jwtId}`,
+      select: "id,expires_at,revoked_at",
+      limit: "1",
+    });
+
+    const activeSession = existingSessions[0];
+    if (activeSession) {
+      if (activeSession.revoked_at) {
+        throw new AuthorizationError(401, "This administrator device session has been revoked. Sign in again.");
+      }
+      if (new Date(activeSession.expires_at).getTime() <= nowMs) {
+        throw new AuthorizationError(401, "This administrator device session has expired. Sign in again.");
+      }
+    } else {
+      const sessionRecord = {
+        admin_user_id: admin.id,
+        cf_access_jwt_id: claims.jwtId,
+        device_label: (req.headers.get("User-Agent") ?? "Unknown browser/device").slice(0, 240),
+        auth_method: claims.authMethod,
+        ip_address: ipAddress,
+        mfa_verified_at: claims.issuedAt,
+        expires_at: claims.expiresAt,
+      };
+      try {
+        await clients.admin.insert("admin_sessions", sessionRecord);
+      } catch {
+        // A parallel first request may have inserted this same unique Cloudflare JWT.
+        const racedSession = await clients.admin.select<{ id: string; expires_at: string; revoked_at: string | null }>(
+          "admin_sessions",
+          { cf_access_jwt_id: `eq.${claims.jwtId}`, select: "id,expires_at,revoked_at", limit: "1" },
+        );
+        if (!racedSession[0] || racedSession[0].revoked_at || new Date(racedSession[0].expires_at).getTime() <= nowMs) {
+          throw new AuthorizationError(401, "The administrator device session could not be registered. Sign in again.");
+        }
+      }
+    }
+
+    if (!admin.cf_access_sub || !admin.passkey_enrolled || !admin.last_mfa_at) {
+      await clients.admin.update("admin_users", { id: `eq.${admin.id}` }, {
+        cf_access_sub: admin.cf_access_sub ?? claims.accessSub,
+        passkey_enrolled: true,
+        last_mfa_at: claims.issuedAt,
+        last_login_at: authUser.last_sign_in_at ?? nowMs ? new Date(nowMs).toISOString() : null,
+      });
+    }
   }
 
   const [overrides, pendingApprovals] = await Promise.all([
