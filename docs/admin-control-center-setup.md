@@ -54,3 +54,87 @@ VITE_ADMIN_API_BASE_URL=https://admin-api.medlive.in pnpm --filter @medlive/admi
 ```
 
 2. Deploy `apps/medlive-admin/dist` to Cloudflare Pages behind the same Cloudflare Access Zero-Trust gate.
+
+
+---
+
+## 5. Mandatory Staff Login Policy (Email + Password + Biometric MFA)
+
+The production admin sign-in uses two separate controls:
+
+1. The Medlive Admin sign-in form verifies the staff member's email and password against the dedicated Admin Supabase Auth project.
+2. Cloudflare Access protects the admin origin and requires its **biometrics-only** independent MFA method. The production Worker validates the signed Cloudflare Access JWT before it serves any administrator API data.
+
+The Cloudflare Access application and its reusable Allow policy must both have:
+
+- Allowed authenticators: **Biometrics only**
+- MFA disabled: **Off**
+- Admin application session: **15 minutes**
+- MFA session duration: **0 minutes**, so the independent biometric challenge is not kept alive as a long reusable MFA session.
+- Policy decision: **Allow**
+- Policy Include list: exact approved email addresses only.
+
+Do not re-enable TOTP or security-key alternatives for the Medlive admin application. Do not create an Everyone rule or public bypass policy.
+
+### One-time Supabase Auth configuration
+
+In the dedicated **Medlive Admin Supabase** project:
+
+1. Open **Authentication → URL Configuration**.
+2. Set the Site URL to https://admin.skmohammadali.in.
+3. Add https://admin.skmohammadali.in/** to Redirect URLs. Keep the redirect allow-list narrow. Do not add a wildcard for every domain.
+4. Open **Authentication → Providers → Email** and ensure email invitations are enabled.
+5. Configure a production SMTP provider and sender identity. Do not rely on the default test mailer for real staff onboarding.
+6. In the Email provider's password settings, set the minimum password length to at least 12 characters and require mixed character classes (uppercase, lowercase, numbers and symbols). The invitation form also rejects passwords shorter than 12 characters.
+7. **Leaked Password Protection is not available on the current Free plan.** The Admin Supabase organization is confirmed as Free. This HaveIBeenPwned check is a Pro-plan-and-above feature, so the existing Auth linter warning will remain unless the organization upgrades. Do not treat this warning as evidence that a password has already leaked. The 12-character minimum and character-class requirement are the available Free-plan mitigations.
+
+Supabase Auth invitation emails use a one-time, verified link and then allow the invited user to create their own password. The redirect URL must be on the project's allow-list or Supabase can use the configured Site URL instead.
+
+### Add a staff member
+
+Use **Medlive Admin → Security, RBAC & Two-Person Approvals → Team Directory & Invitations**.
+
+1. Before sending the invite, open **Cloudflare Zero Trust → Access → Applications → admin → Invited Medlive Admins Only**.
+2. Add the staff member's exact work email to that policy's Include list. Do not replace the existing owner emails, and do not use an email-domain-wide rule unless the whole domain is approved.
+3. Return to Medlive Admin. Enter the staff member's name and the same email address.
+4. Select the least-privileged role that covers the actual work. Do not give someone owner_root.
+5. Click **Send Admin Invitation**. The Worker creates the invited staff directory record and sends the Supabase Auth invitation email. The one-time Medlive invitation token is never returned to the browser.
+6. The staff member opens the invitation email on the device they will use for work. They complete the Cloudflare Access sign-in and biometric challenge. They then create and confirm a password of at least 12 characters in the Medlive invitation screen.
+7. After the invitation is accepted, the staff account becomes active. On the next sign-in, the staff member must enter their Medlive email and password and complete the Cloudflare biometric challenge.
+8. Verify the account in Team Directory. Check that Status is active and Passkey/MFA is Enrolled.
+9. Ask the staff member to sign out and sign in again once, then confirm they can open only the modules granted to their selected role.
+
+### Role selection guide
+
+Choose a role, not a collection of unrelated permissions, for normal staff onboarding.
+
+| Role | Typical work | Access principle |
+| --- | --- | --- |
+| patient_support | Patient queries and support cases | Patient support only, no finance payout or system controls |
+| doctor_ops | Doctor onboarding, verification and availability operations | Doctor operations only |
+| operations_admin | Consultation and day-to-day operational queues | Operational workflows, no root/security governance |
+| moderator | Reports, moderation and platform safety queues | Moderation workflows only |
+| analyst | Reporting and trend analysis | Read-only / redacted analytics |
+| finance_admin | Wallet, payment, payout and finance administration | Privileged. Only the Owner / Root Admin can invite this role |
+| clinical_admin | Clinical governance and clinical workflow oversight | Privileged. Only the Owner / Root Admin can invite this role |
+| ai_admin | CareCore AI configuration and AI safety governance | Privileged. Only the Owner / Root Admin can invite this role |
+| infra_admin | Infrastructure and deployment operations | Privileged. Only the Owner / Root Admin can invite this role |
+| security_admin | Staff access governance, role control and approvals | Privileged. Only the Owner / Root Admin can invite this role |
+| owner_root | Full system ownership | Reserved for the original system owner. Do not assign to staff |
+
+The live ROLE_PERMISSION_MATRIX is the source of truth for the exact permission list. The role names above are a workflow guide, not a substitute for reviewing that matrix. High-risk role changes and temporary permission overrides go through the existing two-person approval process. The requester cannot approve their own request.
+
+### Sessions, lost devices and offboarding
+
+- Use **Security → Sessions & Role Matrix → Remove Device** to revoke one device/browser session.
+- Use **Team Directory → Revoke Sessions** to revoke all sessions for one staff account. The staff member must sign in again with their password and biometric challenge.
+- For a staff member who leaves the organisation, also remove their email from the Cloudflare Access Include list. That blocks a new Access session. Then suspend/revoke the Medlive admin account through the approved governance process.
+- Browser authentication tokens are held in tab-scoped session storage, not persistent local storage. A new browser session requires a fresh sign-in. Refreshing the current tab does not discard a valid session.
+
+### Infrastructure health interpretation
+
+- The Admin, Patient and Doctor database cards perform live REST connectivity checks and show measured latency.
+- The Admin Auth card performs a live Supabase Auth Admin API check.
+- The Cloudflare Access card reflects successful verification of the signed Access assertion on the current request. Biometric-only enforcement is configured at both the Access application and its reusable policy.
+- R2 currently has no bucket binding or R2 credentials on the Worker. It must show **Not configured**, not Healthy. After R2 credentials and a bucket binding are provisioned, add a read-only bucket probe before treating storage as Healthy.
+- Supabase may report the 19 admin tables with RLS enabled and no user policies. This is intentional: the admin tables are private and accessed through the Worker using its server-side service-role secret. Never add broad anon or authenticated policies to clear that informational lint finding.

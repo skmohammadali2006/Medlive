@@ -213,6 +213,7 @@ export interface AdminUserRecord {
   full_name: string;
   role_key: AdminRoleKey;
   status: "invited" | "active" | "suspended" | "revoked";
+  cf_access_sub?: string | null;
   passkey_enrolled: boolean;
   mfa_enforced: boolean;
   access_expires_at: string | null;

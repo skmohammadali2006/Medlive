@@ -2,6 +2,10 @@ const API_BASE = (import.meta.env.VITE_ADMIN_API_BASE_URL ?? "").replace(/\/+$/,
 const SUPABASE_URL = (import.meta.env.VITE_ADMIN_SUPABASE_URL ?? "").replace(/\/+$/, "");
 const SUPABASE_ANON_KEY = import.meta.env.VITE_ADMIN_SUPABASE_ANON_KEY ?? "";
 const SESSION_KEY = "medlive_admin_auth_session";
+const LEGACY_SESSION_KEY = SESSION_KEY;
+
+// Admin credentials must not survive a browser restart or be stored in persistent localStorage.
+try { localStorage.removeItem(LEGACY_SESSION_KEY); } catch { /* storage may be unavailable */ }
 
 type AuthSession = {
   access_token: string;
@@ -22,14 +26,74 @@ export function setDevAdminEmail(email: string): void {
 
 function readSession(): AuthSession | null {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
+    const raw = sessionStorage.getItem(SESSION_KEY);
     return raw ? JSON.parse(raw) as AuthSession : null;
   } catch { return null; }
 }
 function saveSession(session: AuthSession): void {
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
-export function clearAuthSession(): void { localStorage.removeItem(SESSION_KEY); }
+export function clearAuthSession(): void {
+  try { sessionStorage.removeItem(SESSION_KEY); } catch { /* storage may be unavailable */ }
+  try { localStorage.removeItem(LEGACY_SESSION_KEY); } catch { /* storage may be unavailable */ }
+}
+
+/**
+ * Capture the one-time Supabase invitation callback before the React app checks /api/me.
+ * Supabase places the verified invite session in the URL fragment. Keep it tab-scoped and
+ * remove credentials from the visible URL immediately.
+ */
+export function captureAuthRedirect(): string {
+  const search = new URLSearchParams(window.location.search);
+  const invitationToken = search.get("invite_token") ?? "";
+  if (invitationToken) {
+    search.delete("invite_token");
+  }
+
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const accessToken = params.get("access_token");
+  const refreshToken = params.get("refresh_token");
+  if (accessToken && refreshToken) {
+    const expiresIn = Number(params.get("expires_in") ?? 3600);
+    saveSession({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      token_type: params.get("token_type") ?? "bearer",
+      expires_at: Math.floor(Date.now() / 1000) + Math.max(60, expiresIn) - 45,
+    });
+  }
+
+  if (invitationToken || accessToken || refreshToken) {
+    const query = search.toString();
+    window.history.replaceState(
+      {},
+      document.title,
+      `${window.location.pathname}${query ? `?${query}` : ""}`,
+    );
+  }
+
+  return invitationToken;
+}
+
+export async function setPasswordForInvite(password: string): Promise<void> {
+  const token = await getAccessToken();
+  if (!token || !SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    throw new Error("Open the secure invitation link again before setting your password.");
+  }
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    method: "PUT",
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ password }),
+  });
+  const data = await res.json().catch(() => ({})) as { msg?: string; message?: string; error_description?: string };
+  if (!res.ok) {
+    throw new Error(data.msg || data.message || data.error_description || "Could not set your Medlive password.");
+  }
+}
 
 export async function signInWithPassword(email: string, password: string): Promise<void> {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
