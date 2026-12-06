@@ -50,13 +50,13 @@ describe("Medlive Admin Security & RBAC", () => {
     expect(ROLE_PERMISSION_MATRIX.analyst).not.toContain("records.view_restricted");
   });
 
-  it("accepts biometric MFA evidence but rejects OTP-only authentication", () => {
-    expect(hasBiometricMfaEvidence(["webauthn"])).toBe(true);
-    expect(hasBiometricMfaEvidence(["fido"])).toBe(true);
-    expect(hasBiometricMfaEvidence(["face"])).toBe(true);
-    expect(hasBiometricMfaEvidence(["mfa"])).toBe(true);
-    expect(hasBiometricMfaEvidence(["otp"])).toBe(false);
-    expect(hasBiometricMfaEvidence(["swk"])).toBe(false);
+  it("recognizes only documented biometric identity-provider AMR values", () => {
+    for (const method of ["face", "fpt", "iris", "retina", "vbm"]) {
+      expect(hasBiometricMfaEvidence([method])).toBe(true);
+    }
+    for (const method of ["otp", "swk", "hwk", "mfa", "webauthn", "fido"]) {
+      expect(hasBiometricMfaEvidence([method])).toBe(false);
+    }
     expect(hasBiometricMfaEvidence([])).toBe(false);
   });
 
