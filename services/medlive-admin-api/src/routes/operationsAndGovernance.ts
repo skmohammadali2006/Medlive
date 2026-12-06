@@ -1079,9 +1079,15 @@ securityRoutes.get("/", async (c) => {
 
   const { admin } = ctx.clients;
   const [users, invitations, sessions, approvals, overrides] = await Promise.all([
-    admin.select("admin_users", { select: "*", order: "created_at.desc", limit: "100" }).catch(() => []),
+    admin.select("admin_users", {
+      select: "id,email,full_name,role_key,status,passkey_enrolled,mfa_enforced,access_expires_at,session_revoked_at,last_login_at,last_mfa_at,created_at",
+      order: "created_at.desc", limit: "100",
+    }).catch(() => []),
     admin.select("admin_invitations", { select: "id,email,full_name,role_key,status,expires_at,accepted_at,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
-    admin.select("admin_sessions", { select: "*", order: "created_at.desc", limit: "50" }).catch(() => []),
+    admin.select("admin_sessions", {
+      select: "id,admin_user_id,device_label,auth_method,ip_address,mfa_verified_at,expires_at,revoked_at,created_at",
+      order: "created_at.desc", limit: "100",
+    }).catch(() => []),
     admin.select("admin_approval_requests", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
     admin.select("admin_user_permission_overrides", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
   ]);
