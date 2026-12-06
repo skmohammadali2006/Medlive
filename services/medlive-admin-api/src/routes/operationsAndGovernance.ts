@@ -953,35 +953,39 @@ infraRoutes.get("/health", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "infra.view", { action: "infra.health_view", moduleKey: "infrastructure" });
 
-  const [adminHealth, patientHealth, doctorHealth, incidents] = await Promise.all([
+  const [adminHealth, patientHealth, doctorHealth, authHealth, incidents] = await Promise.all([
     ctx.clients.admin.ping(),
     ctx.clients.patient.ping(),
     ctx.clients.doctor.ping(),
+    ctx.clients.admin.pingAuth(),
     ctx.clients.admin.select("admin_incidents", { select: "*", order: "created_at.desc", limit: "30" }).catch(() => []),
   ]);
+
+  const r2Configured = Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID && ctx.env.R2_ACCESS_KEY_ID);
 
   return c.json({
     checked_at: new Date().toISOString(),
     environment: ctx.env.ENVIRONMENT,
     services: [
-      { id: "supabase_admin", name: "Admin Control Plane Supabase", ...adminHealth },
-      { id: "supabase_patient", name: "Medlive Patient Supabase", ...patientHealth },
-      { id: "supabase_doctor", name: "Medlive Doctor Supabase", ...doctorHealth },
+      { id: "supabase_admin", name: "Admin Control Plane Database", ...adminHealth, ok: adminHealth.healthy },
+      { id: "supabase_patient", name: "Medlive Patient Database", ...patientHealth, ok: patientHealth.healthy },
+      { id: "supabase_doctor", name: "Medlive Doctor Database", ...doctorHealth, ok: doctorHealth.healthy },
+      { id: "supabase_auth", name: "Admin Email & Password Authentication", ...authHealth, ok: authHealth.healthy },
       {
-        id: "r2_private_files",
-        name: "Cloudflare R2 Bucket (medlive-private-files)",
-        configured: Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID),
-        ok: Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID),
-        latencyMs: 0,
-        detail: ctx.env.R2_BUCKET_NAME ? `Bucket ${ctx.env.R2_BUCKET_NAME} configured` : "R2 env vars not attached in current environment",
+        id: "cloudflare_access",
+        name: "Cloudflare Access & Biometric MFA",
+        configured: Boolean(ctx.env.CF_ACCESS_TEAM_DOMAIN && ctx.env.CF_ACCESS_AUD),
+        ok: Boolean(ctx.claims.mfaVerified),
+        latencyMs: null,
+        detail: ctx.claims.mfaVerified ? "Signed Access assertion verified. Biometric MFA evidence present for this request." : "No verified biometric MFA evidence on this request.",
       },
       {
-        id: "admin_password_auth",
-        name: "Medlive Email & Password Authentication",
-        configured: Boolean(ctx.env.ADMIN_SUPABASE_URL && ctx.env.ADMIN_SUPABASE_SERVICE_ROLE_KEY),
-        ok: Boolean(ctx.env.ADMIN_SUPABASE_URL && ctx.env.ADMIN_SUPABASE_SERVICE_ROLE_KEY),
-        latencyMs: 0,
-        detail: "Supabase Auth verifies administrator passwords. The admin_users directory enforces active status and role permissions.",
+        id: "r2_private_files",
+        name: "Cloudflare R2 Private Files",
+        configured: r2Configured,
+        ok: r2Configured ? null : false,
+        latencyMs: null,
+        detail: r2Configured ? "Credentials are configured, but a read-only bucket probe is not yet wired." : "R2 bucket, account, or access-key configuration is missing. Storage health is not verified.",
       },
     ],
     secret_readiness: [
