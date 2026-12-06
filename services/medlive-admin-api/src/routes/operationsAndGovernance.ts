@@ -1113,8 +1113,10 @@ securityRoutes.post("/invite", async (c) => {
   const roleKey = body.role_key;
   const selectedRole = ADMIN_ROLES.find((role) => role.key === roleKey);
 
-  const emailParts = email.split("@");
-  const validEmail = emailParts.length === 2 && emailParts[0].length > 0 && emailParts[1].includes(".") && !email.includes(" ");
+  const [emailLocalPart, emailDomain] = email.split("@");
+  const validEmail = Boolean(
+    emailLocalPart && emailDomain && emailDomain.includes(".") && !email.includes(" "),
+  );
   if (!validEmail || fullName.length < 2 || fullName.length > 120 || !selectedRole) {
     return c.json({ error: "Valid email, full name (2 to 120 characters), and an existing role are required." }, 400);
   }
