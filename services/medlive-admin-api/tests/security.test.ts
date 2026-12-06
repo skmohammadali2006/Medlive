@@ -3,7 +3,7 @@ import { hasPermission, ROLE_PERMISSION_MATRIX } from "@medlive/admin-shared";
 import app from "../src/index";
 import { redactSensitiveValues } from "../src/clients/supabase";
 import type { Env } from "../src/env";
-import { hasBiometricMfaEvidence, verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
+import { createAccessSessionId, hasBiometricMfaEvidence, verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
 import {
   AuthorizationError,
   assertCanDecideApproval,
@@ -48,6 +48,18 @@ describe("Medlive Admin Security & RBAC", () => {
     expect(hasPermission(ROLE_PERMISSION_MATRIX.finance_admin, "ai.config_change")).toBe(false);
     expect(hasPermission(ROLE_PERMISSION_MATRIX.owner_root, "security.team_manage")).toBe(true);
     expect(ROLE_PERMISSION_MATRIX.analyst).not.toContain("records.view_restricted");
+  });
+
+  it("derives a stable opaque session ID when Cloudflare omits the optional jti claim", async () => {
+    const token = "header.payload.signature";
+    const first = await createAccessSessionId(token);
+    const second = await createAccessSessionId(token);
+    const other = await createAccessSessionId("different.header.signature");
+
+    expect(first).toMatch(/^cf-jwt-sha256:[a-f0-9]{64}$/);
+    expect(first).toBe(second);
+    expect(first).not.toBe(other);
+    expect(await createAccessSessionId(token, "cloudflare-jti-123")).toBe("cloudflare-jti-123");
   });
 
   it("recognizes only documented biometric identity-provider AMR values", () => {
