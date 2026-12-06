@@ -3,7 +3,7 @@ import { hasPermission, ROLE_PERMISSION_MATRIX } from "@medlive/admin-shared";
 import app from "../src/index";
 import { redactSensitiveValues } from "../src/clients/supabase";
 import type { Env } from "../src/env";
-import { verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
+import { hasBiometricMfaEvidence, verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
 import {
   AuthorizationError,
   assertCanDecideApproval,
@@ -48,6 +48,16 @@ describe("Medlive Admin Security & RBAC", () => {
     expect(hasPermission(ROLE_PERMISSION_MATRIX.finance_admin, "ai.config_change")).toBe(false);
     expect(hasPermission(ROLE_PERMISSION_MATRIX.owner_root, "security.team_manage")).toBe(true);
     expect(ROLE_PERMISSION_MATRIX.analyst).not.toContain("records.view_restricted");
+  });
+
+  it("accepts biometric MFA evidence but rejects OTP-only authentication", () => {
+    expect(hasBiometricMfaEvidence(["webauthn"])).toBe(true);
+    expect(hasBiometricMfaEvidence(["fido"])).toBe(true);
+    expect(hasBiometricMfaEvidence(["face"])).toBe(true);
+    expect(hasBiometricMfaEvidence(["mfa"])).toBe(true);
+    expect(hasBiometricMfaEvidence(["otp"])).toBe(false);
+    expect(hasBiometricMfaEvidence(["swk"])).toBe(false);
+    expect(hasBiometricMfaEvidence([])).toBe(false);
   });
 
   it("applies active allow/deny overrides and ignores expired overrides", () => {
@@ -526,6 +536,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       },
     };
     const invitations: Array<Record<string, unknown>> = [];
+    let issuedToken = "";
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = new URL(requestUrl(input));
@@ -551,6 +562,12 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
           }
           return Response.json([]);
         }
+      }
+
+      if (url.pathname === "/auth/v1/invite" && method === "POST") {
+        const redirect = url.searchParams.get("redirect_to") ?? "";
+        issuedToken = new URL(redirect).searchParams.get("invite_token") ?? "";
+        return Response.json({ id: "auth-invited-1", email: "newops@medlive.in" });
       }
 
       if (url.pathname === "/rest/v1/admin_invitations") {
@@ -581,8 +598,12 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       devEnv,
     );
     expect(inviteRes.status).toBe(201);
-    const invitePayload = (await inviteRes.json()) as { invite_token: string };
-    expect(invitePayload.invite_token.length).toBeGreaterThanOrEqual(32);
+    const invitePayload = (await inviteRes.json()) as { invitation_sent: boolean; email: string; role_key: string };
+    expect(invitePayload.invitation_sent).toBe(true);
+    expect(invitePayload.email).toBe("newops@medlive.in");
+    expect(invitePayload.role_key).toBe("operations_admin");
+    expect("invite_token" in invitePayload).toBe(false);
+    expect(issuedToken.length).toBeGreaterThanOrEqual(32);
     expect(adminUsers["newops@medlive.in"]?.status).toBe("invited");
 
     // Before acceptance, /api/me returns invitation_pending: true
@@ -600,7 +621,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       new Request("https://localhost/api/security/invitations/accept", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Medlive-Dev-Admin-Email": "newops@medlive.in" },
-        body: JSON.stringify({ token: invitePayload.invite_token }),
+        body: JSON.stringify({ token: issuedToken }),
       }),
       devEnv,
     );
