@@ -110,6 +110,7 @@ export async function authenticateAdminRequest(
   const bearer = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
 
   let claims: VerifiedAccessClaims;
+  let authUserLastSignInAt: string | null = null;
   if (!bearer && !isProd && env.ALLOW_DEV_ACCESS_BYPASS === "true") {
     const devEmail = req.headers.get("X-Medlive-Dev-Admin-Email")?.trim().toLowerCase() ?? "";
     if (!devEmail || !devEmail.includes("@")) {
@@ -155,6 +156,7 @@ export async function authenticateAdminRequest(
       throw new AuthorizationError(401, "Your Medlive session is invalid or expired. Sign in again.");
     }
     const authUser = (await userResponse.json()) as { id?: string; email?: string; last_sign_in_at?: string | null };
+    authUserLastSignInAt = authUser.last_sign_in_at ?? null;
     const email = (authUser.email ?? "").trim().toLowerCase();
     if (!authUser.id || !email) {
       throw new AuthorizationError(401, "The authenticated account does not have a verified email.");
@@ -288,7 +290,7 @@ export async function authenticateAdminRequest(
 
     const revokedAtMs = admin.session_revoked_at ? new Date(admin.session_revoked_at).getTime() : null;
     if (revokedAtMs !== null) {
-      const passwordSignInMs = authUser.last_sign_in_at ? new Date(authUser.last_sign_in_at).getTime() : 0;
+      const passwordSignInMs = authUserLastSignInAt ? new Date(authUserLastSignInAt).getTime() : 0;
       const biometricSignInMs = new Date(claims.issuedAt).getTime();
       if (!Number.isFinite(passwordSignInMs) || passwordSignInMs <= revokedAtMs || biometricSignInMs <= revokedAtMs) {
         throw new AuthorizationError(401, "All previous sessions were revoked. Sign in again with your Medlive password and biometric verification.");
@@ -342,7 +344,7 @@ export async function authenticateAdminRequest(
         cf_access_sub: admin.cf_access_sub ?? claims.accessSub,
         passkey_enrolled: true,
         last_mfa_at: claims.issuedAt,
-        last_login_at: authUser.last_sign_in_at ?? nowMs ? new Date(nowMs).toISOString() : null,
+        last_login_at: authUserLastSignInAt ?? new Date(nowMs).toISOString(),
       });
     }
   }
