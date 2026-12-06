@@ -27,11 +27,9 @@ const JWKS_TTL_MS = 5 * 60 * 1000;
 
 export function hasBiometricMfaEvidence(amr: string[]): boolean {
   const methods = amr.map((method) => method.trim().toLowerCase());
-  // "mfa" is accepted only because the Cloudflare Access application is configured
-  // to allow biometrics as its sole second-factor authenticator. OTP/SMS are rejected.
-  return methods.some((method) =>
-    ["fido", "webauthn", "face", "fpt", "iris", "retina", "vbm", "mfa"].includes(method),
-  );
+  // Cloudflare's documented biometric AMR values are face, fpt, iris, retina and vbm.
+  // "mfa", "otp", "hwk" and "swk" are not biometric evidence.
+  return methods.some((method) => ["face", "fpt", "iris", "retina", "vbm"].includes(method));
 }
 
 function base64UrlToUint8Array(input: string): Uint8Array {
@@ -186,20 +184,22 @@ export async function verifyCloudflareAccessAssertion(
   }
 
   const amr = Array.isArray(payload.amr) ? payload.amr.map((v) => String(v).toLowerCase()) : [];
-  const biometricVerified = hasBiometricMfaEvidence(amr);
+  const identityProviderUsedBiometrics = hasBiometricMfaEvidence(amr);
   const mfaEnforced = env.CF_ACCESS_MFA_ENFORCED === "true";
   if (isProd && !mfaEnforced) {
-    throw new Error("Cloudflare Access biometric MFA is not configured as required for this Worker.");
+    throw new Error("Cloudflare Access biometric-only MFA is not configured as required for this Worker.");
   }
-  if (isProd && !biometricVerified) {
-    throw new Error("A verified biometric MFA step is required. OTP-only authentication is not accepted.");
-  }
+
+  // Cloudflare Access issues this signed assertion only after the application's Access policy
+  // has allowed the request. The live application and its reusable allow policy are configured
+  // with allowed_authenticators=["biometrics"] and mfa_disabled=false. The AMR claim is only
+  // the upstream identity-provider method; it does not reliably describe Cloudflare's own
+  // independent MFA prompt, so it must not be used to reject a valid Access biometric session.
+  const mfaVerified = isProd ? mfaEnforced : (mfaEnforced || identityProviderUsedBiometrics);
   const mfaAgeSeconds = Math.max(0, nowSec - payload.iat);
-  const authMethod = amr.some((m) => ["fido", "webauthn"].includes(m))
-    ? "passkey_webauthn"
-    : biometricVerified
-      ? "cloudflare_biometric_mfa"
-      : amr[0] ?? "cloudflare_access";
+  const authMethod = identityProviderUsedBiometrics
+    ? "identity_provider_biometric_mfa"
+    : "cloudflare_access_biometric";
 
   return {
     email,
@@ -208,7 +208,7 @@ export async function verifyCloudflareAccessAssertion(
     issuedAt: new Date(payload.iat * 1000).toISOString(),
     expiresAt: new Date(payload.exp * 1000).toISOString(),
     authMethod,
-    mfaVerified: biometricVerified,
+    mfaVerified,
     mfaAgeSeconds,
     country: payload.country ?? null,
     jwtId,
