@@ -1125,7 +1125,7 @@ securityRoutes.post("/invite", async (c) => {
 
   const existingUsers = await ctx.clients.admin.select<{ id: string; status: string }>("admin_users", { email: `eq.${email}`, limit: "1" });
   if (existingUsers.length) {
-    return c.json({ error: `An admin account for ${email} already exists (${existingUsers[0].status}). Revoke or resolve that account before sending another invitation.` }, 409);
+    return c.json({ error: `An admin account for ${email} already exists (${existingUsers[0]?.status ?? "unknown"}). Revoke or resolve that account before sending another invitation.` }, 409);
   }
 
   const nowIso = new Date().toISOString();
