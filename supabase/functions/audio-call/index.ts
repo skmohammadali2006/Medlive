@@ -233,7 +233,8 @@ Deno.serve(async (req: Request) => {
       const staleRinging = current?.status === "ringing" && elapsedSince(current.last_activity_at) > 120_000;
       const staleConnected = current?.status === "connected" && elapsedSince(current.last_activity_at) > 7_200_000;
       if (current && ["ringing", "connected"].includes(current.status) && !staleRinging && !staleConnected) {
-        return reply(200, { call: current, already_active: true });
+        const iceServers = await generateIceServers().catch(() => null);
+        return reply(200, { call: current, already_active: true, ...(iceServers ? { ice_servers: iceServers } : {}) });
       }
 
       const roomId = crypto.randomUUID();
@@ -275,7 +276,8 @@ Deno.serve(async (req: Request) => {
             limit: "1",
           });
           if (concurrent?.[0]) {
-            return reply(200, { call: concurrent[0], already_active: true });
+            const iceServers = await generateIceServers().catch(() => null);
+            return reply(200, { call: concurrent[0], already_active: true, ...(iceServers ? { ice_servers: iceServers } : {}) });
           }
           throw err;
         }
@@ -301,7 +303,8 @@ Deno.serve(async (req: Request) => {
           },
         });
       }
-      return reply(201, { call, already_active: false });
+      const iceServers = await generateIceServers().catch(() => null);
+      return reply(201, { call, already_active: false, ...(iceServers ? { ice_servers: iceServers } : {}) });
     }
 
     if (action === "active") {
@@ -349,7 +352,8 @@ Deno.serve(async (req: Request) => {
         last_activity_at: now,
       });
       if (!rows?.[0]) return reply(409, { error: "The call was already accepted or ended." });
-      return reply(200, { call: rows[0] });
+      const iceServers = await generateIceServers().catch(() => null);
+      return reply(200, { call: rows[0], ...(iceServers ? { ice_servers: iceServers } : {}) });
     }
 
     if (action === "ice-config") {

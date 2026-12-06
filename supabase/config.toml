@@ -31,3 +31,6 @@ verify_jwt = false
 
 [functions.consultation-transcript]
 verify_jwt = false
+
+[functions.carecore-ai]
+verify_jwt = false

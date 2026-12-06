@@ -996,6 +996,35 @@ struct R2PatientPrescriptionsEnvelope {
 }
 
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveBannerConfig {
+    pub title: String,
+    #[serde(default)]
+    pub cta_label: String,
+    #[serde(default)]
+    pub footer: String,
+    #[serde(default)]
+    pub tone: String,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default)]
+    pub live_label: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize)]
+pub struct AppRemoteConfig {
+    #[serde(default)]
+    pub maintenance_mode: bool,
+    #[serde(default)]
+    pub emergency_banner: String,
+    #[serde(default)]
+    pub carecore_ai_enabled: Option<bool>,
+    #[serde(default)]
+    pub walk_and_earn_enabled: Option<bool>,
+    #[serde(default)]
+    pub live_banners: Vec<LiveBannerConfig>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AudioCallSession {
     pub id: String,
@@ -1010,6 +1039,8 @@ pub struct AudioCallSession {
     pub duration_seconds: Option<i32>,
     pub patient_joined_at: Option<String>,
     pub doctor_joined_at: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub ice_servers: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1023,6 +1054,8 @@ pub struct AudioCallSignal {
 #[derive(Deserialize)]
 struct AudioCallEnvelope {
     call: AudioCallSession,
+    #[serde(default)]
+    ice_servers: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1780,10 +1813,11 @@ impl SupabaseClient {
         doctor_publishable_key: &str,
         consultation_id: &str,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
-        let (valid_session, envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
+        let (valid_session, mut envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
             session, doctor_project_url, doctor_publishable_key,
             json!({"action":"start","consultation_id":consultation_id}),
         ).await?;
+        envelope.call.ice_servers = envelope.ice_servers;
         Ok((valid_session, envelope.call))
     }
 
@@ -1809,11 +1843,41 @@ impl SupabaseClient {
         call: &AudioCallSession,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
         let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-        let (valid_session, envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
+        let (valid_session, mut envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
             session, doctor_project_url, doctor_publishable_key,
             json!({"action":"accept","session_id":call.id,"room_id":room_id}),
         ).await?;
+        envelope.call.ice_servers = envelope.ice_servers;
         Ok((valid_session, envelope.call))
+    }
+
+    /// Fetches synced remote config & live home carousel banners from Doctor Supabase (`app_remote_configs`).
+    pub async fn get_app_remote_config(
+        &self,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        app_target: &str,
+    ) -> Option<AppRemoteConfig> {
+        let base = doctor_project_url.trim().trim_end_matches('/');
+        if base.is_empty() || doctor_publishable_key.trim().is_empty() {
+            return None;
+        }
+        let url = format!("{base}/rest/v1/app_remote_configs");
+        let target_eq = format!("eq.{app_target}");
+        let res = self
+            .http
+            .get(&url)
+            .query(&[("app_target", target_eq.as_str()), ("select", "config"), ("limit", "1")])
+            .header("apikey", doctor_publishable_key.trim())
+            .send()
+            .await
+            .ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        let rows: Vec<Value> = res.json().await.ok()?;
+        let cfg = rows.first()?.get("config")?.clone();
+        serde_json::from_value::<AppRemoteConfig>(cfg).ok()
     }
 
     pub async fn get_audio_ice_servers(
@@ -3384,12 +3448,16 @@ impl SupabaseClient {
         Ok((valid_session, rows))
     }
 
-    /// Evaluates prompt via configured open-source LLM endpoint (when set) or CareCore clinical triage,
-    /// and logs every prompt + response into `carecore_ai_logs` in Patient Supabase.
+    /// Evaluates prompt via Doctor Supabase `carecore-ai` Gemini endpoint (using GEMINI_API_KEY)
+    /// with CareCore clinical triage fallback, and logs every prompt + response into `carecore_ai_logs`.
     pub async fn ask_carecore_ai(
         &self,
         session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
         user_prompt: &str,
+        language: &str,
+        history: &[CareCoreAiLog],
     ) -> Result<(AuthSession, CareCoreAiLog, bool), SupabaseError> {
         let cleaned = user_prompt.trim();
         if cleaned.is_empty() || cleaned.len() > 2000 {
@@ -3400,12 +3468,27 @@ impl SupabaseClient {
         let (mut ai_response, mut specialty, mut urgency) = build_carecore_ai_triage(cleaned);
         let mut model_name = default_ai_model();
 
-        if let Some(ai_endpoint) = option_env!("MEDLIVE_CARECORE_AI_URL").filter(|v| !v.trim().is_empty()) {
+        let ai_url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "carecore-ai")
+            .ok()
+            .or_else(|| option_env!("MEDLIVE_CARECORE_AI_URL").filter(|v| !v.trim().is_empty()).map(str::to_string));
+
+        if let Some(ai_endpoint) = ai_url {
+            let recent: Vec<Value> = history
+                .iter()
+                .take(4)
+                .map(|h| json!({ "user_prompt": h.user_prompt, "ai_response": h.ai_response }))
+                .collect();
             if let Ok(ext_res) = self
                 .http
-                .post(ai_endpoint.trim())
+                .post(&ai_endpoint)
+                .header("apikey", doctor_publishable_key.trim())
                 .bearer_auth(&valid_session.access_token)
-                .json(&json!({ "prompt": cleaned, "specialty_hint": specialty }))
+                .json(&json!({
+                    "prompt": cleaned,
+                    "language": language,
+                    "specialty_hint": specialty,
+                    "history": recent,
+                }))
                 .send()
                 .await
             {

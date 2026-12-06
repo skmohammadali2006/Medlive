@@ -46,6 +46,9 @@ let txZeroGain = null;
 let txFallbackRecorder = null;
 let txFallbackChunks = [];
 let txFallbackStopTimer = null;
+let txStream = null;
+let txVoicedFrames = 0;
+let txWatchdogTimer = null;
 let txSpeechChunks = [];
 let txPreRoll = [];
 let txSpeechActive = false;
@@ -112,7 +115,7 @@ async function flushPendingIce() {
   pendingIce = [];
   for (const candidate of items) {
     try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); }
-    catch (_) { emit("warning", { message: "An audio network candidate could not be applied." }); }
+    catch (_) {}
   }
 }
 
@@ -140,7 +143,7 @@ async function handleSignal(signal) {
     if (!remoteDescriptionReady) pendingIce.push(payload);
     else {
       try { await pc.addIceCandidate(new RTCIceCandidate(payload)); }
-      catch (_) { emit("warning", { message: "An audio network candidate was rejected." }); }
+      catch (_) {}
     }
   } else if (type === "peer-state") {
     if (payload.state === "ended" || payload.state === "failed") {
@@ -172,7 +175,6 @@ async function restartIce(forceRelay = false) {
     await pc.setLocalDescription(offer);
     await sendSignal("offer", pc.localDescription.toJSON());
   } catch (error) {
-    emit("warning", { message: error.message || "The audio network restart failed." });
     scheduleIceRestart(2500);
   }
 }
@@ -204,7 +206,7 @@ async function pollSignals() {
       emit("warning", { message: error.message || "Audio signaling temporarily unavailable." });
     }
     const connected = pc && pc.connectionState === "connected";
-    const interval = connected || fastPolls >= 28 ? 1000 : 350;
+    const interval = connected || fastPolls >= 35 ? 900 : 130;
     fastPolls += 1;
     await new Promise(resolve => setTimeout(resolve, interval));
   }
@@ -259,7 +261,7 @@ function encodeWav16k(floatChunks, inputRate) {
 }
 
 async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
-  if (!transcriptEndpoint || !blob || blob.size < 2000) return;
+  if (!transcriptEndpoint || !blob || blob.size < 750) return;
   try {
     txUploads += 1;
     txLastOutcome = "uploading";
@@ -273,7 +275,7 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
       reader.onerror = () => reject(new Error("read failed"));
       reader.readAsDataURL(blob);
     });
-    if (!base64 || base64.length < 200) return;
+    if (!base64 || base64.length < 120) return;
     const response = await fetch(transcriptEndpoint, {
       method: "POST",
       headers,
@@ -290,29 +292,30 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       txLastOutcome = `err-${response.status}`;
-      if (!txWarnedConfig) {
-        txWarnedConfig = true;
-        emit("warning", { message: body.error || `Live transcript failed (${response.status})` });
-      }
+      emit("tx-status", { message: body.error || `Live transcript unavailable (${response.status})` });
       return;
     }
     if (body && body.configured === false) {
       txLastOutcome = "no-gemini-key";
-      if (!txWarnedConfig) {
-        txWarnedConfig = true;
-        emit("warning", { message: "Live transcriber needs GEMINI_API_KEY configured in Doctor Supabase secrets." });
-      }
+      emit("tx-status", { message: "Add GEMINI_API_KEY secret in Doctor Supabase to activate live transcription." });
+      return;
+    }
+    if (body && body.error_reason) {
+      txLastOutcome = String(body.error_reason);
+      emit("tx-status", { message: `Transcription pending (${body.error_reason})` });
       return;
     }
     if (body && body.segment) {
       txSaved += 1;
       txLastOutcome = "saved";
+      emit("tx-status", { message: "" });
       emit("transcript-segment", { segment: body.segment });
     } else {
       txLastOutcome = "silence";
     }
   } catch (_) {
     txLastOutcome = "net-err";
+    emit("tx-status", { message: "Live transcript network error — retrying automatically." });
   }
 }
 
@@ -364,31 +367,41 @@ function stopFallbackRecorder() {
 }
 
 function startFallbackRecorderCycle(rawStream) {
-  if (stopped || !transcriptEnabled || !transcriptEndpoint) return;
-  if (txContext && txContext.state === "running") {
-    stopFallbackRecorder();
+  if (stopped || !transcriptEnabled || !transcriptEndpoint || typeof MediaRecorder === "undefined") {
+    if (typeof MediaRecorder === "undefined") {
+      emit("tx-status", { message: "This WebView does not support MediaRecorder audio capture." });
+    }
     return;
   }
+  if (txFallbackRecorder) return;
+  const targetStream = txStream || rawStream;
+  if (!targetStream) return;
   const mime = pickSupportedRecorderMime();
-  if (!mime) return;
   try {
     txFallbackChunks = [];
     const startedMs = Date.now();
-    const rec = new MediaRecorder(rawStream, { mimeType: mime });
+    let rec;
+    try {
+      rec = mime ? new MediaRecorder(targetStream, { mimeType: mime }) : new MediaRecorder(targetStream);
+    } catch (_) {
+      rec = new MediaRecorder(targetStream);
+    }
+    const effectiveMime = rec.mimeType || mime || "audio/webm";
     rec.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) txFallbackChunks.push(ev.data);
     };
     rec.onstop = () => {
       const chunks = txFallbackChunks;
       txFallbackChunks = [];
+      txFallbackRecorder = null;
       if (!isMuted && chunks.length > 0) {
-        const blob = new Blob(chunks, { type: mime });
-        if (blob.size > 3800) {
-          uploadSpeechBlob(blob, mime, startedMs);
+        const blob = new Blob(chunks, { type: effectiveMime });
+        if (blob.size >= 750) {
+          uploadSpeechBlob(blob, effectiveMime, startedMs);
         }
       }
-      if (!stopped && transcriptEnabled && localStream && (!txContext || txContext.state !== "running")) {
-        startFallbackRecorderCycle(localStream);
+      if (!stopped && transcriptEnabled && (txStream || localStream) && txVoicedFrames < 3) {
+        startFallbackRecorderCycle(txStream || localStream);
       }
     };
     rec.start(500);
@@ -398,11 +411,18 @@ function startFallbackRecorderCycle(rawStream) {
       try {
         if (rec.state !== "inactive") rec.stop();
       } catch (_) {}
-    }, 3800);
-  } catch (_) {}
+    }, 3200);
+  } catch (err) {
+    txFallbackRecorder = null;
+    emit("tx-status", { message: `Speech recorder unavailable (${err?.message || "not supported"}).` });
+  }
 }
 
 function stopTranscriptMonitor() {
+  if (txWatchdogTimer) {
+    clearTimeout(txWatchdogTimer);
+    txWatchdogTimer = null;
+  }
   stopFallbackRecorder();
   flushSpeechBuffer(true);
   try { txProcessor?.disconnect(); } catch (_) {}
@@ -411,6 +431,10 @@ function stopTranscriptMonitor() {
   txProcessor = null;
   txSource = null;
   txZeroGain = null;
+  for (const t of txStream?.getTracks?.() || []) {
+    try { t.stop(); } catch (_) {}
+  }
+  txStream = null;
   if (txOwnsContext) {
     try { txContext?.close(); } catch (_) {}
   }
@@ -423,14 +447,20 @@ function startTranscriptMonitor(rawStream) {
     txLastOutcome = "no-endpoint";
     return;
   }
+  txVoicedFrames = 0;
+  try {
+    txStream = typeof rawStream?.clone === "function" ? rawStream.clone() : rawStream;
+  } catch (_) {
+    txStream = rawStream;
+  }
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) {
-    startFallbackRecorderCycle(rawStream);
+    startFallbackRecorderCycle(txStream);
     return;
   }
 
   try {
-    const rawTrack = rawStream?.getAudioTracks?.()?.[0];
+    const rawTrack = (txStream || rawStream)?.getAudioTracks?.()?.[0];
     if (!rawTrack) {
       txLastOutcome = "no-mic-track";
       return;
@@ -447,13 +477,12 @@ function startTranscriptMonitor(rawStream) {
       txContext.resume().catch(() => {});
     }
 
-    txSource = txContext.createMediaStreamSource(rawStream);
+    txSource = txContext.createMediaStreamSource(txStream || rawStream);
     txProcessor = txContext.createScriptProcessor(4096, 1, 1);
     txZeroGain = txContext.createGain();
     txZeroGain.gain.value = 0;
 
     txProcessor.onaudioprocess = (ev) => {
-      if (txFallbackRecorder) stopFallbackRecorder();
       if (stopped || !transcriptEnabled || isMuted) {
         if (txSpeechActive) flushSpeechBuffer(true);
         return;
@@ -470,7 +499,11 @@ function startTranscriptMonitor(rawStream) {
       txLatestRms = rms;
       const now = Date.now();
 
-      if (rms > 0.008) {
+      if (rms > 0.0025) {
+        txVoicedFrames += 1;
+        if (txVoicedFrames >= 3 && txFallbackRecorder) {
+          stopFallbackRecorder();
+        }
         if (!txSpeechActive) {
           txSpeechActive = true;
           txWindowStartMs = now;
@@ -483,7 +516,7 @@ function startTranscriptMonitor(rawStream) {
         txSpeechChunks.push(copy);
         const elapsed = now - txWindowStartMs;
         const quietMs = now - txLastSpeechMs;
-        if ((elapsed >= 1500 && quietMs >= 850) || elapsed >= 4400) {
+        if ((elapsed >= 1400 && quietMs >= 750) || elapsed >= 4200) {
           flushSpeechBuffer(false);
         }
       } else {
@@ -497,16 +530,17 @@ function startTranscriptMonitor(rawStream) {
     txZeroGain.connect(txContext.destination);
     txLastOutcome = txContext.state === "running" ? "listening" : "ctx-wait";
 
-    // If AudioContext stays suspended (auto-joined without touch), run MediaRecorder fallback.
-    setTimeout(() => {
-      if (!stopped && transcriptEnabled && localStream && (!txContext || txContext.state !== "running") && !txFallbackRecorder) {
-        startFallbackRecorderCycle(localStream);
+    // On Android WebView hardware AEC can leave ScriptProcessor receiving zeros even while running.
+    // If real voiced PCM has not appeared within 1200ms, run continuous MediaRecorder chunking.
+    txWatchdogTimer = setTimeout(() => {
+      if (!stopped && transcriptEnabled && (txStream || localStream) && txVoicedFrames < 3 && !txFallbackRecorder) {
+        startFallbackRecorderCycle(txStream || localStream);
       }
-    }, 1600);
+    }, 1200);
   } catch (err) {
     txLastOutcome = "init-err";
-    startFallbackRecorderCycle(rawStream);
-    emit("warning", { message: `Transcriber init note: ${err?.message || "audio monitor unavailable"}` });
+    startFallbackRecorderCycle(txStream || rawStream);
+    emit("tx-status", { message: `Using fallback audio recorder (${err?.message || "init"})` });
   }
 }
 

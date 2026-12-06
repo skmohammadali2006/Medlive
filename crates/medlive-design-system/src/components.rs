@@ -252,9 +252,11 @@ pub fn PeekLiveBannerRail(
         return rsx! {};
     }
     let idx = active_index % slides.len();
+    let real_count = slides.len().to_string();
+    let loop_clone = if slides.len() > 1 { slides.first().cloned() } else { None };
     rsx! {
         div { class: "ml-live-carousel",
-            div { class: "ml-peek-rail",
+            div { class: "ml-peek-rail", "data-real-count": "{real_count}",
                 {slides.iter().enumerate().map(|(slide_idx, slide)| {
                     let cls = match slide.tone {
                         PeekBannerTone::Blue => "ml-peek-banner is-blue",
@@ -276,6 +278,63 @@ pub fn PeekLiveBannerRail(
                                     onclick: move |evt| {
                                         evt.stop_propagation();
                                         on_cta.call(slide_idx);
+                                    },
+                                    "{slide.cta_label}"
+                                }
+                                p { class: "ml-peek-banner-foot", "{slide.footer}" }
+                            }
+                            div { class: "ml-banner-thumbs",
+                                if slide.is_live {
+                                    span { class: "ml-live-pill-mini",
+                                        span { class: "ml-live-dot" }
+                                        span { {slide.live_label.clone().unwrap_or_else(|| "LIVE".to_string())} }
+                                    }
+                                }
+                                if slide.thumb_1.is_some() || slide.thumb_2.is_some() {
+                                    div { class: "ml-banner-thumbs-row",
+                                        if let Some(t1) = slide.thumb_1 {
+                                            img { class: "ml-banner-thumb", src: t1, alt: "", decoding: "async" }
+                                        }
+                                        if let Some(t2) = slide.thumb_2 {
+                                            img { class: "ml-banner-thumb", src: t2, alt: "", decoding: "async" }
+                                        }
+                                    }
+                                } else {
+                                    div { class: "ml-banner-thumbs-row",
+                                        div {
+                                            class: "ml-banner-thumb",
+                                            style: "display:grid;place-items:center;color:#23338E;",
+                                            SvgIcon { icon: slide.icon, size: 22 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })}
+                {loop_clone.map(|slide| {
+                    let cls = match slide.tone {
+                        PeekBannerTone::Blue => "ml-peek-banner is-blue",
+                        PeekBannerTone::Purple => "ml-peek-banner is-purple",
+                        PeekBannerTone::Teal => "ml-peek-banner is-teal",
+                    };
+                    let clone_key = format!("clone-{real_count}");
+                    rsx! {
+                        div {
+                            key: "{clone_key}",
+                            class: "{cls}",
+                            aria_hidden: "true",
+                            onclick: move |_| {
+                                on_select.call(0);
+                                on_cta.call(0);
+                            },
+                            div { class: "ml-peek-banner-copy",
+                                h2 { class: "ml-peek-banner-title", "{slide.title}" }
+                                button {
+                                    class: "ml-peek-banner-cta",
+                                    onclick: move |evt| {
+                                        evt.stop_propagation();
+                                        on_cta.call(0);
                                     },
                                     "{slide.cta_label}"
                                 }
@@ -671,6 +730,7 @@ pub fn LiveAudioTranscriberCard(
     summarizing: bool,
     #[props(default = false)] show_language_controls: bool,
     #[props(default = false)] can_summarize: bool,
+    #[props(default = String::new())] status_note: String,
     on_select_language: Option<EventHandler<String>>,
     on_toggle_pause: Option<EventHandler<()>>,
     on_summarize: Option<EventHandler<()>>,
@@ -690,14 +750,6 @@ pub fn LiveAudioTranscriberCard(
                     strong { style: "font-size:13px;", "Live Audio Transcriber" }
                 }
                 div { style: "display:flex;align-items:center;gap:6px;",
-                    if is_live {
-                        span { class: if is_paused { "ml-tx-live-badge is-paused" } else { "ml-tx-live-badge" },
-                            if !is_paused { span { class: "ml-tx-live-dot" } }
-                            span { if is_paused { "Paused" } else { "Listening" } }
-                        }
-                    } else {
-                        StatusPill { label: format!("{} turns", turns.len()), tone: Some("info".to_string()) }
-                    }
                     if let Some(toggle) = on_toggle_pause {
                         if is_live {
                             button {
@@ -762,11 +814,16 @@ pub fn LiveAudioTranscriberCard(
                     }
                 }
             } else {
-                p { class: "ml-small ml-muted", style: "margin:2px 0;",
-                    if is_live {
-                        "Speak naturally in English, বাংলা, or हिन्दी. Each doctor and patient sentence appears here cleanly in real time."
-                    } else {
-                        "No live audio speech segments were recorded during this consultation."
+                div { style: "display:grid;gap:4px;",
+                    p { class: "ml-small ml-muted", style: "margin:2px 0;",
+                        if is_live {
+                            "Speak naturally in English, বাংলা, or हिन्दी. Each doctor and patient sentence appears here in real time."
+                        } else {
+                            "No live audio speech segments were recorded during this consultation."
+                        }
+                    }
+                    if is_live && !status_note.trim().is_empty() {
+                        p { class: "ml-small ml-muted", style: "margin:0;font-size:11.5px;opacity:0.85;", "{status_note}" }
                     }
                 }
             }

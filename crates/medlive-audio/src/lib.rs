@@ -41,24 +41,35 @@ pub fn launch_audio_client(
             match event_type {
                 "status" => {
                     if let Some(value) = event.get("status").and_then(Value::as_str) {
-                        status.set(value.replace('-', " "));
+                        let normalized = value.replace('-', " ");
+                        if matches!(normalized.as_str(), "connected" | "remote audio connected") {
+                            error.set(String::new());
+                        }
+                        status.set(normalized);
                     }
                 }
                 "connection" => {
                     if let Some(value) = event.get("state").and_then(Value::as_str) {
+                        if value == "connected" {
+                            error.set(String::new());
+                        }
                         status.set(format!("connection {value}"));
                     }
                 }
                 "ice" => {
                     if let Some(value) = event.get("state").and_then(Value::as_str) {
+                        if matches!(value, "connected" | "completed") {
+                            error.set(String::new());
+                        }
                         status.set(format!("network {value}"));
                     }
                 }
-                "diag" => {
-                    if let Some(value) = event.get("text").and_then(Value::as_str) {
+                "tx-status" => {
+                    if let Some(value) = event.get("message").and_then(Value::as_str) {
                         diag.set(value.to_string());
                     }
                 }
+                "diag" => {}
                 "muted" => {
                     muted.set(event.get("value").and_then(Value::as_bool).unwrap_or(false));
                 }

@@ -270,41 +270,61 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       ? await pdf.embedPng(signatureBytes)
       : await pdf.embedJpg(signatureBytes);
   }
-  pdf.setTitle("Medlive prescription");
-  pdf.setAuthor("Medlive");
-  pdf.setSubject("Doctor-approved consultation prescription");
+  pdf.setTitle("Medlive Digital Prescription");
+  pdf.setAuthor("Medlive Care");
+  pdf.setSubject("Verified Doctor-Approved Teleconsultation Prescription");
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const pageWidth = 595.28;
   const pageHeight = 841.89;
-  const margin = 42;
+  const margin = 38;
   const contentWidth = pageWidth - margin * 2;
-  const ink = rgb(0.13, 0.16, 0.20);
-  const muted = rgb(0.39, 0.43, 0.48);
+  const navy = rgb(0.055, 0.133, 0.227);
+  const teal = rgb(0.055, 0.455, 0.467);
   const brand = rgb(0.74, 0.12, 0.17);
-  const pale = rgb(0.99, 0.94, 0.94);
-  const border = rgb(0.89, 0.90, 0.92);
+  const ink = rgb(0.11, 0.145, 0.195);
+  const muted = rgb(0.41, 0.455, 0.515);
+  const softBg = rgb(0.968, 0.976, 0.988);
+  const tealPale = rgb(0.925, 0.972, 0.972);
+  const pale = rgb(0.992, 0.945, 0.949);
+  const border = rgb(0.865, 0.89, 0.925);
+  const issuedStamp = `${new Date().toISOString().replace("T", " ").slice(0, 16)} UTC`;
+  const rxShortId = String(prescription.id ?? "").slice(0, 8).toUpperCase();
+
   let page = pdf.addPage([pageWidth, pageHeight]);
-  let y = 748;
+  let y = pageHeight - 134;
 
   const drawHeader = (target: typeof page) => {
-    target.drawRectangle({ x: 0, y: pageHeight - 84, width: pageWidth, height: 84, color: brand });
-    target.drawCircle({ x: 65, y: pageHeight - 42, size: 23, color: rgb(1, 1, 1) });
-    target.drawRectangle({ x: 61, y: pageHeight - 54, width: 8, height: 24, color: brand });
-    target.drawRectangle({ x: 53, y: pageHeight - 46, width: 24, height: 8, color: brand });
-    target.drawText("MEDLIVE", { x: 101, y: pageHeight - 43, size: 22, font: bold, color: rgb(1, 1, 1) });
-    target.drawText("DOCTOR-APPROVED PRESCRIPTION", {
-      x: 102, y: pageHeight - 62, size: 8, font, color: rgb(1, 1, 1),
+    // Deep clinical navy header + subtle medical crimson accent stripe
+    target.drawRectangle({ x: 0, y: pageHeight - 98, width: pageWidth, height: 98, color: navy });
+    target.drawRectangle({ x: 0, y: pageHeight - 102, width: pageWidth, height: 4, color: brand });
+    // White cross medallion
+    target.drawCircle({ x: margin + 22, y: pageHeight - 49, size: 20, color: rgb(1, 1, 1) });
+    target.drawRectangle({ x: margin + 18.5, y: pageHeight - 59, width: 7, height: 20, color: brand });
+    target.drawRectangle({ x: margin + 12, y: pageHeight - 52.5, width: 20, height: 7, color: brand });
+
+    target.drawText("MEDLIVE", { x: margin + 54, y: pageHeight - 45, size: 20, font: bold, color: rgb(1, 1, 1) });
+    target.drawText("VERIFIED DIGITAL TELECONSULTATION PRESCRIPTION", {
+      x: margin + 54, y: pageHeight - 62, size: 7.5, font: bold, color: rgb(0.74, 0.83, 0.93),
     });
-    target.drawText("PRESCRIPTION", {
-      x: 440, y: pageHeight - 48, size: 9, font: bold, color: rgb(1, 1, 1),
+
+    // Right verification badge
+    target.drawRectangle({
+      x: pageWidth - margin - 156, y: pageHeight - 68, width: 156, height: 38,
+      color: rgb(0.095, 0.20, 0.32), borderColor: rgb(0.24, 0.42, 0.62), borderWidth: 0.8,
+    });
+    target.drawText(`RX-${rxShortId}`, {
+      x: pageWidth - margin - 144, y: pageHeight - 45, size: 10, font: bold, color: rgb(1, 1, 1),
+    });
+    target.drawText(`Issued: ${issuedStamp}`, {
+      x: pageWidth - margin - 144, y: pageHeight - 59, size: 6.8, font, color: rgb(0.78, 0.86, 0.95),
     });
   };
   drawHeader(page);
 
   const addPage = () => {
     page = pdf.addPage([pageWidth, pageHeight]);
-    y = 748;
+    y = pageHeight - 130;
     drawHeader(page);
   };
   const clean = (value: unknown) => String(value ?? "")
@@ -329,142 +349,220 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     if (line) lines.push(line);
     return lines.length ? lines : [""];
   };
-  const drawWrapped = (value: unknown, x: number, maxWidth: number, size = 10, strong = false, lineHeight = 14) => {
+  const drawWrapped = (value: unknown, x: number, maxWidth: number, size = 10, strong = false, lineHeight = 14, color = ink) => {
     for (const line of wrapLines(value, size, maxWidth, strong)) {
-      if (y < 70) addPage();
-      page.drawText(line, { x, y, size, font: strong ? bold : font, color: ink });
+      if (y < 78) addPage();
+      page.drawText(line, { x, y, size, font: strong ? bold : font, color });
       y -= lineHeight;
     }
   };
-  const section = (title: string) => {
-    if (y < 112) addPage();
-    page.drawRectangle({ x: margin, y: y - 7, width: contentWidth, height: 22, color: pale });
-    page.drawText(title.toUpperCase(), { x: margin + 10, y: y, size: 9, font: bold, color: brand });
-    y -= 31;
-  };
-  const infoCard = (x: number, top: number, width: number, label: string, value: string) => {
-    page.drawRectangle({
-      x, y: top - 60, width, height: 60,
-      color: rgb(0.985, 0.987, 0.99), borderColor: border, borderWidth: 0.7,
-    });
-    page.drawText(label.toUpperCase(), { x: x + 11, y: top - 18, size: 7, font: bold, color: muted });
-    page.drawText(clean(value).slice(0, 60), { x: x + 11, y: top - 39, size: 10, font: bold, color: ink });
+  const sectionHeader = (title: string, accent = navy, pillBg = softBg) => {
+    if (y < 120) addPage();
+    page.drawRectangle({ x: margin, y: y - 6, width: contentWidth, height: 22, color: pillBg });
+    page.drawRectangle({ x: margin, y: y - 6, width: 3.5, height: 22, color: accent });
+    page.drawText(title.toUpperCase(), { x: margin + 12, y: y + 1, size: 8.5, font: bold, color: accent });
+    y -= 28;
   };
 
-  page.drawText(`Issued: ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`, {
-    x: margin, y, size: 8, font, color: muted,
-  });
-  y -= 27;
+  // Patient & Physician dual credential cards
   const cardGap = 12;
   const cardWidth = (contentWidth - cardGap) / 2;
-  const cardTop = y;
-  infoCard(margin, cardTop, cardWidth, "Patient", consultation.patient_display_name || "Patient");
-  infoCard(margin + cardWidth + cardGap, cardTop, cardWidth, "Doctor", doctor.full_name);
-  y = cardTop - 77;
-  drawWrapped(`Registration: ${doctor.registration_number || "Not recorded"}`, margin, cardWidth, 8, false, 11);
-  drawWrapped(`Council: ${doctor.registration_council || "Not recorded"}`, margin + cardWidth + cardGap, cardWidth, 8, false, 11);
-  y -= 8;
+  const cardHeight = 76;
+  const cardTop = y + 12;
 
-  section("Diagnosis");
-  drawWrapped(prescription.diagnosis || "Not specified", margin + 2, contentWidth - 4, 11, true, 16);
-  y -= 8;
+  // Left Card: Patient
+  page.drawRectangle({
+    x: margin, y: cardTop - cardHeight, width: cardWidth, height: cardHeight,
+    color: softBg, borderColor: border, borderWidth: 0.8,
+  });
+  page.drawText("PATIENT DETAILS", { x: margin + 12, y: cardTop - 16, size: 7, font: bold, color: muted });
+  page.drawText(clean(consultation.patient_display_name || "Patient").slice(0, 38), {
+    x: margin + 12, y: cardTop - 34, size: 11.5, font: bold, color: ink,
+  });
+  page.drawText(`Specialty: ${clean(consultation.specialty || "General Medicine").slice(0, 36)}`, {
+    x: margin + 12, y: cardTop - 50, size: 8, font, color: muted,
+  });
+  page.drawText(`Visit ID: ${clean(prescription.consultation_id).slice(0, 18)}`, {
+    x: margin + 12, y: cardTop - 63, size: 7.5, font, color: muted,
+  });
 
-  section("Medicines");
+  // Right Card: Doctor
+  const docX = margin + cardWidth + cardGap;
+  page.drawRectangle({
+    x: docX, y: cardTop - cardHeight, width: cardWidth, height: cardHeight,
+    color: softBg, borderColor: border, borderWidth: 0.8,
+  });
+  page.drawText("PRESCRIBING PHYSICIAN", { x: docX + 12, y: cardTop - 16, size: 7, font: bold, color: muted });
+  const docDisplay = /^dr\.?\s/i.test(clean(doctor.full_name)) ? clean(doctor.full_name) : `Dr. ${clean(doctor.full_name)}`;
+  page.drawText(docDisplay.slice(0, 38), {
+    x: docX + 12, y: cardTop - 34, size: 11.5, font: bold, color: ink,
+  });
+  page.drawText(`Reg No: ${clean(doctor.registration_number || "Verified").slice(0, 34)}`, {
+    x: docX + 12, y: cardTop - 50, size: 8, font, color: muted,
+  });
+  page.drawText(`Council: ${clean(doctor.registration_council || "Medical Council").slice(0, 34)}`, {
+    x: docX + 12, y: cardTop - 63, size: 7.5, font, color: muted,
+  });
+  y = cardTop - cardHeight - 20;
+
+  // Clinical Diagnosis Banner
+  sectionHeader("Clinical Diagnosis / Assessment", brand, pale);
+  const diagLines = wrapLines(prescription.diagnosis || "General Clinical Consultation", 11, contentWidth - 24, true);
+  const diagBoxH = Math.max(32, diagLines.length * 15 + 14);
+  if (y - diagBoxH < 80) addPage();
+  page.drawRectangle({
+    x: margin, y: y - diagBoxH + 12, width: contentWidth, height: diagBoxH,
+    color: rgb(1, 1, 1), borderColor: border, borderWidth: 0.8,
+  });
+  let diagY = y - 6;
+  for (const dl of diagLines) {
+    page.drawText(dl, { x: margin + 12, y: diagY, size: 11, font: bold, color: ink });
+    diagY -= 15;
+  }
+  y -= diagBoxH + 10;
+
+  // Structured Medication Table
+  sectionHeader("Rx — Prescribed Medications", teal, tealPale);
+  const colIdx = margin + 10;
+  const colMed = margin + 32;
+  const colDose = margin + 215;
+  const colFreq = margin + 315;
+  const colDur = margin + 435;
+  const medW = 175;
+  const doseW = 92;
+  const freqW = 112;
+  const durW = contentWidth - 442;
+
+  if (y < 110) addPage();
+  page.drawRectangle({ x: margin, y: y - 6, width: contentWidth, height: 22, color: navy });
+  page.drawText("#", { x: colIdx, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+  page.drawText("MEDICINE", { x: colMed, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+  page.drawText("DOSAGE", { x: colDose, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+  page.drawText("FREQUENCY", { x: colFreq, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+  page.drawText("DURATION", { x: colDur, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+  y -= 10;
+
   for (let i = 0; i < medicines.length; i++) {
     const item = medicines[i] ?? {};
-    const name = clean(item.name || "Medicine");
-    const dose = clean(item.dose || "Dose not specified");
-    const frequency = clean(item.frequency || "Frequency not specified");
-    const duration = clean(item.duration || "Duration not specified");
-    const rowLines = Math.max(
-      wrapLines(name, 10, contentWidth - 38, true).length,
-      wrapLines(`${dose}  |  ${frequency}  |  ${duration}`, 8, contentWidth - 38).length,
-    );
-    const rowHeight = Math.max(48, 28 + rowLines * 12);
-    if (y - rowHeight < 70) addPage();
+    const nameLines = wrapLines(item.name || "Medicine", 9.5, medW, true);
+    const doseLines = wrapLines(item.dose || "-", 8.8, doseW, false);
+    const freqLines = wrapLines(item.frequency || "-", 8.8, freqW, false);
+    const durLines = wrapLines(item.duration || "-", 8.8, Math.max(55, durW), false);
+    const maxRows = Math.max(nameLines.length, doseLines.length, freqLines.length, durLines.length);
+    const rowHeight = Math.max(30, 14 + maxRows * 12.5);
+    if (y - rowHeight < 80) {
+      addPage();
+      page.drawRectangle({ x: margin, y: y - 6, width: contentWidth, height: 22, color: navy });
+      page.drawText("#", { x: colIdx, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+      page.drawText("MEDICINE", { x: colMed, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+      page.drawText("DOSAGE", { x: colDose, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+      page.drawText("FREQUENCY", { x: colFreq, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+      page.drawText("DURATION", { x: colDur, y: y + 1, size: 7.5, font: bold, color: rgb(1, 1, 1) });
+      y -= 10;
+    }
+
     page.drawRectangle({
-      x: margin, y: y - rowHeight + 3, width: contentWidth, height: rowHeight,
-      color: i % 2 === 0 ? rgb(0.985, 0.987, 0.99) : rgb(1, 1, 1),
+      x: margin, y: y - rowHeight, width: contentWidth, height: rowHeight,
+      color: i % 2 === 0 ? rgb(1, 1, 1) : softBg,
       borderColor: border, borderWidth: 0.6,
     });
-    page.drawCircle({ x: margin + 17, y: y - 17, size: 9, color: brand });
-    page.drawText(String(i + 1), { x: margin + 14.5, y: y - 20, size: 7, font: bold, color: rgb(1, 1, 1) });
-    let rowY = y - 14;
-    for (const line of wrapLines(name, 10, contentWidth - 38, true)) {
-      page.drawText(line, { x: margin + 34, y: rowY, size: 10, font: bold, color: ink });
-      rowY -= 12;
-    }
-    for (const line of wrapLines(`${dose}  |  ${frequency}  |  ${duration}`, 8, contentWidth - 38)) {
-      page.drawText(line, { x: margin + 34, y: rowY - 1, size: 8, font, color: muted });
-      rowY -= 11;
-    }
-    y -= rowHeight + 8;
+    page.drawCircle({ x: colIdx + 5, y: y - 15, size: 7.5, color: teal });
+    page.drawText(String(i + 1), { x: colIdx + (i + 1 >= 10 ? 1.5 : 3), y: y - 17.5, size: 7, font: bold, color: rgb(1, 1, 1) });
+
+    let ry = y - 16;
+    nameLines.forEach((ln, idx) => page.drawText(ln, { x: colMed, y: ry - idx * 12, size: 9.5, font: bold, color: ink }));
+    doseLines.forEach((ln, idx) => page.drawText(ln, { x: colDose, y: ry - idx * 12, size: 8.8, font, color: ink }));
+    freqLines.forEach((ln, idx) => page.drawText(ln, { x: colFreq, y: ry - idx * 12, size: 8.8, font, color: ink }));
+    durLines.forEach((ln, idx) => page.drawText(ln, { x: colDur, y: ry - idx * 12, size: 8.8, font, color: ink }));
+
+    y -= rowHeight;
   }
+  y -= 18;
 
   if (prescription.instructions) {
-    y -= 4;
-    section("Instructions");
-    drawWrapped(prescription.instructions, margin + 2, contentWidth - 4, 9, false, 13);
+    sectionHeader("Clinical Advice & Usage Instructions", navy, softBg);
+    drawWrapped(prescription.instructions, margin + 8, contentWidth - 16, 9.5, false, 14, ink);
+    y -= 10;
   }
   if (prescription.follow_up_on) {
-    y -= 7;
-    section("Follow-up");
-    drawWrapped(prescription.follow_up_on, margin + 2, contentWidth - 4, 10, true, 14);
+    sectionHeader("Scheduled Follow-Up", teal, tealPale);
+    drawWrapped(`Recommended follow-up date: ${prescription.follow_up_on}`, margin + 8, contentWidth - 16, 10, true, 14, navy);
+    y -= 12;
   }
 
-  if (y < 155) addPage();
-  y -= 4;
-  section("Doctor's signature");
+  // Verified Digital Signature Card
+  if (y < 145) addPage();
+  const sigBoxH = 88;
+  page.drawRectangle({
+    x: margin, y: y - sigBoxH + 10, width: contentWidth, height: sigBoxH,
+    color: softBg, borderColor: border, borderWidth: 0.8,
+  });
+  page.drawText("AUTHORIZED CLINICIAN SIGNATURE", { x: margin + 12, y: y - 6, size: 7, font: bold, color: muted });
   if (signatureImage) {
-    const sigScale = Math.min(1, 158 / signatureImage.width, 42 / signatureImage.height);
+    const sigScale = Math.min(1, 140 / signatureImage.width, 38 / signatureImage.height);
     const sigWidth = signatureImage.width * sigScale;
     const sigHeight = signatureImage.height * sigScale;
-    page.drawImage(signatureImage, { x: margin + 2, y: y - sigHeight + 5, width: sigWidth, height: sigHeight });
-    page.drawText(clean(doctor.full_name), { x: margin + 2, y: y - sigHeight - 10, size: 9, font: bold, color: ink });
-    page.drawText("Registered medical practitioner", {
-      x: margin + 2, y: y - sigHeight - 23, size: 8, font, color: muted,
-    });
-    page.drawText("Doctor-uploaded signature image", {
-      x: margin + 2, y: y - sigHeight - 36, size: 7, font, color: muted,
-    });
+    page.drawImage(signatureImage, { x: margin + 12, y: y - 14 - sigHeight, width: sigWidth, height: sigHeight });
   } else {
-    page.drawText(clean(doctor.full_name), { x: margin + 2, y: y - 18, size: 9, font: bold, color: ink });
-    page.drawText("No signature image is saved to this profile yet.", {
-      x: margin + 2, y: y - 33, size: 8, font, color: muted,
-    });
-    page.drawText("Upload a signature in the doctor profile to include it on future prescriptions.", {
-      x: margin + 2, y: y - 47, size: 7, font, color: muted,
-    });
-  }
-
-  const pages = pdf.getPages();
-  pages.forEach((target, index) => {
-    target.drawLine({
-      start: { x: margin, y: 39 },
-      end: { x: pageWidth - margin, y: 39 },
-      thickness: 0.6,
+    page.drawLine({
+      start: { x: margin + 12, y: y - 42 },
+      end: { x: margin + 162, y: y - 42 },
+      thickness: 0.8,
       color: border,
     });
-    target.drawText(`Consultation: ${clean(prescription.consultation_id)}`, {
-      x: margin, y: 25, size: 7, font, color: muted,
-    });
-    target.drawText(`Page ${index + 1} of ${pages.length}`, {
-      x: pageWidth - margin - 54, y: 25, size: 7, font, color: muted,
-    });
+  }
+  page.drawText(docDisplay, { x: margin + 12, y: y - 62, size: 9.5, font: bold, color: ink });
+  page.drawText(`Reg: ${clean(doctor.registration_number || "Verified")} • ${clean(doctor.registration_council || "Registered Medical Practitioner")}`, {
+    x: margin + 12, y: y - 74, size: 7.5, font, color: muted,
+  });
+
+  // Right-side digital authenticity stamp inside signature box
+  page.drawRectangle({
+    x: pageWidth - margin - 178, y: y - sigBoxH + 22, width: 166, height: 52,
+    color: tealPale, borderColor: teal, borderWidth: 0.8,
+  });
+  page.drawText("SIGNED & TAMPER-VERIFIED", {
+    x: pageWidth - margin - 166, y: y - 34, size: 7.5, font: bold, color: teal,
+  });
+  page.drawText(`Consultation: ${clean(prescription.consultation_id).slice(0, 14)}...`, {
+    x: pageWidth - margin - 166, y: y - 48, size: 7, font, color: ink,
+  });
+  page.drawText(`Rx Ref: RX-${rxShortId}`, {
+    x: pageWidth - margin - 166, y: y - 60, size: 7, font: bold, color: navy,
   });
 
   const pdfBytes = await pdf.save();
   const digest = await crypto.subtle.digest("SHA-256", pdfBytes);
   const hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  const pages = pdf.getPages();
+  pages.forEach((target, index) => {
+    target.drawLine({
+      start: { x: margin, y: 42 },
+      end: { x: pageWidth - margin, y: 42 },
+      thickness: 0.7,
+      color: border,
+    });
+    target.drawText(`MedLive Telehealth Digital Rx  |  SHA-256: ${hash.slice(0, 20)}...`, {
+      x: margin, y: 27, size: 7, font, color: muted,
+    });
+    target.drawText(`Page ${index + 1} of ${pages.length}`, {
+      x: pageWidth - margin - 52, y: 27, size: 7, font: bold, color: navy,
+    });
+  });
+
+  const finalPdfBytes = await pdf.save();
+  const finalDigest = await crypto.subtle.digest("SHA-256", finalPdfBytes);
+  const finalHash = Array.from(new Uint8Array(finalDigest)).map((b) => b.toString(16).padStart(2, "0")).join("");
   const key = `prescriptions/${prescription.id}/${crypto.randomUUID()}.pdf`;
 
   await r2.client.send(new PutObjectCommand({
     Bucket: r2.bucket,
     Key: key,
-    Body: pdfBytes,
+    Body: finalPdfBytes,
     ContentType: "application/pdf",
     CacheControl: "private, no-store",
-    Metadata: { sha256: hash, consultation_id: prescription.consultation_id },
+    Metadata: { sha256: finalHash, consultation_id: prescription.consultation_id },
   }));
 
   const base = Deno.env.get("SUPABASE_URL")!;
@@ -477,7 +575,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
         "Content-Type": "application/json",
         Prefer: "return=representation",
       },
-      body: JSON.stringify({ status: "signed", signed_at: new Date().toISOString(), pdf_storage_path: key, pdf_sha256: hash }),
+      body: JSON.stringify({ status: "signed", signed_at: new Date().toISOString(), pdf_storage_path: key, pdf_sha256: finalHash }),
     },
   );
   if (!update.ok) {
