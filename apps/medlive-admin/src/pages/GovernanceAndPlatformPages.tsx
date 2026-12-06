@@ -1480,7 +1480,7 @@ export function InfrastructurePage() {
   const [data, setData] = useState<{
     checked_at: string;
     environment: string;
-    services: Array<{ id: string; name: string; configured: boolean; ok: boolean; latencyMs: number; detail: string }>;
+    services: Array<{ id: string; name: string; configured: boolean; ok: boolean | null; latencyMs: number | null; detail: string }>;
     secret_readiness?: Array<{ key: string; configured: boolean }>;
     incidents: Array<Record<string, unknown>>;
   } | null>(null);
@@ -1524,7 +1524,7 @@ export function InfrastructurePage() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Infrastructure &amp; Service Health</h1>
-          <p className="page-subtitle">Supabase connectivity, Cloudflare Access, R2 status &amp; secret readiness ({data.environment})</p>
+          <p className="page-subtitle">Live database and Auth probes, signed Access verification, R2 configuration, and secret readiness ({data.environment})</p>
         </div>
         <button type="button" className="btn" onClick={load}><RefreshCw size={14} /> Run Live Probe</button>
       </div>
@@ -1534,9 +1534,9 @@ export function InfrastructurePage() {
           <div key={svc.id} className="card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span className="kpi-label">{svc.name}</span>
-              <span className={`badge ${svc.ok ? "success" : "danger"}`}>{svc.ok ? "Healthy" : "Degraded"}</span>
+              <span className={`badge ${svc.ok === true ? "success" : svc.ok === false ? (svc.configured ? "danger" : "warning") : "neutral"}`}>{svc.ok === true ? "Healthy" : svc.ok === false ? (svc.configured ? "Degraded" : "Not configured") : "Configured, not probed"}</span>
             </div>
-            <div className="kpi-value num">{svc.latencyMs} ms</div>
+            <div className="kpi-value num">{svc.latencyMs === null ? "N/A" : `${svc.latencyMs} ms`}</div>
             <div className="kpi-meta">{svc.detail}</div>
           </div>
         ))}
