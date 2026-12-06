@@ -1640,7 +1640,6 @@ export function SecurityPage({
   const [ovReason, setOvReason] = useState("");
 
   const [approvalModal, setApprovalModal] = useState<{ id: string; decision: "approve" | "reject" } | null>(null);
-  const [issuedInviteToken, setIssuedInviteToken] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -1665,14 +1664,12 @@ export function SecurityPage({
     e.preventDefault();
     setError(null);
     setNotice(null);
-    setIssuedInviteToken(null);
     try {
-      const res = await apiRequest<{ invite_token?: string }>("/api/security/invite", {
+      await apiRequest<{ invitation_sent: boolean }>("/api/security/invite", {
         method: "POST",
         body: JSON.stringify({ email: inviteEmail, full_name: inviteName, role_key: inviteRole }),
       });
-      if (res.invite_token) setIssuedInviteToken(res.invite_token);
-      setNotice(`Invited ${inviteEmail} cleanly as ${inviteRole}.`);
+      setNotice(`Invitation email sent to ${inviteEmail} for role ${inviteRole}. The staff member must complete Cloudflare biometric verification and set their own password.`);
       setInviteEmail("");
       setInviteName("");
       await load();
@@ -1733,7 +1730,13 @@ export function SecurityPage({
 
   const revokeSessions = async (adminId: string) => {
     await apiRequest(`/api/security/users/${adminId}/revoke-sessions`, { method: "POST" });
-    setNotice(`All passkey sessions revoked immediately for admin ${shortId(adminId)}.`);
+    setNotice(`All device sessions revoked for admin ${shortId(adminId)}. A new password and biometric sign-in is required.`);
+    await load();
+  };
+
+  const revokeSession = async (sessionId: string) => {
+    await apiRequest(`/api/security/sessions/${sessionId}/revoke`, { method: "POST" });
+    setNotice(`Device session ${shortId(sessionId)} has been revoked.`);
     await load();
   };
 
@@ -1752,21 +1755,6 @@ export function SecurityPage({
       </div>
       {error ? <div className="banner danger">{error}</div> : null}
       {notice ? <div className="banner success">{notice}</div> : null}
-      {issuedInviteToken ? (
-        <div className="banner warning">
-          <div>
-            <strong>One-Time Invite Token (shown once):</strong>{" "}
-            <span className="mono">{issuedInviteToken}</span>
-          </div>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => navigator.clipboard?.writeText(issuedInviteToken)}
-          >
-            Copy Token
-          </button>
-        </div>
-      ) : null}
 
       <div className="tabs">
         <button type="button" className={`tab-btn ${tab === "approvals" ? "active" : ""}`} onClick={() => setTab("approvals")}>Two-Person Approvals ({data.approvals.filter((a) => a.status === "pending").length} Pending)</button>
@@ -1825,11 +1813,12 @@ export function SecurityPage({
         <div className="grid-2">
           <div className="card">
             <h3 style={{ marginTop: 0, fontSize: 15 }}>Invite Approved Team Account</h3>
+            <p className="kpi-meta">Before sending an invitation, add the staff member's exact email to Cloudflare Zero Trust, Access, Applications, admin, policy "Invited Medlive Admins Only". The portal is protected by that separate allow-list.</p>
             <form onSubmit={inviteAdmin} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <input className="input" type="email" placeholder="Approved corporate email..." value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
               <input className="input" placeholder="Full Name..." value={inviteName} onChange={(e) => setInviteName(e.target.value)} required />
               <select className="select" value={inviteRole} onChange={(e) => setInviteRole(e.target.value as AdminRoleKey)}>
-                {data.roles.map((r) => (
+                {data.roles.filter((r) => r.key !== "owner_root" && (!r.privileged || identity.admin.role_key === "owner_root")).map((r) => (
                   <option key={r.key} value={r.key}>{r.label} ({r.key})</option>
                 ))}
               </select>
@@ -1910,9 +1899,33 @@ export function SecurityPage({
 
       {tab === "sessions" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div className="card">
-            <h3 style={{ marginTop: 0, fontSize: 15 }}>Registered Passkey Sessions</h3>
-            <DataTable rows={data.sessions} empty="No admin sessions recorded yet." />
+          <div className="card table-wrap">
+            <h3 style={{ marginTop: 0, fontSize: 15 }}>Registered Staff Devices &amp; Sessions</h3>
+            <p className="kpi-meta">Sessions appear after a staff member completes email/password and Cloudflare biometric sign-in. Remove one device here, or revoke every device from the Team Directory.</p>
+            <table>
+              <thead><tr><th>Staff</th><th>Device / Browser</th><th>Authentication</th><th>Last MFA</th><th>Expires</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>
+                {data.sessions.length === 0 ? (
+                  <tr><td colSpan={7} className="kpi-meta">No administrator device sessions have been recorded yet.</td></tr>
+                ) : data.sessions.map((session) => {
+                  const staff = data.admin_users.find((u) => String(u.id) === String(session.admin_user_id));
+                  const expired = new Date(String(session.expires_at)).getTime() <= Date.now();
+                  const status = session.revoked_at ? "Revoked" : expired ? "Expired" : "Active";
+                  const tone = status === "Active" ? "success" : status === "Revoked" ? "danger" : "warning";
+                  return (
+                    <tr key={String(session.id)}>
+                      <td><strong>{String(staff?.full_name ?? "Unknown staff")}</strong><div className="kpi-meta">{String(staff?.email ?? session.admin_user_id)}</div></td>
+                      <td>{String(session.device_label ?? "Unknown device")}<div className="kpi-meta">{String(session.ip_address ?? "IP unavailable")}</div></td>
+                      <td>{String(session.auth_method ?? "Unknown")}</td>
+                      <td>{session.mfa_verified_at ? formatDateTime(String(session.mfa_verified_at)) : "Not recorded"}</td>
+                      <td>{session.expires_at ? formatDateTime(String(session.expires_at)) : "Unknown"}</td>
+                      <td><span className={`badge ${tone}`}>{status}</span></td>
+                      <td><button type="button" className="btn btn-sm btn-danger" disabled={!canTeam || status !== "Active"} onClick={() => revokeSession(String(session.id))}>Remove Device</button></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
           <div className="card table-wrap">
             <h3 style={{ marginTop: 0, fontSize: 15 }}>11-Role Default RBAC Matrix</h3>
