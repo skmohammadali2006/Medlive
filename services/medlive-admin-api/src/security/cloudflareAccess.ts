@@ -32,6 +32,20 @@ export function hasBiometricMfaEvidence(amr: string[]): boolean {
   return methods.some((method) => ["face", "fpt", "iris", "retina", "vbm"].includes(method));
 }
 
+export async function createAccessSessionId(assertion: string, tokenId?: string | null): Promise<string> {
+  const providedId = tokenId?.trim();
+  if (providedId) return providedId;
+
+  // Cloudflare Access application JWTs do not always include the optional jti claim.
+  // Fingerprint the exact signed token so session tracking does not depend on jti.
+  // The JWT itself is never stored in the Admin database.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(assertion));
+  const fingerprint = Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  return `cf-jwt-sha256:${fingerprint}`;
+}
+
 function base64UrlToUint8Array(input: string): Uint8Array {
   const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
   const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
@@ -178,9 +192,9 @@ export async function verifyCloudflareAccessAssertion(
 
   const email = (payload.email ?? "").trim().toLowerCase();
   const accessSub = (payload.sub ?? "").trim();
-  const jwtId = (payload.jti ?? "").trim();
-  if (!email || !accessSub || !jwtId) {
-    throw new Error("Cloudflare Access token is missing the email, subject, or session identifier.");
+  const jwtId = await createAccessSessionId(assertion, payload.jti);
+  if (!email || !accessSub) {
+    throw new Error("Cloudflare Access token is missing the verified email or subject.");
   }
 
   const amr = Array.isArray(payload.amr) ? payload.amr.map((v) => String(v).toLowerCase()) : [];
