@@ -136,6 +136,50 @@ export class SupabaseProjectClient {
     }
   }
 
+  async inviteAuthUserByEmail(
+    email: string,
+    metadata: Record<string, unknown>,
+    redirectTo: string,
+  ): Promise<{ id: string; email: string | null }> {
+    if (!this.url || !this.key) {
+      throw new Error(`${this.name} Supabase is not configured.`);
+    }
+    const target = new URL(`${this.url}/auth/v1/invite`);
+    target.searchParams.set("redirect_to", redirectTo);
+    const res = await fetch(target.toString(), {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ email, data: metadata }),
+    });
+    const body = await res.json().catch(() => ({})) as {
+      id?: string; email?: string | null; msg?: string; message?: string; error_description?: string;
+    };
+    if (!res.ok || !body.id) {
+      throw new Error(body.msg || body.message || body.error_description || `${this.name} Auth invitation failed (${res.status}).`);
+    }
+    return { id: body.id, email: body.email ?? email };
+  }
+
+  async pingAuth(): Promise<{ configured: boolean; healthy: boolean; latencyMs: number | null; detail: string }> {
+    if (!this.url || !this.key) {
+      return { configured: false, healthy: false, latencyMs: null, detail: "Missing project URL or service-role secret" };
+    }
+    const start = Date.now();
+    try {
+      const res = await fetch(`${this.url}/auth/v1/admin/users?page=1&per_page=1`, {
+        method: "GET",
+        headers: { apikey: this.key, Authorization: `Bearer ${this.key}`, Accept: "application/json" },
+      });
+      return {
+        configured: true,
+        healthy: res.ok,
+        latencyMs: Date.now() - start,
+        detail: res.ok ? "Supabase Auth Admin API responding" : `Auth API HTTP ${res.status}`,
+      };
+    } catch {
+      return { configured: true, healthy: false, latencyMs: Date.now() - start, detail: "Auth API unreachable" };
+    }
+  }
   async setAuthUserBan(userId: string, banDuration: "876000h" | "none"): Promise<void> {
     if (!this.url || !this.key) {
       throw new Error(`${this.name} Supabase is not configured.`);
