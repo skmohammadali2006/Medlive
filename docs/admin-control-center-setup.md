@@ -85,9 +85,8 @@ In the dedicated **Medlive Admin Supabase** project:
 3. Add https://admin.skmohammadali.in/** to Redirect URLs. Keep the redirect allow-list narrow. Do not add a wildcard for every domain.
 4. Open **Authentication → Providers → Email** and ensure email invitations are enabled.
 5. Configure a production SMTP provider and sender identity. Do not rely on the default test mailer for real staff onboarding.
-6. Open **Authentication → Security and Protection** (the label can vary slightly in the dashboard).
-7. Enable **Leaked Password Protection** using HaveIBeenPwned checks. The database linter currently reports this setting as disabled. This is a project-level Auth dashboard setting and cannot be enabled through the connected SQL migration interface.
-8. Set the minimum password length to at least 12 characters if the project exposes that control. The invitation form also rejects passwords shorter than 12 characters.
+6. In the Email provider's password settings, set the minimum password length to at least 12 characters and require mixed character classes (uppercase, lowercase, numbers and symbols). The invitation form also rejects passwords shorter than 12 characters.
+7. **Leaked Password Protection is not available on the current Free plan.** The Admin Supabase organization is confirmed as Free. This HaveIBeenPwned check is a Pro-plan-and-above feature, so the existing Auth linter warning will remain unless the organization upgrades. Do not treat this warning as evidence that a password has already leaked. The 12-character minimum and character-class requirement are the available Free-plan mitigations.
 
 Supabase Auth invitation emails use a one-time, verified link and then allow the invited user to create their own password. The redirect URL must be on the project's allow-list or Supabase can use the configured Site URL instead.
 
