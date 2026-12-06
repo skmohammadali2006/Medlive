@@ -44,6 +44,12 @@ export function clearAuthSession(): void {
  * remove credentials from the visible URL immediately.
  */
 export function captureAuthRedirect(): string {
+  const search = new URLSearchParams(window.location.search);
+  const invitationToken = search.get("invite_token") ?? "";
+  if (invitationToken) {
+    search.delete("invite_token");
+  }
+
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const accessToken = params.get("access_token");
   const refreshToken = params.get("refresh_token");
@@ -55,9 +61,18 @@ export function captureAuthRedirect(): string {
       token_type: params.get("token_type") ?? "bearer",
       expires_at: Math.floor(Date.now() / 1000) + Math.max(60, expiresIn) - 45,
     });
-    window.history.replaceState({}, document.title, `${window.location.pathname}${window.location.search}`);
   }
-  return new URLSearchParams(window.location.search).get("invite_token") ?? "";
+
+  if (invitationToken || accessToken || refreshToken) {
+    const query = search.toString();
+    window.history.replaceState(
+      {},
+      document.title,
+      `${window.location.pathname}${query ? `?${query}` : ""}`,
+    );
+  }
+
+  return invitationToken;
 }
 
 export async function setPasswordForInvite(password: string): Promise<void> {
