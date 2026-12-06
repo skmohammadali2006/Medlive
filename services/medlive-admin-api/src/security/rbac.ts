@@ -297,6 +297,7 @@ export async function authenticateAdminRequest(
       }
     }
 
+    let newSessionRegistered = false;
     const existingSessions = await clients.admin.select<{
       id: string;
       expires_at: string;
@@ -327,6 +328,7 @@ export async function authenticateAdminRequest(
       };
       try {
         await clients.admin.insert("admin_sessions", sessionRecord);
+        newSessionRegistered = true;
       } catch {
         // A parallel first request may have inserted this same unique Cloudflare JWT.
         const racedSession = await clients.admin.select<{ id: string; expires_at: string; revoked_at: string | null }>(
@@ -339,7 +341,7 @@ export async function authenticateAdminRequest(
       }
     }
 
-    if (!admin.cf_access_sub || !admin.passkey_enrolled || !admin.last_mfa_at) {
+    if (newSessionRegistered || !admin.cf_access_sub || !admin.passkey_enrolled || !admin.last_mfa_at) {
       await clients.admin.update("admin_users", { id: `eq.${admin.id}` }, {
         cf_access_sub: admin.cf_access_sub ?? claims.accessSub,
         passkey_enrolled: true,
