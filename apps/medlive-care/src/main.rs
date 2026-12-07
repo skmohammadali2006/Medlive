@@ -1275,6 +1275,14 @@ fn App() -> Element {
             if active_audio_call.peek().is_some() {
                 active_audio_call.set(None);
             }
+            // Do not keep patient history visible after the active-call authorization
+            // window closes. A later call to the same consultation can refresh it again.
+            patient_context.set(None);
+            patient_context_refreshed_for_call.set(None);
+            patient_context_loading.set(false);
+            patient_context_error.set(None);
+            patient_vault_file_url.set(None);
+            expanded_prior_visit_id.set(None);
             spawn(async move {
                 let _ = medlive_location::stop_native_call_ringtone_async().await;
                 let _ = medlive_location::set_audio_communication_mode_async(false, false).await;
