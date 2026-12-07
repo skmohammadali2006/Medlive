@@ -1137,7 +1137,7 @@ pub fn OnboardingCarousel(
                 touch_start_x.set(None);
                 touch_last_x.set(None);
             },
-            div { style: "display:grid;gap:6px;",
+            div { class: "ml-onboarding-header",
                 div { class: "ml-onboarding-navrow",
                     button {
                         r#type: "button",
