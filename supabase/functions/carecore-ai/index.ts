@@ -121,7 +121,7 @@ Deno.serve(async (req: Request) => {
     ? `Recent conversation context:\n${historyBlock}\n\nNew patient question: ${prompt}`
     : `Patient question: ${prompt}`;
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   const callGemini = async (includeThinkingBudget: boolean) => {
     const generationConfig: Record<string, unknown> = {
@@ -133,7 +133,7 @@ Deno.serve(async (req: Request) => {
     }
     return await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userContent}` }] }],
         generationConfig,
@@ -160,12 +160,11 @@ Deno.serve(async (req: Request) => {
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
       console.error("CareCore Gemini HTTP error:", res.status, detail.slice(0, 240));
-      let msg = `Gemini API error (${res.status}).`;
-      try {
-        const parsedErr = JSON.parse(detail);
-        if (parsedErr?.error?.message) msg = `Gemini API: ${String(parsedErr.error.message).slice(0, 140)}`;
-      } catch {}
-      return reply(502, { configured: true, error: msg, model });
+      return reply(502, {
+        configured: true,
+        error: "CareCore is temporarily unavailable. Please try again.",
+        model,
+      });
     }
 
     const payload = await res.json();
@@ -220,10 +219,10 @@ Deno.serve(async (req: Request) => {
       model,
     });
   } catch (err) {
-    console.error("CareCore AI error:", err);
+    console.error("CareCore AI upstream failure:", err instanceof Error ? err.name : "UnknownError");
     return reply(502, {
       configured: true,
-      error: err instanceof Error ? err.message : "Could not reach Gemini API.",
+      error: "CareCore is temporarily unavailable. Please try again.",
       model,
     });
   }
