@@ -1415,7 +1415,8 @@ Deno.serve(async (req: Request) => {
       const prevConsultations = await doctorRows("consultation_requests", {
         patient_id: `eq.${patientId}`,
         id: `neq.${consultationId}`,
-        select: "id,doctor_id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
+        status: "eq.completed",
+        select: "id,doctor_id,specialty,request_type,status,symptoms_summary,created_at,accepted_at,completed_at",
         order: "created_at.desc",
         limit: "25",
       }).catch(() => []);
@@ -1448,19 +1449,21 @@ Deno.serve(async (req: Request) => {
         const [notes, rxRows, msgRows, sumRows, segRows] = await Promise.all([
           doctorRows("clinical_notes", {
             consultation_id: inFilter,
+            approved_at: "not.is.null",
             select: "id,consultation_id,subjective,objective,assessment,plan,approved_at,created_at,updated_at",
             order: "created_at.desc",
             limit: "100",
           }).catch(() => []),
           doctorRows("prescriptions", {
             consultation_id: inFilter,
+            status: "eq.signed",
             select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_sha256",
             order: "created_at.desc",
             limit: "100",
           }).catch(() => []),
           doctorRows("consultation_messages", {
             consultation_id: inFilter,
-            select: "id,consultation_id,sender_id,message_type,body,storage_path,created_at",
+            select: "id,consultation_id,sender_id,message_type,body,created_at",
             order: "created_at.asc",
             limit: "400",
           }).catch(() => []),
@@ -1471,6 +1474,7 @@ Deno.serve(async (req: Request) => {
           }).catch(() => []),
           doctorRows("consultation_transcript_segments", {
             consultation_id: inFilter,
+            audio_call_session_id: "not.is.null",
             select: "id,consultation_id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
             order: "started_at_ms.asc,seq.asc",
             limit: "800",
@@ -1577,10 +1581,11 @@ Deno.serve(async (req: Request) => {
         const rxRows = await doctorRows("prescriptions", {
           id: `eq.${itemId}`,
           patient_id: `eq.${patientId}`,
-          select: "id,pdf_storage_path",
+          status: "eq.signed",
+          select: "id,status,pdf_storage_path",
           limit: "1",
         });
-        key = rxRows?.[0]?.pdf_storage_path ?? "";
+        key = rxRows?.[0]?.status === "signed" ? rxRows[0].pdf_storage_path ?? "" : "";
       } else if (kind === "prior_attachment") {
         const msgRows = await doctorRows("consultation_messages", {
           id: `eq.${itemId}`,
