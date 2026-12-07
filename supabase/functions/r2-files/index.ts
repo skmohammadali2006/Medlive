@@ -170,7 +170,7 @@ async function deletePatientVaultIndexRow(recordId: string, patientId: string) {
 
 function isPatientVaultObjectKey(key: string, patientId: string) {
   const prefix = `patients/${patientId}/records/`;
-  if (!key.startsWith(prefix) || key.startsWith("/") || key.includes("\\\\")) return false;
+  if (!key.startsWith(prefix) || key.startsWith("/") || key.includes("\\")) return false;
   const segments = key.split("/");
   return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
 }
