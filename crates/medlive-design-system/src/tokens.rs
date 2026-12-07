@@ -3486,9 +3486,253 @@ input[type="file"] {{
   transition: transform 160ms ease, opacity 160ms ease;
 }}
 .ml-ptr-indicator.is-visible {{ opacity: 1; }}
+
+/* MedLive Clinical Call Stage, Activity Timeline & Visit Summary (exact palette tokens) */
+.ml-call-stage {{
+  position: relative;
+  border-radius: var(--radius-card);
+  padding: 20px 18px 18px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  border-top: 3px solid var(--color-clinical-indigo);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-medium);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}}
+.ml-call-stage-top {{
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}}
+.ml-call-avatar-halo {{
+  width: 70px;
+  height: 70px;
+  border-radius: 50%;
+  background: var(--color-info-muted);
+  border: 1.5px solid color-mix(in srgb, var(--color-clinical-indigo) 26%, var(--color-border));
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--color-accent-muted) 65%, transparent);
+  display: grid;
+  place-items: center;
+  color: var(--color-clinical-indigo);
+  font-size: 24px;
+  font-weight: 800;
+}}
+.ml-call-stage-title {{
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
+}}
+.ml-call-stage-sub {{
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}}
+.ml-call-wave {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+}}
+.ml-call-wave span {{
+  display: block;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--color-clinical-indigo);
+  animation: ml-wave-bar 1.1s ease-in-out infinite;
+}}
+.ml-call-wave span:nth-child(1) {{ height: 7px; animation-delay: 0ms; }}
+.ml-call-wave span:nth-child(2) {{ height: 14px; animation-delay: 160ms; }}
+.ml-call-wave span:nth-child(3) {{ height: 10px; animation-delay: 320ms; }}
+.ml-call-wave span:nth-child(4) {{ height: 15px; animation-delay: 480ms; }}
+.ml-call-wave span:nth-child(5) {{ height: 8px; animation-delay: 640ms; }}
+@keyframes ml-wave-bar {{
+  0%, 100% {{ transform: scaleY(0.55); opacity: 0.65; }}
+  50% {{ transform: scaleY(1.15); opacity: 1; }}
+}}
+.ml-call-deck {{
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 4px;
+}}
+.ml-call-deck-btn {{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 4px 0;
+}}
+.ml-call-deck-orb {{
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--color-background-muted);
+  border: 1px solid var(--color-border-emphasized);
+  display: grid;
+  place-items: center;
+  color: var(--color-text-primary);
+  transition: transform 140ms ease, background 140ms ease;
+}}
+.ml-call-deck-btn.is-active .ml-call-deck-orb {{
+  background: var(--color-clinical-indigo);
+  border-color: var(--color-clinical-indigo);
+  color: var(--color-on-accent);
+}}
+.ml-call-deck-btn.is-hangup .ml-call-deck-orb {{
+  background: var(--color-error);
+  border-color: var(--color-error);
+  color: var(--color-on-accent);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-error) 34%, transparent);
+}}
+.ml-filter-bar {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}}
+.ml-filter-bar::-webkit-scrollbar {{ display: none; }}
+.ml-filter-chip {{
+  flex-shrink: 0;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-surface);
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 140ms ease;
+}}
+.ml-filter-chip.is-active {{
+  background: var(--color-clinical-indigo);
+  border-color: var(--color-clinical-indigo);
+  color: #FFFFFF;
+}}
+.ml-visit-card {{
+  border-radius: 20px;
+  padding: 15px 16px;
+  background: var(--color-background-card);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-low);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}}
+.ml-visit-card.is-live {{
+  border-color: color-mix(in srgb, var(--color-clinical-indigo) 38%, var(--color-border));
+  background: color-mix(in srgb, var(--color-info-muted) 28%, var(--color-background-card));
+}}
+.ml-visit-head {{
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}}
+.ml-visit-avatar {{
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 12%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  font-weight: 800;
+  flex-shrink: 0;
+}}
+.ml-visit-meta {{
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.ml-visit-title {{
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--color-text-primary);
+}}
+.ml-visit-sub {{
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+}}
+.ml-visit-tag {{
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  background: var(--color-background-subtle);
+  padding: 4px 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}}
+.ml-step-strip {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}}
+.ml-step-pill {{
+  border-radius: 14px;
+  padding: 10px 8px;
+  background: var(--color-background-subtle);
+  border: 1px solid var(--color-border);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}}
+.ml-step-pill strong {{ font-size: 11.5px; color: var(--color-text-primary); }}
+.ml-step-pill span {{ font-size: 10.5px; color: var(--color-text-secondary); }}
+.ml-symptom-quick-row {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+.ml-symptom-quick-chip {{
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-subtle);
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}}
+.ml-soap-summary-grid {{
+  display: grid;
+  gap: 8px;
+}}
+.ml-soap-summary-item {{
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--color-background-subtle);
+  border: 1px solid var(--color-border);
+  display: grid;
+  gap: 2px;
+}}
 @media (prefers-reduced-motion: reduce) {{
-  .ml-main, .ml-care-main, .ml-call-panel--ringing {{ animation: none !important; }}
-  .ml-triage-chip, .ml-service-tile, .ml-button {{ transition: none !important; }}
+  .ml-main, .ml-care-main, .ml-call-panel--ringing, .ml-call-wave span {{ animation: none !important; }}
+  .ml-triage-chip, .ml-service-tile, .ml-button, .ml-call-deck-orb {{ transition: none !important; }}
 }}
 "#,
         light_vars = light_vars,
