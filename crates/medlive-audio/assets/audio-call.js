@@ -35,8 +35,10 @@ const MAX_ICE_RESTARTS = 3;
 let relayFallbackAttempted = false;
 let oneWaySeconds = 0;
 
-let transcriptEnabled = cfg.transcriptEnabled !== false;
-let transcriptLanguage = ["en", "bn", "hi", "auto"].includes(cfg.languageMode) ? cfg.languageMode : "auto";
+let transcriptEnabled = window.__medlivePendingTxConfig?.enabled ?? (cfg.transcriptEnabled !== false);
+let transcriptLanguage = ["en", "bn", "hi", "auto"].includes(window.__medlivePendingTxConfig?.language)
+  ? window.__medlivePendingTxConfig.language
+  : (["en", "bn", "hi", "auto"].includes(cfg.languageMode) ? cfg.languageMode : "auto");
 let transcriptEndpoint = cfg.transcriptEndpoint || "";
 let txContext = null;
 let txOwnsContext = false;
@@ -47,8 +49,10 @@ let txFallbackRecorder = null;
 let txFallbackChunks = [];
 let txFallbackStopTimer = null;
 let txStream = null;
+let txRecorderStream = null;
 let txVoicedFrames = 0;
 let txWatchdogTimer = null;
+let txSilentSinceMs = 0;
 let txSpeechChunks = [];
 let txPreRoll = [];
 let txSpeechActive = false;
@@ -59,6 +63,7 @@ let txLatestRms = 0;
 let txUploads = 0;
 let txSaved = 0;
 let txLastOutcome = "idle";
+let txUsingRecorder = false;
 let unlockHandler = null;
 
 function audioElement() {
@@ -261,10 +266,13 @@ function encodeWav16k(floatChunks, inputRate) {
 }
 
 async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
-  if (!transcriptEndpoint || !blob || blob.size < 750) return;
+  if (!transcriptEndpoint || !blob || blob.size < 350) return;
   try {
     txUploads += 1;
     txLastOutcome = "uploading";
+    if (txSaved === 0) {
+      emit("tx-status", { message: `Transcribing speech clip #${txUploads}…` });
+    }
     const base64 = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onloadend = () => {
@@ -275,7 +283,7 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
       reader.onerror = () => reject(new Error("read failed"));
       reader.readAsDataURL(blob);
     });
-    if (!base64 || base64.length < 120) return;
+    if (!base64 || base64.length < 100) return;
     const response = await fetch(transcriptEndpoint, {
       method: "POST",
       headers,
@@ -302,7 +310,7 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
     }
     if (body && body.error_reason) {
       txLastOutcome = String(body.error_reason);
-      emit("tx-status", { message: `Transcription pending (${body.error_reason})` });
+      emit("tx-status", { message: `Transcript status: ${body.error_reason}` });
       return;
     }
     if (body && body.segment) {
@@ -312,6 +320,9 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
       emit("transcript-segment", { segment: body.segment });
     } else {
       txLastOutcome = "silence";
+      if (txSaved === 0) {
+        emit("tx-status", { message: "Listening — speak clearly to transcribe." });
+      }
     }
   } catch (_) {
     txLastOutcome = "net-err";
@@ -352,79 +363,7 @@ function pickSupportedRecorderMime() {
   return "";
 }
 
-function stopFallbackRecorder() {
-  if (txFallbackStopTimer) {
-    clearTimeout(txFallbackStopTimer);
-    txFallbackStopTimer = null;
-  }
-  try {
-    if (txFallbackRecorder && txFallbackRecorder.state !== "inactive") {
-      txFallbackRecorder.stop();
-    }
-  } catch (_) {}
-  txFallbackRecorder = null;
-  txFallbackChunks = [];
-}
-
-function startFallbackRecorderCycle(rawStream) {
-  if (stopped || !transcriptEnabled || !transcriptEndpoint || typeof MediaRecorder === "undefined") {
-    if (typeof MediaRecorder === "undefined") {
-      emit("tx-status", { message: "This WebView does not support MediaRecorder audio capture." });
-    }
-    return;
-  }
-  if (txFallbackRecorder) return;
-  const targetStream = txStream || rawStream;
-  if (!targetStream) return;
-  const mime = pickSupportedRecorderMime();
-  try {
-    txFallbackChunks = [];
-    const startedMs = Date.now();
-    let rec;
-    try {
-      rec = mime ? new MediaRecorder(targetStream, { mimeType: mime }) : new MediaRecorder(targetStream);
-    } catch (_) {
-      rec = new MediaRecorder(targetStream);
-    }
-    const effectiveMime = rec.mimeType || mime || "audio/webm";
-    rec.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) txFallbackChunks.push(ev.data);
-    };
-    rec.onstop = () => {
-      const chunks = txFallbackChunks;
-      txFallbackChunks = [];
-      txFallbackRecorder = null;
-      if (!isMuted && chunks.length > 0) {
-        const blob = new Blob(chunks, { type: effectiveMime });
-        if (blob.size >= 750) {
-          uploadSpeechBlob(blob, effectiveMime, startedMs);
-        }
-      }
-      if (!stopped && transcriptEnabled && (txStream || localStream) && txVoicedFrames < 3) {
-        startFallbackRecorderCycle(txStream || localStream);
-      }
-    };
-    rec.start(500);
-    txFallbackRecorder = rec;
-    txLastOutcome = "rec-fallback";
-    txFallbackStopTimer = setTimeout(() => {
-      try {
-        if (rec.state !== "inactive") rec.stop();
-      } catch (_) {}
-    }, 3200);
-  } catch (err) {
-    txFallbackRecorder = null;
-    emit("tx-status", { message: `Speech recorder unavailable (${err?.message || "not supported"}).` });
-  }
-}
-
-function stopTranscriptMonitor() {
-  if (txWatchdogTimer) {
-    clearTimeout(txWatchdogTimer);
-    txWatchdogTimer = null;
-  }
-  stopFallbackRecorder();
-  flushSpeechBuffer(true);
+function disconnectAudioContextTap() {
   try { txProcessor?.disconnect(); } catch (_) {}
   try { txSource?.disconnect(); } catch (_) {}
   try { txZeroGain?.disconnect(); } catch (_) {}
@@ -442,12 +381,108 @@ function stopTranscriptMonitor() {
   txOwnsContext = false;
 }
 
+function stopFallbackRecorder() {
+  txUsingRecorder = false;
+  if (txFallbackStopTimer) {
+    clearTimeout(txFallbackStopTimer);
+    txFallbackStopTimer = null;
+  }
+  try {
+    if (txFallbackRecorder && txFallbackRecorder.state !== "inactive") {
+      txFallbackRecorder.stop();
+    }
+  } catch (_) {}
+  txFallbackRecorder = null;
+  txFallbackChunks = [];
+  for (const t of txRecorderStream?.getTracks?.() || []) {
+    try { t.stop(); } catch (_) {}
+  }
+  txRecorderStream = null;
+}
+
+function startFallbackRecorderCycle(rawStream) {
+  if (stopped || !transcriptEnabled || !transcriptEndpoint || typeof MediaRecorder === "undefined") {
+    if (typeof MediaRecorder === "undefined") {
+      emit("tx-status", { message: "This WebView does not support MediaRecorder audio capture." });
+    }
+    return;
+  }
+  if (txFallbackRecorder) return;
+  const sourceBase = rawStream || localStream;
+  if (!sourceBase) return;
+  if (!txRecorderStream || !txRecorderStream.getAudioTracks?.().some((t) => t.readyState === "live")) {
+    try {
+      txRecorderStream = typeof sourceBase.clone === "function" ? sourceBase.clone() : sourceBase;
+    } catch (_) {
+      txRecorderStream = sourceBase;
+    }
+  }
+  txUsingRecorder = true;
+  const mime = pickSupportedRecorderMime();
+  try {
+    txFallbackChunks = [];
+    const startedMs = Date.now();
+    let rec;
+    try {
+      rec = mime ? new MediaRecorder(txRecorderStream, { mimeType: mime }) : new MediaRecorder(txRecorderStream);
+    } catch (_) {
+      rec = new MediaRecorder(txRecorderStream);
+    }
+    const effectiveMime = rec.mimeType || mime || "audio/webm";
+    rec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) txFallbackChunks.push(ev.data);
+    };
+    rec.onstop = () => {
+      const chunks = txFallbackChunks;
+      txFallbackChunks = [];
+      txFallbackRecorder = null;
+      if (!isMuted && chunks.length > 0) {
+        const blob = new Blob(chunks, { type: effectiveMime });
+        if (blob.size >= 350) {
+          uploadSpeechBlob(blob, effectiveMime, startedMs);
+        }
+      }
+      if (!stopped && transcriptEnabled && localStream && txUsingRecorder) {
+        startFallbackRecorderCycle(localStream);
+      }
+    };
+    // Emit a complete standalone audio container cleanly when stopped (avoids fragmented EBML clusters on Android WebView).
+    rec.start();
+    txFallbackRecorder = rec;
+    if (txSaved === 0 && txUploads === 0) {
+      txLastOutcome = "rec-listening";
+      emit("tx-status", { message: "Listening — speak clearly to transcribe." });
+    }
+    txFallbackStopTimer = setTimeout(() => {
+      try {
+        if (rec.state !== "inactive") rec.stop();
+      } catch (_) {}
+    }, 3400);
+  } catch (err) {
+    txFallbackRecorder = null;
+    txUsingRecorder = false;
+    emit("tx-status", { message: `Speech recorder unavailable (${err?.message || "not supported"}).` });
+  }
+}
+
+function stopTranscriptMonitor() {
+  if (txWatchdogTimer) {
+    clearTimeout(txWatchdogTimer);
+    txWatchdogTimer = null;
+  }
+  stopFallbackRecorder();
+  flushSpeechBuffer(true);
+  disconnectAudioContextTap();
+}
+
 function startTranscriptMonitor(rawStream) {
   if (!transcriptEndpoint) {
     txLastOutcome = "no-endpoint";
     return;
   }
+  stopTranscriptMonitor();
   txVoicedFrames = 0;
+  txSilentSinceMs = Date.now();
   try {
     txStream = typeof rawStream?.clone === "function" ? rawStream.clone() : rawStream;
   } catch (_) {
@@ -455,7 +490,7 @@ function startTranscriptMonitor(rawStream) {
   }
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) {
-    startFallbackRecorderCycle(txStream);
+    startFallbackRecorderCycle(localStream || rawStream);
     return;
   }
 
@@ -483,7 +518,7 @@ function startTranscriptMonitor(rawStream) {
     txZeroGain.gain.value = 0;
 
     txProcessor.onaudioprocess = (ev) => {
-      if (stopped || !transcriptEnabled || isMuted) {
+      if (stopped || !transcriptEnabled || isMuted || txUsingRecorder) {
         if (txSpeechActive) flushSpeechBuffer(true);
         return;
       }
@@ -499,24 +534,27 @@ function startTranscriptMonitor(rawStream) {
       txLatestRms = rms;
       const now = Date.now();
 
-      if (rms > 0.0025) {
+      if (rms > 0.0018) {
         txVoicedFrames += 1;
-        if (txVoicedFrames >= 3 && txFallbackRecorder) {
-          stopFallbackRecorder();
-        }
+        txSilentSinceMs = now;
         if (!txSpeechActive) {
           txSpeechActive = true;
           txWindowStartMs = now;
           txSpeechChunks = [...txPreRoll];
         }
         txLastSpeechMs = now;
+      } else if (!txUsingRecorder && now - txSilentSinceMs > 6000 && txUploads === 0) {
+        // Android hardware VoIP routing can silence ScriptProcessor PCM after call starts; switch cleanly to MediaRecorder.
+        disconnectAudioContextTap();
+        startFallbackRecorderCycle(localStream);
+        return;
       }
 
       if (txSpeechActive) {
         txSpeechChunks.push(copy);
         const elapsed = now - txWindowStartMs;
         const quietMs = now - txLastSpeechMs;
-        if ((elapsed >= 1400 && quietMs >= 750) || elapsed >= 4200) {
+        if ((elapsed >= 1400 && quietMs >= 750) || elapsed >= 4000) {
           flushSpeechBuffer(false);
         }
       } else {
@@ -529,17 +567,20 @@ function startTranscriptMonitor(rawStream) {
     txProcessor.connect(txZeroGain);
     txZeroGain.connect(txContext.destination);
     txLastOutcome = txContext.state === "running" ? "listening" : "ctx-wait";
+    emit("tx-status", { message: "Listening — speak clearly to transcribe." });
 
-    // On Android WebView hardware AEC can leave ScriptProcessor receiving zeros even while running.
-    // If real voiced PCM has not appeared within 1200ms, run continuous MediaRecorder chunking.
+    // On Android WebView, suspended AudioContext or hardware AEC can starve ScriptProcessor.
+    // If real voiced PCM has not appeared within 1200ms, disconnect AudioContext tap and switch cleanly to MediaRecorder.
     txWatchdogTimer = setTimeout(() => {
-      if (!stopped && transcriptEnabled && (txStream || localStream) && txVoicedFrames < 3 && !txFallbackRecorder) {
-        startFallbackRecorderCycle(txStream || localStream);
+      if (!stopped && transcriptEnabled && localStream && txVoicedFrames < 3 && !txFallbackRecorder) {
+        disconnectAudioContextTap();
+        startFallbackRecorderCycle(localStream);
       }
     }, 1200);
   } catch (err) {
     txLastOutcome = "init-err";
-    startFallbackRecorderCycle(txStream || rawStream);
+    disconnectAudioContextTap();
+    startFallbackRecorderCycle(localStream || rawStream);
     emit("tx-status", { message: `Using fallback audio recorder (${err?.message || "init"})` });
   }
 }
@@ -790,8 +831,12 @@ window.medliveAudio = {
   setTranscriptEnabled(enabled) {
     transcriptEnabled = !!enabled;
     if (txContext?.state === "suspended") txContext.resume().catch(() => {});
-    if (!transcriptEnabled && txSpeechActive) {
-      flushSpeechBuffer(true);
+    if (!transcriptEnabled) {
+      if (txSpeechActive) flushSpeechBuffer(true);
+      stopFallbackRecorder();
+      emit("tx-status", { message: "Transcription paused." });
+    } else if (localStream && !stopped && !txProcessor && !txFallbackRecorder) {
+      startTranscriptMonitor(localStream);
     }
   },
 };

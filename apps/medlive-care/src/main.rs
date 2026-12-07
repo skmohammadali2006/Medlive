@@ -222,6 +222,7 @@ async fn connect_doctor_audio_call(
 ) {
     audio_call_loading.set(true);
     audio_call_error.set(String::new());
+    document::eval("try{const A=window.AudioContext||window.webkitAudioContext;if(A&&(!window.__medliveAudioUnlockCtx||window.__medliveAudioUnlockCtx.state==='closed')){window.__medliveAudioUnlockCtx=new A();}if(window.__medliveAudioUnlockCtx&&window.__medliveAudioUnlockCtx.state==='suspended'){window.__medliveAudioUnlockCtx.resume().catch(()=>{});}}catch(_){}");
     document::eval(&doctor_ringtone_eval(false));
     let _ = medlive_location::stop_native_call_ringtone_async().await;
     if !medlive_location::check_microphone_permission_async().await {
@@ -970,7 +971,8 @@ fn App() -> Element {
         let lang = transcript_language.peek().clone();
         let enabled = !*transcript_paused.peek();
         document::eval(&format!(
-            "window.medliveAudio?.setTranscriptLanguage('{lang}');window.medliveAudio?.setTranscriptEnabled({});",
+            "window.__medlivePendingTxConfig={{language:'{lang}',enabled:{}}};window.medliveAudio?.setTranscriptLanguage('{lang}');window.medliveAudio?.setTranscriptEnabled({});",
+            if enabled { "true" } else { "false" },
             if enabled { "true" } else { "false" }
         ));
         let doctor_client = client.read().as_ref().cloned();

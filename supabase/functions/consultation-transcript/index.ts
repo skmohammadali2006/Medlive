@@ -119,43 +119,89 @@ async function transcribeWithGemini(
   const model = Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() || "gemini-2.5-flash";
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { text: prompt },
-            { inlineData: { mimeType, data: audioBase64 } },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: "application/json",
-      },
-    }),
-    signal: AbortSignal.timeout(15000),
-  });
+  const callGemini = async (includeThinkingBudget: boolean) => {
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.1,
+      responseMimeType: "application/json",
+    };
+    if (includeThinkingBudget) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+    return await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: prompt },
+              { inlineData: { mimeType, data: audioBase64 } },
+            ],
+          },
+        ],
+        generationConfig,
+      }),
+      signal: AbortSignal.timeout(25000),
+    });
+  };
+
+  let res = await callGemini(true);
+  if (res.status === 400) {
+    const firstErr = await res.text().catch(() => "");
+    if (/thinking/i.test(firstErr)) {
+      res = await callGemini(false);
+    } else {
+      console.error("Gemini transcribe error:", res.status, firstErr.slice(0, 240));
+      let detail = firstErr.slice(0, 120);
+      try {
+        const parsedErr = JSON.parse(firstErr);
+        detail = String(parsedErr?.error?.message ?? detail).slice(0, 120);
+      } catch {}
+      return {
+        configured: true,
+        spokenText: "",
+        detectedLanguage: "en",
+        englishTranslation: null,
+        errorReason: `Gemini ${res.status}${detail ? `: ${detail}` : ""}`,
+      };
+    }
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     console.error("Gemini transcribe error:", res.status, errText.slice(0, 240));
+    let detail = errText.slice(0, 120);
+    try {
+      const parsedErr = JSON.parse(errText);
+      detail = String(parsedErr?.error?.message ?? detail).slice(0, 120);
+    } catch {}
     return {
       configured: true,
       spokenText: "",
       detectedLanguage: "en",
       englishTranslation: null,
-      errorReason: `Gemini API ${res.status}`,
+      errorReason: `Gemini ${res.status}${detail ? `: ${detail}` : ""}`,
     };
   }
 
   const payload = await res.json();
-  const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+  const parts = Array.isArray(payload?.candidates?.[0]?.content?.parts)
+    ? payload.candidates[0].content.parts
+    : [];
+  const rawText = parts
+    .filter((p: Record<string, unknown>) => !p?.thought && typeof p?.text === "string")
+    .map((p: Record<string, unknown>) => String(p.text))
+    .join("\n")
+    .trim();
+
+  const stripped = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const jsonStart = stripped.indexOf("{");
+  const jsonEnd = stripped.lastIndexOf("}");
+  const jsonSlice = jsonStart >= 0 && jsonEnd > jsonStart ? stripped.slice(jsonStart, jsonEnd + 1) : stripped;
+
   try {
-    const parsed = JSON.parse(rawText) as {
+    const parsed = JSON.parse(jsonSlice) as {
       spoken_text?: string;
       detected_language?: string;
       english_translation?: string | null;
@@ -173,10 +219,16 @@ async function transcribeWithGemini(
       englishTranslation: lang === "en" ? null : (trans && trans !== spoken ? trans.slice(0, 3900) : null),
     };
   } catch {
-    const cleaned = String(rawText).trim().replace(/^```json|```$/g, "").trim();
+    if (/^\[(silence|noise|inaudible|music).*\]$/i.test(stripped)) {
+      return { configured: true, spokenText: "", detectedLanguage: "en", englishTranslation: null };
+    }
+    const textFieldMatch = stripped.match(/"spoken_text"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    const extracted = textFieldMatch
+      ? textFieldMatch[1].replace(/\\"/g, "\"").replace(/\\n/g, " ").trim()
+      : (stripped.startsWith("{") ? "" : stripped);
     return {
       configured: true,
-      spokenText: cleaned.startsWith("{") ? "" : cleaned.slice(0, 3900),
+      spokenText: extracted.slice(0, 3900),
       detectedLanguage: languageMode === "auto" ? "en" : languageMode,
       englishTranslation: null,
     };
@@ -450,7 +502,7 @@ Deno.serve(async (req: Request) => {
   }
 
   if (action === "transcribe-chunk" || action === "ingest-text") {
-    if (!["in_progress", "accepted", "completed"].includes(String(consultation.status))) {
+    if (!["in_progress", "accepted", "completed", "active"].includes(String(consultation.status))) {
       return reply(409, { error: "Live transcription is only active for started consultations." });
     }
 
@@ -491,7 +543,7 @@ Deno.serve(async (req: Request) => {
       if (!spokenText) return reply(200, { skipped: true, segment: null });
     } else {
       const audioBase64 = typeof input.audio_base64 === "string" ? input.audio_base64.trim() : "";
-      if (audioBase64.length < 120 || audioBase64.length > 1_800_000) {
+      if (audioBase64.length < 100 || audioBase64.length > 2_500_000) {
         return reply(200, { skipped: true, segment: null });
       }
       const mimeType = sanitizeAudioMime(input.mime_type);

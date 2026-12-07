@@ -26,8 +26,8 @@ const PRIVACY_VERSION: &str = "medlive-privacy-draft-v1";
 const AUDIO_CTX_UNLOCK_JS: &str = r#"(() => { try { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; if (!window.__medliveAudioUnlockCtx || window.__medliveAudioUnlockCtx.state === 'closed') { window.__medliveAudioUnlockCtx = new C(); } if (window.__medliveAudioUnlockCtx.state === 'suspended') { window.__medliveAudioUnlockCtx.resume().catch(() => {}); } } catch (_) {} })();"#;
 static PATIENT_BANNER_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn human_patient_call_status(status: &str) -> &'static str {
-    match status {
+fn human_patient_call_status(lang: &str, status: &str) -> &'static str {
+    let key = match status {
         "connected" | "connection connected" | "remote audio connected" => "On call",
         "network connected" | "network completed" => "Audio connected",
         "network checking" | "connection connecting" => "Connecting…",
@@ -41,7 +41,8 @@ fn human_patient_call_status(status: &str) -> &'static str {
         "ended" | "call declined" => "Call ended",
         "not connected" => "Preparing audio room",
         _ => "Audio consultation",
-    }
+    };
+    crate::i18n::tr(lang, key)
 }
 
 fn decode_stored_patient_bundle(raw: &str) -> Option<(AuthSession, Option<PatientProfile>)> {
@@ -307,6 +308,7 @@ async fn connect_consultation_audio_call(
 ) {
     audio_call_loading.set(true);
     audio_call_error.set(String::new());
+    document::eval("try{const A=window.AudioContext||window.webkitAudioContext;if(A&&(!window.__medliveAudioUnlockCtx||window.__medliveAudioUnlockCtx.state==='closed')){window.__medliveAudioUnlockCtx=new A();}if(window.__medliveAudioUnlockCtx&&window.__medliveAudioUnlockCtx.state==='suspended'){window.__medliveAudioUnlockCtx.resume().catch(()=>{});}}catch(_){}");
     let _ = medlive_location::stop_native_call_ringtone_async().await;
     if !medlive_location::check_microphone_permission_async().await {
         let _ = medlive_location::request_microphone_permission_async().await;
@@ -473,7 +475,6 @@ fn App() -> Element {
     let mut wallet_error = use_signal(|| None::<String>);
     let mut wallet_notice = use_signal(|| None::<String>);
     let mut walk_open = use_signal(|| false);
-    let mut walk_reminder = use_signal(medlive_location::WalkReminderSettings::default);
     let mut walk_summary = use_signal(|| None::<medlive_supabase::WalkSummary>);
     let mut walk_device = use_signal(medlive_location::DeviceStepSnapshot::default);
     let mut walk_busy = use_signal(|| false);
@@ -481,9 +482,7 @@ fn App() -> Element {
     let mut walk_notice = use_signal(|| None::<String>);
     let mut walk_chart_days = use_signal(|| 7usize);
     let mut walk_selected_date = use_signal(|| None::<String>);
-    let mut walk_manual_open = use_signal(|| false);
     let mut walk_history_tab = use_signal(|| "calendar".to_string());
-    let mut walk_manual_steps_input = use_signal(|| "1000".to_string());
     let mut walk_withdraw_tab = use_signal(|| "wallet".to_string());
     let mut walk_coins_input = use_signal(|| "100".to_string());
     let mut walk_withdraw_dest = use_signal(String::new);
@@ -905,7 +904,8 @@ fn App() -> Element {
         let lang = transcript_language.peek().clone();
         let enabled = !*transcript_paused.peek();
         document::eval(&format!(
-            "window.medliveAudio?.setTranscriptLanguage('{lang}');window.medliveAudio?.setTranscriptEnabled({});",
+            "window.__medlivePendingTxConfig={{language:'{lang}',enabled:{}}};window.medliveAudio?.setTranscriptLanguage('{lang}');window.medliveAudio?.setTranscriptEnabled({});",
+            if enabled { "true" } else { "false" },
             if enabled { "true" } else { "false" }
         ));
         let patient_client = api.read().as_ref().ok().cloned();
@@ -1248,18 +1248,15 @@ fn App() -> Element {
                 }
             }
             let current_reminder = medlive_location::get_walk_reminder_settings_async().await;
-            let synced_reminder = if current_reminder.enabled {
-                medlive_location::schedule_walk_reminder_async(
+            if current_reminder.enabled {
+                let _ = medlive_location::schedule_walk_reminder_async(
                     true,
                     current_reminder.hour,
                     current_reminder.minute,
                     10000,
                 )
-                .await
-            } else {
-                current_reminder
-            };
-            walk_reminder.set(synced_reminder);
+                .await;
+            }
 
             if let Some(pending_raw) = medlive_location::consume_pending_push_intent() {
                 if let Some(push) = medlive_location::parse_push_event(&pending_raw) {
@@ -1518,7 +1515,7 @@ fn App() -> Element {
                         notice.set(None);
                         screen.set(Screen::SignUp);
                     },
-                    "Create your account"
+                    {crate::i18n::tr(&language(), "Create your account")}
                 }
                 button {
                     class: "ml-button ml-button--secondary ml-button--block ml-auth-secondary",
@@ -1527,10 +1524,10 @@ fn App() -> Element {
                         notice.set(None);
                         screen.set(Screen::SignIn);
                     },
-                    "I already have an account"
+                    {crate::i18n::tr(&language(), "I already have an account")}
                 }
                 p { class: "ml-auth-footnote",
-                    "Medlive is not an emergency response service. For a life-threatening emergency in India, call 112."
+                    {crate::i18n::tr(&language(), "Medlive is not an emergency response service. For a life-threatening emergency in India, call 112.")}
                 }
                 a {
                     class: "ml-auth-emergency",
@@ -1540,7 +1537,7 @@ fn App() -> Element {
                             evt.prevent_default();
                         }
                     },
-                    "Call emergency services · 112"
+                    {crate::i18n::tr(&language(), "Call emergency services · 112")}
                 }
             }
         },
@@ -1716,11 +1713,15 @@ fn App() -> Element {
                                 is_loading.set(false);
                             });
                         },
-                        if is_loading() { "Creating account…" } else { "Create account" }
+                        if is_loading() {
+                            {crate::i18n::tr(&language(), "Creating account…")}
+                        } else {
+                            {crate::i18n::tr(&language(), "Create account")}
+                        }
                     }
                 }
                 p { class: "ml-auth-switch",
-                    "Already registered? "
+                    {crate::i18n::tr(&language(), "Already registered? ")}
                     button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "Sign in")} }
                 }
             }
@@ -1820,11 +1821,15 @@ fn App() -> Element {
                                 is_loading.set(false);
                             });
                         },
-                        if is_loading() { "Signing in…" } else { "Sign in" }
+                        if is_loading() {
+                            {crate::i18n::tr(&language(), "Signing in…")}
+                        } else {
+                            {crate::i18n::tr(&language(), "Sign in")}
+                        }
                     }
                 }
                 p { class: "ml-auth-switch",
-                    "New to Medlive? "
+                    {crate::i18n::tr(&language(), "New to Medlive? ")}
                     button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Create account")} }
                 }
             }
@@ -1891,7 +1896,11 @@ fn App() -> Element {
                                 is_loading.set(false);
                             });
                         },
-                        if is_loading() { "Sending…" } else { "Send recovery email" }
+                        if is_loading() {
+                            {crate::i18n::tr(&language(), "Sending…")}
+                        } else {
+                            {crate::i18n::tr(&language(), "Send recovery email")}
+                        }
                     }
                 }
             }
@@ -2067,14 +2076,18 @@ fn App() -> Element {
                                 is_loading.set(false);
                             });
                         },
-                        if is_loading() { "Saving profile…" } else { "Save and continue" }
+                        if is_loading() {
+                            {crate::i18n::tr(&language(), "Saving profile…")}
+                        } else {
+                            {crate::i18n::tr(&language(), "Save and continue")}
+                        }
                     }
                     if !is_new_profile() {
                         button {
                             class: "ml-button ml-button--secondary ml-button--block",
                             disabled: is_loading(),
                             onclick: move |_| { error.set(None); screen.set(Screen::Main); },
-                            "Cancel"
+                            {crate::i18n::tr(&language(), "Cancel")}
                         }
                     }
                 }
@@ -2093,7 +2106,7 @@ fn App() -> Element {
         rsx! {
             div { class: "ml-call-panel ml-call-panel--ringing", role: "status",
                 div { class: "ml-call-top",
-                    span { class: "ml-small ml-muted", style: "font-weight:700;", "Connecting doctor…" }
+                    span { class: "ml-small ml-muted", style: "font-weight:700;", {crate::i18n::tr(&language(), "Connecting doctor…")} }
                 }
                 div { class: "ml-call-hero-row",
                     div { class: "ml-call-icon-orb",
@@ -2101,12 +2114,12 @@ fn App() -> Element {
                     }
                     div { style: "min-width:0;flex:1;",
                         h2 { class: "ml-section-title",
-                            {matched.as_ref().map(|d| d.full_name.clone()).unwrap_or_else(|| "Finding an available doctor".to_string())}
+                            {matched.as_ref().map(|d| d.full_name.clone()).unwrap_or_else(|| crate::i18n::tr(&language(), "Finding an available doctor").to_string())}
                         }
                         if let Some(status_text) = stage {
                             p { class: "ml-small ml-muted", "{status_text}" }
                         } else {
-                            p { class: "ml-small ml-muted", "Verified online doctors are being notified" }
+                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Verified online doctors are being notified")} }
                         }
                     }
                 }
@@ -2115,9 +2128,9 @@ fn App() -> Element {
                         SvgIcon { icon: ClinicalIcon::Location, size: 14 }
                         span {
                             if let Some(km) = doc.distance_km {
-                                "{km:.1} km away · Paid via MedLive Wallet"
+                                {format!("{km:.1} {}", crate::i18n::tr(&language(), "km away · Paid via MedLive Wallet"))}
                             } else {
-                                "Nearby verified doctor · Paid via MedLive Wallet"
+                                {crate::i18n::tr(&language(), "Nearby verified doctor · Paid via MedLive Wallet")}
                             }
                         }
                     }
@@ -2131,6 +2144,7 @@ fn App() -> Element {
                             let active_session = session.peek().clone();
                             let consultation_id = active_req_id.clone();
                             let (doctor_url, doctor_key) = doctor_endpoint_config();
+                            let cancelled_msg = crate::i18n::tr(&language(), "Live call request cancelled. ₹200 refunded to your MedLive Wallet.").to_string();
                             live_call_request_id.set(None);
                             live_call_stage.set(None);
                             matched_doctor_preview.set(None);
@@ -2149,11 +2163,11 @@ fn App() -> Element {
                                         session.set(Some(cur_session));
                                     }
                                 }
-                                request_notice.set(Some("Live call request cancelled. ₹200 refunded to your MedLive Wallet.".to_string()));
+                                request_notice.set(Some(cancelled_msg));
                             });
                         },
                         SvgIcon { icon: ClinicalIcon::PhoneOff, size: 15 }
-                        span { "Cancel request" }
+                        span { {crate::i18n::tr(&language(), "Cancel request")} }
                     }
                 }
             }
@@ -2232,11 +2246,16 @@ fn App() -> Element {
         let active_call = active_audio_call();
         let active_req = live_call_request_id();
         let live_stage = live_call_stage();
+        let lang_now = language();
         let first_slide = if active_call.is_some() {
             PeekBannerItem {
-                title: format!("Audio Consultation\n{}", audio_call_status()),
-                cta_label: "Open Room".to_string(),
-                footer: "Encrypted live audio & chat in progress".to_string(),
+                title: format!(
+                    "{}\n{}",
+                    crate::i18n::tr(&lang_now, "Audio consultation"),
+                    human_patient_call_status(&lang_now, &audio_call_status())
+                ),
+                cta_label: crate::i18n::tr(&lang_now, "Open Room").to_string(),
+                footer: crate::i18n::tr(&lang_now, "Encrypted live audio & chat in progress").to_string(),
                 tone: PeekBannerTone::Teal,
                 is_live: false,
                 live_label: None,
@@ -2247,10 +2266,10 @@ fn App() -> Element {
         } else if active_req.is_some() {
             PeekBannerItem {
                 title: matched_doctor_preview()
-                    .map(|d| format!("Ringing\n{}", d.full_name))
-                    .unwrap_or_else(|| "Contacting Nearest\nOnline Doctor".to_string()),
-                cta_label: "Track Live".to_string(),
-                footer: live_stage.unwrap_or_else(|| "Contacting nearby available doctor".to_string()),
+                    .map(|d| format!("{}\n{}", crate::i18n::tr(&lang_now, "Ringing"), d.full_name))
+                    .unwrap_or_else(|| crate::i18n::tr(&lang_now, "Contacting Nearest\nOnline Doctor").to_string()),
+                cta_label: crate::i18n::tr(&lang_now, "Track Live").to_string(),
+                footer: live_stage.unwrap_or_else(|| crate::i18n::tr(&lang_now, "Contacting nearby available doctor").to_string()),
                 tone: PeekBannerTone::Blue,
                 is_live: false,
                 live_label: None,
@@ -2260,9 +2279,16 @@ fn App() -> Element {
             }
         } else {
             PeekBannerItem {
-                title: "Instant Care by\nVerified Doctors".to_string(),
-                cta_label: if consultation_request_busy() { "Contacting…".to_string() } else { "Call Doctor".to_string() },
-                footer: format!("₹200 per consult · Wallet balance {wallet_balance_display}"),
+                title: crate::i18n::tr(&lang_now, "Instant Care by\nVerified Doctors").to_string(),
+                cta_label: if consultation_request_busy() {
+                    crate::i18n::tr(&lang_now, "Contacting…").to_string()
+                } else {
+                    crate::i18n::tr(&lang_now, "Call Doctor").to_string()
+                },
+                footer: format!(
+                    "{}: {wallet_balance_display}",
+                    crate::i18n::tr(&lang_now, "MedLive Wallet")
+                ),
                 tone: PeekBannerTone::Blue,
                 is_live: false,
                 live_label: None,
@@ -2274,9 +2300,15 @@ fn App() -> Element {
         let default_slides = vec![
             first_slide.clone(),
             PeekBannerItem {
-                title: "Prescriptions &\nHealth Locker".to_string(),
-                cta_label: "Open Vault".to_string(),
-                footer: format!("{} Rx PDFs · {} uploaded files", patient_prescriptions().len(), health_records().len()),
+                title: crate::i18n::tr(&lang_now, "Prescriptions &\nHealth Locker").to_string(),
+                cta_label: crate::i18n::tr(&lang_now, "Open Vault").to_string(),
+                footer: format!(
+                    "{} {} · {} {}",
+                    patient_prescriptions().len(),
+                    crate::i18n::tr(&lang_now, "Prescriptions"),
+                    health_records().len(),
+                    crate::i18n::tr(&lang_now, "files")
+                ),
                 tone: PeekBannerTone::Purple,
                 is_live: false,
                 live_label: None,
@@ -2285,9 +2317,9 @@ fn App() -> Element {
                 icon: ClinicalIcon::Prescription,
             },
             PeekBannerItem {
-                title: "24/7 Urgent\nHelpline 112".to_string(),
-                cta_label: "Call 112".to_string(),
-                footer: "Direct ambulance & emergency response".to_string(),
+                title: crate::i18n::tr(&lang_now, "24/7 Urgent\nHelpline 112").to_string(),
+                cta_label: crate::i18n::tr(&lang_now, "Call 112").to_string(),
+                footer: crate::i18n::tr(&lang_now, "Direct ambulance & emergency response").to_string(),
                 tone: PeekBannerTone::Teal,
                 is_live: false,
                 live_label: None,
@@ -2367,9 +2399,9 @@ fn App() -> Element {
                         rsx! {
                             div { class: "ml-search-panel",
                                 div { class: "ml-search-panel-head",
-                                    span { "Search results for \"{trimmed_q}\"" }
+                                    span { {format!("{}: \"{trimmed_q}\"", crate::i18n::tr(&language(), "Search results for"))} }
                                     if doctor_search_busy() {
-                                        span { "Searching…" }
+                                        span { {crate::i18n::tr(&language(), "Searching…")} }
                                     } else {
                                         button {
                                             class: "ml-section-link",
@@ -2377,7 +2409,7 @@ fn App() -> Element {
                                                 symptom_query.set(String::new());
                                                 doctor_search_results.set(Vec::new());
                                             },
-                                            "Clear"
+                                            {crate::i18n::tr(&language(), "Clear")}
                                         }
                                     }
                                 }
@@ -2415,8 +2447,8 @@ fn App() -> Element {
                                             SvgIcon { icon: ClinicalIcon::Sparkles, size: 17 }
                                         }
                                         div {
-                                            strong { class: "ml-small", "Ask CareCore AI about \"{trimmed_q}\"" }
-                                            p { class: "ml-small ml-muted", "Instant symptom triage & doctor recommendation" }
+                                            strong { class: "ml-small", {format!("{}: \"{trimmed_q}\"", crate::i18n::tr(&language(), "Ask CareCore AI about"))} }
+                                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Instant symptom triage & doctor recommendation")} }
                                         }
                                     }
                                     SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
@@ -2454,7 +2486,7 @@ fn App() -> Element {
                                                         div { class: "ml-search-doc-avatar", "{doc_initials}" }
                                                         div { style: "min-width:0;",
                                                             strong { class: "ml-small", "{doc_name}" }
-                                                            p { class: "ml-small ml-muted", "{doc_spec} · {doc.years_experience} yrs · {doc_loc}" }
+                                                            p { class: "ml-small ml-muted", {format!("{} · {} {} · {doc_loc}", crate::i18n::tr(&language(), doc_spec.as_str()), doc.years_experience, crate::i18n::tr(&language(), "yrs"))} }
                                                         }
                                                     }
                                                     if online_now {
@@ -2499,7 +2531,7 @@ fn App() -> Element {
                                                 },
                                                 div {
                                                     strong { class: "ml-small", "{diag}" }
-                                                    p { class: "ml-small ml-muted", "Prescription PDF" }
+                                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Prescription PDF")} }
                                                 }
                                                 SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
                                             }
@@ -2524,8 +2556,8 @@ fn App() -> Element {
                                                         selected.set(UserTab::Call);
                                                     },
                                                     div {
-                                                        strong { class: "ml-small", "{title}" }
-                                                        p { class: "ml-small ml-muted", "{spec} consultation" }
+                                                        strong { class: "ml-small", {crate::i18n::tr(&language(), title.as_str())} }
+                                                        p { class: "ml-small ml-muted", {format!("{} · {}", crate::i18n::tr(&language(), spec.as_str()), crate::i18n::tr(&language(), "consultation"))} }
                                                     }
                                                     SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
                                                 }
@@ -2543,12 +2575,12 @@ fn App() -> Element {
                 if active_audio_call().is_some() {
                     div { class: "ml-audio-dock",
                         div { class: "ml-call-top",
-                            span { class: "ml-small", style: "font-weight:700;color:var(--color-text-secondary);", "Audio call" }
+                            span { class: "ml-small", style: "font-weight:700;color:var(--color-text-secondary);", {crate::i18n::tr(&language(), "Audio call")} }
                             button {
                                 class: "ml-button ml-button--primary",
                                 style: "width:auto; min-height:34px; padding:0 14px; font-size:12.5px;",
                                 onclick: move |_| selected.set(UserTab::Activity),
-                                "Open room"
+                                {crate::i18n::tr(&language(), "Open room")}
                             }
                         }
                         div { class: "ml-call-hero-row",
@@ -2556,8 +2588,8 @@ fn App() -> Element {
                                 SvgIcon { icon: ClinicalIcon::Mic, size: 20 }
                             }
                             div { style: "min-width:0;flex:1;",
-                                h2 { class: "ml-section-title", "Audio consultation" }
-                                p { class: "ml-small ml-muted", {human_patient_call_status(&audio_call_status())} }
+                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Audio consultation")} }
+                                p { class: "ml-small ml-muted", {human_patient_call_status(&language(), &audio_call_status())} }
                             }
                         }
                     }
@@ -2565,8 +2597,8 @@ fn App() -> Element {
                 div { class: "ml-bento-sheet",
                     div { class: "ml-bento-hero-grid",
                         BentoHeroTile {
-                            title: "Instant Audio\nConsultation".to_string(),
-                            subtitle: if consultation_request_busy() { Some("Connecting…".to_string()) } else { None },
+                            title: crate::i18n::tr(&language(), "Instant Audio\nConsultation").to_string(),
+                            subtitle: if consultation_request_busy() { Some(crate::i18n::tr(&language(), "Connecting…").to_string()) } else { None },
                             image: asset!("/assets/hero-instant-consult.jpg"),
                             on_click: move |_| {
                                 let inferred = selected_specialty()
@@ -2588,8 +2620,8 @@ fn App() -> Element {
                             },
                         }
                         BentoHeroTile {
-                            title: "Health Vault &\nPrescriptions".to_string(),
-                            subtitle: Some(format!("{} files", health_records().len() + patient_prescriptions().len())),
+                            title: crate::i18n::tr(&language(), "Health Vault &\nPrescriptions").to_string(),
+                            subtitle: Some(format!("{} {}", health_records().len() + patient_prescriptions().len(), crate::i18n::tr(&language(), "files"))),
                             image: asset!("/assets/hero-health-vault.jpg"),
                             on_click: move |_| {
                                 health_section.set("records".to_string());
@@ -2600,17 +2632,17 @@ fn App() -> Element {
                     div { class: "ml-bento-sub-grid",
                         BentoSubTile {
                             icon: ClinicalIcon::PhoneCall,
-                            label: "Consult\nDesk".to_string(),
+                            label: crate::i18n::tr(&language(), "Consult\nDesk").to_string(),
                             on_click: move |_| selected.set(UserTab::Call),
                         }
                         BentoSubTile {
                             icon: ClinicalIcon::Activity,
-                            label: "My\nVisits".to_string(),
+                            label: crate::i18n::tr(&language(), "My\nVisits").to_string(),
                             on_click: move |_| selected.set(UserTab::Activity),
                         }
                         BentoSubTile {
                             icon: ClinicalIcon::Prescription,
-                            label: "Rx\nPDFs".to_string(),
+                            label: crate::i18n::tr(&language(), "Rx\nPDFs").to_string(),
                             on_click: move |_| {
                                 health_section.set("prescriptions".to_string());
                                 selected.set(UserTab::Health);
@@ -2618,9 +2650,9 @@ fn App() -> Element {
                         }
                         BentoSubTile {
                             icon: ClinicalIcon::Emergency,
-                            label: "Urgent\nHelp".to_string(),
+                            label: crate::i18n::tr(&language(), "Urgent\nHelp").to_string(),
                             highlight_navy: false,
-                            tag: Some("112 SOS".to_string()),
+                            tag: Some(crate::i18n::tr(&language(), "112 SOS").to_string()),
                             tag_sos: true,
                             on_click: move |_| {
                                 medlive_location::open_dialer("112");
@@ -2673,8 +2705,8 @@ fn App() -> Element {
                                 SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
                             }
                             div {
-                                strong { class: "ml-small", "Selected: {specialty_label}" }
-                                p { class: "ml-small ml-muted", "Tap to call the nearest online doctor now" }
+                                strong { class: "ml-small", {format!("{}: {}", crate::i18n::tr(&language(), "Selected"), crate::i18n::tr(&language(), specialty_label.as_str()))} }
+                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Tap to call the nearest online doctor now")} }
                             }
                         }
                         div { style: "display:flex;align-items:center;gap:8px;",
@@ -2684,7 +2716,7 @@ fn App() -> Element {
                                     selected_concern.set(None);
                                     selected_specialty.set(None);
                                 },
-                                "Clear"
+                                {crate::i18n::tr(&language(), "Clear")}
                             }
                             button {
                                 class: "ml-strip-arrow",
@@ -2722,27 +2754,27 @@ fn App() -> Element {
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Consult by health concern" }
-                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Call), "Consult desk >" }
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Consult by health concern")} }
+                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Call), {crate::i18n::tr(&language(), "Consult desk >")} }
                     }
                     div { class: "ml-specialty-sheet",
                         div { class: "ml-segmented",
                             button {
                                 class: if concern_group() != "specialist" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                 onclick: move |_| concern_group.set("general".to_string()),
-                                "General Care"
+                                {crate::i18n::tr(&language(), "General Care")}
                             }
                             button {
                                 class: if concern_group() == "specialist" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                 onclick: move |_| concern_group.set("specialist".to_string()),
-                                "Specialist Care"
+                                {crate::i18n::tr(&language(), "Specialist Care")}
                             }
                         }
                         div { class: "ml-concern-rail",
                             {matched_concerns.into_iter().map(|concern| {
                                 let concern_id = concern.id.to_string();
                                 let concern_specialty = concern.specialty.to_string();
-                                let concern_label = concern.label.to_string();
+                                let concern_label = crate::i18n::tr(&language(), concern.label).to_string();
                                 let is_selected = selected_concern().as_deref() == Some(concern.id);
                                 let thumb = concern_thumbnail(concern.id);
                                 let fallback_style = format!("background:{}; color:{};", concern.tint_bg, concern.tint_fg);
@@ -2775,8 +2807,8 @@ fn App() -> Element {
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Recent care" }
-                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Activity), "Explore all >" }
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Recent care")} }
+                        button { class: "ml-section-link", onclick: move |_| selected.set(UserTab::Activity), {crate::i18n::tr(&language(), "Explore all >")} }
                     }
                     if consultations().is_empty() {
                         button {
@@ -2788,10 +2820,10 @@ fn App() -> Element {
                                 }
                                 div {
                                     div { style: "display:flex;align-items:center;gap:6px;",
-                                        strong { class: "ml-small", "Need medical advice?" }
-                                        StatusPill { label: "Online".to_string(), tone: Some("success".to_string()) }
+                                        strong { class: "ml-small", {crate::i18n::tr(&language(), "Need medical advice?")} }
+                                        StatusPill { label: crate::i18n::tr(&language(), "Online").to_string(), tone: Some("success".to_string()) }
                                     }
-                                    p { class: "ml-small ml-muted", "Speak directly with an available verified doctor" }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Speak directly with an available verified doctor")} }
                                 }
                             }
                             div { class: "ml-strip-arrow",
@@ -2801,14 +2833,16 @@ fn App() -> Element {
                     } else {
                         div { class: "ml-feed-rail",
                             {consultations().into_iter().take(4).map(|item| {
-                                let title = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
-                                let status_label = item.status.replace('_', " ").to_uppercase();
+                                let title_raw = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+                                let title = crate::i18n::tr(&language(), title_raw.as_str()).to_string();
+                                let status_key = item.status.replace('_', " ");
+                                let status_label = crate::i18n::tr(&language(), status_key.as_str()).to_uppercase();
                                 let tone = match item.status.as_str() {
                                     "in_progress" | "accepted" | "completed" => "success",
                                     "declined" | "expired" | "cancelled" => "danger",
                                     _ => "info",
                                 };
-                                let subtitle = item.symptoms_summary.clone().unwrap_or_else(|| "Verified consultation record".to_string());
+                                let subtitle = item.symptoms_summary.clone().unwrap_or_else(|| crate::i18n::tr(&language(), "Verified consultation record").to_string());
                                 let item_id_home = item.id.clone();
                                 rsx! {
                                     button {
@@ -2835,7 +2869,7 @@ fn App() -> Element {
                                         }
                                         p { class: "ml-small ml-muted", "{subtitle}" }
                                         div { class: "ml-divider" }
-                                        span { class: "ml-small", style: "color:var(--color-accent);font-weight:700;", "Open Summary & Records →" }
+                                        span { class: "ml-small", style: "color:var(--color-accent);font-weight:700;", {crate::i18n::tr(&language(), "Open Summary & Records →")} }
                                     }
                                 }
                             })}
@@ -2844,8 +2878,8 @@ fn App() -> Element {
                 }
                 section { class: "ml-section",
                     div { class: "ml-section-head",
-                        h2 { class: "ml-section-title", "Free Doctor Q&A" }
-                        button { class: "ml-section-link", onclick: move |_| qa_open.set(true), "Explore all >" }
+                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Free Doctor Q&A")} }
+                        button { class: "ml-section-link", onclick: move |_| qa_open.set(true), {crate::i18n::tr(&language(), "Explore all >")} }
                     }
                     {
                         let feed_items = if qa_questions().is_empty() { default_curated_qa_items() } else { qa_questions() };
@@ -2854,7 +2888,7 @@ fn App() -> Element {
                                 {feed_items.into_iter().take(5).map(|q| {
                                     let q_id = q.id.clone();
                                     let is_answered = q.status == "answered" || !q.answers.is_empty();
-                                    let q_time = q.created_at.as_deref().map(|s| if s.len() > 10 { "Recent" } else { s }).unwrap_or("Recent");
+                                    let q_time = q.created_at.as_deref().map(|s| if s.len() > 10 { crate::i18n::tr(&language(), "Recent") } else { s }).unwrap_or_else(|| crate::i18n::tr(&language(), "Recent"));
                                     let top_answer = q.answers.first().cloned();
                                     let is_real_id = !q_id.starts_with("curated-");
                                     rsx! {
@@ -2875,11 +2909,11 @@ fn App() -> Element {
                                                     span { style: "color:var(--color-accent);display:grid;place-items:center;",
                                                         SvgIcon { icon: ClinicalIcon::Users, size: 15 }
                                                     }
-                                                    span { class: "ml-small", style: "font-weight:700;", "Community Question" }
+                                                    span { class: "ml-small", style: "font-weight:700;", {crate::i18n::tr(&language(), "Community Question")} }
                                                     span { class: "ml-small ml-muted", "· {q_time}" }
                                                 }
                                                 StatusPill {
-                                                    label: if is_answered { "Answered".to_string() } else { "Open".to_string() },
+                                                    label: crate::i18n::tr(&language(), if is_answered { "Answered" } else { "Open" }).to_string(),
                                                     tone: Some(if is_answered { "success" } else { "warning" }.to_string()),
                                                 }
                                             }
@@ -2890,19 +2924,19 @@ fn App() -> Element {
                                                     rsx! {
                                                         div { class: "ml-qa-doc-row",
                                                             div { class: "ml-qa-doc-avatar", "{initials}" }
-                                                            span { class: "ml-small", style: "font-weight:700;", "Dr. {ans.doctor_name} · {ans.doctor_specialty} →" }
+                                                            span { class: "ml-small", style: "font-weight:700;", {format!("Dr. {} · {} →", ans.doctor_name, crate::i18n::tr(&language(), ans.doctor_specialty.as_str()))} }
                                                         }
                                                     }
                                                 }
                                             } else {
-                                                span { class: "ml-small ml-muted", "Category: {q.specialty} · Awaiting doctor reply" }
+                                                span { class: "ml-small ml-muted", {format!("{}: {} · {}", crate::i18n::tr(&language(), "Category"), crate::i18n::tr(&language(), q.specialty.as_str()), crate::i18n::tr(&language(), "Awaiting doctor reply"))} }
                                             }
                                             div { class: "ml-qa-foot",
                                                 span { style: "display:inline-flex;align-items:center;gap:5px;",
                                                     SvgIcon { icon: ClinicalIcon::Eye, size: 14 }
-                                                    span { "{q.views_count} views" }
+                                                    span { {format!("{} {}", q.views_count, crate::i18n::tr(&language(), "views"))} }
                                                 }
-                                                span { style: "color:var(--color-accent);font-weight:700;", "Read answer" }
+                                                span { style: "color:var(--color-accent);font-weight:700;", {crate::i18n::tr(&language(), "Read answer")} }
                                             }
                                         }
                                     }
@@ -2919,10 +2953,10 @@ fn App() -> Element {
                             }
                             div { style: "min-width:0;",
                                 div { style: "display:flex;align-items:center;gap:6px;",
-                                    strong { class: "ml-small", "Got a health question?" }
-                                    span { class: "ml-qa-free-badge", "Free" }
+                                    strong { class: "ml-small", {crate::i18n::tr(&language(), "Got a health question?")} }
+                                    span { class: "ml-qa-free-badge", {crate::i18n::tr(&language(), "Free")} }
                                 }
-                                p { class: "ml-small ml-muted", "Ask verified doctors and browse expert answers" }
+                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Ask verified doctors and browse expert answers")} }
                             }
                         }
                         div { class: "ml-qa-arrow-btn",
@@ -2939,26 +2973,25 @@ fn App() -> Element {
             section { class: "ml-main is-subtab",
                 div { class: "ml-page-top",
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Call a doctor")} }
-                    p { class: "ml-small ml-muted", style: "margin:4px 0 0;", "Private audio consultation & digital prescription in minutes." }
                 }
                 {render_live_call_banner()}
                 div { class: "ml-step-strip",
                     div { class: "ml-step-pill",
-                        strong { "1. Select Concern" }
-                        span { "Pick area or type" }
+                        strong { {crate::i18n::tr(&language(), "1. Select Concern")} }
+                        span { {crate::i18n::tr(&language(), "Pick area or type")} }
                     }
                     div { class: "ml-step-pill",
-                        strong { "2. Audio Connect" }
-                        span { "Verified MD online" }
+                        strong { {crate::i18n::tr(&language(), "2. Audio Connect")} }
+                        span { {crate::i18n::tr(&language(), "Verified MD online")} }
                     }
                     div { class: "ml-step-pill",
-                        strong { "3. Signed Rx PDF" }
-                        span { "Saved to Health" }
+                        strong { {crate::i18n::tr(&language(), "3. Signed Rx PDF")} }
+                        span { {crate::i18n::tr(&language(), "Saved to Health")} }
                     }
                 }
                 div { class: "ml-card ml-list",
                     div { class: "ml-request-head",
-                        strong { class: "ml-small", "What brings you in today?" }
+                        strong { class: "ml-small", {crate::i18n::tr(&language(), "What brings you in today?")} }
                         if let Some(sel) = selected_specialty() {
                             button {
                                 class: "ml-section-link",
@@ -2966,7 +2999,7 @@ fn App() -> Element {
                                     selected_concern.set(None);
                                     selected_specialty.set(None);
                                 },
-                                "{sel} ×"
+                                {format!("{} ×", crate::i18n::tr(&language(), sel.as_str()))}
                             }
                         }
                     }
@@ -2974,7 +3007,7 @@ fn App() -> Element {
                         {CLINICAL_CONCERNS.iter().map(|concern| {
                             let concern_id = concern.id.to_string();
                             let concern_specialty = concern.specialty.to_string();
-                            let concern_label = concern.label.to_string();
+                            let concern_label = crate::i18n::tr(&language(), concern.label).to_string();
                             let is_selected = selected_concern().as_deref() == Some(concern.id);
                             let thumb = concern_thumbnail(concern.id);
                             let fallback_style = format!("background:{}; color:{};", concern.tint_bg, concern.tint_fg);
@@ -3003,11 +3036,12 @@ fn App() -> Element {
                             }
                         })}
                     }
-                    label { class: "ml-field-label", "Describe your symptoms (optional)" }
+                    label { class: "ml-field-label", {crate::i18n::tr(&language(), "Describe your symptoms (optional)")} }
                     div { class: "ml-symptom-quick-row",
                         for chip in ["Fever & chills", "Cough / throat", "Headache", "Stomach pain", "Skin rash"] {
                             {
                                 let chip_s = chip.to_string();
+                                let chip_label = crate::i18n::tr(&language(), chip);
                                 rsx! {
                                     button {
                                         key: "{chip_s}",
@@ -3022,7 +3056,7 @@ fn App() -> Element {
                                                 symptom_query.set(format!("{trimmed}, {chip_s}"));
                                             }
                                         },
-                                        "+ {chip}"
+                                        "+ {chip_label}"
                                     }
                                 }
                             }
@@ -3032,19 +3066,19 @@ fn App() -> Element {
                         class: "ml-textarea",
                         rows: 3,
                         value: "{symptom_query}",
-                        placeholder: "Briefly describe how you are feeling (duration, fever, pain, allergies)…",
+                        placeholder: {crate::i18n::tr(&language(), "Briefly describe how you are feeling (duration, fever, pain, allergies)…")},
                         oninput: move |e| symptom_query.set(e.value()),
                     }
                     div { class: if wallet_balance_paise < 20_000 { "ml-wallet-bar is-low" } else { "ml-wallet-bar" },
                         div { style: "display:flex;align-items:center;gap:10px;min-width:0;",
                             div { class: "ml-acct-row-icon", SvgIcon { icon: ClinicalIcon::Wallet, size: 18 } }
                             div { style: "min-width:0;",
-                                strong { class: "ml-small", "MedLive Wallet: {wallet_balance_display}" }
+                                strong { class: "ml-small", {format!("{}: {wallet_balance_display}", crate::i18n::tr(&language(), "MedLive Wallet"))} }
                                 p { class: "ml-small ml-muted",
                                     if wallet_balance_paise < 20_000 {
-                                        "Add at least ₹200 to place a paid doctor call"
+                                        {crate::i18n::tr(&language(), "Add at least ₹200 to place a paid doctor call")}
                                     } else {
-                                        "Flat ₹200 consultation · Auto-refunded if unanswered"
+                                        {crate::i18n::tr(&language(), "Flat ₹200 consultation · Auto-refunded if unanswered")}
                                     }
                                 }
                             }
@@ -3056,7 +3090,11 @@ fn App() -> Element {
                                 wallet_notice.set(None);
                                 wallet_open.set(true);
                             },
-                            if wallet_balance_paise < 20_000 { "Add money >" } else { "Wallet >" }
+                            if wallet_balance_paise < 20_000 {
+                                {crate::i18n::tr(&language(), "Add money >")}
+                            } else {
+                                {crate::i18n::tr(&language(), "Wallet >")}
+                            }
                         }
                     }
                     button {
@@ -3082,7 +3120,7 @@ fn App() -> Element {
                         },
                         if wallet_balance_paise < 20_000 && patient_wallet().is_some() {
                             SvgIcon { icon: ClinicalIcon::Wallet, size: 18 }
-                            span { "Add money to Wallet to Call (₹200)" }
+                            span { {crate::i18n::tr(&language(), "Add money to Wallet to Call (₹200)")} }
                         } else {
                             SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
                             span { {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Start Audio Consultation") }} }
@@ -3136,11 +3174,11 @@ fn App() -> Element {
                                 consultation_detail_error.set(None);
                             },
                             SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                            span { "Back to Activity" }
+                            span { {crate::i18n::tr(&language(), "Back to Activity")} }
                         }
                         if let Some(d) = consultation_detail() {
                             StatusPill {
-                                label: d.consultation.status.replace('_', " ").to_uppercase(),
+                                label: crate::i18n::tr(&language(), d.consultation.status.replace('_', " ").as_str()).to_uppercase(),
                                 tone: Some(match d.consultation.status.as_str() {
                                     "completed" | "in_progress" | "accepted" => "success".to_string(),
                                     "declined" | "expired" | "cancelled" => "danger".to_string(),
@@ -3151,24 +3189,25 @@ fn App() -> Element {
                     }
                     if consultation_detail_loading() {
                         div { class: "ml-card",
-                            p { class: "ml-small ml-muted", "Loading full consultation summary, doctor notes & prescriptions…" }
+                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Loading full consultation summary, doctor notes & prescriptions…")} }
                         }
                     } else if let Some(d_err) = consultation_detail_error() {
                         div { class: "ml-alert ml-alert--error", role: "alert", "{d_err}" }
                     } else if let Some(detail) = consultation_detail() {
                         {
                             let req = detail.consultation.clone();
-                            let spec_title = req.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+                            let spec_raw = req.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+                            let spec_title = crate::i18n::tr(&language(), spec_raw.as_str()).to_string();
                             let when_str = req.completed_at.clone()
                                 .or_else(|| req.accepted_at.clone())
                                 .or_else(|| req.created_at.clone())
                                 .unwrap_or_default();
                             let paid_note = if req.payment_status == "refunded" {
-                                "₹200 refunded to MedLive Wallet".to_string()
+                                crate::i18n::tr(&language(), "₹200 refunded to your MedLive Wallet").to_string()
                             } else if req.payment_status == "paid" {
-                                format!("₹{:.0} paid via MedLive Wallet", req.patient_price_paise as f64 / 100.0)
+                                crate::i18n::tr(&language(), "Paid via MedLive Wallet (₹200)").to_string()
                             } else {
-                                "Emergency / deferred check".to_string()
+                                crate::i18n::tr(&language(), "MedLive Wallet consultation").to_string()
                             };
                             let chat_cid = detail_cid.clone();
                             let call_again_spec = req.specialty.clone();
@@ -3187,7 +3226,9 @@ fn App() -> Element {
                                                 span { class: "ml-small ml-muted",
                                                     {format!(
                                                         "{}{}",
-                                                        doc.years_experience.map(|y| format!("{y} yrs experience")).unwrap_or_else(|| "Verified Doctor".to_string()),
+                                                        doc.years_experience
+                                                            .map(|y| format!("{y} {}", crate::i18n::tr(&language(), "yrs experience")))
+                                                            .unwrap_or_else(|| crate::i18n::tr(&language(), "Verified Doctor").to_string()),
                                                         doc.registration_number.as_ref().map(|r| format!(" · Reg: {r}")).unwrap_or_default()
                                                     )}
                                                 }
@@ -3197,7 +3238,7 @@ fn App() -> Element {
                                     }
                                     if let Some(sym) = req.symptoms_summary.as_ref().filter(|s| !s.trim().is_empty()) {
                                         div { style: "display:grid;gap:3px;padding-top:4px;",
-                                            strong { class: "ml-small", "Symptoms / Concern Shared" }
+                                            strong { class: "ml-small", {crate::i18n::tr(&language(), "Symptoms / Concern Shared")} }
                                             p { class: "ml-small ml-muted", "{sym}" }
                                         }
                                     }
@@ -3248,44 +3289,44 @@ fn App() -> Element {
 
                                 // 3. Clinical Notes & Doctor Assessment
                                 div { class: "ml-card ml-list",
-                                    h2 { class: "ml-section-title", "Clinical Findings & Plan" }
+                                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Clinical Findings & Plan")} }
                                     if let Some(note) = detail.clinical_note.clone() {
                                         div { class: "ml-soap-summary-grid",
                                             if let Some(subj) = note.subjective.as_ref().filter(|s| !s.trim().is_empty()) {
                                                 div { class: "ml-soap-summary-item",
-                                                    strong { class: "ml-small", "Subjective" }
+                                                    strong { class: "ml-small", {crate::i18n::tr(&language(), "Subjective")} }
                                                     p { class: "ml-small ml-muted", "{subj}" }
                                                 }
                                             }
                                             if let Some(obj) = note.objective.as_ref().filter(|s| !s.trim().is_empty()) {
                                                 div { class: "ml-soap-summary-item",
-                                                    strong { class: "ml-small", "Objective" }
+                                                    strong { class: "ml-small", {crate::i18n::tr(&language(), "Objective")} }
                                                     p { class: "ml-small ml-muted", "{obj}" }
                                                 }
                                             }
                                             if let Some(assess) = note.assessment.as_ref().filter(|s| !s.trim().is_empty()) {
                                                 div { class: "ml-soap-summary-item",
-                                                    strong { class: "ml-small", "Assessment / Diagnosis" }
+                                                    strong { class: "ml-small", {crate::i18n::tr(&language(), "Assessment / Diagnosis")} }
                                                     p { class: "ml-small", "{assess}" }
                                                 }
                                             }
                                             if let Some(plan) = note.plan.as_ref().filter(|s| !s.trim().is_empty()) {
                                                 div { class: "ml-soap-summary-item",
-                                                    strong { class: "ml-small", "Care Plan" }
+                                                    strong { class: "ml-small", {crate::i18n::tr(&language(), "Care Plan")} }
                                                     p { class: "ml-small ml-muted", "{plan}" }
                                                 }
                                             }
                                         }
                                     } else {
-                                        p { class: "ml-small ml-muted", "No clinical findings note was saved for this consultation." }
+                                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No clinical findings note was saved for this consultation.")} }
                                     }
                                 }
 
                                 // 3. Digital Prescriptions & PDF Viewer
                                 div { class: "ml-card ml-list",
-                                    h2 { class: "ml-section-title", "Prescriptions & Medicines" }
+                                    h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Prescriptions & Medicines")} }
                                     if detail.prescriptions.is_empty() {
-                                        p { class: "ml-small ml-muted", "No digital prescription was issued during this visit." }
+                                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No digital prescription was issued during this visit.")} }
                                     } else {
                                         for rx in detail.prescriptions.iter() {
                                             {
@@ -3294,8 +3335,8 @@ fn App() -> Element {
                                                 rsx! {
                                                     div { key: "{rx.id}", class: "ml-list", style: "padding:10px 12px;border:1px solid var(--color-border);border-radius:14px;",
                                                         div { class: "ml-request-head",
-                                                            strong { class: "ml-small", {rx.diagnosis.clone().unwrap_or_else(|| "Issued Prescription".to_string())} }
-                                                            StatusPill { label: rx.status.to_uppercase(), tone: Some("success".to_string()) }
+                                                            strong { class: "ml-small", {rx.diagnosis.clone().unwrap_or_else(|| crate::i18n::tr(&language(), "Issued Prescription").to_string())} }
+                                                            StatusPill { label: crate::i18n::tr(&language(), "ISSUED").to_string(), tone: Some("success".to_string()) }
                                                         }
                                                         if !meds.is_empty() {
                                                             for (m_idx, med) in meds.iter().enumerate() {
@@ -3316,10 +3357,10 @@ fn App() -> Element {
                                                             }
                                                         }
                                                         if let Some(instr) = rx.instructions.as_ref().filter(|s| !s.trim().is_empty()) {
-                                                            p { class: "ml-small", "Advice: {instr}" }
+                                                            p { class: "ml-small", {format!("{}: {instr}", crate::i18n::tr(&language(), "Instructions"))} }
                                                         }
                                                         if let Some(fu) = rx.follow_up_on.as_ref().filter(|s| !s.trim().is_empty()) {
-                                                            p { class: "ml-small ml-muted", "Follow-up date: {fu}" }
+                                                            p { class: "ml-small ml-muted", {format!("{}: {fu}", crate::i18n::tr(&language(), "Follow-up"))} }
                                                         }
                                                         if rx.pdf_storage_path.is_some() {
                                                             button {
@@ -3441,31 +3482,32 @@ fn App() -> Element {
                                 button {
                                     class: if active_filter_val == "all" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
                                     onclick: move |_| activity_filter.set("all".to_string()),
-                                    "All ({total_count})"
+                                    {format!("{} ({total_count})", crate::i18n::tr(&language(), "All"))}
                                 }
                                 button {
                                     class: if active_filter_val == "active" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
                                     onclick: move |_| activity_filter.set("active".to_string()),
-                                    "Active ({active_count})"
+                                    {format!("{} ({active_count})", crate::i18n::tr(&language(), "Active"))}
                                 }
                                 button {
                                     class: if active_filter_val == "completed" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
                                     onclick: move |_| activity_filter.set("completed".to_string()),
-                                    "Completed ({completed_count})"
+                                    {format!("{} ({completed_count})", crate::i18n::tr(&language(), "Completed"))}
                                 }
                                 button {
                                     class: if active_filter_val == "refunded" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
                                     onclick: move |_| activity_filter.set("refunded".to_string()),
-                                    "Refunded ({refunded_count})"
+                                    {format!("{} ({refunded_count})", crate::i18n::tr(&language(), "Refunded"))}
                                 }
                             }
                             if sorted_consultations.is_empty() {
                                 div { class: "ml-card ml-empty",
-                                    p { class: "ml-small ml-muted", "No consultations match this filter yet." }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No consultations match this filter yet.")} }
                                 }
                             }
                             {sorted_consultations.into_iter().map(|item| {
-                                let consultation_specialty = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+                                let consultation_spec_raw = item.specialty.clone().unwrap_or_else(|| "Medical consultation".to_string());
+                                let consultation_specialty = crate::i18n::tr(&language(), consultation_spec_raw.as_str()).to_string();
                                 let consultation_date = item.created_at.clone().unwrap_or_default();
                                 let date_short = consultation_date.get(..10).unwrap_or("").to_string();
                                 let spec_initial = consultation_specialty.chars().next().unwrap_or('M').to_ascii_uppercase().to_string();
@@ -3474,7 +3516,8 @@ fn App() -> Element {
                                 let consultation_is_active = item.status == "in_progress";
                                 let consultation_is_completed = item.status == "completed";
                                 let is_live_card = matches!(item.status.as_str(), "in_progress" | "accepted");
-                                let status_tag = item.status.replace('_', " ");
+                                let status_key = item.status.replace('_', " ");
+                                let status_tag = crate::i18n::tr(&language(), status_key.as_str()).to_string();
                                 let resume_request_id = item.id.clone();
                                 let audio_consultation_id = item.id.clone();
                                 let patient_id_for_call = current_patient_id.clone();
@@ -3493,15 +3536,15 @@ fn App() -> Element {
                                         p { class: "ml-small", style: "margin:0;",
                                             {
                                                 if item.payment_status == "refunded" {
-                                                    "₹200 refunded to your MedLive Wallet".to_string()
+                                                    crate::i18n::tr(&language(), "₹200 refunded to your MedLive Wallet").to_string()
                                                 } else if item.payment_status == "paid" && item.status == "completed" {
-                                                    "Paid via MedLive Wallet (₹200)".to_string()
+                                                    crate::i18n::tr(&language(), "Paid via MedLive Wallet (₹200)").to_string()
                                                 } else if item.payment_status == "paid" && matches!(item.status.as_str(), "accepted" | "in_progress") {
-                                                    "Doctor connected · Audio & chat ready".to_string()
+                                                    crate::i18n::tr(&language(), "Doctor connected · Audio & chat ready").to_string()
                                                 } else if item.payment_status == "paid" {
-                                                    "Paid via MedLive Wallet · Finding a doctor".to_string()
+                                                    crate::i18n::tr(&language(), "Paid via MedLive Wallet · Finding a doctor").to_string()
                                                 } else {
-                                                    "MedLive Wallet consultation".to_string()
+                                                    crate::i18n::tr(&language(), "MedLive Wallet consultation").to_string()
                                                 }
                                             }
                                         }
@@ -3515,6 +3558,7 @@ fn App() -> Element {
                                                     let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                                     let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                                     let request_id = resume_request_id.clone();
+                                                    let live_stage_msg = crate::i18n::tr(&language(), "Finding an available doctor…").to_string();
                                                     matching_resume_busy.set(true);
                                                     consultation_error.set(None);
                                                     spawn(async move {
@@ -3523,7 +3567,7 @@ fn App() -> Element {
                                                                 Ok(updated_session) => {
                                                                     session.set(Some(updated_session.clone()));
                                                                     live_call_request_id.set(Some(request_id.clone()));
-                                                                    live_call_stage.set(Some("Finding an available doctor…".to_string()));
+                                                                    live_call_stage.set(Some(live_stage_msg));
                                                                     request_notice.set(Some("Doctor matching restarted.".to_string()));
                                                                     match client.list_patient_consultations(&updated_session, &doctor_url, &doctor_key).await {
                                                                         Ok((next_session, rows)) => {
@@ -3578,7 +3622,11 @@ fn App() -> Element {
                                                         }
                                                     });
                                                 },
-                                                if audio_call_loading() { "Connecting…" } else { "Join audio consultation" }
+                                                if audio_call_loading() {
+                                                    {crate::i18n::tr(&language(), "Connecting…")}
+                                                } else {
+                                                    {crate::i18n::tr(&language(), "Join audio consultation")}
+                                                }
                                             }
                                         }
                                         div { class: "ml-request-actions",
@@ -3587,7 +3635,11 @@ fn App() -> Element {
                                                     class: "ml-button ml-button--secondary",
                                                     style: "flex:1;",
                                                     onclick: move |_| selected_chat_id.set(Some(consultation_id_for_chat.clone())),
-                                                    if consultation_is_completed { "Chat & files" } else { "Open chat" }
+                                                    if consultation_is_completed {
+                                                        {crate::i18n::tr(&language(), "Chat & files")}
+                                                    } else {
+                                                        {crate::i18n::tr(&language(), "Open chat")}
+                                                    }
                                                 }
                                             }
                                             button {
@@ -3608,7 +3660,7 @@ fn App() -> Element {
                                                         session,
                                                     );
                                                 },
-                                                "Visit details"
+                                                {crate::i18n::tr(&language(), "Visit details")}
                                             }
                                         }
                                     }
@@ -3619,13 +3671,13 @@ fn App() -> Element {
                 }
                 if let Some(_call) = active_audio_call() {
                     {
-                        let call_status_text = human_patient_call_status(&audio_call_status());
+                        let call_status_text = human_patient_call_status(&language(), &audio_call_status());
                         let is_live_audio = matches!(audio_call_status().as_str(), "connected" | "connection connected" | "remote audio connected");
                         rsx! {
                             div { class: "ml-list",
                                 div { class: "ml-call-stage",
                                     div { class: "ml-call-stage-top",
-                                        span { "Encrypted Voice" }
+                                        span { {crate::i18n::tr(&language(), "Encrypted Voice")} }
                                         span { "{call_status_text}" }
                                     }
                                     div { class: "ml-call-avatar-halo",
@@ -3667,7 +3719,13 @@ fn App() -> Element {
                                             div { class: "ml-call-deck-orb",
                                                 SvgIcon { icon: ClinicalIcon::PhoneCall, size: 20 }
                                             }
-                                            span { if audio_call_speaker() { "Speaker" } else { "Earpiece" } }
+                                            span {
+                                                if audio_call_speaker() {
+                                                    {crate::i18n::tr(&language(), "Speaker")}
+                                                } else {
+                                                    {crate::i18n::tr(&language(), "Earpiece")}
+                                                }
+                                            }
                                         }
                                         button {
                                             class: "ml-call-deck-btn is-hangup",
@@ -3808,12 +3866,24 @@ fn App() -> Element {
                                     });
                                 },
                                 SvgIcon { icon: ClinicalIcon::Paperclip, size: 17 }
-                                span { if chat_attachment_sending() { "Uploading attachment…" } else { "Attach PDF or image" } }
+                                span {
+                                    if chat_attachment_sending() {
+                                        {crate::i18n::tr(&language(), "Uploading attachment…")}
+                                    } else {
+                                        {crate::i18n::tr(&language(), "Attach PDF or image")}
+                                    }
+                                }
                             }
                         } else {
                             label { class: "ml-file-trigger",
                                 SvgIcon { icon: ClinicalIcon::Paperclip, size: 17 }
-                                span { if chat_attachment_sending() { "Uploading attachment…" } else { "Attach PDF or image" } }
+                                span {
+                                    if chat_attachment_sending() {
+                                        {crate::i18n::tr(&language(), "Uploading attachment…")}
+                                    } else {
+                                        {crate::i18n::tr(&language(), "Attach PDF or image")}
+                                    }
+                                }
                                 input {
                                     class: "ml-file-input-hidden",
                                     r#type: "file",
@@ -3905,12 +3975,12 @@ fn App() -> Element {
                     button {
                         class: if health_section() == "records" { "ml-button ml-button--primary" } else { "ml-button ml-button--secondary" },
                         onclick: move |_| health_section.set("records".to_string()),
-                        "Health Vault ({health_records().len()})"
+                        {format!("{} ({})", crate::i18n::tr(&language(), "Health Vault"), health_records().len())}
                     }
                     button {
                         class: if health_section() == "prescriptions" { "ml-button ml-button--primary" } else { "ml-button ml-button--secondary" },
                         onclick: move |_| health_section.set("prescriptions".to_string()),
-                        "Prescriptions ({patient_prescriptions().len()})"
+                        {format!("{} ({})", crate::i18n::tr(&language(), "Prescriptions"), patient_prescriptions().len())}
                     }
                 }
                 if health_section() == "records" {
@@ -3983,12 +4053,24 @@ fn App() -> Element {
                                 });
                             },
                             SvgIcon { icon: ClinicalIcon::Paperclip, size: 17 }
-                            span { if health_uploading() { "Uploading document…" } else { "Choose PDF or image" } }
+                            span {
+                                if health_uploading() {
+                                    {crate::i18n::tr(&language(), "Uploading document…")}
+                                } else {
+                                    {crate::i18n::tr(&language(), "Choose PDF or image")}
+                                }
+                            }
                         }
                     } else {
                         label { class: "ml-file-trigger",
                             SvgIcon { icon: ClinicalIcon::Paperclip, size: 17 }
-                            span { if health_uploading() { "Uploading document…" } else { "Choose PDF or image" } }
+                            span {
+                                if health_uploading() {
+                                    {crate::i18n::tr(&language(), "Uploading document…")}
+                                } else {
+                                    {crate::i18n::tr(&language(), "Choose PDF or image")}
+                                }
+                            }
                             input {
                                 class: "ml-file-input-hidden",
                                 r#type: "file",
@@ -4172,16 +4254,16 @@ fn App() -> Element {
                                     strong { "{diagnosis}" }
                                     span { class: "ml-pill ml-pill--success", {crate::i18n::tr(&language(), "ISSUED")} }
                                 }
-                                p { class: "ml-small ml-muted", "Issued {issued_date}" }
+                                p { class: "ml-small ml-muted", {format!("{}: {issued_date}", crate::i18n::tr(&language(), "Issued"))} }
                                 if !medicine_lines.is_empty() {
                                     p { class: "ml-small", {crate::i18n::tr(&language(), "Medicines")} }
                                     p { class: "ml-small ml-muted", "{medicine_lines}" }
                                 }
                                 if !prescription_instructions.is_empty() {
-                                    p { class: "ml-small", "Instructions: {prescription_instructions}" }
+                                    p { class: "ml-small", {format!("{}: {prescription_instructions}", crate::i18n::tr(&language(), "Instructions"))} }
                                 }
                                 if !prescription_follow_up.is_empty() {
-                                    p { class: "ml-small", "Follow-up: {prescription_follow_up}" }
+                                    p { class: "ml-small", {format!("{}: {prescription_follow_up}", crate::i18n::tr(&language(), "Follow-up"))} }
                                 }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
@@ -4278,35 +4360,35 @@ fn App() -> Element {
                             }
                         }
                     } else {
-                        div { class: "ml-card ml-empty", "Your profile has not been loaded yet." }
+                        div { class: "ml-card ml-empty", {crate::i18n::tr(&language(), "Your profile has not been loaded yet.")} }
                     }
-                    p { class: "ml-acct-group-title", "Care & Health Records" }
+                    p { class: "ml-acct-group-title", {crate::i18n::tr(&language(), "Care & Health Records")} }
                     div { class: "ml-acct-menu",
                         AccountMenuRow {
                             icon: ClinicalIcon::Activity,
-                            title: "My Visits".to_string(),
-                            subtitle: Some("Consultation history & live call updates".to_string()),
-                            trailing_badge: Some(format!("{total_consultations} visits")),
+                            title: crate::i18n::tr(&language(), "My Visits").to_string(),
+                            subtitle: Some(crate::i18n::tr(&language(), "Consultation history & live call updates").to_string()),
+                            trailing_badge: Some(format!("{total_consultations} {}", crate::i18n::tr(&language(), "visits"))),
                             on_click: move |_| selected.set(UserTab::Activity),
                         }
                         AccountMenuRow {
                             icon: ClinicalIcon::Records,
-                            title: "Medical Vault".to_string(),
-                            subtitle: Some("Lab reports, scans & prescriptions".to_string()),
-                            trailing_badge: Some(format!("{total_records} records")),
+                            title: crate::i18n::tr(&language(), "Medical Vault").to_string(),
+                            subtitle: Some(crate::i18n::tr(&language(), "Lab reports, scans & prescriptions").to_string()),
+                            trailing_badge: Some(format!("{total_records} {}", crate::i18n::tr(&language(), "records"))),
                             on_click: move |_| selected.set(UserTab::Health),
                         }
                         AccountMenuRow {
                             icon: ClinicalIcon::PhoneCall,
-                            title: "Call Doctor".to_string(),
-                            subtitle: Some("Instant audio doctor consultation".to_string()),
-                            trailing_badge: Some("Instant care".to_string()),
+                            title: crate::i18n::tr(&language(), "Call Doctor").to_string(),
+                            subtitle: Some(crate::i18n::tr(&language(), "Instant audio doctor consultation").to_string()),
+                            trailing_badge: Some(crate::i18n::tr(&language(), "Instant care").to_string()),
                             on_click: move |_| selected.set(UserTab::Call),
                         }
                         AccountMenuRow {
                             icon: ClinicalIcon::Wallet,
-                            title: "Wallet".to_string(),
-                            subtitle: Some("Add money & view wallet transactions".to_string()),
+                            title: crate::i18n::tr(&language(), "Wallet").to_string(),
+                            subtitle: Some(crate::i18n::tr(&language(), "Add money & view wallet transactions").to_string()),
                             trailing_badge: Some(wallet_balance_display.clone()),
                             on_click: move |_| {
                                 wallet_error.set(None);
@@ -4318,13 +4400,13 @@ fn App() -> Element {
                             },
                         }
                     }
-                    p { class: "ml-acct-group-title", "Account & Preferences" }
+                    p { class: "ml-acct-group-title", {crate::i18n::tr(&language(), "Account & Preferences")} }
                     div { class: "ml-acct-menu",
                         AccountMenuRow {
                             icon: ClinicalIcon::Location,
-                            title: "Saved location".to_string(),
-                            subtitle: Some(profile_locality.clone()),
-                            trailing_badge: Some("Edit".to_string()),
+                            title: crate::i18n::tr(&language(), "Saved location").to_string(),
+                            subtitle: Some(if profile_locality == "Not added" { crate::i18n::tr(&language(), "Not added").to_string() } else { profile_locality.clone() }),
+                            trailing_badge: Some(crate::i18n::tr(&language(), "Edit").to_string()),
                             on_click: move |_| open_patient_profile_editor(profile, full_name, phone, date_of_birth, locality, is_new_profile, error, screen),
                         }
                         div { class: "ml-acct-lang-row",
@@ -4332,7 +4414,7 @@ fn App() -> Element {
                                 div { class: "ml-acct-row-icon", SvgIcon { icon: ClinicalIcon::Globe, size: 19 } }
                                 div { class: "ml-acct-row-copy",
                                     span { class: "ml-acct-row-title", {crate::i18n::tr(&language(), "Language")} }
-                                    span { class: "ml-acct-row-sub", "Interface & audio preferences" }
+                                    span { class: "ml-acct-row-sub", {crate::i18n::tr(&language(), "Interface & audio preferences")} }
                                 }
                             }
                             div { class: "ml-acct-lang-pills",
@@ -4366,30 +4448,30 @@ fn App() -> Element {
                             }
                         }
                     }
-                    p { class: "ml-acct-group-title", "Help & Legal" }
+                    p { class: "ml-acct-group-title", {crate::i18n::tr(&language(), "Help & Legal")} }
                     div { class: "ml-acct-menu",
                         AccountMenuRow {
                             icon: ClinicalIcon::HelpCircle,
                             title: crate::i18n::tr(&language(), "Help & Support").to_string(),
-                            subtitle: Some("Raise a support ticket".to_string()),
+                            subtitle: Some(crate::i18n::tr(&language(), "Raise a support ticket").to_string()),
                             on_click: move |_| { support_error.set(None); support_notice.set(None); info_page.set(Some("contact".to_string())); },
                         }
                         AccountMenuRow {
                             icon: ClinicalIcon::Info,
                             title: crate::i18n::tr(&language(), "About Medlive").to_string(),
-                            subtitle: Some("Platform overview & care model".to_string()),
+                            subtitle: Some(crate::i18n::tr(&language(), "Platform overview & care model").to_string()),
                             on_click: move |_| info_page.set(Some("about".to_string())),
                         }
                         AccountMenuRow {
                             icon: ClinicalIcon::Lock,
                             title: crate::i18n::tr(&language(), "Privacy policy").to_string(),
-                            subtitle: Some("How your health records stay private".to_string()),
+                            subtitle: Some(crate::i18n::tr(&language(), "How your health records stay private").to_string()),
                             on_click: move |_| info_page.set(Some("privacy".to_string())),
                         }
                         AccountMenuRow {
                             icon: ClinicalIcon::Records,
                             title: crate::i18n::tr(&language(), "Terms and conditions").to_string(),
-                            subtitle: Some("Patient & consultation terms".to_string()),
+                            subtitle: Some(crate::i18n::tr(&language(), "Patient & consultation terms").to_string()),
                             on_click: move |_| info_page.set(Some("terms".to_string())),
                         }
                     }
@@ -4466,13 +4548,13 @@ fn App() -> Element {
     };
 
     let location_caption = if detecting_location() {
-        "Detecting location…".to_string()
+        crate::i18n::tr(&language(), "Detecting location…").to_string()
     } else if let Some(live_label) = detected_locality() {
         live_label
     } else if profile_locality != "Not added" && !profile_locality.trim().is_empty() {
         profile_locality.clone()
     } else {
-        "Detect location".to_string()
+        crate::i18n::tr(&language(), "Detect location").to_string()
     };
 
     rsx! {
@@ -4529,8 +4611,8 @@ fn App() -> Element {
                                     class: "ml-search-input",
                                     r#type: "text",
                                     value: "{symptom_query}",
-                                    placeholder: "Search doctors, specialties & symptoms",
-                                    aria_label: "Search doctors, specialties or symptoms",
+                                    placeholder: {crate::i18n::tr(&language(), "Search doctors, specialties & symptoms")},
+                                    aria_label: {crate::i18n::tr(&language(), "Search doctors, specialties or symptoms")},
                                     oninput: move |event| {
                                         let next_q = event.value();
                                         symptom_query.set(next_q.clone());
@@ -4585,7 +4667,7 @@ fn App() -> Element {
                                 },
                                 div { class: "ml-ai-ask-top",
                                     SvgIcon { icon: ClinicalIcon::Sparkles, size: 11 }
-                                    span { "Ask" }
+                                    span { {crate::i18n::tr(&language(), "Ask")} }
                                 }
                                 span { class: "ml-ai-ask-brand", "CareCore AI" }
                             }
@@ -4600,21 +4682,21 @@ fn App() -> Element {
                                     class: "ml-auth-back",
                                     onclick: move |_| wallet_open.set(false),
                                     SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                    span { "Back" }
+                                    span { {crate::i18n::tr(&language(), "Back")} }
                                 }
                             }
                             div { class: "ml-wallet-hero",
                                 div { class: "ml-wallet-card-top",
                                     span { class: "ml-wallet-brand-lockup",
                                         span { class: "ml-wallet-chip" }
-                                        span { "MedLive Wallet" }
+                                        span { {crate::i18n::tr(&language(), "MedLive Wallet")} }
                                     }
                                     SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 18 }
                                 }
                                 h1 { class: "ml-wallet-balance", "{wallet_balance_display}" }
                                 div { class: "ml-wallet-meta-row",
-                                    span { "Instant consultation credits" }
-                                    span { "{patient_wallet().map(|w| w.transactions.len()).unwrap_or(0)} ledger entries" }
+                                    span { {crate::i18n::tr(&language(), "Instant consultation credits")} }
+                                    span { {format!("{} {}", patient_wallet().map(|w| w.transactions.len()).unwrap_or(0), crate::i18n::tr(&language(), "ledger entries"))} }
                                 }
                             }
                             if let Some(msg) = wallet_error() {
@@ -4624,7 +4706,7 @@ fn App() -> Element {
                                 div { class: "ml-alert ml-alert--success", role: "status", "{msg}" }
                             }
                             div { class: "ml-card ml-list",
-                                h2 { class: "ml-section-title", "Add money to Wallet" }
+                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Add money to Wallet")} }
                                 div { class: "ml-wallet-presets",
                                     for preset in ["200", "500", "1000", "2000"] {
                                         {
@@ -4642,14 +4724,14 @@ fn App() -> Element {
                                         }
                                     }
                                 }
-                                label { "Enter amount (₹)" }
+                                label { {crate::i18n::tr(&language(), "Enter amount (₹)")} }
                                 input {
                                     r#type: "number",
                                     min: "100",
                                     max: "50000",
                                     step: "1",
                                     value: "{wallet_amount_input}",
-                                    placeholder: "e.g. 500",
+                                    placeholder: {crate::i18n::tr(&language(), "e.g. 500")},
                                     oninput: move |e| wallet_amount_input.set(e.value()),
                                 }
                                 button {
@@ -4698,9 +4780,9 @@ fn App() -> Element {
                                         });
                                     },
                                     if wallet_busy() {
-                                        "Adding money…"
+                                        {crate::i18n::tr(&language(), "Adding money…").to_string()}
                                     } else {
-                                        {format!("Add ₹{} to Wallet", wallet_amount_input().trim())}
+                                        {format!("{} ₹{} {}", crate::i18n::tr(&language(), "Add"), wallet_amount_input().trim(), crate::i18n::tr(&language(), "to Wallet"))}
                                     }
                                 }
                                 if wallet_balance_paise >= 20_000 {
@@ -4711,19 +4793,19 @@ fn App() -> Element {
                                             selected.set(UserTab::Call);
                                         },
                                         SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 }
-                                        span { "Call a Doctor Now (₹200)" }
+                                        span { {crate::i18n::tr(&language(), "Call a Doctor Now (₹200)")} }
                                     }
                                 }
                             }
                             div { class: "ml-section-head",
-                                h2 { class: "ml-section-title", "Wallet activity" }
+                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Wallet activity")} }
                             }
                             {
                                 let txs = patient_wallet().map(|w| w.transactions).unwrap_or_default();
                                 if txs.is_empty() {
                                     rsx! {
                                         div { class: "ml-card ml-empty",
-                                            p { class: "ml-small ml-muted", "No wallet transactions yet. Add money above to start a consultation." }
+                                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No wallet transactions yet. Add money above to start a consultation.")} }
                                         }
                                     }
                                 } else {
@@ -4737,15 +4819,16 @@ fn App() -> Element {
                                                     } else {
                                                         format!("-₹{:.2}", tx.amount_paise.abs() as f64 / 100.0)
                                                     };
-                                                    let label = match tx.entry_type.as_str() {
+                                                    let label_key = match tx.entry_type.as_str() {
                                                         "topup" => "WALLET TOP-UP",
                                                         "consultation_debit" => "CONSULTATION DEBIT",
                                                         "consultation_refund" => "WALLET REFUND",
                                                         _ => "WALLET ENTRY",
                                                     };
+                                                    let label = crate::i18n::tr(&language(), label_key);
                                                     let desc = tx.description.unwrap_or_else(|| label.to_string());
                                                     let created = tx.created_at.unwrap_or_default();
-                                                    let bal_after = format!("Balance: ₹{:.2}", tx.balance_after_paise as f64 / 100.0);
+                                                    let bal_after = format!("{}: ₹{:.2}", crate::i18n::tr(&language(), "Balance"), tx.balance_after_paise as f64 / 100.0);
                                                     rsx! {
                                                         div { key: "{tx.id}", class: "ml-request-card",
                                                             div { class: "ml-request-head",
@@ -4770,7 +4853,7 @@ fn App() -> Element {
                                     class: "ml-auth-back",
                                     onclick: move |_| carecore_open.set(false),
                                     SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                    span { "Back" }
+                                    span { {crate::i18n::tr(&language(), "Back")} }
                                 }
                                 StatusPill { label: "CareCore AI".to_string(), tone: Some("info".to_string()) }
                             }
@@ -4780,12 +4863,12 @@ fn App() -> Element {
                                         SvgIcon { icon: ClinicalIcon::Sparkles, size: 22 }
                                     }
                                     div {
-                                        h1 { class: "ml-section-title", "CareCore AI Health Guide" }
-                                        p { class: "ml-small ml-muted", "Instant symptom triage & smart specialty matching" }
+                                        h1 { class: "ml-section-title", {crate::i18n::tr(&language(), "CareCore AI Health Guide")} }
+                                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Instant symptom triage & smart specialty matching")} }
                                     }
                                 }
                                 div { class: "ml-ai-disclaimer",
-                                    "CareCore AI gives general educational guidance — not a medical diagnosis. In an emergency, call 112 immediately."
+                                    {crate::i18n::tr(&language(), "CareCore AI gives general educational guidance — not a medical diagnosis. In an emergency, call 112 immediately.")}
                                 }
                                 div { class: "ml-ai-chips",
                                     for quick_chip in [
@@ -4822,7 +4905,7 @@ fn App() -> Element {
                                                     });
                                                 }
                                             },
-                                            "{quick_chip}"
+                                            {crate::i18n::tr(&language(), quick_chip)}
                                         }
                                     }
                                 }
@@ -4836,7 +4919,7 @@ fn App() -> Element {
                                     input {
                                         class: "ml-input",
                                         value: "{carecore_input}",
-                                        placeholder: "Describe symptoms or ask any health question…",
+                                        placeholder: {crate::i18n::tr(&language(), "Describe symptoms or ask any health question…")},
                                         oninput: move |e| carecore_input.set(e.value()),
                                         onkeydown: move |evt| {
                                             if evt.key() == Key::Enter && !carecore_busy() {
@@ -4892,7 +4975,11 @@ fn App() -> Element {
                                                 });
                                             }
                                         },
-                                        if carecore_busy() { "Thinking…" } else { "Ask" }
+                                        if carecore_busy() {
+                                            {crate::i18n::tr(&language(), "Thinking…")}
+                                        } else {
+                                            {crate::i18n::tr(&language(), "Ask")}
+                                        }
                                     }
                                 }
                                 div { class: "ml-ai-thread",
@@ -4914,7 +5001,7 @@ fn App() -> Element {
                                                                 SvgIcon { icon: ClinicalIcon::Sparkles, size: 14 }
                                                                 span { "CareCore AI" }
                                                             }
-                                                            StatusPill { label: spec.clone(), tone: Some(urgency_tone.to_string()) }
+                                                            StatusPill { label: crate::i18n::tr(&language(), spec.as_str()).to_string(), tone: Some(urgency_tone.to_string()) }
                                                         }
                                                         p { class: "ml-small", style: "line-height:1.5;margin:0;", "{item.ai_response}" }
                                                         div { class: "ml-ai-spec-row",
@@ -4936,7 +5023,7 @@ fn App() -> Element {
                                                                         audio_call_error, audio_call_muted, audio_call_diag,
                                                                     );
                                                                 },
-                                                                "Consult {spec}"
+                                                                {format!("{} {}", crate::i18n::tr(&language(), "Consult"), crate::i18n::tr(&language(), spec.as_str()))}
                                                             }
                                                             button {
                                                                 class: "ml-section-link",
@@ -4944,7 +5031,7 @@ fn App() -> Element {
                                                                     carecore_open.set(false);
                                                                     qa_open.set(true);
                                                                 },
-                                                                "Ask Free Doctor Q&A"
+                                                                {crate::i18n::tr(&language(), "Ask Free Doctor Q&A")}
                                                             }
                                                         }
                                                     }
@@ -4962,28 +5049,28 @@ fn App() -> Element {
                                     class: "ml-auth-back",
                                     onclick: move |_| qa_open.set(false),
                                     SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                    span { "Back" }
+                                    span { {crate::i18n::tr(&language(), "Back")} }
                                 }
                             }
-                            SectionHeading { title: "Free Doctor Q&A".to_string(), subtitle: None }
+                            SectionHeading { title: crate::i18n::tr(&language(), "Free Doctor Q&A").to_string(), subtitle: None }
                             div { class: "ml-card ml-list",
-                                h2 { class: "ml-section-title", "Ask a free question" }
+                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Ask a free question")} }
                                 div { class: "ml-form-field",
-                                    label { "Health topic / specialty" }
+                                    label { {crate::i18n::tr(&language(), "Health topic / specialty")} }
                                     select {
                                         value: "{qa_ask_specialty}",
                                         oninput: move |e| qa_ask_specialty.set(e.value()),
-                                        option { value: "General Medicine", "General Medicine" }
-                                        option { value: "Dermatology", "Dermatology (Skin & Hair)" }
-                                        option { value: "Cardiology", "Cardiology (BP & Heart)" }
-                                        option { value: "Gastroenterology", "Gastroenterology (Stomach)" }
-                                        option { value: "Pediatrics", "Pediatrics (Child Care)" }
-                                        option { value: "Psychiatry", "Psychiatry (Stress & Sleep)" }
+                                        option { value: "General Medicine", {crate::i18n::tr(&language(), "General Medicine")} }
+                                        option { value: "Dermatology", {crate::i18n::tr(&language(), "Dermatology")} }
+                                        option { value: "Cardiology", {crate::i18n::tr(&language(), "Cardiology")} }
+                                        option { value: "Gastroenterology", {crate::i18n::tr(&language(), "Gastroenterology")} }
+                                        option { value: "Pediatrics", {crate::i18n::tr(&language(), "Pediatrics")} }
+                                        option { value: "Psychiatry", {crate::i18n::tr(&language(), "Psychiatry")} }
                                     }
                                 }
                                 textarea {
                                     value: "{qa_ask_text}",
-                                    placeholder: "Ask your question clearly (e.g., symptoms, duration, age)…",
+                                    placeholder: {crate::i18n::tr(&language(), "Ask your question clearly (e.g., symptoms, duration, age)…")},
                                     oninput: move |e| qa_ask_text.set(e.value()),
                                 }
                                 label { class: "ml-consent-row",
@@ -4992,7 +5079,7 @@ fn App() -> Element {
                                         checked: qa_ask_anonymous(),
                                         onchange: move |e| qa_ask_anonymous.set(e.checked()),
                                     }
-                                    span { "Post anonymously (do not display my name)" }
+                                    span { {crate::i18n::tr(&language(), "Post anonymously (do not display my name)")} }
                                 }
                                 if let Some(msg) = qa_error() { div { class: "ml-alert ml-alert--error", "{msg}" } }
                                 if let Some(msg) = qa_notice() { div { class: "ml-alert ml-alert--success", "{msg}" } }
@@ -5026,24 +5113,28 @@ fn App() -> Element {
                                             qa_busy.set(false);
                                         });
                                     },
-                                    if qa_busy() { "Submitting…" } else { "Post free question" }
+                                    if qa_busy() {
+                                        {crate::i18n::tr(&language(), "Submitting…")}
+                                    } else {
+                                        {crate::i18n::tr(&language(), "Post free question")}
+                                    }
                                 }
                             }
                             div { class: "ml-segmented",
                                 button {
                                     class: if qa_filter() == "all" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                     onclick: move |_| qa_filter.set("all".to_string()),
-                                    "All"
+                                    {crate::i18n::tr(&language(), "All")}
                                 }
                                 button {
                                     class: if qa_filter() == "answered" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                     onclick: move |_| qa_filter.set("answered".to_string()),
-                                    "Answered"
+                                    {crate::i18n::tr(&language(), "Answered")}
                                 }
                                 button {
                                     class: if qa_filter() == "open" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                     onclick: move |_| qa_filter.set("open".to_string()),
-                                    "Open"
+                                    {crate::i18n::tr(&language(), "Open")}
                                 }
                             }
                             {
@@ -5058,9 +5149,9 @@ fn App() -> Element {
                                     for item in filtered_qa {
                                         div { key: "{item.id}", class: "ml-card ml-list",
                                             div { class: "ml-qa-card-top",
-                                                span { class: "ml-small ml-muted", "{item.author_label} · {item.specialty}" }
+                                                span { class: "ml-small ml-muted", {format!("{} · {}", item.author_label, crate::i18n::tr(&language(), item.specialty.as_str()))} }
                                                 StatusPill {
-                                                    label: if !item.answers.is_empty() || item.status == "answered" { "Answered".to_string() } else { "Open".to_string() },
+                                                    label: crate::i18n::tr(&language(), if !item.answers.is_empty() || item.status == "answered" { "Answered" } else { "Open" }).to_string(),
                                                     tone: Some(if !item.answers.is_empty() || item.status == "answered" { "success" } else { "warning" }.to_string()),
                                                 }
                                             }
@@ -5071,10 +5162,10 @@ fn App() -> Element {
                                                     p { class: "ml-small", style: "margin:6px 0 0;line-height:1.5;", "{ans.answer}" }
                                                 }
                                             } else {
-                                                p { class: "ml-small ml-muted", "Awaiting answer from a verified doctor." }
+                                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Awaiting answer from a verified doctor.")} }
                                             }
                                             div { class: "ml-qa-foot",
-                                                span { "{item.views_count} views" }
+                                                span { {format!("{} {}", item.views_count, crate::i18n::tr(&language(), "views"))} }
                                                 button {
                                                     class: "ml-section-link",
                                                     onclick: move |_| {
@@ -5092,7 +5183,7 @@ fn App() -> Element {
                                                             audio_call_error, audio_call_muted, audio_call_diag,
                                                         );
                                                     },
-                                                    "Consult {item.specialty} →"
+                                                    {format!("{} {} →", crate::i18n::tr(&language(), "Consult"), crate::i18n::tr(&language(), item.specialty.as_str()))}
                                                 }
                                             }
                                         }
@@ -5127,8 +5218,6 @@ fn App() -> Element {
                             let milestone_steps = display_today_steps % 1000;
                             let milestone_pct = ((milestone_steps as f64 / 1000.0) * 100.0).clamp(0.0, 100.0);
                             let next_thousand_left = 1000 - milestone_steps;
-                            let sensor_ready = !cfg!(target_os = "android")
-                                || dev_snap.permission == medlive_location::PermissionState::Granted;
 
                             // Active streak (days with >= 500 steps counting backwards from today or yesterday)
                             let mut streak_days = 0i64;
@@ -5246,7 +5335,6 @@ fn App() -> Element {
                             let redeem_preview_coins = walk_coins_input().trim().parse::<i64>().unwrap_or(0).max(0);
                             let redeem_preview_rupees = format!("₹{:.2}", (redeem_preview_coins as f64) * 0.10);
                             let today_sync_iso = today_iso.clone();
-                            let manual_sync_iso = today_iso.clone();
 
                             rsx! {
                                 section { class: "ml-main is-subtab",
@@ -5256,49 +5344,7 @@ fn App() -> Element {
                                             class: "ml-auth-back",
                                             onclick: move |_| walk_open.set(false),
                                             SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                            span { "Back" }
-                                        }
-                                        div { style: "display:flex;align-items:center;gap:6px;",
-                                            {
-                                                let rem = walk_reminder();
-                                                let rem_label = if rem.enabled {
-                                                    format!("Reminder {:02}:{:02}", rem.hour, rem.minute)
-                                                } else {
-                                                    "Reminder Off".to_string()
-                                                };
-                                                let goal_val = w_sum.as_ref().map(|s| s.daily_step_goal as i32).unwrap_or(10000);
-                                                rsx! {
-                                                    button {
-                                                        class: if rem.enabled { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
-                                                        title: "Toggle daily Walk & Earn step reminder",
-                                                        onclick: move |_| {
-                                                            let next_enabled = !walk_reminder.peek().enabled;
-                                                            let h = walk_reminder.peek().hour;
-                                                            let m = walk_reminder.peek().minute;
-                                                            spawn(async move {
-                                                                let updated = medlive_location::schedule_walk_reminder_async(
-                                                                    next_enabled,
-                                                                    h,
-                                                                    m,
-                                                                    goal_val,
-                                                                ).await;
-                                                                walk_reminder.set(updated.clone());
-                                                                walk_notice.set(Some(if updated.enabled {
-                                                                    format!("Daily Walk & Earn reminder active at {:02}:{:02}.", updated.hour, updated.minute)
-                                                                } else {
-                                                                    "Daily Walk & Earn reminders paused.".to_string()
-                                                                }));
-                                                            });
-                                                        },
-                                                        span { "{rem_label}" }
-                                                    }
-                                                }
-                                            }
-                                            div {
-                                                class: if sensor_ready { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
-                                                span { class: "ml-walk-sensor-dot" }
-                                                span { if sensor_ready { "Live Sensor" } else { "Permission Needed" } }
-                                            }
+                                            span { {crate::i18n::tr(&language(), "Back")} }
                                         }
                                     }
 
@@ -5348,7 +5394,7 @@ fn App() -> Element {
                                             }
                                             div { class: "ml-walk-stats-col",
                                                 div { class: "ml-walk-eyebrow-row",
-                                                    span { "{rupees_str} redeemable value" }
+                                                    span { {format!("{rupees_str} {}", crate::i18n::tr(&language(), "redeemable value"))} }
                                                 }
                                                 div { class: "ml-walk-coin-row",
                                                     svg {
@@ -5364,11 +5410,11 @@ fn App() -> Element {
                                                         circle { cx: "14", cy: "14", r: "9.5", fill: "none", stroke: "rgba(255,255,255,0.45)", stroke_width: "1.2" }
                                                         path { d: "M14 8.5v11M10.5 12h7M10.5 16h7", stroke: "#FFFBEB", stroke_width: "1.7", stroke_linecap: "round" }
                                                     }
-                                                    h1 { class: "ml-walk-coin-val", "{coin_balance} Coins" }
+                                                    h1 { class: "ml-walk-coin-val", {format!("{coin_balance} {}", crate::i18n::tr(&language(), "Coins"))} }
                                                 }
                                                 div { class: "ml-walk-milestone-wrap",
                                                     div { style: "display:flex;align-items:center;justify-content:space-between;gap:6px;",
-                                                        span { class: "ml-walk-coin-sub", "{milestone_steps} / 1,000 steps" }
+                                                        span { class: "ml-walk-coin-sub", {format!("{milestone_steps} {}", crate::i18n::tr(&language(), "/ 1,000 steps"))} }
                                                         span { style: "font-size:11.5px;font-weight:750;color:#1976D2;", "+20c in {next_thousand_left}" }
                                                     }
                                                     div { class: "ml-walk-milestone-track",
@@ -5383,19 +5429,19 @@ fn App() -> Element {
                                         div { class: "ml-walk-kpi-row",
                                             div { class: "ml-walk-kpi-cell",
                                                 strong { "{today_km:.2} km" }
-                                                span { "Distance" }
+                                                span { {crate::i18n::tr(&language(), "Distance")} }
                                             }
                                             div { class: "ml-walk-kpi-cell",
                                                 strong { "{today_kcal}" }
-                                                span { "Kcal Burn" }
+                                                span { {crate::i18n::tr(&language(), "Kcal Burn")} }
                                             }
                                             div { class: "ml-walk-kpi-cell",
                                                 strong { "+{today_coins}c" }
-                                                span { "Today" }
+                                                span { {crate::i18n::tr(&language(), "Today")} }
                                             }
                                             div { class: "ml-walk-kpi-cell",
                                                 strong { "{streak_days}d" }
-                                                span { "Streak" }
+                                                span { {crate::i18n::tr(&language(), "Streak")} }
                                             }
                                         }
                                     }
@@ -5407,20 +5453,20 @@ fn App() -> Element {
                                         div { class: "ml-alert ml-alert--success", role: "status", "{msg}" }
                                     }
 
-                                    // Native Step Sync & Quick Offline Walk Logger
+                                    // Native Step Sync Card
                                     div { class: "ml-card ml-list",
                                         div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
                                             div { style: "display:flex;align-items:center;gap:8px;",
                                                 SvgIcon { icon: ClinicalIcon::Footprints, size: 18 }
-                                                h2 { class: "ml-section-title", "Step Counter & Sync" }
+                                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Step Counter & Sync")} }
                                             }
-                                            span { class: "ml-small ml-muted", "{lifetime_steps} all-time" }
+                                            span { class: "ml-small ml-muted", {format!("{lifetime_steps} {}", crate::i18n::tr(&language(), "all-time"))} }
                                         }
                                         if dev_snap.permission != medlive_location::PermissionState::Granted && cfg!(target_os = "android") {
                                             div { class: "ml-wallet-bar is-low",
                                                 div { style: "display:grid;gap:2px;",
-                                                    strong { class: "ml-small", "Physical Activity permission needed" }
-                                                    span { class: "ml-small ml-muted", "Allow step access so MedLive can count daily walking automatically." }
+                                                    strong { class: "ml-small", {crate::i18n::tr(&language(), "Physical Activity permission needed")} }
+                                                    span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Allow step access so MedLive can count daily walking automatically.")} }
                                                 }
                                                 button {
                                                     class: "ml-button ml-button--primary",
@@ -5446,7 +5492,7 @@ fn App() -> Element {
                                                             }
                                                         });
                                                     },
-                                                    "Grant Access"
+                                                    {crate::i18n::tr(&language(), "Grant Access")}
                                                 }
                                             }
                                         }
@@ -5496,90 +5542,11 @@ fn App() -> Element {
                                                 });
                                             },
                                             if walk_busy() {
-                                                "Syncing steps…"
+                                                {crate::i18n::tr(&language(), "Syncing steps…").to_string()}
                                             } else if unsynced_steps > 0 {
-                                                "Sync +{unsynced_steps} Device Steps & Claim"
+                                                {format!("{}: +{unsynced_steps}", crate::i18n::tr(&language(), "Sync Device Steps"))}
                                             } else {
-                                                "Sync Device Steps & Claim Coins"
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: "ml-walk-manual-toggle",
-                                            onclick: move |_| walk_manual_open.set(!walk_manual_open()),
-                                            if walk_manual_open() { "Hide Offline / Treadmill Entry" } else { "+ Log Offline / Treadmill Walk" }
-                                        }
-                                        if walk_manual_open() {
-                                            div { style: "display:grid;gap:10px;padding-top:2px;",
-                                                div { class: "ml-walk-quick-chips",
-                                                    for (chip_val, chip_lbl) in [("1000", "+1,000 (+20c)"), ("2500", "+2,500 (+50c)"), ("5000", "+5,000 (+100c)")] {
-                                                        {
-                                                            let is_cur = walk_manual_steps_input().trim() == chip_val;
-                                                            let val_str = chip_val.to_string();
-                                                            rsx! {
-                                                                button {
-                                                                    key: "qstep-{chip_val}",
-                                                                    r#type: "button",
-                                                                    class: if is_cur { "ml-walk-quick-chip is-active" } else { "ml-walk-quick-chip" },
-                                                                    onclick: move |_| walk_manual_steps_input.set(val_str.clone()),
-                                                                    "{chip_lbl}"
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                div { style: "display:flex;gap:8px;align-items:center;",
-                                                    input {
-                                                        r#type: "number",
-                                                        min: "100",
-                                                        max: "25000",
-                                                        step: "100",
-                                                        value: "{walk_manual_steps_input}",
-                                                        placeholder: "Add steps e.g. 1000",
-                                                        style: "flex:1;",
-                                                        oninput: move |e| walk_manual_steps_input.set(e.value()),
-                                                    }
-                                                    button {
-                                                        class: "ml-button ml-button--secondary",
-                                                        style: "width:auto;min-width:118px;padding:0 14px;",
-                                                        disabled: walk_busy(),
-                                                        onclick: move |_| {
-                                                            let add = walk_manual_steps_input().trim().parse::<i64>().unwrap_or(0);
-                                                            if !(50..=25_000).contains(&add) {
-                                                                walk_error.set(Some("Enter between 50 and 25,000 steps to log.".to_string()));
-                                                                return;
-                                                            }
-                                                            let new_total = (display_today_steps + add).min(50_000);
-                                                            let client = api.read().as_ref().ok().cloned();
-                                                            let active_session = session();
-                                                            let sync_date = manual_sync_iso.clone();
-                                                            walk_busy.set(true);
-                                                            walk_error.set(None);
-                                                            walk_notice.set(None);
-                                                            spawn(async move {
-                                                                if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                                    match client.sync_walk_steps(
-                                                                        &active_session, &sync_date, new_total, "manual_sync", None,
-                                                                    ).await {
-                                                                        Ok((updated_session, updated)) => {
-                                                                            let gained = updated.newly_earned_coins;
-                                                                            session.set(Some(updated_session));
-                                                                            walk_summary.set(Some(updated));
-                                                                            walk_notice.set(Some(if gained > 0 {
-                                                                                format!("Logged {add} steps (+{gained} coins credited).")
-                                                                            } else {
-                                                                                format!("Logged {add} steps (today: {new_total}).")
-                                                                            }));
-                                                                        }
-                                                                        Err(err) => walk_error.set(Some(err.to_string())),
-                                                                    }
-                                                                }
-                                                                walk_busy.set(false);
-                                                            });
-                                                        },
-                                                        "+ Log Walk"
-                                                    }
-                                                }
+                                                {crate::i18n::tr(&language(), "Sync Device Steps & Claim Coins").to_string()}
                                             }
                                         }
                                     }
@@ -5588,10 +5555,10 @@ fn App() -> Element {
                                     div { class: "ml-card ml-walk-chart-card",
                                         div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
                                             div { style: "display:grid;gap:2px;",
-                                                h2 { class: "ml-section-title", "Activity Trends" }
-                                                span { class: "ml-small ml-muted", "{span_total_steps} steps in {chart_span}D" }
+                                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Activity Trends")} }
+                                                span { class: "ml-small ml-muted", {format!("{span_total_steps} {} · {chart_span}D", crate::i18n::tr(&language(), "steps"))} }
                                             }
-                                            div { class: "ml-seg-control", role: "tablist", aria_label: "Activity timeframe",
+                                            div { class: "ml-seg-control", role: "tablist", aria_label: {crate::i18n::tr(&language(), "Activity timeframe")},
                                                 for span_days in [7usize, 14usize, 30usize] {
                                                     {
                                                         let active = chart_span == span_days;
@@ -5743,22 +5710,23 @@ fn App() -> Element {
                                         div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
                                             div { style: "display:flex;align-items:center;gap:8px;",
                                                 SvgIcon { icon: ClinicalIcon::Award, size: 18 }
-                                                h2 { class: "ml-section-title", "Redeem & Payout" }
+                                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Redeem & Payout")} }
                                             }
-                                            span { class: "ml-small ml-muted", "Earned {lifetime_coins}c ({lifetime_rupees_str})" }
+                                            span { class: "ml-small ml-muted", {format!("{} {lifetime_coins}c ({lifetime_rupees_str})", crate::i18n::tr(&language(), "Earned"))} }
                                         }
                                         div { class: "ml-seg-control is-full",
                                             for (ch_id, ch_label) in [("wallet", "MedLive Wallet"), ("upi", "UPI Payout"), ("bank", "Bank Transfer")] {
                                                 {
                                                     let active = walk_withdraw_tab() == ch_id;
                                                     let id_str = ch_id.to_string();
+                                                    let ch_text = crate::i18n::tr(&language(), ch_label);
                                                     rsx! {
                                                         button {
                                                             key: "{ch_id}",
                                                             r#type: "button",
                                                             class: if active { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                                             onclick: move |_| walk_withdraw_tab.set(id_str.clone()),
-                                                            "{ch_label}"
+                                                            "{ch_text}"
                                                         }
                                                     }
                                                 }
@@ -5780,18 +5748,22 @@ fn App() -> Element {
                                                 }
                                             }
                                         }
-                                        label { "Coins to redeem ({redeem_preview_rupees} · 10 coins = ₹1)" }
+                                        label { {format!("{} ({redeem_preview_rupees} · {})", crate::i18n::tr(&language(), "Coins to redeem"), crate::i18n::tr(&language(), "10 coins = ₹1"))} }
                                         input {
                                             r#type: "number",
                                             min: "50",
                                             max: "100000",
                                             value: "{walk_coins_input}",
-                                            placeholder: "Enter coins e.g. 100",
+                                            placeholder: {crate::i18n::tr(&language(), "Enter coins e.g. 100")},
                                             oninput: move |e| walk_coins_input.set(e.value()),
                                         }
                                         if walk_withdraw_tab() != "wallet" {
                                             label {
-                                                if walk_withdraw_tab() == "upi" { "UPI ID" } else { "Bank Account & IFSC" }
+                                                if walk_withdraw_tab() == "upi" {
+                                                    {crate::i18n::tr(&language(), "UPI ID")}
+                                                } else {
+                                                    {crate::i18n::tr(&language(), "Bank Account & IFSC")}
+                                                }
                                             }
                                             input {
                                                 value: "{walk_withdraw_dest}",
@@ -5850,9 +5822,9 @@ fn App() -> Element {
                                                 });
                                             },
                                             if walk_withdraw_tab() == "wallet" {
-                                                "Redeem {redeem_preview_rupees} to MedLive Wallet (Min 50c)"
+                                                {format!("{} {redeem_preview_rupees} {} ({}: 50c)", crate::i18n::tr(&language(), "Redeem"), crate::i18n::tr(&language(), "to MedLive Wallet"), crate::i18n::tr(&language(), "Min"))}
                                             } else {
-                                                "Request {redeem_preview_rupees} Payout (Min 200c)"
+                                                {format!("{} {redeem_preview_rupees} {} ({}: 200c)", crate::i18n::tr(&language(), "Request"), crate::i18n::tr(&language(), "Payout"), crate::i18n::tr(&language(), "Min"))}
                                             }
                                         }
                                     }
@@ -5860,7 +5832,7 @@ fn App() -> Element {
                                     // Unified Segmented History & Ledger Card
                                     div { class: "ml-card ml-list",
                                         div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;",
-                                            h2 { class: "ml-section-title", "Activity & Rewards" }
+                                            h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Activity & Rewards")} }
                                             div { class: "ml-seg-control", role: "tablist",
                                                 button {
                                                     r#type: "button",
@@ -5868,7 +5840,7 @@ fn App() -> Element {
                                                     aria_selected: walk_history_tab() == "calendar",
                                                     class: if walk_history_tab() == "calendar" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                                     onclick: move |_| walk_history_tab.set("calendar".to_string()),
-                                                    "Walking History"
+                                                    {crate::i18n::tr(&language(), "Walking History")}
                                                 }
                                                 button {
                                                     r#type: "button",
@@ -5876,41 +5848,41 @@ fn App() -> Element {
                                                     aria_selected: walk_history_tab() == "ledger",
                                                     class: if walk_history_tab() == "ledger" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                                     onclick: move |_| walk_history_tab.set("ledger".to_string()),
-                                                    "Rewards & Payouts"
+                                                    {crate::i18n::tr(&language(), "Rewards & Payouts")}
                                                 }
                                             }
                                         }
                                         if walk_history_tab() == "calendar" {
                                             if logs.is_empty() {
-                                                p { class: "ml-small ml-muted", "Sync your daily steps above to build your verified walking calendar." }
+                                                p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Sync your daily steps above to build your verified walking calendar.")} }
                                             } else {
                                                 for day in logs.iter().take(15) {
                                                     div { key: "wlog-{day.activity_date}", class: "ml-wallet-bar",
                                                         div { style: "display:grid;gap:2px;",
-                                                            strong { class: "ml-small", "{short_date_label(&day.activity_date)} · {day.steps} steps" }
+                                                            strong { class: "ml-small", {format!("{} · {} {}", short_date_label(&day.activity_date), day.steps, crate::i18n::tr(&language(), "steps"))} }
                                                             span { class: "ml-small ml-muted",
                                                                 "{(day.distance_meters as f64) / 1000.0:.2} km · {day.calories} kcal"
                                                             }
                                                         }
-                                                        span { class: "ml-wallet-tx-credit", "+{day.coins_awarded} coins" }
+                                                        span { class: "ml-wallet-tx-credit", {format!("+{} {}", day.coins_awarded, crate::i18n::tr(&language(), "coins"))} }
                                                     }
                                                 }
                                             }
                                         } else if walk_withdraws.is_empty() && walk_txs.is_empty() {
-                                            p { class: "ml-small ml-muted", "Your earned coins, wallet transfers and payouts will appear here." }
+                                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your earned coins, wallet transfers and payouts will appear here.")} }
                                         } else {
                                             for w in walk_withdraws.iter().take(10) {
                                                 div { key: "wwd-{w.id}", class: "ml-wallet-bar",
                                                     div { style: "display:grid;gap:2px;",
                                                         strong { class: "ml-small", "{w.destination_label} · ₹{w.amount_paise / 100}.{w.amount_paise % 100:02}" }
                                                         span { class: "ml-small ml-muted",
-                                                            "{w.coins_spent} coins · {w.created_at.as_deref().unwrap_or(\"\").get(..10).unwrap_or(\"\")}"
+                                                            {format!("{} {} · {}", w.coins_spent, crate::i18n::tr(&language(), "coins"), w.created_at.as_deref().unwrap_or("").get(..10).unwrap_or(""))}
                                                         }
                                                     }
                                                     StatusPill {
                                                         label: match w.status.as_str() {
-                                                            "completed" | "paid" => "Completed".to_string(),
-                                                            "pending_review" => "Processing".to_string(),
+                                                            "completed" | "paid" => crate::i18n::tr(&language(), "Completed").to_string(),
+                                                            "pending_review" => crate::i18n::tr(&language(), "Processing").to_string(),
                                                             _ => w.status.clone(),
                                                         },
                                                         tone: Some(if w.status == "completed" || w.status == "paid" { "success".to_string() } else { "info".to_string() }),
@@ -6023,7 +5995,7 @@ fn App() -> Element {
                         id: "ml-walk-fab",
                         r#type: "button",
                         class: "ml-walk-fab",
-                        aria_label: "Open Walk and Earn",
+                        aria_label: {crate::i18n::tr(&language(), "Open Walk and Earn")},
                         onclick: move |_| {
                             walk_error.set(None);
                             walk_notice.set(None);
@@ -6066,7 +6038,7 @@ fn App() -> Element {
                                 decoding: "async",
                             }
                         }
-                        span { class: "ml-walk-fab-label", "Walk&Earn" }
+                        span { class: "ml-walk-fab-label", {crate::i18n::tr(&language(), "Walk&Earn")} }
                     }
                 }
             } else if let Some(page_name) = info_page() {
@@ -6095,7 +6067,7 @@ fn App() -> Element {
                         onclick: move |evt| evt.stop_propagation(),
                         h2 { class: "ml-modal-title", {crate::i18n::tr(&language(), "Delete your MedLive account?")} }
                         p { class: "ml-modal-copy",
-                            "Your profile, saved records, consent logs and sign-in credentials will be permanently deleted. This action cannot be undone."
+                            {crate::i18n::tr(&language(), "Your profile, saved records, consent logs and sign-in credentials will be permanently deleted. This action cannot be undone.")}
                         }
                         if let Some(err) = error() {
                             div { class: "ml-alert ml-alert--error", role: "alert", "{err}" }
