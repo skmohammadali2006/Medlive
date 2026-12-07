@@ -19,12 +19,19 @@ overviewRoutes.get("/overview", async (c) => {
 
   const { patient, doctor, admin } = ctx.clients;
 
+  const now = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const trendWindowStart = new Date(now);
+  trendWindowStart.setUTCHours(0, 0, 0, 0);
+  trendWindowStart.setUTCDate(trendWindowStart.getUTCDate() - 13);
+
   const [
     patientProfiles,
     walkBalances,
     aiLogs,
     doctorProfiles,
     consultations,
+    completedConsultationsInWindow,
     activeCalls,
     wallets,
     doctorLedger,
@@ -33,15 +40,22 @@ overviewRoutes.get("/overview", async (c) => {
     incidents,
     pendingApprovals,
   ] = await Promise.all([
-    patient.select<{ id: string; created_at: string }>("patient_profiles", { select: "id,created_at", limit: "1000" }),
+    patient.select<{ id: string; created_at: string }>("patient_profiles", { select: "id,created_at", order: "created_at.desc", limit: "1000" }),
     patient.select<{ coin_balance: number; lifetime_coins_earned: number }>("patient_walk_balances", { select: "coin_balance,lifetime_coins_earned", limit: "1000" }).catch(() => []),
     patient.select<{ id: string; created_at: string; urgency_level: string }>("carecore_ai_logs", { select: "id,created_at,urgency_level", limit: "500" }).catch(() => []),
-    doctor.select<{ id: string; verification_status: string; is_accepting_requests: boolean; is_online: boolean }>("doctor_profiles", { select: "id,verification_status,is_accepting_requests,is_online:is_accepting_requests", limit: "1000" }),
-    doctor.select<{ id: string; status: string; payment_status: string; patient_price_paise: number; platform_fee_paise: number; request_type: string; specialty: string | null; created_at: string }>("consultation_requests", {
-      select: "id,status,payment_status,patient_price_paise,platform_fee_paise,request_type,specialty,created_at",
+    doctor.select<{ id: string; verification_status: string; is_accepting_requests: boolean; is_online: boolean }>("doctor_profiles", { select: "id,verification_status,is_accepting_requests,is_online", limit: "1000" }),
+    doctor.select<{ id: string; patient_id: string; status: string; payment_status: string; patient_price_paise: number; platform_fee_paise: number; request_type: string; specialty: string | null; created_at: string }>("consultation_requests", {
+      select: "id,patient_id,status,payment_status,patient_price_paise,platform_fee_paise,request_type,specialty,created_at",
       order: "created_at.desc",
-      limit: "500",
+      limit: "1000",
     }),
+    doctor.select<{ id: string; completed_at: string; patient_price_paise: number; platform_fee_paise: number }>("consultation_requests", {
+      status: "eq.completed",
+      completed_at: `gte.${trendWindowStart.toISOString()}`,
+      select: "id,completed_at,patient_price_paise,platform_fee_paise",
+      order: "completed_at.desc",
+      limit: "1000",
+    }).catch(() => []),
     doctor.select<{ id: string; consultation_id: string; status: string; started_at: string | null }>("audio_call_sessions", {
       select: "id,consultation_id,status,started_at",
       order: "created_at.desc",
@@ -59,10 +73,76 @@ overviewRoutes.get("/overview", async (c) => {
     admin.select<{ id: string }>("admin_approval_requests", { status: "eq.pending", select: "id", limit: "100" }).catch(() => []),
   ]);
 
-  const now = Date.now();
-  const dayMs = 24 * 60 * 60 * 1000;
+  const trendByDate = new Map<string, {
+    date: string;
+    patientRegistrations: number;
+    consultationRequests: number;
+    completedConsultations: number;
+    revenuePaise: number;
+    gtvPaise: number;
+  }>();
+  for (let offset = 13; offset >= 0; offset -= 1) {
+    const date = new Date(now - offset * dayMs).toISOString().slice(0, 10);
+    trendByDate.set(date, {
+      date,
+      patientRegistrations: 0,
+      consultationRequests: 0,
+      completedConsultations: 0,
+      revenuePaise: 0,
+      gtvPaise: 0,
+    });
+  }
+
+  for (const patient of patientProfiles) {
+    const date = String(patient.created_at ?? "").slice(0, 10);
+    const point = trendByDate.get(date);
+    if (point) point.patientRegistrations += 1;
+  }
+  for (const consultation of consultations) {
+    const requestDate = String(consultation.created_at ?? "").slice(0, 10);
+    const requestPoint = trendByDate.get(requestDate);
+    if (requestPoint) requestPoint.consultationRequests += 1;
+  }
+  for (const consultation of completedConsultationsInWindow) {
+    const completedDate = String(consultation.completed_at ?? "").slice(0, 10);
+    const completedPoint = trendByDate.get(completedDate);
+    if (!completedPoint) continue;
+    completedPoint.completedConsultations += 1;
+    completedPoint.revenuePaise += Number(consultation.platform_fee_paise ?? 0);
+    completedPoint.gtvPaise += Number(consultation.patient_price_paise ?? 0);
+  }
+  const dailyTrends = Array.from(trendByDate.values());
+
+  const countDistribution = (values: string[], fallback = "unknown") => {
+    const counts = new Map<string, number>();
+    for (const raw of values) {
+      const label = String(raw ?? "").trim() || fallback;
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value);
+  };
+
+  const doctorVerificationDistribution = countDistribution(
+    doctorProfiles.map((doctor) => doctor.verification_status),
+  );
+  const consultationStatusDistribution = countDistribution(
+    consultations.map((consultation) => consultation.status),
+  );
+  const paymentStatusDistribution = countDistribution(
+    consultations.map((consultation) => consultation.payment_status),
+  );
+
+  // This is a 24-hour active-consultation estimate, not a true app-session DAU metric.
   const activeTodayPatients = new Set(
-    consultations.filter((x) => now - new Date(x.created_at).getTime() <= dayMs).map((x) => x.id),
+    consultations
+      .filter((x) => {
+        const createdAt = new Date(x.created_at).getTime();
+        return Number.isFinite(createdAt) && now - createdAt <= dayMs;
+      })
+      .map((x) => x.patient_id)
+      .filter(Boolean),
   ).size;
 
   const onlineDoctorIds = new Set(doctorProfiles.filter((d) => d.is_online).map((d) => d.id));
@@ -114,6 +194,16 @@ overviewRoutes.get("/overview", async (c) => {
       carecoreAiRequests: aiLogs.length,
       carecoreUrgentAlerts: aiLogs.filter((l) => l.urgency_level === "urgent").length,
       pendingApprovalsCount: pendingApprovals.length,
+    },
+    trends: {
+      windowDays: 14,
+      sourceSampleLimits: { patientProfiles: 1000, consultations: 1000, completedConsultations: 1000 },
+      daily: dailyTrends,
+    },
+    distributions: {
+      doctorVerification: doctorVerificationDistribution,
+      consultationStatus: consultationStatusDistribution,
+      paymentStatus: paymentStatusDistribution,
     },
     queues: {
       activeConsultations: consultations.filter((c) => ["pending", "offered", "accepted", "in_progress"].includes(c.status)).slice(0, 12),
