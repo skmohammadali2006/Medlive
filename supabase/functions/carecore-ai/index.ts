@@ -91,10 +91,13 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  const model =
+  const configuredModel =
     Deno.env.get("GEMINI_AI_MODEL")?.trim() ||
     Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() ||
-    "gemini-2.5-flash";
+    "";
+  const model = configuredModel && !configuredModel.startsWith("gemini-2.5")
+    ? configuredModel
+    : "gemini-3.5-flash-lite";
   const historyBlock = history
     .map((h: unknown) => {
       const item = (h ?? {}) as Record<string, unknown>;
