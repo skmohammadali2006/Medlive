@@ -1663,7 +1663,7 @@ fn App() -> Element {
             style { "{styles()}" }
             div { class: "ml-care-app",
                 if let Some(page_name) = info_page() {
-                    main { class: "ml-care-main",
+                    main { class: "ml-care-main", key: "doctor-info-unauthenticated",
                         InformationPage {
                             page: page_name,
                             on_back: move |_| { info_page.set(None); },
@@ -1700,7 +1700,7 @@ fn App() -> Element {
                     }
                 } else {
                     main { class: "ml-auth-shell",
-                        div { class: "ml-auth-main ml-care-auth-main",
+                        div { class: "ml-auth-main ml-care-auth-main", key: if is_signup() { "doctor-auth-signup" } else { "doctor-auth-signin" },
                             if is_signup() {
                                 button {
                                     class: "ml-auth-back",
@@ -1920,7 +1920,7 @@ fn App() -> Element {
             style { "{styles()}" }
             div { class: "ml-care-app",
                 if let Some(page_name) = info_page() {
-                    main { class: "ml-care-main",
+                    main { class: "ml-care-main", key: "doctor-info-profile-pending",
                         InformationPage {
                             page: page_name,
                             on_back: move |_| { info_page.set(None); },
@@ -1969,7 +1969,7 @@ fn App() -> Element {
                             spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
                         }, "Sign out" }
                     }
-                main { class: "ml-care-main",
+                main { class: "ml-care-main", key: "doctor-profile-completion",
                     SectionHeading { title: "Complete your professional profile".to_string(), subtitle: Some("Your account remains pending until an authorised review is complete.".to_string()) }
                     label { "Full name" }
                     input { value: "{full_name}", placeholder: "Dr. Full name", oninput: move |e| full_name.set(e.value()) }
@@ -2517,7 +2517,7 @@ fn App() -> Element {
     let is_verified = current_profile.verification_status == "verified";
     let page = match selected() {
         DoctorTab::Overview => rsx! {
-            section { class: "ml-care-main",
+            section { class: "ml-care-main", key: "doctor-tab-overview",
                 {
                     let trimmed_q = request_query().trim().to_string();
                     if !trimmed_q.is_empty() {
@@ -2878,7 +2878,7 @@ fn App() -> Element {
             }
         },
         DoctorTab::Requests => rsx! {
-            section { class: "ml-care-main is-subtab",
+            section { class: "ml-care-main is-subtab", key: "doctor-tab-requests",
                 SectionHeading { title: "Consultation requests".to_string() }
                 if !notice().is_empty() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{notice}" }
@@ -3020,7 +3020,7 @@ fn App() -> Element {
             }
         },
         DoctorTab::Consultations => rsx! {
-            section { class: "ml-care-main is-subtab",
+            section { class: "ml-care-main is-subtab", key: "doctor-tab-consultations",
                 SectionHeading { title: "Clinical workspace".to_string(), subtitle: None }
                 {active_request.clone().map(|request| {
                     let note_consultation_id = request.id.clone();
@@ -4397,7 +4397,7 @@ fn App() -> Element {
             }
         },
         DoctorTab::Earnings => rsx! {
-            section { class: "ml-care-main is-subtab",
+            section { class: "ml-care-main is-subtab", key: "doctor-tab-earnings",
                 SectionHeading { title: "Earnings".to_string() }
                 div { class: "ml-grid ml-grid--2",
                     div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "{wallet_available_display}" } }
@@ -4546,7 +4546,7 @@ fn App() -> Element {
                 clinic_locality.clone()
             };
             rsx! {
-                section { class: "ml-care-main is-subtab",
+                section { class: "ml-care-main is-subtab", key: "doctor-tab-profile",
                     div { class: "ml-page-top",
                         h1 { class: "ml-page-heading", "Account" }
                     }
