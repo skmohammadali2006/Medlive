@@ -666,5 +666,4 @@ Deno.serve(async (req: Request) => {
   const inserted = await insertRes.json();
   const segment = Array.isArray(inserted) ? inserted[0] : inserted;
   return reply(201, { configured: tx.configured, segment });
-  return reply(400, { error: "Unsupported transcript action." });
 });
