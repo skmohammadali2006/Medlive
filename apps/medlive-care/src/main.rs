@@ -1758,7 +1758,7 @@ fn App() -> Element {
                                 div { class: "ml-form-field",
                                     label { class: "ml-field-label", "Email address" }
                                     div { class: "ml-auth-input-wrap",
-                                        span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Message, size: 17 } }
+                                        span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Chat, size: 17 } }
                                         input { class: "ml-auth-input-ctrl", r#type: "email", value: "{email}", placeholder: "doctor@clinic.in", autocomplete: "email", oninput: move |e| email.set(e.value()) }
                                     }
                                 }
@@ -3948,11 +3948,12 @@ fn App() -> Element {
                                                                                     {
                                                                                         let mid = msg.id.clone();
                                                                                         let has_file = msg.storage_path.is_some();
-                                                                                        let label = msg.body.clone();
+                                                                                        let label = msg.body.clone().unwrap_or_else(|| "Attachment".to_string());
+                                                                                        let msg_text = label.clone();
                                                                                         let cid_curr = request.id.clone();
                                                                                         rsx! {
                                                                                             div { key: "pmsg-{msg.id}", class: "ml-small", style: "display:flex;justify-content:space-between;gap:8px;align-items:center;",
-                                                                                                span { "{msg.body}" }
+                                                                                                span { "{msg_text}" }
                                                                                                 if has_file {
                                                                                                     button {
                                                                                                         r#type: "button",

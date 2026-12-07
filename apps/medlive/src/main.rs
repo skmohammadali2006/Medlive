@@ -1898,7 +1898,7 @@ fn App() -> Element {
                         div { class: "ml-form-field",
                             label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
                             div { class: "ml-auth-input-wrap",
-                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Message, size: 17 } }
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Chat, size: 17 } }
                                 input {
                                     class: "ml-auth-input-ctrl",
                                     r#type: "email",
@@ -2101,7 +2101,7 @@ fn App() -> Element {
                         div { class: "ml-form-field",
                             label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
                             div { class: "ml-auth-input-wrap",
-                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Message, size: 17 } }
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Chat, size: 17 } }
                                 input {
                                     class: "ml-auth-input-ctrl",
                                     r#type: "email",
@@ -2241,7 +2241,7 @@ fn App() -> Element {
                         div { class: "ml-form-field",
                             label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
                             div { class: "ml-auth-input-wrap",
-                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Message, size: 17 } }
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Chat, size: 17 } }
                                 input {
                                     class: "ml-auth-input-ctrl",
                                     r#type: "email",
