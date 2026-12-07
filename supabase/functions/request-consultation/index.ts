@@ -572,8 +572,15 @@ Deno.serve(async (req: Request) => {
         code: "INSUFFICIENT_WALLET_BALANCE",
       });
     }
-    if (details.includes("active consultation request")) {
-      return reply(409, { error: "You already have an active consultation request." });
+    if (
+      details.includes("active consultation request") ||
+      details.includes("consultation_requests_one_active_per_patient_idx") ||
+      (details.includes("23505") && details.includes("consultation_requests"))
+    ) {
+      return reply(409, {
+        error: "You already have an active consultation request. Resume or finish it before creating another.",
+        code: "ACTIVE_CONSULTATION_EXISTS",
+      });
     }
     console.error("create_matched_consultation_request failed", details.slice(0, 500));
     return reply(502, { error: "The consultation request could not be created." });
