@@ -1011,6 +1011,29 @@ pub struct LiveBannerConfig {
     pub live_label: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct RecentAdminNotification {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub notification_type: String,
+    #[serde(default)]
+    pub audience: String,
+    #[serde(default)]
+    pub target_user_id: Option<String>,
+    #[serde(default)]
+    pub deep_link: Option<String>,
+    #[serde(default)]
+    pub priority: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize)]
 pub struct AppRemoteConfig {
     #[serde(default)]
@@ -1023,6 +1046,8 @@ pub struct AppRemoteConfig {
     pub walk_and_earn_enabled: Option<bool>,
     #[serde(default)]
     pub live_banners: Vec<LiveBannerConfig>,
+    #[serde(default)]
+    pub recent_notifications: Vec<RecentAdminNotification>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

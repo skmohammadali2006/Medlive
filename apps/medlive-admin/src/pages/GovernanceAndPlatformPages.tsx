@@ -631,13 +631,22 @@ const CAMPAIGN_TEMPLATES = [
     body: "",
   },
   {
+    label: "Walk & Earn GenZ Step Nudge",
+    type: "walk_earn",
+    audience: "all_patients",
+    deepLink: "walk_earn",
+    priority: "standard",
+    title: "Steps count = Zero? Bold choice 😭👟",
+    body: "Even delivery apps take breaks — grab a quick 1,000-step walk and let +20 MedLive coins auto-sync into your Wallet 🪙",
+  },
+  {
     label: "Walk & Earn Daily Step Reminder",
     type: "walk_earn",
     audience: "all_patients",
     deepLink: "walk_earn",
     priority: "standard",
     title: "Don't miss today's Walk & Earn coins!",
-    body: "Sync your steps in Medlive Walk & Earn before midnight to claim your daily coins and redeem them toward consultations.",
+    body: "Your daily steps auto-sync in MedLive Walk & Earn before midnight to unlock bonus coins toward consultations.",
   },
   {
     label: "Promotional Wallet & Consult Offer",
@@ -687,7 +696,11 @@ const CAMPAIGN_TEMPLATES = [
 ];
 
 export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
-  const [data, setData] = useState<{ campaigns: Array<Record<string, unknown>>; moderation_reports: Array<Record<string, unknown>> } | null>(null);
+  const [data, setData] = useState<{
+    campaigns: Array<Record<string, unknown>>;
+    moderation_reports: Array<Record<string, unknown>>;
+    push_stats?: { fcm_configured: boolean; patient_tokens: number; doctor_tokens: number; in_app_mirror: boolean };
+  } | null>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [audience, setAudience] = useState("all_patients");
@@ -696,6 +709,10 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
   const [priority, setPriority] = useState<"standard" | "urgent">("standard");
   const [deepLink, setDeepLink] = useState("home");
   const [targetUserId, setTargetUserId] = useState("");
+  const [userLookupQuery, setUserLookupQuery] = useState("");
+  const [lookupResults, setLookupResults] = useState<Array<{ id: string; full_name?: string; email?: string; phone?: string }>>([]);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [resendingId, setResendingId] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [modModal, setModModal] = useState<{ id: string; status: "warned" | "blocked" | "dismissed" } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -709,10 +726,39 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
     load();
   }, []);
 
+  const searchTargetUsers = async (queryText?: string) => {
+    if (!audience.startsWith("single_")) return;
+    setLookupBusy(true);
+    try {
+      const q = encodeURIComponent((queryText ?? userLookupQuery).trim());
+      const res = await apiRequest<{ users: Array<{ id: string; full_name?: string; email?: string; phone?: string }> }>(
+        `/api/communications/lookup-users?audience=${encodeURIComponent(audience)}&q=${q}`,
+      );
+      setLookupResults(res.users ?? []);
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (audience.startsWith("single_")) {
+      void searchTargetUsers("");
+    } else {
+      setLookupResults([]);
+    }
+  }, [audience]);
+
   const sendCampaign = async (mode: "draft" | "send_now") => {
     const res = await apiRequest<{
       ok: boolean;
-      push_delivery?: { configured: boolean; targets: number; sent: number; failed: number };
+      push_delivery?: {
+        configured: boolean;
+        targets: number;
+        sent: number;
+        failed: number;
+        remote_mirror_synced?: boolean;
+        error?: string;
+      };
     }>("/api/communications/campaigns", {
       method: "POST",
       body: JSON.stringify({
@@ -731,7 +777,7 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
     setNotice(
       mode === "send_now"
         ? delivery
-          ? `Dispatched (${delivery.sent}/${delivery.targets} devices delivered${delivery.configured ? "" : "; FCM secret not yet configured"}).`
+          ? `Dispatched (${delivery.sent}/${delivery.targets} FCM devices${delivery.remote_mirror_synced ? " + In-App Live Mirror synced" : ""}${delivery.error ? `; FCM note: ${delivery.error}` : delivery.configured ? "" : "; FCM secret missing — delivered via In-App Live Mirror"}).`
           : "Campaign recorded & dispatched cleanly."
         : "Campaign draft saved.",
     );
@@ -741,6 +787,25 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
     setTargetUserId("");
     setPreviewOpen(false);
     await load();
+  };
+
+  const resendCampaign = async (id: string) => {
+    setResendingId(id);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        push_delivery?: { configured: boolean; targets: number; sent: number; failed: number; remote_mirror_synced?: boolean; error?: string };
+      }>(`/api/communications/campaigns/${id}/resend`, { method: "POST" });
+      const delivery = res.push_delivery;
+      setNotice(
+        delivery
+          ? `Re-dispatched (${delivery.sent}/${delivery.targets} FCM devices${delivery.remote_mirror_synced ? " + In-App Live Mirror synced" : ""}).`
+          : "Campaign re-dispatched.",
+      );
+      await load();
+    } finally {
+      setResendingId(null);
+    }
   };
 
   const confirmModeration = async (resolutionNote: string) => {
@@ -756,16 +821,33 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
   if (!data) return <div className="card">Loading communications &amp; moderation...</div>;
   const canSend = identity.effectivePermissions.includes("comms.send");
   const canModerate = identity.effectivePermissions.includes("comms.moderate");
+  const stats = data.push_stats;
 
   return (
     <>
       <div className="page-header">
         <div>
           <h1 className="page-title">Communication &amp; Custom Push Studio</h1>
-          <p className="page-subtitle">Send promotional, reminder, Walk &amp; Earn, announcement, urgent, or custom notifications across both apps</p>
+          <p className="page-subtitle">Send promotional, reminder, Walk &amp; Earn, announcement, urgent, or any custom notification to Patient app, Doctor app, or both anytime</p>
         </div>
       </div>
       {notice ? <div className="banner success">{notice}</div> : null}
+
+      {stats ? (
+        <div className="card" style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+            <span className={`badge ${stats.fcm_configured ? "success" : "warning"}`}>
+              FCM Service: {stats.fcm_configured ? "Configured" : "Fallback Mirror Only"}
+            </span>
+            <span className="badge info">Patient App Devices: {stats.patient_tokens}</span>
+            <span className="badge info">Doctor App Devices: {stats.doctor_tokens}</span>
+            <span className={`badge ${stats.in_app_mirror ? "success" : "warning"}`}>
+              Dual In-App Live Mirror: {stats.in_app_mirror ? "Active" : "Offline"}
+            </span>
+          </div>
+          <span className="kpi-meta">Delivers via native FCM background push + automatic in-app alert banner fallback.</span>
+        </div>
+      ) : null}
 
       <div className="grid-2">
         <div className="card">
@@ -816,43 +898,136 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
             ) : null}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
               <select className="select" value={audience} onChange={(e) => setAudience(e.target.value)}>
-                <option value="all_patients">Audience: All Patients</option>
-                <option value="all_doctors">Audience: All Doctors</option>
+                <option value="all_patients">Audience: Patient App (All Patients)</option>
+                <option value="all_doctors">Audience: Doctor App (All Doctors)</option>
                 <option value="both_apps">Audience: Both Apps (Patients &amp; Doctors)</option>
-                <option value="single_patient">Audience: Single Patient (UUID)</option>
-                <option value="single_doctor">Audience: Single Doctor (UUID)</option>
-                <option value="emergency_broadcast">Audience: Emergency Broadcast</option>
+                <option value="single_patient">Audience: Single Patient (Search / UUID)</option>
+                <option value="single_doctor">Audience: Single Doctor (Search / UUID)</option>
+                <option value="emergency_broadcast">Audience: Emergency Broadcast (Both Apps)</option>
               </select>
               <select className="select" value={deepLink} onChange={(e) => setDeepLink(e.target.value)}>
                 <option value="home">Open on Tap: App Home</option>
                 <option value="walk_earn">Open on Tap: Walk &amp; Earn</option>
                 <option value="wallet">Open on Tap: MedLive Wallet</option>
-                <option value="activity">Open on Tap: Consultation Activity</option>
+                <option value="activity">Open on Tap: Consultant Activity</option>
+                <option value="call">Open on Tap: Call a Doctor</option>
                 <option value="health_records">Open on Tap: Health Records</option>
                 <option value="carecore_ai">Open on Tap: CareCore AI</option>
                 <option value="qa">Open on Tap: Community Q&amp;A</option>
                 <option value="doctor_requests">Open on Tap: Doctor Requests</option>
+                <option value="doctor_consultations">Open on Tap: Doctor Consultations</option>
                 <option value="doctor_earnings">Open on Tap: Doctor Earnings</option>
                 <option value="doctor_profile">Open on Tap: Doctor Profile</option>
               </select>
             </div>
             {audience.startsWith("single_") ? (
-              <input className="input" placeholder="Target User UUID..." value={targetUserId} onChange={(e) => setTargetUserId(e.target.value)} />
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: 10, borderRadius: 10, background: "var(--bg-subtle)" }}>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    className="input"
+                    placeholder={`Search ${audience === "single_doctor" ? "doctor" : "patient"} by name, email or phone...`}
+                    value={userLookupQuery}
+                    onChange={(e) => setUserLookupQuery(e.target.value)}
+                  />
+                  <button type="button" className="btn btn-sm" disabled={lookupBusy} onClick={() => searchTargetUsers()}>
+                    {lookupBusy ? "…" : "Find"}
+                  </button>
+                </div>
+                {lookupResults.length > 0 ? (
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", maxHeight: 96, overflowY: "auto" }}>
+                    {lookupResults.slice(0, 8).map((u) => (
+                      <button
+                        key={u.id}
+                        type="button"
+                        className={`btn btn-sm ${targetUserId === u.id ? "btn-primary" : ""}`}
+                        onClick={() => setTargetUserId(u.id)}
+                      >
+                        {u.full_name || u.email || u.phone || shortId(u.id)}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <input className="input mono" placeholder="Target User UUID..." value={targetUserId} onChange={(e) => setTargetUserId(e.target.value)} />
+              </div>
             ) : null}
             <input className="input" placeholder="Notification headline..." value={title} onChange={(e) => setTitle(e.target.value)} />
             <textarea className="textarea" placeholder="Message body..." value={body} onChange={(e) => setBody(e.target.value)} />
+            {(title.trim() || body.trim()) ? (
+              <div className="card" style={{ padding: 10, background: "var(--bg-subtle)" }}>
+                <div className="kpi-meta" style={{ marginBottom: 4 }}>Live Mobile Preview · {audience} · {priority.toUpperCase()}</div>
+                <div style={{ fontWeight: 700, fontSize: 13 }}>{title || "Headline preview"}</div>
+                <div style={{ fontSize: 12, opacity: 0.85 }}>{body || "Body copy preview"}</div>
+              </div>
+            ) : null}
             <div style={{ display: "flex", gap: 8 }}>
               <button type="button" className="btn" disabled={!canSend || title.trim().length < 3} onClick={() => sendCampaign("draft")}>Save Draft</button>
               <button type="button" className="btn btn-primary" disabled={!canSend || title.trim().length < 3 || body.trim().length < 5} onClick={() => setPreviewOpen(true)}>
-                <Eye size={14} /> Preview &amp; Send
+                <Eye size={14} /> Preview &amp; Send Now
               </button>
             </div>
           </div>
         </div>
 
-        <div className="card">
+        <div className="card table-wrap">
           <h3 style={{ marginTop: 0, fontSize: 15 }}>Campaign Delivery History</h3>
-          <DataTable rows={data.campaigns} empty="No campaigns created yet." />
+          {data.campaigns.length === 0 ? (
+            <div className="kpi-meta">No campaigns created yet.</div>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th>Audience</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  <th>Sent</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.campaigns.map((c) => {
+                  const id = String(c.id ?? "");
+                  return (
+                    <tr key={id}>
+                      <td>
+                        <div style={{ fontWeight: 700, fontSize: 12.5 }}>{String(c.title ?? "")}</div>
+                        <div className="kpi-meta" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {String(c.body ?? "")}
+                        </div>
+                      </td>
+                      <td><span className="badge info">{String(c.audience ?? "")}</span></td>
+                      <td>{String(c.notification_type ?? "announcement")}</td>
+                      <td><span className={`badge ${badgeTone(String(c.status ?? "draft"))}`}>{String(c.status ?? "draft")}</span></td>
+                      <td>{Number(c.sent_count ?? 0)}</td>
+                      <td style={{ display: "flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={!canSend || resendingId === id}
+                          onClick={() => resendCampaign(id)}
+                        >
+                          {resendingId === id ? "Sending…" : "Send Now"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setTitle(String(c.title ?? ""));
+                            setBody(String(c.body ?? ""));
+                            setAudience(String(c.audience ?? "both_apps"));
+                            setDeepLink(String(c.deep_link ?? "home"));
+                            setPriority(c.priority === "urgent" ? "urgent" : "standard");
+                          }}
+                        >
+                          Reuse
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
 

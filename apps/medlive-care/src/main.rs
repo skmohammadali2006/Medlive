@@ -30,6 +30,54 @@ fn doctor_endpoint_config() -> (String, String) {
     )
 }
 
+fn doctor_now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+async fn process_doctor_remote_notifications(
+    cfg: &medlive_supabase::AppRemoteConfig,
+    doctor_user_id: Option<&str>,
+    mut active_admin_banner: Signal<Option<medlive_supabase::RecentAdminNotification>>,
+) {
+    let now_ms = doctor_now_unix_ms();
+    for item in cfg.recent_notifications.iter().take(12) {
+        let audience = item.audience.as_str();
+        let targeted_match = match audience {
+            "all_doctors" | "both_apps" | "emergency_broadcast" => true,
+            "single_doctor" => doctor_user_id.is_some() && item.target_user_id.as_deref() == doctor_user_id,
+            _ => false,
+        };
+        if !targeted_match || item.id.trim().is_empty() || item.title.trim().is_empty() {
+            continue;
+        }
+        let recent_enough = item.created_at_ms <= 0
+            || now_ms <= 0
+            || now_ms.saturating_sub(item.created_at_ms) <= 43_200_000;
+        let claimed = medlive_location::claim_unseen_notification_id_async(&item.id).await;
+        if claimed && recent_enough {
+            let urgent = item.priority == "urgent" || item.notification_type == "emergency_broadcast";
+            let notif_type = if item.notification_type.trim().is_empty() {
+                "announcement"
+            } else {
+                item.notification_type.as_str()
+            };
+            let deep = item.deep_link.as_deref().unwrap_or("home");
+            let _ = medlive_location::show_local_notification_with_priority_async(
+                notif_type,
+                &item.title,
+                &item.body,
+                deep,
+                urgent,
+            )
+            .await;
+            active_admin_banner.set(Some(item.clone()));
+        }
+    }
+}
+
 static DOCTOR_BANNER_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const AUDIO_CTX_UNLOCK_JS: &str = r#"(() => { try { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; if (!window.__medliveAudioUnlockCtx || window.__medliveAudioUnlockCtx.state === 'closed') { window.__medliveAudioUnlockCtx = new C(); } if (window.__medliveAudioUnlockCtx.state === 'suspended') { window.__medliveAudioUnlockCtx.resume().catch(() => {}); } } catch (_) {} })();"#;
 
@@ -658,6 +706,7 @@ fn App() -> Element {
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
     let mut loaded_doctor_chat_id = use_signal(|| None::<String>);
     let mut remote_app_config = use_signal(|| None::<medlive_supabase::AppRemoteConfig>);
+    let mut active_admin_banner = use_signal(|| None::<medlive_supabase::RecentAdminNotification>);
     let mut chat_input = use_signal(String::new);
     let mut chat_sending = use_signal(|| false);
     let mut chat_attachment_sending = use_signal(|| false);
@@ -840,10 +889,36 @@ fn App() -> Element {
         let Some(c) = client.read().as_ref().cloned() else {
             return;
         };
+        let uid = session().map(|s| s.user.id);
         let (doctor_url, doctor_key) = doctor_endpoint_config();
         spawn(async move {
             if let Some(cfg) = c.get_app_remote_config(&doctor_url, &doctor_key, "medlive_doctor").await {
-                remote_app_config.set(Some(cfg));
+                remote_app_config.set(Some(cfg.clone()));
+                process_doctor_remote_notifications(&cfg, uid.as_deref(), active_admin_banner).await;
+            }
+        });
+    });
+
+    // Periodic remote config + custom admin notification polling every 20s for Doctor app.
+    use_effect(move || {
+        let Some(active_session) = session() else {
+            return;
+        };
+        let Some(c) = client.read().as_ref().cloned() else {
+            return;
+        };
+        let uid = active_session.user.id.clone();
+        let (doctor_url, doctor_key) = doctor_endpoint_config();
+        spawn(async move {
+            loop {
+                futures_timer::Delay::new(std::time::Duration::from_secs(20)).await;
+                if session.peek().is_none() {
+                    break;
+                }
+                if let Some(cfg) = c.get_app_remote_config(&doctor_url, &doctor_key, "medlive_doctor").await {
+                    remote_app_config.set(Some(cfg.clone()));
+                    process_doctor_remote_notifications(&cfg, Some(uid.as_str()), active_admin_banner).await;
+                }
             }
         });
     });
@@ -1357,7 +1432,26 @@ fn App() -> Element {
                             }
 
                             if push.notification_type == "withdrawal_update" {
-                                if push.tapped {
+                                if matches!(
+                                push.notification_type.as_str(),
+                                "promotional" | "reminder" | "announcement" | "alert" | "emergency_broadcast"
+                            ) || push.notification_type.starts_with("custom_")
+                            {
+                                active_admin_banner.set(Some(medlive_supabase::RecentAdminNotification {
+                                    id: format!("doc-push-{}", doctor_now_unix_ms()),
+                                    title: push.title.clone(),
+                                    body: push.body.clone(),
+                                    notification_type: push.notification_type.clone(),
+                                    audience: "all_doctors".to_string(),
+                                    target_user_id: None,
+                                    deep_link: if push.deep_link.is_empty() { None } else { Some(push.deep_link.clone()) },
+                                    priority: if push.notification_type == "emergency_broadcast" { "urgent".to_string() } else { "standard".to_string() },
+                                    created_at: String::new(),
+                                    created_at_ms: doctor_now_unix_ms(),
+                                }));
+                            }
+
+                            if push.tapped {
                                     selected.set(DoctorTab::Earnings);
                                 }
                                 if let Ok((updated, summary)) = c.get_doctor_wallet_summary(&active_session).await {
@@ -1368,6 +1462,25 @@ fn App() -> Element {
                                     active_session = updated;
                                     withdrawals.set(rows);
                                 }
+                            }
+
+                            if matches!(
+                                push.notification_type.as_str(),
+                                "promotional" | "reminder" | "announcement" | "alert" | "emergency_broadcast"
+                            ) || push.notification_type.starts_with("custom_")
+                            {
+                                active_admin_banner.set(Some(medlive_supabase::RecentAdminNotification {
+                                    id: format!("doc-push-{}", doctor_now_unix_ms()),
+                                    title: push.title.clone(),
+                                    body: push.body.clone(),
+                                    notification_type: push.notification_type.clone(),
+                                    audience: "all_doctors".to_string(),
+                                    target_user_id: None,
+                                    deep_link: if push.deep_link.is_empty() { None } else { Some(push.deep_link.clone()) },
+                                    priority: if push.notification_type == "emergency_broadcast" { "urgent".to_string() } else { "standard".to_string() },
+                                    created_at: String::new(),
+                                    created_at_ms: doctor_now_unix_ms(),
+                                }));
                             }
 
                             if push.tapped {
@@ -4815,6 +4928,50 @@ fn App() -> Element {
                                 aria_label: "Dismiss call alert",
                                 onclick: move |_| audio_call_error.set(String::new()),
                                 "×"
+                            }
+                        }
+                    }
+                    if let Some(admin_notif) = active_admin_banner() {
+                        {
+                            let link = admin_notif.deep_link.clone().unwrap_or_else(|| "home".to_string());
+                            let is_urgent = admin_notif.priority == "urgent" || admin_notif.notification_type == "emergency_broadcast";
+                            rsx! {
+                                div {
+                                    class: if is_urgent { "ml-alert ml-alert--error" } else { "ml-card" },
+                                    style: "margin-bottom:12px;padding:12px 14px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-radius:16px;",
+                                    div { style: "display:grid;gap:4px;min-width:0;flex:1;",
+                                        strong { style: "font-size:13.5px;line-height:1.25;", "{admin_notif.title}" }
+                                        p { class: "ml-small", style: "margin:0;opacity:0.9;line-height:1.35;", "{admin_notif.body}" }
+                                    }
+                                    div { style: "display:flex;gap:6px;align-items:center;flex-shrink:0;",
+                                        if link != "home" && !link.is_empty() {
+                                            button {
+                                                r#type: "button",
+                                                class: "ml-button ml-button--primary",
+                                                style: "width:auto;min-height:32px;padding:0 10px;font-size:12px;",
+                                                onclick: move |_| {
+                                                    match link.as_str() {
+                                                        "doctor_requests" => selected.set(DoctorTab::Requests),
+                                                        "doctor_consultations" => selected.set(DoctorTab::Consultations),
+                                                        "doctor_earnings" => selected.set(DoctorTab::Earnings),
+                                                        "doctor_profile" => selected.set(DoctorTab::Profile),
+                                                        "qa" => qa_desk_open.set(true),
+                                                        _ => selected.set(DoctorTab::Overview),
+                                                    }
+                                                    active_admin_banner.set(None);
+                                                },
+                                                "Open"
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "ml-button ml-button--secondary",
+                                            style: "width:auto;min-height:32px;padding:0 10px;font-size:12px;",
+                                            onclick: move |_| active_admin_banner.set(None),
+                                            "Dismiss"
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

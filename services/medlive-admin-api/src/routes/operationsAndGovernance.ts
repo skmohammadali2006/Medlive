@@ -367,17 +367,206 @@ carecoreRoutes.post("/safety/:id/resolve", async (c) => {
 /* ============================================================================
  * 4) Communications & Moderation
  * ========================================================================== */
+interface RemoteNotificationMirrorEntry {
+  id: string;
+  title: string;
+  body: string;
+  notification_type: string;
+  audience: string;
+  target_user_id: string | null;
+  deep_link: string | null;
+  priority: "standard" | "urgent";
+  created_at: string;
+  created_at_ms: number;
+}
+
+async function appendRemoteNotificationsToDoctor(
+  ctx: {
+    clients: {
+      doctor: {
+        isConfigured: boolean;
+        select: <T>(table: string, query?: Record<string, string>) => Promise<T[]>;
+        upsert: <T>(table: string, payload: Record<string, unknown>, onConflict?: string) => Promise<T[]>;
+      };
+    };
+  },
+  appTargets: Array<"medlive_patient" | "medlive_doctor">,
+  entry: RemoteNotificationMirrorEntry,
+): Promise<boolean> {
+  if (!ctx.clients.doctor.isConfigured) return false;
+  let mirroredAny = false;
+  for (const appTarget of appTargets) {
+    try {
+      const existingRows = await ctx.clients.doctor
+        .select<{ config?: Record<string, unknown> }>("app_remote_configs", {
+          app_target: `eq.${appTarget}`,
+          select: "config",
+          limit: "1",
+        })
+        .catch(() => []);
+      const prevConfig = existingRows[0]?.config && typeof existingRows[0].config === "object"
+        ? existingRows[0].config
+        : {};
+      const prevList = Array.isArray(prevConfig.recent_notifications)
+        ? (prevConfig.recent_notifications as Array<Record<string, unknown>>)
+        : [];
+      const mergedList = [
+        entry,
+        ...prevList.filter((item) => item && String(item.id ?? "") !== entry.id),
+      ].slice(0, 15);
+      await ctx.clients.doctor.upsert(
+        "app_remote_configs",
+        {
+          app_target: appTarget,
+          config: {
+            ...prevConfig,
+            recent_notifications: mergedList,
+          },
+          updated_at: new Date().toISOString(),
+        },
+        "app_target",
+      );
+      mirroredAny = true;
+    } catch {
+      // Non-fatal mirror failure; FCM push still runs independently.
+    }
+  }
+  return mirroredAny;
+}
+
 commsRoutes.get("/", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "comms.view", { action: "comms.view", moduleKey: "communication" });
 
-  const [campaigns, reports] = await Promise.all([
+  const [campaigns, reports, tokenRows] = await Promise.all([
     ctx.clients.admin.select("admin_notification_campaigns", { select: "*", order: "created_at.desc", limit: "50" }).catch(() => []),
     ctx.clients.admin.select("admin_moderation_reports", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
+    ctx.clients.doctor.select<{ app_target?: string }>("device_push_tokens", { select: "app_target", limit: "1000" }).catch(() => []),
   ]);
 
-  return c.json({ campaigns, moderation_reports: reports });
+  const patientTokens = tokenRows.filter((row) => row.app_target === "medlive_patient").length;
+  const doctorTokens = tokenRows.filter((row) => row.app_target === "medlive_doctor").length;
+
+  return c.json({
+    campaigns,
+    moderation_reports: reports,
+    push_stats: {
+      fcm_configured: Boolean(ctx.env.FCM_SERVICE_ACCOUNT_JSON?.trim()),
+      patient_tokens: patientTokens,
+      doctor_tokens: doctorTokens,
+      in_app_mirror: ctx.clients.doctor.isConfigured,
+    },
+  });
 });
+
+commsRoutes.get("/lookup-users", async (c) => {
+  const ctx = c.get("adminCtx");
+  await enforcePermission(ctx, "comms.view", { action: "comms.lookup_users", moduleKey: "communication" });
+
+  const audience = c.req.query("audience") ?? "single_patient";
+  const q = (c.req.query("q") ?? "").trim().replace(/[,%()*]/g, " ");
+  const isDoctor = audience === "single_doctor";
+
+  if (isDoctor) {
+    const query: Record<string, string> = {
+      select: "id,full_name,email,phone,verification_status",
+      order: "created_at.desc",
+      limit: "20",
+    };
+    if (q.length > 0) {
+      query.or = `(full_name.ilike.*${q}*,email.ilike.*${q}*,phone.ilike.*${q}*)`;
+    }
+    const rows = await ctx.clients.doctor
+      .select<{ id: string; full_name?: string; email?: string; phone?: string; verification_status?: string }>("doctor_profiles", query)
+      .catch(() => []);
+    return c.json({ users: rows });
+  }
+
+  const query: Record<string, string> = {
+    select: "id,full_name,email,phone",
+    order: "created_at.desc",
+    limit: "20",
+  };
+  if (q.length > 0) {
+    query.or = `(full_name.ilike.*${q}*,email.ilike.*${q}*,phone.ilike.*${q}*)`;
+  }
+  const rows = await ctx.clients.patient
+    .select<{ id: string; full_name?: string; email?: string; phone?: string }>("patient_profiles", query)
+    .catch(() => []);
+  return c.json({ users: rows });
+});
+
+async function dispatchCampaignPayload(
+  ctx: {
+    env: any;
+    clients: any;
+    identity: { admin: { id: string } };
+  },
+  params: {
+    campaignId: string;
+    title: string;
+    body: string;
+    audience: "all_patients" | "all_doctors" | "both_apps" | "single_patient" | "single_doctor" | "emergency_broadcast";
+    targetUserId: string | null;
+    notificationType: string;
+    deepLink: string;
+    priority: "standard" | "urgent";
+  },
+) {
+  const appTarget =
+    params.audience === "all_doctors" || params.audience === "single_doctor"
+      ? "medlive_doctor"
+      : params.audience === "both_apps" || params.audience === "emergency_broadcast"
+        ? "all"
+        : "medlive_patient";
+  const broadcast =
+    params.audience === "all_patients" ||
+    params.audience === "all_doctors" ||
+    params.audience === "both_apps" ||
+    params.audience === "emergency_broadcast";
+
+  let fcmError: string | undefined;
+  const fcmResult = await sendAdminFcmPush(ctx.env, ctx.clients, {
+    appTarget,
+    broadcast,
+    userIds: broadcast || !params.targetUserId ? undefined : [params.targetUserId],
+    notificationType: params.notificationType,
+    channel: params.priority === "urgent" ? "medlive_calls" : "medlive_updates",
+    title: params.title,
+    body: params.body,
+    data: {
+      campaign_id: params.campaignId,
+      audience: params.audience,
+      priority: params.priority,
+      ...(params.deepLink ? { deep_link: params.deepLink } : {}),
+    },
+  }).catch((err: unknown) => {
+    fcmError = err instanceof Error ? err.message : "FCM dispatch failed";
+    return { configured: Boolean(ctx.env.FCM_SERVICE_ACCOUNT_JSON?.trim()), targets: 0, sent: 0, failed: 0 };
+  });
+
+  const mirrorTargets: Array<"medlive_patient" | "medlive_doctor"> =
+    appTarget === "all" ? ["medlive_patient", "medlive_doctor"] : [appTarget];
+  const nowIso = new Date().toISOString();
+  const mirrored = await appendRemoteNotificationsToDoctor(ctx, mirrorTargets, {
+    id: params.campaignId,
+    title: params.title,
+    body: params.body,
+    notification_type: params.notificationType,
+    audience: params.audience,
+    target_user_id: params.targetUserId,
+    deep_link: params.deepLink || null,
+    priority: params.priority,
+    created_at: nowIso,
+    created_at_ms: Date.now(),
+  });
+
+  return {
+    ...fcmResult,
+    remote_mirror_synced: mirrored,
+    ...(fcmError ? { error: fcmError } : {}),
+  };
+}
 
 commsRoutes.post("/campaigns", async (c) => {
   const ctx = c.get("adminCtx");
@@ -421,33 +610,27 @@ commsRoutes.post("/campaigns", async (c) => {
     return c.json({ error: "A valid target user UUID is required for targeted campaigns." }, 400);
   }
 
-  let pushDelivery = { configured: false, targets: 0, sent: 0, failed: 0 };
+  const dispatchId = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `cmp-${Date.now()}`;
+  let pushDelivery: {
+    configured: boolean;
+    targets: number;
+    sent: number;
+    failed: number;
+    remote_mirror_synced?: boolean;
+    error?: string;
+  } = { configured: false, targets: 0, sent: 0, failed: 0 };
+
   if (body.mode === "send_now") {
-    const appTarget =
-      audience === "all_doctors" || audience === "single_doctor"
-        ? "medlive_doctor"
-        : audience === "both_apps" || audience === "emergency_broadcast"
-          ? "all"
-          : "medlive_patient";
-    const broadcast =
-      audience === "all_patients" ||
-      audience === "all_doctors" ||
-      audience === "both_apps" ||
-      audience === "emergency_broadcast";
-    pushDelivery = await sendAdminFcmPush(ctx.env, ctx.clients, {
-      appTarget,
-      broadcast,
-      userIds: broadcast ? undefined : [targetUserId],
-      notificationType,
-      channel: priority === "urgent" ? "medlive_calls" : "medlive_updates",
+    pushDelivery = await dispatchCampaignPayload(ctx, {
+      campaignId: dispatchId,
       title,
       body: messageBody,
-      data: {
-        audience,
-        priority,
-        ...(deepLink ? { deep_link: deepLink } : {}),
-      },
-    }).catch(() => ({ configured: false, targets: 0, sent: 0, failed: 0 }));
+      audience,
+      targetUserId: targetUserId || null,
+      notificationType,
+      deepLink,
+      priority,
+    });
   }
 
   const baseRecord = {
@@ -495,6 +678,65 @@ commsRoutes.post("/campaigns", async (c) => {
   });
 
   return c.json({ ok: true, campaign: inserted[0] ?? null, push_delivery: pushDelivery }, 201);
+});
+
+commsRoutes.post("/campaigns/:id/resend", async (c) => {
+  const ctx = c.get("adminCtx");
+  const campaignId = c.req.param("id");
+  await enforcePermission(ctx, "comms.send", {
+    action: "comms.campaign_resend",
+    moduleKey: "communication",
+    targetProject: "admin",
+    targetId: campaignId,
+  });
+
+  const rows = await ctx.clients.admin.select<{
+    id: string;
+    title: string;
+    body: string;
+    audience: "all_patients" | "all_doctors" | "both_apps" | "single_patient" | "single_doctor" | "emergency_broadcast";
+    target_user_id: string | null;
+    notification_type?: string;
+    deep_link?: string | null;
+    priority?: "standard" | "urgent";
+  }>("admin_notification_campaigns", { id: `eq.${campaignId}`, limit: "1" });
+  const existing = rows[0];
+  if (!existing) {
+    return c.json({ error: "Campaign not found." }, 404);
+  }
+
+  const dispatchId = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${campaignId}-${Date.now()}`;
+  const pushDelivery = await dispatchCampaignPayload(ctx, {
+    campaignId: dispatchId,
+    title: existing.title,
+    body: existing.body,
+    audience: existing.audience ?? "both_apps",
+    targetUserId: existing.target_user_id ?? null,
+    notificationType: existing.notification_type ?? "announcement",
+    deepLink: existing.deep_link ?? "",
+    priority: existing.priority === "urgent" ? "urgent" : "standard",
+  });
+
+  await ctx.clients.admin
+    .update("admin_notification_campaigns", { id: `eq.${campaignId}` }, {
+      status: "sent",
+      sent_count: pushDelivery.sent,
+      failed_count: pushDelivery.failed,
+    })
+    .catch(() => undefined);
+
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "comms.campaign_dispatched",
+    moduleKey: "communication",
+    targetProject: "admin",
+    targetId: campaignId,
+    newValue: { push_delivery: pushDelivery },
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+
+  return c.json({ ok: true, push_delivery: pushDelivery });
 });
 
 commsRoutes.post("/moderation/:id/decide", async (c) => {
@@ -794,16 +1036,37 @@ analyticsRoutes.get("/export", async (c) => {
  * 7) Versioned App Config & Feature Flags
  * ========================================================================== */
 async function syncAppConfigToDoctor(
-  ctx: { clients: { doctor: { upsert: <T>(table: string, payload: Record<string, unknown>, onConflict?: string) => Promise<T[]> } } },
+  ctx: {
+    clients: {
+      doctor: {
+        select?: <T>(table: string, query?: Record<string, string>) => Promise<T[]>;
+        upsert: <T>(table: string, payload: Record<string, unknown>, onConflict?: string) => Promise<T[]>;
+      };
+    };
+  },
   appTarget: string,
   config: Record<string, unknown>,
 ): Promise<void> {
+  let preservedNotifications: unknown;
+  if (ctx.clients.doctor.select) {
+    const existingRows = await ctx.clients.doctor
+      .select<{ config?: Record<string, unknown> }>("app_remote_configs", {
+        app_target: `eq.${appTarget}`,
+        select: "config",
+        limit: "1",
+      })
+      .catch(() => []);
+    preservedNotifications = existingRows[0]?.config?.recent_notifications;
+  }
+  const mergedConfig = Array.isArray(preservedNotifications)
+    ? { recent_notifications: preservedNotifications, ...config }
+    : config;
   await ctx.clients.doctor
     .upsert(
       "app_remote_configs",
       {
         app_target: appTarget,
-        config,
+        config: mergedConfig,
         updated_at: new Date().toISOString(),
       },
       "app_target",
