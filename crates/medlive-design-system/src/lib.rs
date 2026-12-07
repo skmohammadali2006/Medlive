@@ -1,5 +1,6 @@
 //! Pure-Rust shared clinical design foundations, SVG icons, and reusable components for Medlive.
 pub mod components;
+mod i18n;
 pub mod icons;
 pub mod tokens;
 

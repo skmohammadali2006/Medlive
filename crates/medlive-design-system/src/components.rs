@@ -398,6 +398,7 @@ pub fn PeekLiveBannerRail(
 pub fn ClinicalWordmarkFooter(
     wordmark: String,
     #[props(default = Vec::new())] stats: Vec<(String, String)>,
+    #[props(default = String::from("en"))] language: String,
 ) -> Element {
     let _ = &stats;
     let trimmed = wordmark.trim();
@@ -450,11 +451,11 @@ pub fn ClinicalWordmarkFooter(
                     div { class: "ml-footer-origin-list",
                         div { class: "ml-footer-origin-row",
                             span { class: "ml-footer-origin-em", "🇮🇳" }
-                            span { class: "ml-footer-origin-txt", "Made for India" }
+                            span { class: "ml-footer-origin-txt", {crate::i18n::ui_tr(&language, "Made for India")} }
                         }
                         div { class: "ml-footer-origin-row",
                             span { class: "ml-footer-origin-em ml-footer-origin-heart", "❤️" }
-                            span { class: "ml-footer-origin-txt", "Crafted in India" }
+                            span { class: "ml-footer-origin-txt", {crate::i18n::ui_tr(&language, "Crafted in India")} }
                         }
                     }
                 }
@@ -537,13 +538,18 @@ pub fn BottomTabButton(
 
 /// Shared patient/doctor message bubble. Attachment URLs are short-lived signed links.
 #[component]
-pub fn ChatBubble(body: String, own: bool, attachment_url: Option<String>) -> Element {
+pub fn ChatBubble(
+    body: String,
+    own: bool,
+    attachment_url: Option<String>,
+    #[props(default = String::from("en"))] language: String,
+) -> Element {
     let class_name = if own { "ml-chat-message is-doctor" } else { "ml-chat-message" };
     rsx! {
         div { class: class_name,
             if !body.is_empty() { p { "{body}" } }
             if let Some(url) = attachment_url {
-                a { href: "{url}", target: "_blank", rel: "noopener", "Open attachment" }
+                a { href: "{url}", target: "_blank", rel: "noopener", {crate::i18n::ui_tr(&language, "Open attachment")} }
             }
         }
     }
@@ -577,12 +583,17 @@ pub struct ContactRequestData {
 /// Shared informational pages for both Medlive applications.
 /// Text is a pre-release draft and must be checked against the operating entity's final legal terms.
 #[component]
-pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
-    let title = match page.as_str() {
+pub fn InformationPage(
+    page: String,
+    on_back: EventHandler<()>,
+    #[props(default = String::from("en"))] language: String,
+) -> Element {
+    let title_key = match page.as_str() {
         "about" => "About Medlive",
         "privacy" => "Privacy policy",
         _ => "Terms and conditions",
     };
+    let title = crate::i18n::ui_tr(&language, title_key);
 
     rsx! {
         section { class: "ml-main ml-info-page",
@@ -590,25 +601,25 @@ pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
                 class: "ml-info-back",
                 onclick: move |_| on_back.call(()),
                 SvgIcon { icon: ClinicalIcon::Back, size: 16 }
-                span { "Back" }
+                span { {crate::i18n::ui_tr(&language, "Back")} }
             }
             div { class: "ml-page-top",
                 h1 { class: "ml-page-heading", "{title}" }
             }
             if page == "about" {
                 div { class: "ml-info-card",
-                    h2 { "What Medlive is" }
-                    p { "Medlive is a patient application and Medlive Care is the companion workspace for doctors. The service is being developed to help patients discover doctors, request consultations, communicate by audio and chat, and keep relevant medical documents together." }
-                    p { "The apps are separate. A patient signs in to Medlive. A doctor signs in to Medlive Care. Consultation records are linked through the service so that only the assigned participants can access the relevant consultation information." }
+                    h2 { {crate::i18n::ui_tr(&language, "What Medlive is")} }
+                    p { {crate::i18n::ui_tr(&language, "Medlive is a patient application and Medlive Care is the companion workspace for doctors. The service is being developed to help patients discover doctors, request consultations, communicate by audio and chat, and keep relevant medical documents together.")} }
+                    p { {crate::i18n::ui_tr(&language, "The apps are separate. A patient signs in to Medlive. A doctor signs in to Medlive Care. Consultation records are linked through the service so that only the assigned participants can access the relevant consultation information.")} }
                 }
                 div { class: "ml-info-card",
-                    h2 { "How consultations work" }
-                    p { "Consultations are designed for audio calls only. The apps do not offer video calling. A separate consultation chat supports text and approved document or image attachments." }
-                    p { "Patients can browse doctors marked as verified by Medlive, save doctors, request care and manage their health documents. Doctors can manage availability, review assigned requests, record clinical notes and prepare prescriptions." }
+                    h2 { {crate::i18n::ui_tr(&language, "How consultations work")} }
+                    p { {crate::i18n::ui_tr(&language, "Consultations are designed for audio calls only. The apps do not offer video calling. A separate consultation chat supports text and approved document or image attachments.")} }
+                    p { {crate::i18n::ui_tr(&language, "Patients can browse doctors marked as verified by Medlive, save doctors, request care and manage their health documents. Doctors can manage availability, review assigned requests, record clinical notes and prepare prescriptions.")} }
                 }
                 div { class: "ml-info-card",
-                    h2 { "A note about emergencies" }
-                    p { "Medlive is not an emergency dispatch service. Do not wait for an app response when someone may be seriously ill or injured. In India, call 112 or go to the nearest emergency department." }
+                    h2 { {crate::i18n::ui_tr(&language, "A note about emergencies")} }
+                    p { {crate::i18n::ui_tr(&language, "Medlive is not an emergency dispatch service. Do not wait for an app response when someone may be seriously ill or injured. In India, call 112 or go to the nearest emergency department.")} }
                     a {
                         class: "ml-inline-link",
                         href: "tel:112",
@@ -617,77 +628,77 @@ pub fn InformationPage(page: String, on_back: EventHandler<()>) -> Element {
                                 evt.prevent_default();
                             }
                         },
-                        "Call India's emergency number, 112"
+                        {crate::i18n::ui_tr(&language, "Call India's emergency number, 112")}
                     }
                 }
             } else if page == "privacy" {
                 div { class: "ml-info-card",
-                    h2 { "1. Information we handle" }
+                    h2 { {crate::i18n::ui_tr(&language, "1. Information we handle")} }
                     p { "Account information may include your name, email address, phone number, date of birth and locality. Doctor accounts may also contain professional profile details, registration information and documents submitted for verification." }
                     p { "When you use the service, the apps may process consultation requests, symptoms you choose to share, messages, clinical notes, prescription details, uploaded health records, Walk&Earn activity logs, support requests and technical telemetry needed to secure the service." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "2. Location and device permissions" }
+                    h2 { {crate::i18n::ui_tr(&language, "2. Location and device permissions")} }
                     p { "Location is optional. When you choose nearby doctor search or location-based matching, the app requests device location permission. When you enable Walk&Earn step tracking, Android activity recognition permission is requested only to read your daily step counter." }
                     p { "Microphone access is requested during an audio consultation. Video calling is disabled. Selecting a file uses the system document picker and uploads only the document or photo you choose." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "3. How information is used" }
+                    h2 { {crate::i18n::ui_tr(&language, "3. How information is used")} }
                     p { "Information is used to authenticate accounts, maintain profiles, match nearby verified doctors, manage MedLive Wallet transactions and Walk&Earn rewards, deliver prescriptions and support requests, protect the service and satisfy legal obligations." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "4. Storage and service providers" }
+                    h2 { {crate::i18n::ui_tr(&language, "4. Storage and service providers")} }
                     p { "Medlive uses Supabase for authentication, database and application APIs. Private medical files, prescription PDFs, doctor credentials and consultation attachments are stored in encrypted private object storage with short-lived signed access links." }
                     p { "Audio consultations travel via encrypted WebRTC channels between participants and do not record consultation audio." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "5. Who can access information" }
+                    h2 { {crate::i18n::ui_tr(&language, "5. Who can access information")} }
                     p { "Consultation records are scoped to the assigned patient and verified doctor on that consultation, plus authorised support personnel when safety, verification or compliance requires review." }
-                    p { "Do not upload another person's medical records unless you have explicit legal authority or consent." }
+                    p { {crate::i18n::ui_tr(&language, "Do not upload another person's medical records unless you have explicit legal authority or consent.")} }
                 }
                 div { class: "ml-info-card",
-                    h2 { "6. Retention, security and your choices" }
+                    h2 { {crate::i18n::ui_tr(&language, "6. Retention, security and your choices")} }
                     p { "The service enforces database access controls, encrypted device storage and private document access links. Medical and ledger entries are retained strictly as needed for care continuity, billing auditability and statutory medical record rules." }
                     p { "You can permanently delete your account from Profile -> Account, remove uploaded health vault files, or message our team via Help & Support for privacy inquiries." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "7. Updates and privacy contact" }
-                    p { "Material updates to this Privacy Policy are communicated inside the Medlive apps. For privacy or data requests, use the Help & Support screen." }
+                    h2 { {crate::i18n::ui_tr(&language, "7. Updates and privacy contact")} }
+                    p { {crate::i18n::ui_tr(&language, "Material updates to this Privacy Policy are communicated inside the Medlive apps. For privacy or data requests, use the Help & Support screen.")} }
                 }
             } else {
                 div { class: "ml-info-card",
-                    h2 { "1. Acceptance and eligibility" }
+                    h2 { {crate::i18n::ui_tr(&language, "1. Acceptance and eligibility")} }
                     p { "By creating or using a Medlive or Medlive Care account, you agree to these Terms of Service and our Privacy Policy. You must provide accurate information and use an account you are authorised to operate. Doctor accounts are restricted to verified practitioners licensed in their jurisdiction." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "2. Scope of the service" }
+                    h2 { {crate::i18n::ui_tr(&language, "2. Scope of the service")} }
                     p { "Medlive helps patients consult verified doctors, manage health records, top up MedLive Wallet, earn daily walking rewards and access AI triage guidance. Medlive Care gives doctors online dispatch controls, clinical notes, consultation chat and digital prescriptions." }
                     p { "Consultations are audio-only with secure text and attachment chat. The platform is not a physical hospital or emergency dispatch service." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "3. Medical decisions and emergencies" }
+                    h2 { {crate::i18n::ui_tr(&language, "3. Medical decisions and emergencies")} }
                     p { "Independent doctors remain solely responsible for clinical judgment, diagnosis, care advice and prescriptions issued during consultations. Never delay emergency medical care to wait for an app response—call 112 in India immediately." }
-                    p { "CareCore AI provides structured triage guidance only and is not a substitute for consultation with a qualified doctor." }
+                    p { {crate::i18n::ui_tr(&language, "CareCore AI provides structured triage guidance only and is not a substitute for consultation with a qualified doctor.")} }
                 }
                 div { class: "ml-info-card",
-                    h2 { "4. Wallet, consultation fees and rewards" }
+                    h2 { {crate::i18n::ui_tr(&language, "4. Wallet, consultation fees and rewards")} }
                     p { "Standard verified audio consultations carry a ₹200 fee debited from the patient's MedLive Wallet when requesting care and automatically refunded if the request expires or is cancelled before a doctor accepts. Completed consultations credit the doctor's verified ledger automatically." }
                     p { "Walk&Earn awards 20 coins per 1,000 synced steps (10 coins = ₹1.00), redeemable directly to MedLive Wallet or eligible withdrawal channels subject to minimum thresholds." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "5. Your responsibilities" }
+                    h2 { {crate::i18n::ui_tr(&language, "5. Your responsibilities")} }
                     p { "Keep credentials private, maintain truthful profile and medical information, treat care participants respectfully, and do not attempt to bypass payment, step verification or security checks." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "6. Availability and limitations" }
+                    h2 { {crate::i18n::ui_tr(&language, "6. Availability and limitations")} }
                     p { "Service availability depends on network connectivity, verified doctor availability and device permissions. Display of doctors in a specialty indicates verified credentials on the platform, not guaranteed immediate pickup." }
                 }
                 div { class: "ml-info-card",
-                    h2 { "7. Account suspension and support" }
+                    h2 { {crate::i18n::ui_tr(&language, "7. Account suspension and support")} }
                     p { "Accounts involved in fraud, impersonation, abusive conduct or automated coin abuse may be suspended. Reach out via Help & Support for account or billing assistance." }
                 }
             }
-            p { class: "ml-info-footer", "Document version 1.0 · December 2026. Reach out via Help & Support for questions or corrections." }
+            p { class: "ml-info-footer", {crate::i18n::ui_tr(&language, "Document version 1.0 · December 2026. Reach out via Help & Support for questions or corrections.")} }
         }
     }
 }
@@ -731,13 +742,14 @@ pub fn LiveAudioTranscriberCard(
     #[props(default = false)] show_language_controls: bool,
     #[props(default = false)] can_summarize: bool,
     #[props(default = String::new())] status_note: String,
+    #[props(default = String::from("en"))] language: String,
     on_select_language: Option<EventHandler<String>>,
     on_toggle_pause: Option<EventHandler<()>>,
     on_summarize: Option<EventHandler<()>>,
 ) -> Element {
     let lang_options = [
         ("auto", "Auto · EN/বাং/हिं"),
-        ("en", "English"),
+        ("en", crate::i18n::ui_tr(&language, "English")),
         ("bn", "বাংলা"),
         ("hi", "हिन्दी"),
     ];
@@ -747,7 +759,7 @@ pub fn LiveAudioTranscriberCard(
             div { class: "ml-tx-header",
                 div { class: "ml-tx-title-wrap",
                     SvgIcon { icon: ClinicalIcon::Chat, size: 16 }
-                    strong { style: "font-size:13px;", "Live Audio Transcriber" }
+                    strong { style: "font-size:13px;", {crate::i18n::ui_tr(&language, "Live Audio Transcriber")} }
                 }
                 div { style: "display:flex;align-items:center;gap:6px;",
                     if let Some(toggle) = on_toggle_pause {
@@ -755,7 +767,11 @@ pub fn LiveAudioTranscriberCard(
                             button {
                                 class: "ml-tx-lang-btn",
                                 onclick: move |_| toggle.call(()),
-                                if is_paused { "Resume" } else { "Pause" }
+                                if is_paused {
+                                    {crate::i18n::ui_tr(&language, "Resume")}
+                                } else {
+                                    {crate::i18n::ui_tr(&language, "Pause")}
+                                }
                             }
                         }
                     }
@@ -817,9 +833,9 @@ pub fn LiveAudioTranscriberCard(
                 div { style: "display:grid;gap:4px;",
                     p { class: "ml-small ml-muted", style: "margin:2px 0;",
                         if is_live {
-                            "Speak naturally in English, বাংলা, or हिन्दी. Each doctor and patient sentence appears here in real time."
+                            {crate::i18n::ui_tr(&language, "Speak naturally in English, বাংলা, or हिन्दी. Each doctor and patient sentence appears here in real time.")}
                         } else {
-                            "No live audio speech segments were recorded during this consultation."
+                            {crate::i18n::ui_tr(&language, "No live audio speech segments were recorded during this consultation.")}
                         }
                     }
                     if is_live && !status_note.trim().is_empty() {
@@ -830,10 +846,10 @@ pub fn LiveAudioTranscriberCard(
 
             if let Some(sum) = summary {
                 div { class: "ml-tx-summary-card",
-                    div { class: "ml-tx-summary-title", "Conversation Summary" }
+                    div { class: "ml-tx-summary-title", {crate::i18n::ui_tr(&language, "Conversation Summary")} }
                     if let Some(cc) = sum.chief_complaint {
                         if !cc.trim().is_empty() {
-                            p { class: "ml-small", style: "margin:0;font-weight:700;", "Chief Concern: {cc}" }
+                            p { class: "ml-small", style: "margin:0;font-weight:700;", {format!("{}: {cc}", crate::i18n::ui_tr(&language, "Chief Concern"))} }
                         }
                     }
                     p { class: "ml-small", style: "margin:0;", "{sum.summary_text}" }
@@ -852,7 +868,11 @@ pub fn LiveAudioTranscriberCard(
                             class: "ml-button ml-button--secondary",
                             disabled: summarizing,
                             onclick: move |_| summarize_cb.call(()),
-                            if summarizing { "Summarizing conversation…" } else { "Generate Conversation Summary" }
+                            if summarizing {
+                                {crate::i18n::ui_tr(&language, "Summarizing conversation…")}
+                            } else {
+                                {crate::i18n::ui_tr(&language, "Generate Conversation Summary")}
+                            }
                         }
                     }
                 }
@@ -869,6 +889,7 @@ pub fn ContactPage(
     error: Option<String>,
     notice: Option<String>,
     #[props(default = String::from("patient"))] app_role: String,
+    #[props(default = String::from("en"))] language: String,
 ) -> Element {
     let mut category = use_signal(|| "account".to_string());
     let mut subject = use_signal(String::new);
@@ -933,24 +954,28 @@ pub fn ContactPage(
                 class: "ml-info-back",
                 onclick: move |_| on_back.call(()),
                 SvgIcon { icon: ClinicalIcon::Back, size: 16 }
-                span { "Back" }
+                span { {crate::i18n::ui_tr(&language, "Back")} }
             }
             div { class: "ml-page-top",
-                h1 { class: "ml-page-heading", "Help & Support" }
+                h1 { class: "ml-page-heading", {crate::i18n::ui_tr(&language, "Help & Support")} }
             }
             div { class: "ml-info-card ml-faq-card",
                 div { class: "ml-faq-head",
-                    h2 { "Frequently asked questions" }
+                    h2 { {crate::i18n::ui_tr(&language, "Frequently asked questions")} }
                     span { class: "ml-faq-sub",
-                        if app_role == "doctor" { "For Doctors" } else { "For Patients" }
+                        if app_role == "doctor" {
+                            {crate::i18n::ui_tr(&language, "For Doctors")}
+                        } else {
+                            {crate::i18n::ui_tr(&language, "For Patients")}
+                        }
                     }
                 }
                 div { class: "ml-faq-list",
                     for (idx, (q, a)) in faqs.iter().enumerate() {
                         {
                             let is_open = open_faq() == Some(idx);
-                            let q_text = *q;
-                            let a_text = *a;
+                            let q_text = crate::i18n::ui_tr(&language, *q);
+                            let a_text = crate::i18n::ui_tr(&language, *a);
                             rsx! {
                                 div {
                                     key: "{idx}",
@@ -980,37 +1005,37 @@ pub fn ContactPage(
                 }
             }
             div { class: "ml-info-card ml-contact-form",
-                h2 { "Contact support" }
-                label { class: "ml-field-label", "What do you need help with?" }
+                h2 { {crate::i18n::ui_tr(&language, "Contact support")} }
+                label { class: "ml-field-label", {crate::i18n::ui_tr(&language, "What do you need help with?")} }
                 select {
                     value: "{category}",
                     oninput: move |e| category.set(e.value()),
-                    option { value: "account", "Account and sign-in" }
-                    option { value: "consultation", "Consultation or audio call" }
-                    option { value: "medical_records", "Medical records or prescription" }
-                    option { value: "doctor_verification", "Doctor profile or verification" }
-                    option { value: "billing", "Billing or payment" }
-                    option { value: "privacy", "Privacy or data request" }
-                    option { value: "other", "Other" }
+                    option { value: "account", {crate::i18n::ui_tr(&language, "Account and sign-in")} }
+                    option { value: "consultation", {crate::i18n::ui_tr(&language, "Consultation or audio call")} }
+                    option { value: "medical_records", {crate::i18n::ui_tr(&language, "Medical records or prescription")} }
+                    option { value: "doctor_verification", {crate::i18n::ui_tr(&language, "Doctor profile or verification")} }
+                    option { value: "billing", {crate::i18n::ui_tr(&language, "Billing or payment")} }
+                    option { value: "privacy", {crate::i18n::ui_tr(&language, "Privacy or data request")} }
+                    option { value: "other", {crate::i18n::ui_tr(&language, "Other")} }
                 }
-                label { class: "ml-field-label", "Subject" }
+                label { class: "ml-field-label", {crate::i18n::ui_tr(&language, "Subject")} }
                 input {
                     class: "ml-input",
                     maxlength: "120",
                     value: "{subject}",
-                    placeholder: "A short description",
+                    placeholder: {crate::i18n::ui_tr(&language, "A short description")},
                     oninput: move |e| subject.set(e.value())
                 }
-                label { class: "ml-field-label", "Message" }
+                label { class: "ml-field-label", {crate::i18n::ui_tr(&language, "Message")} }
                 textarea {
                     class: "ml-textarea",
                     rows: 6,
                     maxlength: "4000",
                     value: "{message}",
-                    placeholder: "Describe the issue and include the steps that led to it.",
+                    placeholder: {crate::i18n::ui_tr(&language, "Describe the issue and include the steps that led to it.")},
                     oninput: move |e| message.set(e.value())
                 }
-                p { class: "ml-field-help", "{message().chars().count()} / 4,000 characters. Never send passwords or one-time codes." }
+                p { class: "ml-field-help", "{message().chars().count()} / 4,000" }
                 if let Some(error) = error {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{error}" }
                 }
@@ -1027,12 +1052,16 @@ pub fn ContactPage(
                             message: message().trim().to_string(),
                         });
                     },
-                    if busy { "Sending request…" } else { "Send support request" }
+                    if busy {
+                        {crate::i18n::ui_tr(&language, "Sending request…")}
+                    } else {
+                        {crate::i18n::ui_tr(&language, "Send support request")}
+                    }
                 }
             }
             div { class: "ml-info-card",
-                h2 { "For urgent medical problems" }
-                p { "Contact us is not an emergency service. Call 112 in India or seek immediate local emergency care." }
+                h2 { {crate::i18n::ui_tr(&language, "For urgent medical problems")} }
+                p { {crate::i18n::ui_tr(&language, "Contact us is not an emergency service. Call 112 in India or seek immediate local emergency care.")} }
                 a {
                     class: "ml-inline-link",
                     href: "tel:112",
@@ -1041,114 +1070,142 @@ pub fn ContactPage(
                             evt.prevent_default();
                         }
                     },
-                    "Call 112"
+                    {crate::i18n::ui_tr(&language, "Call 112")}
                 }
             }
         }
     }
 }
 
-/// Slide definition for the animated 3-slide first-time onboarding flow.
+/// Slide definition for the editorial 3-slide first-time onboarding showcase.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OnboardingSlide {
-    pub eyebrow: String,
     pub title: String,
     pub description: String,
-    pub badge: String,
-    pub icon: ClinicalIcon,
+    pub spec_chip: String,
+    pub hero_image: Asset,
 }
 
-/// First-time user 3-slide animated onboarding carousel preserving MedLive's exact color tokens.
+/// Editorial 2-zone animated onboarding flow preserving MedLive's exact color system.
 #[component]
 pub fn OnboardingCarousel(
     brand_title: String,
     slides: Vec<OnboardingSlide>,
     #[props(default = false)] doctor_variant: bool,
     #[props(default = "Skip".to_string())] skip_label: String,
-    #[props(default = "Back".to_string())] back_label: String,
-    #[props(default = "Next".to_string())] next_label: String,
+    #[props(default = "Continue".to_string())] next_label: String,
     #[props(default = "Get Started".to_string())] done_label: String,
     on_finish: EventHandler<()>,
 ) -> Element {
     let mut active_idx = use_signal(|| 0usize);
+    let mut touch_start_x = use_signal(|| None::<f64>);
     let total = slides.len().max(1);
     let idx = active_idx().min(total - 1);
     let current = slides.get(idx).cloned();
     let is_last = idx + 1 >= total;
 
     rsx! {
-        div { class: "ml-onboarding-shell",
-            div { class: "ml-onboarding-topbar",
-                div { class: "ml-onboarding-brand",
-                    SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 18 }
-                    span { "{brand_title}" }
+        div {
+            class: "ml-onboarding-shell",
+            ontouchstart: move |evt| {
+                if let Some(t) = evt.touches().first() {
+                    touch_start_x.set(Some(t.client_coordinates().x));
                 }
-                button {
-                    r#type: "button",
-                    class: "ml-onboarding-skip",
-                    onclick: move |_| on_finish.call(()),
-                    "{skip_label}"
-                }
-            }
-            if let Some(slide) = current {
-                div { class: "ml-onboarding-stage",
-                    div {
-                        key: "onboard-slide-{idx}",
-                        class: "ml-onboarding-card",
-                        div { class: if doctor_variant { "ml-onboarding-halo is-doctor" } else { "ml-onboarding-halo" },
-                            SvgIcon { icon: slide.icon, size: 42 }
-                        }
-                        span { class: "ml-onboarding-eyebrow", "{slide.eyebrow}" }
-                        h1 { class: "ml-onboarding-title", "{slide.title}" }
-                        p { class: "ml-onboarding-copy", "{slide.description}" }
-                        div { class: "ml-onboarding-badge",
-                            SvgIcon { icon: ClinicalIcon::Sparkles, size: 14 }
-                            span { "{slide.badge}" }
+            },
+            ontouchend: move |evt| {
+                if let Some(start_x) = *touch_start_x.peek() {
+                    if let Some(t) = evt.changed_touches().first() {
+                        let dx = t.client_coordinates().x - start_x;
+                        if dx < -42.0 && idx + 1 < total {
+                            active_idx.set(idx + 1);
+                        } else if dx > 42.0 && idx > 0 {
+                            active_idx.set(idx - 1);
                         }
                     }
                 }
-            }
-            div { class: "ml-onboarding-footer",
-                div { class: "ml-onboarding-dots", role: "tablist",
-                    for dot_i in 0..total {
-                        {
-                            let is_cur = dot_i == idx;
-                            rsx! {
-                                button {
-                                    key: "onboard-dot-{dot_i}",
-                                    r#type: "button",
-                                    role: "tab",
-                                    aria_selected: is_cur,
-                                    aria_label: format!("Slide {}", dot_i + 1),
-                                    class: if is_cur { "ml-onboarding-dot is-active" } else { "ml-onboarding-dot" },
-                                    onclick: move |_| active_idx.set(dot_i),
+                touch_start_x.set(None);
+            },
+            if let Some(slide) = current {
+                div { class: "ml-onboarding-hero",
+                    div { class: "ml-onboarding-topbar",
+                        div { class: "ml-onboarding-brand",
+                            SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 15 }
+                            span { "{brand_title}" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "ml-onboarding-skip",
+                            onclick: move |_| on_finish.call(()),
+                            "{skip_label}"
+                        }
+                    }
+                    img {
+                        key: "onboard-img-{idx}",
+                        class: "ml-onboarding-hero-img",
+                        src: slide.hero_image,
+                        alt: "",
+                        decoding: "async",
+                    }
+                    div { class: "ml-onboarding-hero-fade" }
+                    div { class: "ml-onboarding-spec",
+                        span { class: if doctor_variant { "ml-onboarding-spec-dot is-doctor" } else { "ml-onboarding-spec-dot" } }
+                        span { "{slide.spec_chip}" }
+                    }
+                }
+                div { class: "ml-onboarding-sheet",
+                    div { style: "display:grid;gap:18px;",
+                        div { class: "ml-onboarding-bars", role: "tablist",
+                            for dot_i in 0..total {
+                                {
+                                    let bar_cls = if dot_i == idx {
+                                        "ml-onboarding-bar is-active"
+                                    } else if dot_i < idx {
+                                        "ml-onboarding-bar is-done"
+                                    } else {
+                                        "ml-onboarding-bar"
+                                    };
+                                    rsx! {
+                                        button {
+                                            key: "onboard-bar-{dot_i}",
+                                            r#type: "button",
+                                            role: "tab",
+                                            aria_selected: dot_i == idx,
+                                            aria_label: format!("Slide {}", dot_i + 1),
+                                            class: "{bar_cls}",
+                                            onclick: move |_| active_idx.set(dot_i),
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-                div { class: "ml-onboarding-actions",
-                    if idx > 0 {
-                        button {
-                            r#type: "button",
-                            class: "ml-button ml-button--secondary",
-                            style: "flex:1;",
-                            onclick: move |_| active_idx.set(idx.saturating_sub(1)),
-                            "{back_label}"
+                        div { key: "onboard-copy-{idx}", class: "ml-onboarding-copy-block",
+                            h1 { class: "ml-onboarding-title", "{slide.title}" }
+                            p { class: "ml-onboarding-copy", "{slide.description}" }
                         }
                     }
-                    button {
-                        r#type: "button",
-                        class: "ml-button ml-button--primary",
-                        style: if idx > 0 { "flex:2;" } else { "width:100%;" },
-                        onclick: move |_| {
-                            if is_last {
-                                on_finish.call(());
-                            } else {
-                                active_idx.set((idx + 1).min(total - 1));
+                    div { class: "ml-onboarding-actions",
+                        if idx > 0 {
+                            button {
+                                r#type: "button",
+                                class: "ml-onboarding-back-btn",
+                                aria_label: "Previous slide",
+                                onclick: move |_| active_idx.set(idx.saturating_sub(1)),
+                                SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                             }
-                        },
-                        if is_last { "{done_label}" } else { "{next_label}" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "ml-button ml-button--primary ml-onboarding-next-btn",
+                            onclick: move |_| {
+                                if is_last {
+                                    on_finish.call(());
+                                } else {
+                                    active_idx.set((idx + 1).min(total - 1));
+                                }
+                            },
+                            span { if is_last { "{done_label}" } else { "{next_label}" } }
+                            SvgIcon { icon: ClinicalIcon::ChevronRight, size: 17 }
+                        }
                     }
                 }
             }

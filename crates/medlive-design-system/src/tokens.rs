@@ -3731,168 +3731,214 @@ input[type="file"] {{
   gap: 2px;
 }}
 
-/* First-Time 3-Slide Onboarding Carousel (uses exact Medlive clinical palette tokens) */
-@keyframes mlSlideEnter {{
+/* First-Time 3-Slide Editorial Onboarding Showcase (preserves MedLive palette tokens) */
+@keyframes mlOnboardVisualIn {{
   from {{
     opacity: 0;
-    transform: translate3d(20px, 6px, 0) scale(0.985);
+    transform: scale(1.035);
   }}
   to {{
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: scale(1);
   }}
 }}
-@keyframes mlOnboardFloat {{
-  0%, 100% {{ transform: translateY(0px) scale(1); }}
-  50% {{ transform: translateY(-5px) scale(1.03); }}
+@keyframes mlOnboardCopyIn {{
+  from {{
+    opacity: 0;
+    transform: translate3d(18px, 0, 0);
+  }}
+  to {{
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }}
 }}
 .ml-onboarding-shell {{
   min-height: 100dvh;
   max-width: 480px;
   margin: 0 auto;
-  padding: calc(16px + env(safe-area-inset-top)) 20px calc(26px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 18px;
-  background: var(--color-background-page);
+  background: var(--color-background-surface);
   color: var(--color-text-primary);
   box-sizing: border-box;
+  overflow: hidden;
+}}
+.ml-onboarding-hero {{
+  position: relative;
+  flex: 1 1 54%;
+  min-height: 300px;
+  max-height: 56dvh;
+  background: #F4F6FB;
+  overflow: hidden;
+}}
+.ml-onboarding-hero-img {{
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  animation: mlOnboardVisualIn 460ms cubic-bezier(.22, 1, .36, 1) both;
+}}
+.ml-onboarding-hero-fade {{
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0) 26%),
+    linear-gradient(180deg, transparent 58%, var(--color-background-surface) 100%);
+  pointer-events: none;
 }}
 .ml-onboarding-topbar {{
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: calc(14px + env(safe-area-inset-top)) 18px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  z-index: 2;
 }}
 .ml-onboarding-brand {{
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 15px;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  font-size: 13px;
   font-weight: 800;
   letter-spacing: -0.02em;
-  color: var(--color-text-primary);
+  color: #0F172A;
 }}
 .ml-onboarding-skip {{
-  border: 1px solid var(--color-border);
-  background: var(--color-background-surface);
-  color: var(--color-text-secondary);
+  border: none;
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #334155;
   padding: 7px 14px;
   border-radius: 999px;
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  transition: transform 160ms ease, background 160ms ease;
+  transition: transform 160ms ease, opacity 160ms ease;
 }}
 .ml-onboarding-skip:active {{
-  transform: scale(0.96);
+  transform: scale(0.95);
+  opacity: 0.78;
 }}
-.ml-onboarding-stage {{
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}}
-.ml-onboarding-card {{
-  border-radius: 26px;
-  padding: 28px 22px 26px;
-  background: var(--color-background-surface);
-  border: 1px solid var(--color-border);
-  box-shadow: var(--shadow-medium);
-  display: grid;
-  justify-items: center;
-  text-align: center;
-  gap: 16px;
-  animation: mlSlideEnter 360ms cubic-bezier(.22, 1, .36, 1) both;
-}}
-.ml-onboarding-halo {{
-  position: relative;
-  width: 98px;
-  height: 98px;
-  border-radius: 30px;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--color-clinical-indigo) 12%, var(--color-background-card));
-  color: var(--color-clinical-indigo);
-  border: 1px solid color-mix(in srgb, var(--color-clinical-indigo) 24%, transparent);
-  box-shadow: 0 14px 32px color-mix(in srgb, var(--color-clinical-indigo) 18%, transparent);
-  animation: mlOnboardFloat 3.4s ease-in-out infinite;
-}}
-.ml-onboarding-halo.is-doctor {{
-  background: color-mix(in srgb, var(--color-accent) 12%, var(--color-background-card));
-  color: var(--color-accent);
-  border-color: color-mix(in srgb, var(--color-accent) 26%, transparent);
-  box-shadow: 0 14px 32px color-mix(in srgb, var(--color-accent) 18%, transparent);
-}}
-.ml-onboarding-eyebrow {{
-  display: inline-flex;
-  align-items: center;
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: var(--color-background-subtle);
-  border: 1px solid var(--color-border);
-  color: var(--color-clinical-indigo);
-  font-size: 11.5px;
-  font-weight: 800;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-}}
-.ml-onboarding-title {{
-  margin: 0;
-  font-size: 24px;
-  line-height: 1.22;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--color-text-primary);
-}}
-.ml-onboarding-copy {{
-  margin: 0;
-  font-size: 14.5px;
-  line-height: 1.56;
-  color: var(--color-text-secondary);
-  max-width: 340px;
-}}
-.ml-onboarding-badge {{
+.ml-onboarding-spec {{
+  position: absolute;
+  left: 20px;
+  bottom: 18px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
-  border-radius: 12px;
-  background: var(--color-background-subtle);
-  border: 1px solid var(--color-border);
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--color-text-primary);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+  font-size: 11.5px;
+  font-weight: 750;
+  color: #1E293B;
 }}
-.ml-onboarding-footer {{
-  display: grid;
-  gap: 16px;
+.ml-onboarding-spec-dot {{
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-clinical-indigo);
 }}
-.ml-onboarding-dots {{
+.ml-onboarding-spec-dot.is-doctor {{
+  background: var(--color-accent);
+}}
+.ml-onboarding-sheet {{
+  flex: 1 0 auto;
+  padding: 14px 22px calc(26px + env(safe-area-inset-bottom));
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 20px;
+  background: var(--color-background-surface);
 }}
-.ml-onboarding-dot {{
-  width: 8px;
-  height: 8px;
+.ml-onboarding-bars {{
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}}
+.ml-onboarding-bar {{
+  height: 3.5px;
   padding: 0;
   border: none;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--color-text-tertiary) 36%, transparent);
+  background: color-mix(in srgb, var(--color-text-tertiary) 24%, transparent);
   cursor: pointer;
-  transition: width 260ms cubic-bezier(.22, 1, .36, 1), background 260ms ease;
+  overflow: hidden;
+  transition: background 260ms ease, transform 220ms ease;
 }}
-.ml-onboarding-dot.is-active {{
-  width: 28px;
+.ml-onboarding-bar.is-done {{
+  background: color-mix(in srgb, var(--color-clinical-indigo) 45%, transparent);
+}}
+.ml-onboarding-bar.is-active {{
   background: var(--color-clinical-indigo);
+}}
+.ml-onboarding-copy-block {{
+  display: grid;
+  gap: 10px;
+  text-align: left;
+  animation: mlOnboardCopyIn 340ms cubic-bezier(.22, 1, .36, 1) both;
+}}
+.ml-onboarding-title {{
+  margin: 0;
+  font-size: 27px;
+  line-height: 1.15;
+  font-weight: 850;
+  letter-spacing: -0.032em;
+  color: var(--color-text-primary);
+}}
+.ml-onboarding-copy {{
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.54;
+  color: var(--color-text-secondary);
 }}
 .ml-onboarding-actions {{
   display: flex;
   align-items: center;
   gap: 10px;
+}}
+.ml-onboarding-back-btn {{
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-subtle);
+  color: var(--color-text-primary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 160ms ease, background 160ms ease;
+}}
+.ml-onboarding-back-btn:active {{
+  transform: scale(0.95);
+}}
+.ml-onboarding-next-btn {{
+  flex: 1;
+  min-height: 50px;
+  border-radius: 15px;
+  font-size: 15.5px;
+  font-weight: 750;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }}
 
 /*
@@ -3902,11 +3948,11 @@ input[type="file"] {{
 .ml-online-morph-control {{
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-shrink: 0;
 }}
 .ml-online-morph-wrapper {{
-  --size: 62px;
+  --size: 52px;
   display: inline-flex;
   align-items: center;
 }}
@@ -3916,9 +3962,9 @@ input[type="file"] {{
   width: var(--size);
   height: calc(var(--size) / 2);
   background-color: #fff;
-  border: 3px solid #222;
+  border: 2.5px solid #222;
   border-radius: 30px 100px 100px 100px;
-  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.16);
   outline: none;
   cursor: pointer;
   position: relative;
@@ -3934,14 +3980,14 @@ input[type="file"] {{
   left: 0;
   top: 50%;
   transform: translateY(-50%) scale(0.7);
-  border: 3px solid #222;
+  border: 2.5px solid #222;
   border-radius: 30px 100px 100px 100px;
-  background-color: #fde881;
+  background-color: #10B981;
   box-sizing: border-box;
   transition: all 0.5s;
 }}
 .ml-online-morph-input:checked {{
-  background-color: #fde881;
+  background-color: #10B981;
   border-radius: 100px 100px 30px 100px;
 }}
 .ml-online-morph-input:checked::before {{
@@ -3954,21 +4000,21 @@ input[type="file"] {{
   cursor: not-allowed;
 }}
 .ml-online-morph-label {{
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 800;
   color: var(--color-text-secondary);
   white-space: nowrap;
   cursor: pointer;
 }}
 .ml-online-morph-label.is-online {{
-  color: var(--color-text-primary);
+  color: #059669;
 }}
 
 @media (prefers-reduced-motion: reduce) {{
   .ml-main, .ml-care-main, .ml-call-panel--ringing, .ml-call-wave span,
-  .ml-onboarding-card, .ml-onboarding-halo {{ animation: none !important; }}
+  .ml-onboarding-visual, .ml-onboarding-hero-img, .ml-onboarding-copy-block {{ animation: none !important; }}
   .ml-triage-chip, .ml-service-tile, .ml-button, .ml-call-deck-orb,
-  .ml-onboarding-dot, .ml-online-morph-input, .ml-online-morph-input::before {{ transition: none !important; }}
+  .ml-onboarding-bar, .ml-online-morph-input, .ml-online-morph-input::before {{ transition: none !important; }}
 }}
 "#,
         light_vars = light_vars,
