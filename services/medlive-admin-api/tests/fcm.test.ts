@@ -204,6 +204,7 @@ describe("FCM Admin Dispatch", () => {
     };
 
     const sentPayloads: Array<Record<string, string>> = [];
+    const mirroredApps: string[] = [];
     let savedCampaign: Record<string, unknown> | null = null;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = new URL(requestUrl(input as string | URL | Request));
@@ -229,6 +230,11 @@ describe("FCM Admin Dispatch", () => {
       if (url.pathname === "/rest/v1/device_push_tokens") {
         return Response.json([{ fcm_token: "pat_promo_1" }, { fcm_token: "doc_promo_1" }]);
       }
+      if (url.pathname === "/rest/v1/app_remote_configs" && init?.method === "POST") {
+        const upserted = JSON.parse(String(init.body ?? "{}")) as { app_target?: string; config?: Record<string, unknown> };
+        if (upserted.app_target) mirroredApps.push(upserted.app_target);
+        return Response.json([upserted]);
+      }
       if (url.hostname === "oauth2.googleapis.com") {
         return Response.json({ access_token: "oauth_access_promo", expires_in: 3600 });
       }
@@ -240,6 +246,9 @@ describe("FCM Admin Dispatch", () => {
       if (url.pathname === "/rest/v1/admin_notification_campaigns" && init?.method === "POST") {
         savedCampaign = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
         return Response.json([{ id: "camp-custom-1", ...savedCampaign }]);
+      }
+      if (url.pathname === "/rest/v1/admin_notification_campaigns" && (init?.method ?? "GET") === "GET") {
+        return Response.json([{ id: "camp-custom-1", ...(savedCampaign ?? {}), title: "Weekend Walk Challenge", body: "Walk 5,000 steps today!", audience: "both_apps", notification_type: "custom_seasonal_challenge", deep_link: "walk_earn", priority: "standard" }]);
       }
       return Response.json([]);
     });
@@ -271,5 +280,16 @@ describe("FCM Admin Dispatch", () => {
     expect(sentPayloads[0]?.deep_link).toBe("walk_earn");
     expect(savedCampaign).not.toBeNull();
     expect(savedCampaign?.["audience"]).toBe("both_apps");
+    expect(mirroredApps).toEqual(["medlive_patient", "medlive_doctor"]);
+
+    const resendRes = await app.fetch(
+      new Request("https://localhost/api/communications/campaigns/camp-custom-1/resend", {
+        method: "POST",
+        headers: { "X-Medlive-Dev-Admin-Email": "owner@medlive.in" },
+      }),
+      env,
+    );
+    expect(resendRes.status).toBe(200);
+    expect(sentPayloads).toHaveLength(4);
   });
 });

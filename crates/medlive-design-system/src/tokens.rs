@@ -3730,9 +3730,291 @@ input[type="file"] {{
   display: grid;
   gap: 2px;
 }}
+
+/* First-Time 3-Slide Editorial Onboarding Showcase (preserves MedLive palette tokens) */
+@keyframes mlOnboardVisualIn {{
+  from {{
+    opacity: 0;
+    transform: scale(1.035);
+  }}
+  to {{
+    opacity: 1;
+    transform: scale(1);
+  }}
+}}
+@keyframes mlOnboardCopyIn {{
+  from {{
+    opacity: 0;
+    transform: translate3d(18px, 0, 0);
+  }}
+  to {{
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }}
+}}
+.ml-onboarding-shell {{
+  min-height: 100dvh;
+  max-width: 480px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  box-sizing: border-box;
+  overflow: hidden;
+}}
+.ml-onboarding-hero {{
+  position: relative;
+  flex: 1 1 54%;
+  min-height: 300px;
+  max-height: 56dvh;
+  background: #F4F6FB;
+  overflow: hidden;
+}}
+.ml-onboarding-hero-img {{
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  animation: mlOnboardVisualIn 460ms cubic-bezier(.22, 1, .36, 1) both;
+}}
+.ml-onboarding-hero-fade {{
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0) 26%),
+    linear-gradient(180deg, transparent 58%, var(--color-background-surface) 100%);
+  pointer-events: none;
+}}
+.ml-onboarding-topbar {{
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: calc(14px + env(safe-area-inset-top)) 18px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  z-index: 2;
+}}
+.ml-onboarding-brand {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0F172A;
+}}
+.ml-onboarding-skip {{
+  border: none;
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #334155;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 160ms ease, opacity 160ms ease;
+}}
+.ml-onboarding-skip:active {{
+  transform: scale(0.95);
+  opacity: 0.78;
+}}
+.ml-onboarding-spec {{
+  position: absolute;
+  left: 20px;
+  bottom: 18px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+  font-size: 11.5px;
+  font-weight: 750;
+  color: #1E293B;
+}}
+.ml-onboarding-spec-dot {{
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-clinical-indigo);
+}}
+.ml-onboarding-spec-dot.is-doctor {{
+  background: var(--color-accent);
+}}
+.ml-onboarding-sheet {{
+  flex: 1 0 auto;
+  padding: 14px 22px calc(26px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 20px;
+  background: var(--color-background-surface);
+}}
+.ml-onboarding-bars {{
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}}
+.ml-onboarding-bar {{
+  height: 3.5px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-text-tertiary) 24%, transparent);
+  cursor: pointer;
+  overflow: hidden;
+  transition: background 260ms ease, transform 220ms ease;
+}}
+.ml-onboarding-bar.is-done {{
+  background: color-mix(in srgb, var(--color-clinical-indigo) 45%, transparent);
+}}
+.ml-onboarding-bar.is-active {{
+  background: var(--color-clinical-indigo);
+}}
+.ml-onboarding-copy-block {{
+  display: grid;
+  gap: 10px;
+  text-align: left;
+  animation: mlOnboardCopyIn 340ms cubic-bezier(.22, 1, .36, 1) both;
+}}
+.ml-onboarding-title {{
+  margin: 0;
+  font-size: 27px;
+  line-height: 1.15;
+  font-weight: 850;
+  letter-spacing: -0.032em;
+  color: var(--color-text-primary);
+}}
+.ml-onboarding-copy {{
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.54;
+  color: var(--color-text-secondary);
+}}
+.ml-onboarding-actions {{
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}}
+.ml-onboarding-back-btn {{
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-subtle);
+  color: var(--color-text-primary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 160ms ease, background 160ms ease;
+}}
+.ml-onboarding-back-btn:active {{
+  transform: scale(0.95);
+}}
+.ml-onboarding-next-btn {{
+  flex: 1;
+  min-height: 50px;
+  border-radius: 15px;
+  font-size: 15.5px;
+  font-weight: 750;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}}
+
+/*
+ * From Uiverse.io by Shoh2008 - https://uiverse.io/Shoh2008/brown-bulldog-12
+ * MIT License, Copyright (c) Shoh2008 (c0der)
+ */
+.ml-online-morph-control {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}}
+.ml-online-morph-wrapper {{
+  --size: 52px;
+  display: inline-flex;
+  align-items: center;
+}}
+.ml-online-morph-input {{
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--size);
+  height: calc(var(--size) / 2);
+  background-color: #fff;
+  border: 2.5px solid #222;
+  border-radius: 30px 100px 100px 100px;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.16);
+  outline: none;
+  cursor: pointer;
+  position: relative;
+  margin: 0;
+  flex-shrink: 0;
+  transition: all 0.5s;
+}}
+.ml-online-morph-input::before {{
+  content: "";
+  position: absolute;
+  width: calc(var(--size) / 2);
+  height: calc(var(--size) / 2);
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%) scale(0.7);
+  border: 2.5px solid #222;
+  border-radius: 30px 100px 100px 100px;
+  background-color: #10B981;
+  box-sizing: border-box;
+  transition: all 0.5s;
+}}
+.ml-online-morph-input:checked {{
+  background-color: #10B981;
+  border-radius: 100px 100px 30px 100px;
+}}
+.ml-online-morph-input:checked::before {{
+  left: 50%;
+  background-color: #fff;
+  border-radius: 100px 100px 30px 100px;
+}}
+.ml-online-morph-input:disabled {{
+  opacity: 0.55;
+  cursor: not-allowed;
+}}
+.ml-online-morph-label {{
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}}
+.ml-online-morph-label.is-online {{
+  color: #059669;
+}}
+
 @media (prefers-reduced-motion: reduce) {{
-  .ml-main, .ml-care-main, .ml-call-panel--ringing, .ml-call-wave span {{ animation: none !important; }}
-  .ml-triage-chip, .ml-service-tile, .ml-button, .ml-call-deck-orb {{ transition: none !important; }}
+  .ml-main, .ml-care-main, .ml-call-panel--ringing, .ml-call-wave span,
+  .ml-onboarding-visual, .ml-onboarding-hero-img, .ml-onboarding-copy-block {{ animation: none !important; }}
+  .ml-triage-chip, .ml-service-tile, .ml-button, .ml-call-deck-orb,
+  .ml-onboarding-bar, .ml-online-morph-input, .ml-online-morph-input::before {{ transition: none !important; }}
 }}
 "#,
         light_vars = light_vars,

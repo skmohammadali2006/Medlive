@@ -1,5 +1,6 @@
 //! Pure-Rust shared clinical design foundations, SVG icons, and reusable components for Medlive.
 pub mod components;
+mod i18n;
 pub mod icons;
 pub mod tokens;
 
@@ -8,9 +9,10 @@ pub const BRAND_NAME: &str = "Medlive";
 pub use components::{
     BentoHeroTile, BentoSubTile, BottomTabButton, CareShortcutTile, ChatBubble,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, DocumentRow, Emergency112Banner,
-    EmptyState, InformationPage, InlineAlert, LiveAudioTranscriberCard, MetricCard, PeekBannerItem,
-    PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill,
-    SymptomTriageChip, TranscriptSummaryView, TranscriptTurnView, TrustStrip,
+    EmptyState, InformationPage, InlineAlert, LiveAudioTranscriberCard, MetricCard,
+    OnboardingCarousel, OnboardingSlide, OnlineStatusMorphSwitch, PeekBannerItem, PeekBannerTone,
+    PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill, SymptomTriageChip,
+    TranscriptSummaryView, TranscriptTurnView, TrustStrip,
 };
 pub use icons::{ClinicalIcon, ConcernArtwork, SvgIcon};
 pub use tokens::{

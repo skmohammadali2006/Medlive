@@ -47,8 +47,13 @@ class MedliveFirebaseMessagingService : FirebaseMessagingService() {
     val deepLink = data["deep_link"] ?: ""
     val priorityOverride = data["priority"] ?: ""
     val status = data["status"] ?: ""
+    val campaignId = data["campaign_id"] ?: data["notification_id"] ?: ""
     val title = data["title"] ?: remoteMessage.notification?.title ?: "Medlive"
     val body = data["body"] ?: remoteMessage.notification?.body ?: ""
+
+    if (campaignId.isNotBlank()) {
+      GeolocationPlugin.markNotificationSeenStatic(applicationContext, campaignId)
+    }
 
     postLocalNotification(
       context = applicationContext,
@@ -164,7 +169,7 @@ class MedliveFirebaseMessagingService : FirebaseMessagingService() {
         callSessionId.isNotBlank() && type == "incoming_call" -> "call:$callSessionId"
         consultationId.isNotBlank() && type == "incoming_offer" -> "offer:$consultationId"
         consultationId.isNotBlank() -> "$type:$consultationId"
-        type == "walk_reminder" -> "walk_reminder_daily"
+        type.startsWith("walk_reminder") -> "$type:${System.currentTimeMillis()}"
         else -> "$type:${System.currentTimeMillis()}"
       }
       return key.hashCode()

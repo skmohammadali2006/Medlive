@@ -695,6 +695,28 @@ mod android_bridge {
     ) -> std::result::Result<i32, String> {
         call_i32_method(plugin, "setAudioCommunicationModeJson", Some(&config_json))
     }
+
+    #[allow(non_snake_case)]
+    pub(super) fn hasCompletedOnboarding(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "hasCompletedOnboarding", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn markCompletedOnboarding(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "markCompletedOnboarding", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn claimUnseenNotificationId(
+        plugin: &GeolocationPlugin,
+        notification_id: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "claimUnseenNotificationId", Some(&notification_id))
+    }
 }
 
 /// Live GPS position with human-readable locality label.
@@ -1207,12 +1229,108 @@ pub async fn schedule_walk_reminder_async(
     }
 }
 
-/// Displays a local Android notification (e.g., Walk & Earn milestone or payout confirmation).
-pub async fn show_local_notification_async(
+static ONBOARDING_COMPLETED_FALLBACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Returns whether this app installation has completed or skipped first-time onboarding.
+pub async fn has_completed_onboarding_async() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-onboard-get".to_string())
+            .spawn(move || {
+                let done = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::hasCompletedOnboarding(&p).ok())
+                    == Some(1);
+                let _ = sender.send(done);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        ONBOARDING_COMPLETED_FALLBACK.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Persists completion of the 3-slide first-time onboarding flow on this device.
+pub async fn mark_completed_onboarding_async() {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-onboard-set".to_string())
+            .spawn(move || {
+                let ok = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::markCompletedOnboarding(&p).ok())
+                    == Some(1);
+                let _ = sender.send(ok);
+            })
+            .is_ok()
+        {
+            let _ = receiver.await;
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        ONBOARDING_COMPLETED_FALLBACK.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+static SEEN_NOTIF_IDS_FALLBACK: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> =
+    std::sync::OnceLock::new();
+
+/// Claims a notification/campaign ID once persistently so dual-delivery push + poll never duplicate alerts.
+pub async fn claim_unseen_notification_id_async(notification_id: &str) -> bool {
+    let clean = notification_id.trim().to_string();
+    if clean.is_empty() {
+        return false;
+    }
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-claim-notif".to_string())
+            .spawn(move || {
+                let claimed = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::claimUnseenNotificationId(&p, clean).ok())
+                    == Some(1);
+                let _ = sender.send(claimed);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let store = SEEN_NOTIF_IDS_FALLBACK.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.iter().any(|existing| existing == &clean) {
+            return false;
+        }
+        guard.insert(0, clean);
+        guard.truncate(120);
+        true
+    }
+}
+
+/// Displays a local Android notification with optional urgent ringtone override.
+pub async fn show_local_notification_with_priority_async(
     notification_type: &str,
     title: &str,
     body: &str,
     deep_link: &str,
+    urgent: bool,
 ) -> bool {
     #[cfg(target_os = "android")]
     {
@@ -1221,6 +1339,7 @@ pub async fn show_local_notification_async(
             "title": title,
             "body": body,
             "deepLink": deep_link,
+            "urgent": urgent,
         })
         .to_string();
         let (sender, receiver) = futures_channel::oneshot::channel();
@@ -1241,9 +1360,19 @@ pub async fn show_local_notification_async(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (notification_type, title, body, deep_link);
+        let _ = (notification_type, title, body, deep_link, urgent);
         false
     }
+}
+
+/// Displays a local Android notification (e.g., Walk & Earn milestone or payout confirmation).
+pub async fn show_local_notification_async(
+    notification_type: &str,
+    title: &str,
+    body: &str,
+    deep_link: &str,
+) -> bool {
+    show_local_notification_with_priority_async(notification_type, title, body, deep_link, false).await
 }
 
 /// Checks whether Android `RECORD_AUDIO` runtime permission is granted.

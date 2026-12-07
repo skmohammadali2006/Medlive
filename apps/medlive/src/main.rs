@@ -6,9 +6,9 @@ use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
     BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    LiveAudioTranscriberCard, PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow,
-    SectionHeading, StatusPill, SvgIcon, TranscriptSummaryView, TranscriptTurnView,
-    CLINICAL_CONCERNS,
+    LiveAudioTranscriberCard, OnboardingCarousel, OnboardingSlide, PeekBannerItem, PeekBannerTone,
+    PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill, SvgIcon,
+    TranscriptSummaryView, TranscriptTurnView, CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
@@ -172,6 +172,118 @@ fn civil_from_epoch_days(z: i64) -> (i64, u32, u32) {
 fn ist_date_iso_days_ago(days_ago: i64) -> String {
     let (y, m, d) = civil_from_epoch_days(today_ist_epoch_days() - days_ago);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+async fn process_patient_remote_notifications(
+    cfg: &medlive_supabase::AppRemoteConfig,
+    user_id: &str,
+    mut active_admin_banner: Signal<Option<medlive_supabase::RecentAdminNotification>>,
+) {
+    let now_ms = now_unix_ms();
+    for item in cfg.recent_notifications.iter().take(12) {
+        let audience = item.audience.as_str();
+        let targeted_match = match audience {
+            "all_patients" | "both_apps" | "emergency_broadcast" => true,
+            "single_patient" => item.target_user_id.as_deref() == Some(user_id),
+            _ => false,
+        };
+        if !targeted_match || item.id.trim().is_empty() || item.title.trim().is_empty() {
+            continue;
+        }
+        // Only deliver notifications created in the last 12 hours; older ones are marked seen quietly.
+        let recent_enough = item.created_at_ms <= 0
+            || now_ms <= 0
+            || now_ms.saturating_sub(item.created_at_ms) <= 43_200_000;
+        let claimed = medlive_location::claim_unseen_notification_id_async(&item.id).await;
+        if claimed && recent_enough {
+            let urgent = item.priority == "urgent" || item.notification_type == "emergency_broadcast";
+            let notif_type = if item.notification_type.trim().is_empty() {
+                "announcement"
+            } else {
+                item.notification_type.as_str()
+            };
+            let deep = item.deep_link.as_deref().unwrap_or("home");
+            let _ = medlive_location::show_local_notification_with_priority_async(
+                notif_type,
+                &item.title,
+                &item.body,
+                deep,
+                urgent,
+            )
+            .await;
+            active_admin_banner.set(Some(item.clone()));
+        }
+    }
+}
+
+async fn auto_sync_walk_steps_if_needed(
+    client: &SupabaseClient,
+    session_signal: &mut Signal<Option<AuthSession>>,
+    walk_summary: &mut Signal<Option<medlive_supabase::WalkSummary>>,
+    walk_auto_syncing: &mut Signal<bool>,
+    walk_last_synced_steps: &mut Signal<i64>,
+    walk_notice: &mut Signal<Option<String>>,
+    force_any_increase: bool,
+    step_count: i64,
+) {
+    if step_count <= 0 || *walk_auto_syncing.peek() {
+        return;
+    }
+    let Some(mut active_session) = (*session_signal.peek()).clone() else {
+        return;
+    };
+    let today_iso = ist_date_iso_days_ago(0);
+    if walk_summary.peek().is_none() {
+        if let Ok((updated_session, summary)) = client.get_walk_summary(&active_session).await {
+            if updated_session.access_token != active_session.access_token {
+                session_signal.set(Some(updated_session.clone()));
+            }
+            active_session = updated_session;
+            walk_summary.set(Some(summary));
+        }
+    }
+    let server_today_steps = walk_summary
+        .peek()
+        .as_ref()
+        .and_then(|s| s.daily_logs.iter().find(|l| l.activity_date == today_iso))
+        .map(|l| l.steps)
+        .unwrap_or(0);
+    let already_synced = server_today_steps.max(*walk_last_synced_steps.peek());
+    let delta = step_count - already_synced;
+    let crossed_coin_tier = (step_count / 1000) > (server_today_steps / 1000);
+    if delta <= 0 || (!force_any_increase && delta < 10 && !crossed_coin_tier) {
+        return;
+    }
+    walk_auto_syncing.set(true);
+    if let Ok((updated_session, updated)) = client
+        .sync_walk_steps(&active_session, &today_iso, step_count, "device_sensor", None)
+        .await
+    {
+        let gained = updated.newly_earned_coins;
+        session_signal.set(Some(updated_session));
+        walk_summary.set(Some(updated));
+        walk_last_synced_steps.set(step_count);
+        if gained > 0 {
+            walk_notice.set(Some(format!(
+                "Auto-synced {step_count} steps (+{gained} coins credited!)"
+            )));
+            let _ = medlive_location::show_local_notification_async(
+                "walk_reward",
+                "Walk & Earn Coins Credited! 🪙",
+                &format!("Auto-synced {step_count} steps — +{gained} coins added to your Walk & Earn balance."),
+                "walk_earn",
+            )
+            .await;
+        }
+    }
+    walk_auto_syncing.set(false);
 }
 
 fn short_date_label(iso: &str) -> String {
@@ -438,6 +550,7 @@ fn App() -> Element {
         SupabaseClient::new(&doctor_url, &doctor_key)
     });
     let mut screen = use_signal(|| Screen::Welcome);
+    let mut onboarding_open = use_signal(|| false);
     let mut selected = use_signal(|| UserTab::Home);
     let mut language = use_signal(|| "en".to_string());
     let mut info_page = use_signal(|| None::<String>);
@@ -478,6 +591,8 @@ fn App() -> Element {
     let mut walk_summary = use_signal(|| None::<medlive_supabase::WalkSummary>);
     let mut walk_device = use_signal(medlive_location::DeviceStepSnapshot::default);
     let mut walk_busy = use_signal(|| false);
+    let mut walk_auto_syncing = use_signal(|| false);
+    let mut walk_last_synced_steps = use_signal(|| 0i64);
     let mut walk_error = use_signal(|| None::<String>);
     let mut walk_notice = use_signal(|| None::<String>);
     let mut walk_chart_days = use_signal(|| 7usize);
@@ -522,6 +637,7 @@ fn App() -> Element {
     let mut selected_detail_id = use_signal(|| None::<String>);
     let mut activity_filter = use_signal(|| "all".to_string());
     let mut remote_app_config = use_signal(|| None::<medlive_supabase::AppRemoteConfig>);
+    let mut active_admin_banner = use_signal(|| None::<medlive_supabase::RecentAdminNotification>);
     let mut consultation_detail = use_signal(|| None::<medlive_supabase::PatientConsultationDetail>);
     let mut consultation_detail_loading = use_signal(|| false);
     let mut consultation_detail_error = use_signal(|| None::<String>);
@@ -557,6 +673,13 @@ fn App() -> Element {
         let client = api.read().as_ref().ok().cloned();
         spawn(async move {
             let stored = SecureSessionStore::load_async().await.ok().flatten();
+            if stored.is_none() {
+                if !medlive_location::has_completed_onboarding_async().await {
+                    onboarding_open.set(true);
+                }
+            } else {
+                medlive_location::mark_completed_onboarding_async().await;
+            }
             if let (Some(client), Some(serialized)) = (client, stored) {
                 if let Some((saved_session, cached_profile)) = decode_stored_patient_bundle(&serialized) {
                     let cached_profile = cached_profile.filter(|p| p.id == saved_session.user.id);
@@ -735,14 +858,43 @@ fn App() -> Element {
                         carecore_logs.set(logs);
                     }
                     if let Some(cfg) = client.get_app_remote_config(&doctor_url, &doctor_key, "medlive_patient").await {
-                        remote_app_config.set(Some(cfg));
+                        remote_app_config.set(Some(cfg.clone()));
+                        process_patient_remote_notifications(&cfg, &active_session.user.id, active_admin_banner).await;
                     }
                 });
             }
         } else {
             carecore_logs.set(Vec::new());
             remote_app_config.set(None);
+            active_admin_banner.set(None);
         }
+    });
+
+    // Periodic remote config + custom admin notification polling every 20s while patient workspace is active.
+    use_effect(move || {
+        if screen() != Screen::Main {
+            return;
+        }
+        let Some(active_session) = session() else {
+            return;
+        };
+        let Some(client) = api.read().as_ref().ok().cloned() else {
+            return;
+        };
+        let user_id = active_session.user.id.clone();
+        let (doctor_url, doctor_key) = doctor_endpoint_config();
+        spawn(async move {
+            loop {
+                futures_timer::Delay::new(std::time::Duration::from_secs(20)).await;
+                if screen() != Screen::Main {
+                    break;
+                }
+                if let Some(cfg) = client.get_app_remote_config(&doctor_url, &doctor_key, "medlive_patient").await {
+                    remote_app_config.set(Some(cfg.clone()));
+                    process_patient_remote_notifications(&cfg, &user_id, active_admin_banner).await;
+                }
+            }
+        });
     });
 
     use_effect(move || {
@@ -822,43 +974,113 @@ fn App() -> Element {
         }
     });
 
-    // Warm up passive hardware step listener once patient reaches main workspace.
+    // Continuous hardware step reading & silent automatic Walk&Earn sync while workspace is open.
     use_effect(move || {
         if screen() != Screen::Main {
             return;
         }
+        let Some(client) = api.read().as_ref().ok().cloned() else {
+            return;
+        };
+        let mut sess_sig = session;
+        let mut w_sum_sig = walk_summary;
+        let mut w_sync_sig = walk_auto_syncing;
+        let mut w_last_sig = walk_last_synced_steps;
+        let mut w_notice_sig = walk_notice;
         spawn(async move {
+            // Immediate initial warmup + sync on workspace open.
             if let Ok(snap) = medlive_location::check_activity_permission_async().await {
                 let granted = snap.permission == medlive_location::PermissionState::Granted;
                 walk_device.set(snap);
                 if granted {
                     if let Ok(read) = medlive_location::read_device_today_steps_async().await {
+                        let steps = read.today_steps;
                         walk_device.set(read);
+                        auto_sync_walk_steps_if_needed(
+                            &client,
+                            &mut sess_sig,
+                            &mut w_sum_sig,
+                            &mut w_sync_sig,
+                            &mut w_last_sig,
+                            &mut w_notice_sig,
+                            true,
+                            steps,
+                        )
+                        .await;
+                    }
+                }
+            }
+
+            let mut tick = 0u32;
+            loop {
+                futures_timer::Delay::new(std::time::Duration::from_millis(2500)).await;
+                if *screen.peek() != Screen::Main {
+                    break;
+                }
+                tick = tick.wrapping_add(1);
+                let is_walk_screen = *walk_open.peek();
+                // Poll hardware steps every 2.5s on Walk&Earn screen, or every ~15s elsewhere on Main.
+                if !is_walk_screen && tick % 6 != 0 {
+                    continue;
+                }
+                if let Ok(snap) = medlive_location::check_activity_permission_async().await {
+                    if snap.permission == medlive_location::PermissionState::Granted {
+                        if let Ok(read) = medlive_location::read_device_today_steps_async().await {
+                            let steps = read.today_steps;
+                            walk_device.set(read);
+                            auto_sync_walk_steps_if_needed(
+                                &client,
+                                &mut sess_sig,
+                                &mut w_sum_sig,
+                                &mut w_sync_sig,
+                                &mut w_last_sig,
+                                &mut w_notice_sig,
+                                is_walk_screen,
+                                steps,
+                            )
+                            .await;
+                        }
+                    } else {
+                        walk_device.set(snap);
                     }
                 }
             }
         });
     });
 
-    // Live hardware step sync while Walk&Earn screen is open so step count matches device in real time.
+    // Trigger immediate hardware read & auto-sync whenever the Walk&Earn screen opens.
     use_effect(move || {
-        if !walk_open() {
+        if !walk_open() || screen() != Screen::Main {
             return;
         }
+        let Some(client) = api.read().as_ref().ok().cloned() else {
+            return;
+        };
+        let mut sess_sig = session;
+        let mut w_sum_sig = walk_summary;
+        let mut w_sync_sig = walk_auto_syncing;
+        let mut w_last_sig = walk_last_synced_steps;
+        let mut w_notice_sig = walk_notice;
         spawn(async move {
-            loop {
-                futures_timer::Delay::new(std::time::Duration::from_millis(2500)).await;
-                if !*walk_open.peek() {
-                    break;
-                }
-                if let Ok(snap) = medlive_location::check_activity_permission_async().await {
-                    if snap.permission == medlive_location::PermissionState::Granted {
-                        if let Ok(read) = medlive_location::read_device_today_steps_async().await {
-                            walk_device.set(read);
-                        }
-                    } else {
-                        walk_device.set(snap);
+            if let Ok(snap) = medlive_location::check_activity_permission_async().await {
+                if snap.permission == medlive_location::PermissionState::Granted {
+                    if let Ok(read) = medlive_location::read_device_today_steps_async().await {
+                        let steps = read.today_steps;
+                        walk_device.set(read);
+                        auto_sync_walk_steps_if_needed(
+                            &client,
+                            &mut sess_sig,
+                            &mut w_sum_sig,
+                            &mut w_sync_sig,
+                            &mut w_last_sig,
+                            &mut w_notice_sig,
+                            true,
+                            steps,
+                        )
+                        .await;
                     }
+                } else {
+                    walk_device.set(snap);
                 }
             }
         });
@@ -1100,7 +1322,26 @@ fn App() -> Element {
                                         active_audio_call.set(call);
                                     }
                                 } else if push.notification_type == "prescription_issued" {
-                                    if push.tapped {
+                                    if matches!(
+                                push.notification_type.as_str(),
+                                "promotional" | "reminder" | "announcement" | "alert" | "emergency_broadcast"
+                            ) || push.notification_type.starts_with("custom_")
+                            {
+                                active_admin_banner.set(Some(medlive_supabase::RecentAdminNotification {
+                                    id: format!("push-{}", now_unix_ms()),
+                                    title: push.title.clone(),
+                                    body: push.body.clone(),
+                                    notification_type: push.notification_type.clone(),
+                                    audience: "all_patients".to_string(),
+                                    target_user_id: None,
+                                    deep_link: if push.deep_link.is_empty() { None } else { Some(push.deep_link.clone()) },
+                                    priority: if push.notification_type == "emergency_broadcast" { "urgent".to_string() } else { "standard".to_string() },
+                                    created_at: String::new(),
+                                    created_at_ms: now_unix_ms(),
+                                }));
+                            }
+
+                            if push.tapped {
                                         selected.set(UserTab::Activity);
                                     }
                                     if let Ok((updated, rx)) = client
@@ -1139,6 +1380,25 @@ fn App() -> Element {
                                         qa_questions.set(qas);
                                     }
                                 }
+                            }
+
+                            if matches!(
+                                push.notification_type.as_str(),
+                                "promotional" | "reminder" | "announcement" | "alert" | "emergency_broadcast"
+                            ) || push.notification_type.starts_with("custom_")
+                            {
+                                active_admin_banner.set(Some(medlive_supabase::RecentAdminNotification {
+                                    id: format!("push-{}", now_unix_ms()),
+                                    title: push.title.clone(),
+                                    body: push.body.clone(),
+                                    notification_type: push.notification_type.clone(),
+                                    audience: "all_patients".to_string(),
+                                    target_user_id: None,
+                                    deep_link: if push.deep_link.is_empty() { None } else { Some(push.deep_link.clone()) },
+                                    priority: if push.notification_type == "emergency_broadcast" { "urgent".to_string() } else { "standard".to_string() },
+                                    created_at: String::new(),
+                                    created_at_ms: now_unix_ms(),
+                                }));
                             }
 
                             if push.tapped {
@@ -1249,11 +1509,17 @@ fn App() -> Element {
             }
             let current_reminder = medlive_location::get_walk_reminder_settings_async().await;
             if current_reminder.enabled {
+                let goal = walk_summary
+                    .peek()
+                    .as_ref()
+                    .map(|s| s.daily_step_goal)
+                    .filter(|g| *g >= 1000)
+                    .unwrap_or(6000) as i32;
                 let _ = medlive_location::schedule_walk_reminder_async(
                     true,
                     current_reminder.hour,
                     current_reminder.minute,
-                    10000,
+                    goal,
                 )
                 .await;
             }
@@ -1461,9 +1727,26 @@ fn App() -> Element {
     let signed_in_email = session().and_then(|active| active.user.email).unwrap_or_default();
     let current_patient_id = session().map(|active| active.user.id).unwrap_or_default();
     let profile_name = profile().as_ref().map(|saved| saved.full_name.clone()).unwrap_or_default();
-    let profile_phone = profile().as_ref().and_then(|saved| saved.phone.clone()).unwrap_or_else(|| "Not added".into());
-    let profile_dob = profile().as_ref().and_then(|saved| saved.date_of_birth.clone()).unwrap_or_else(|| "Not added".into());
-    let profile_locality = profile().as_ref().and_then(|saved| saved.locality.clone()).unwrap_or_else(|| "Not added".into());
+    let profile_phone = profile()
+        .as_ref()
+        .and_then(|saved| saved.phone.clone())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| crate::i18n::tr(&language(), "Not added").into());
+    let profile_dob = profile()
+        .as_ref()
+        .and_then(|saved| saved.date_of_birth.clone())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| crate::i18n::tr(&language(), "Not added").into());
+    let profile_locality_raw = profile()
+        .as_ref()
+        .and_then(|saved| saved.locality.clone())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_default();
+    let profile_locality = if profile_locality_raw.is_empty() {
+        crate::i18n::tr(&language(), "Not added").to_string()
+    } else {
+        profile_locality_raw.clone()
+    };
     let profile_initial = profile_name.chars().next().unwrap_or('M').to_uppercase().to_string();
     let profile_avatar = if profile_name.is_empty() { "ML".to_string() } else { profile_initial.clone() };
     let confirmation_email = email();
@@ -1623,7 +1906,7 @@ fn App() -> Element {
                             aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")},
                         }
                         span {
-                            "I agree to the MedLive "
+                            {crate::i18n::tr(&language(), "I agree to the MedLive ")}
                             button {
                                 r#type: "button",
                                 class: "ml-inline-link-btn",
@@ -1632,9 +1915,9 @@ fn App() -> Element {
                                     evt.prevent_default();
                                     info_page.set(Some("terms".to_string()));
                                 },
-                                "Terms of Service"
+                                {crate::i18n::tr(&language(), "Terms of Service")}
                             }
-                            " and "
+                            {crate::i18n::tr(&language(), " and ")}
                             button {
                                 r#type: "button",
                                 class: "ml-inline-link-btn",
@@ -1643,7 +1926,7 @@ fn App() -> Element {
                                     evt.prevent_default();
                                     info_page.set(Some("privacy".to_string()));
                                 },
-                                "Privacy Policy"
+                                {crate::i18n::tr(&language(), "Privacy Policy")}
                             }
                             "."
                         }
@@ -1837,12 +2120,12 @@ fn App() -> Element {
         Screen::EmailConfirmation => rsx! {
             section { class: "ml-auth-main ml-auth-centred",
                 div { class: "ml-auth-success-icon", "✉" }
-                div { class: "ml-eyebrow", "ONE MORE STEP" }
+                div { class: "ml-eyebrow", {crate::i18n::tr(&language(), "ONE MORE STEP")} }
                 h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Check your email")} }
                 p { class: "ml-page-description",
-                    "We have requested an account confirmation link for "
+                    {crate::i18n::tr(&language(), "We have requested an account confirmation link for ")}
                     strong { "{confirmation_email}" }
-                    ". Open the message and confirm your address before signing in."
+                    {crate::i18n::tr(&language(), ". Open the message and confirm your address before signing in.")}
                 }
                 AuthMessages { error: error(), notice: notice() }
                 button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "I have confirmed my email")} }
@@ -1913,7 +2196,7 @@ fn App() -> Element {
                 } }
                 div { class: "ml-auth-heading",
                     if is_new_profile() {
-                        div { class: "ml-eyebrow", "PROFILE SETUP" }
+                        div { class: "ml-eyebrow", {crate::i18n::tr(&language(), "PROFILE SETUP")} }
                     }
                     h1 { class: "ml-page-heading", {if is_new_profile() { crate::i18n::tr(&language(), "A little about you") } else { crate::i18n::tr(&language(), "Edit your profile") }} }
                 }
@@ -1974,7 +2257,7 @@ fn App() -> Element {
                                 aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")},
                             }
                             span {
-                                "I accept the MedLive "
+                                {crate::i18n::tr(&language(), "I accept the MedLive ")}
                                 button {
                                     r#type: "button",
                                     class: "ml-inline-link-btn",
@@ -1983,9 +2266,9 @@ fn App() -> Element {
                                         evt.prevent_default();
                                         info_page.set(Some("terms".to_string()));
                                     },
-                                    "Terms of Service"
+                                    {crate::i18n::tr(&language(), "Terms of Service")}
                                 }
-                                " and "
+                                {crate::i18n::tr(&language(), " and ")}
                                 button {
                                     r#type: "button",
                                     class: "ml-inline-link-btn",
@@ -1994,7 +2277,7 @@ fn App() -> Element {
                                         evt.prevent_default();
                                         info_page.set(Some("privacy".to_string()));
                                     },
-                                    "Privacy Policy"
+                                    {crate::i18n::tr(&language(), "Privacy Policy")}
                                 }
                                 "."
                             }
@@ -2460,7 +2743,7 @@ fn App() -> Element {
                                             let doc_name = doc.full_name.clone();
                                             let doc_sym_q = trimmed_q.clone();
                                             let doc_initials: String = doc_name.split_whitespace().take(2).filter_map(|w| w.chars().next()).collect();
-                                            let doc_loc = doc.locality.clone().or(doc.city.clone()).unwrap_or_else(|| "Verified Clinician".to_string());
+                                            let doc_loc = doc.locality.clone().or(doc.city.clone()).unwrap_or_else(|| crate::i18n::tr(&language(), "Verified Clinician").to_string());
                                             let online_now = doc.is_online.unwrap_or(true);
                                             rsx! {
                                                 button {
@@ -2490,9 +2773,9 @@ fn App() -> Element {
                                                         }
                                                     }
                                                     if online_now {
-                                                        StatusPill { label: "Consult".to_string(), tone: Some("success".to_string()) }
+                                                        StatusPill { label: crate::i18n::tr(&language(), "Consult").to_string(), tone: Some("success".to_string()) }
                                                     } else {
-                                                        StatusPill { label: "Verified".to_string(), tone: Some("info".to_string()) }
+                                                        StatusPill { label: crate::i18n::tr(&language(), "Verified").to_string(), tone: Some("info".to_string()) }
                                                     }
                                                 }
                                             }
@@ -2511,14 +2794,14 @@ fn App() -> Element {
                                         },
                                         div {
                                             strong { class: "ml-small", "{rec.title}" }
-                                            p { class: "ml-small ml-muted", "Health Vault · {rec.record_type}" }
+                                            p { class: "ml-small ml-muted", {format!("{} · {}", crate::i18n::tr(&language(), "Health Vault"), crate::i18n::tr(&language(), rec.record_type.replace('_', " ").as_str()))} }
                                         }
                                         SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
                                     }
                                 }
                                 for rx in matching_rx {
                                     {
-                                        let diag = rx.diagnosis.clone().unwrap_or_else(|| "Issued prescription".to_string());
+                                        let diag = rx.diagnosis.clone().unwrap_or_else(|| crate::i18n::tr(&language(), "Issued prescription").to_string());
                                         rsx! {
                                             button {
                                                 key: "{rx.id}",
@@ -2966,6 +3249,7 @@ fn App() -> Element {
                 }
                 ClinicalWordmarkFooter {
                     wordmark: "MedLive".to_string(),
+                    language: language(),
                 }
             }
         },
@@ -3148,7 +3432,7 @@ fn App() -> Element {
         UserTab::Activity => rsx! {
             section { class: "ml-main is-subtab",
                 div { class: "ml-page-top",
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Consultation activity.")} }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Consultant Activity")} }
                 }
                 {render_live_call_banner()}
                 if let Some(message) = request_notice() {
@@ -3218,7 +3502,7 @@ fn App() -> Element {
                                         h2 { class: "ml-section-title", "{spec_title}" }
                                         span { class: "ml-small ml-muted", "{when_str.get(..16).unwrap_or(&when_str).replace('T', \" · \")}" }
                                     }
-                                    p { class: "ml-small", "{paid_note} · Request type: {req.request_type}" }
+                                    p { class: "ml-small", {format!("{paid_note} · {}: {}", crate::i18n::tr(&language(), "Request type"), crate::i18n::tr(&language(), req.request_type.as_str()))} }
                                     if let Some(doc) = detail.doctor.clone() {
                                         div { class: "ml-wallet-bar",
                                             div { style: "display:grid;gap:2px;",
@@ -3259,6 +3543,7 @@ fn App() -> Element {
                                             summarizing: transcript_summarizing(),
                                             show_language_controls: false,
                                             can_summarize: !detail.transcript_segments.is_empty(),
+                                            language: language(),
                                             on_summarize: move |_| {
                                                 let cid_for_sum = detail_cid.clone();
                                                 let client_opt = api.read().as_ref().ok().cloned();
@@ -3383,7 +3668,7 @@ fn App() -> Element {
                                                                         }
                                                                     });
                                                                 },
-                                                                "Open Prescription PDF"
+                                                                {crate::i18n::tr(&language(), "Open Prescription PDF")}
                                                             }
                                                         }
                                                     }
@@ -3392,14 +3677,14 @@ fn App() -> Element {
                                         }
                                         if let Some(pdf_url) = detail_pdf_url() {
                                             div { class: "ml-wallet-bar",
-                                                span { class: "ml-small ml-muted", "Signed Rx link ready (5 min)" }
+                                                span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Signed Rx link ready (5 min)")} }
                                                 a {
                                                     class: "ml-button ml-button--secondary",
                                                     style: "width:auto;padding:0 14px;",
                                                     href: "{pdf_url}",
                                                     target: "_blank",
                                                     rel: "noopener",
-                                                    "Download / Open PDF"
+                                                    {crate::i18n::tr(&language(), "Download / Open PDF")}
                                                 }
                                             }
                                         }
@@ -3409,17 +3694,21 @@ fn App() -> Element {
                                 // 4. Consultation Chat & Shared Reports + Book Again
                                 div { class: "ml-card ml-list",
                                     div { class: "ml-request-head",
-                                        h2 { class: "ml-section-title", "Chat & Shared Files" }
-                                        span { class: "ml-small ml-muted", "{detail.messages.len()} messages" }
+                                        h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Chat & Shared Files")} }
+                                        span { class: "ml-small ml-muted", {format!("{} {}", detail.messages.len(), crate::i18n::tr(&language(), "messages"))} }
                                     }
                                     for msg in detail.messages.iter().rev().take(4).rev() {
                                         div { key: "dm-{msg.id}", class: "ml-wallet-bar",
                                             div { style: "display:grid;gap:2px;",
                                                 strong { class: "ml-small",
-                                                    if msg.sender_id == current_patient_id { "You" } else { "Doctor" }
+                                                    if msg.sender_id == current_patient_id {
+                                                        {crate::i18n::tr(&language(), "You")}
+                                                    } else {
+                                                        {crate::i18n::tr(&language(), "Doctor")}
+                                                    }
                                                 }
                                                 span { class: "ml-small ml-muted",
-                                                    {msg.body.clone().or_else(|| msg.storage_path.clone()).unwrap_or_else(|| "Shared attachment".to_string())}
+                                                    {msg.body.clone().or_else(|| msg.storage_path.clone()).unwrap_or_else(|| crate::i18n::tr(&language(), "Shared attachment").to_string())}
                                                 }
                                             }
                                         }
@@ -3427,7 +3716,7 @@ fn App() -> Element {
                                     button {
                                         class: "ml-button ml-button--secondary ml-button--block",
                                         onclick: move |_| selected_chat_id.set(Some(chat_cid.clone())),
-                                        "Open Full Chat & Attachments"
+                                        {crate::i18n::tr(&language(), "Open Full Chat & Attachments")}
                                     }
                                     button {
                                         class: "ml-button ml-button--primary ml-button--block",
@@ -3435,7 +3724,7 @@ fn App() -> Element {
                                             selected_specialty.set(call_again_spec.clone());
                                             selected.set(UserTab::Call);
                                         },
-                                        "Consult {spec_title} Again"
+                                        {format!("{} {spec_title} {}", crate::i18n::tr(&language(), "Consult"), crate::i18n::tr(&language(), "Again"))}
                                     }
                                 }
                             }
@@ -3529,7 +3818,7 @@ fn App() -> Element {
                                             div { class: "ml-visit-avatar", "{spec_initial}" }
                                             div { class: "ml-visit-meta",
                                                 h3 { class: "ml-visit-title", "{consultation_specialty}" }
-                                                p { class: "ml-visit-sub", "{item.request_type} · {date_short}" }
+                                                p { class: "ml-visit-sub", {format!("{} · {date_short}", crate::i18n::tr(&language(), item.request_type.as_str()))} }
                                             }
                                             span { class: "ml-visit-tag", "{status_tag}" }
                                         }
@@ -3762,6 +4051,7 @@ fn App() -> Element {
                                             show_language_controls: true,
                                             can_summarize: !transcript_segments().is_empty(),
                                             status_note: audio_call_diag(),
+                                            language: language(),
                                             on_select_language: move |code: String| {
                                                 document::eval(&format!("window.medliveAudio?.setTranscriptLanguage('{code}');"));
                                                 transcript_language.set(code);
@@ -3825,7 +4115,7 @@ fn App() -> Element {
                                 let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
                                 rsx! {
-                                ChatBubble { key: "{msg_key}", body: body_display, own: own_message, attachment_url }
+                                ChatBubble { key: "{msg_key}", body: body_display, own: own_message, attachment_url, language: language() }
                                 }
                             })}
                         }
@@ -4148,7 +4438,7 @@ fn App() -> Element {
                 section { class: "ml-section",
                     div { class: "ml-section-head",
                         h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Your health locker")} }
-                        span { class: "ml-muted ml-small", "{health_records().len()} documents" }
+                        span { class: "ml-muted ml-small", {format!("{} {}", health_records().len(), crate::i18n::tr(&language(), "documents"))} }
                     }
                     if health_records().is_empty() {
                         EmptyState {
@@ -4160,7 +4450,8 @@ fn App() -> Element {
                             let record_id_for_open = record.id.clone();
                             let record_id_for_delete = record.id.clone();
                             let record_title = record.title.clone();
-                            let record_type = record.record_type.replace('_', " ");
+                            let record_type_raw = record.record_type.replace('_', " ");
+                            let record_type = crate::i18n::tr(&language(), record_type_raw.as_str()).to_string();
                             let record_date = record.created_at.clone().unwrap_or_default();
                             rsx! {
                             div { class: "ml-request-card",
@@ -4235,7 +4526,7 @@ fn App() -> Element {
                     } else {
                         {patient_prescriptions().into_iter().map(|prescription| {
                             let prescription_id = prescription.id.clone();
-                            let diagnosis = prescription.diagnosis.clone().unwrap_or_else(|| "Consultation prescription".to_string());
+                            let diagnosis = prescription.diagnosis.clone().unwrap_or_else(|| crate::i18n::tr(&language(), "Consultation prescription").to_string());
                             let issued_date = prescription.signed_at.clone().unwrap_or_default();
                             let medicine_lines = prescription.medicines.as_array().map(|rows| {
                                 rows.iter().map(|medicine| {
@@ -4405,7 +4696,7 @@ fn App() -> Element {
                         AccountMenuRow {
                             icon: ClinicalIcon::Location,
                             title: crate::i18n::tr(&language(), "Saved location").to_string(),
-                            subtitle: Some(if profile_locality == "Not added" { crate::i18n::tr(&language(), "Not added").to_string() } else { profile_locality.clone() }),
+                            subtitle: Some(profile_locality.clone()),
                             trailing_badge: Some(crate::i18n::tr(&language(), "Edit").to_string()),
                             on_click: move |_| open_patient_profile_editor(profile, full_name, phone, date_of_birth, locality, is_new_profile, error, screen),
                         }
@@ -4551,8 +4842,8 @@ fn App() -> Element {
         crate::i18n::tr(&language(), "Detecting location…").to_string()
     } else if let Some(live_label) = detected_locality() {
         live_label
-    } else if profile_locality != "Not added" && !profile_locality.trim().is_empty() {
-        profile_locality.clone()
+    } else if !profile_locality_raw.trim().is_empty() {
+        profile_locality_raw.clone()
     } else {
         crate::i18n::tr(&language(), "Detect location").to_string()
     };
@@ -4567,7 +4858,86 @@ fn App() -> Element {
                         span { class: "ml-splash-title is-patient", "MedLive" }
                     }
                 }
+            } else if screen() != Screen::Main && onboarding_open() {
+                OnboardingCarousel {
+                    brand_title: "MedLive".to_string(),
+                    slides: vec![
+                        OnboardingSlide {
+                            title: crate::i18n::tr(&language(), "Verified Doctors in Minutes").to_string(),
+                            description: crate::i18n::tr(&language(), "Connect over private audio consultations with nearby verified clinicians whenever care can't wait.").to_string(),
+                            spec_chip: crate::i18n::tr(&language(), "24/7 Doctor Matching").to_string(),
+                            hero_image: asset!("/assets/onboard-patient-1.jpg"),
+                        },
+                        OnboardingSlide {
+                            title: crate::i18n::tr(&language(), "Live Transcripts & Signed Rx").to_string(),
+                            description: crate::i18n::tr(&language(), "Multilingual call speech notes and tamper-verified digital prescription PDFs saved straight to your Health Vault.").to_string(),
+                            spec_chip: crate::i18n::tr(&language(), "EN · हिन्दी · বাংলা").to_string(),
+                            hero_image: asset!("/assets/onboard-patient-2.jpg"),
+                        },
+                        OnboardingSlide {
+                            title: crate::i18n::tr(&language(), "CareCore AI, Q&A & Walk&Earn").to_string(),
+                            description: crate::i18n::tr(&language(), "Ask CareCore AI for instant symptom triage, browse free doctor Q&A, and earn wallet credits by walking daily.").to_string(),
+                            spec_chip: crate::i18n::tr(&language(), "AI Triage + Step Rewards").to_string(),
+                            hero_image: asset!("/assets/onboard-patient-3.jpg"),
+                        },
+                    ],
+                    doctor_variant: false,
+                    skip_label: crate::i18n::tr(&language(), "Skip").to_string(),
+                    next_label: crate::i18n::tr(&language(), "Continue").to_string(),
+                    done_label: crate::i18n::tr(&language(), "Get Started").to_string(),
+                    on_finish: move |_| {
+                        onboarding_open.set(false);
+                        spawn(async move {
+                            medlive_location::mark_completed_onboarding_async().await;
+                        });
+                    },
+                }
             } else if screen() == Screen::Main {
+                if let Some(admin_notif) = active_admin_banner() {
+                    {
+                        let link = admin_notif.deep_link.clone().unwrap_or_else(|| "home".to_string());
+                        let is_urgent = admin_notif.priority == "urgent" || admin_notif.notification_type == "emergency_broadcast";
+                        rsx! {
+                            div {
+                                class: if is_urgent { "ml-alert ml-alert--error" } else { "ml-card" },
+                                style: "margin:10px 14px 4px;padding:12px 14px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-radius:16px;",
+                                div { style: "display:grid;gap:4px;min-width:0;flex:1;",
+                                    strong { style: "font-size:13.5px;line-height:1.25;", "{admin_notif.title}" }
+                                    p { class: "ml-small", style: "margin:0;opacity:0.9;line-height:1.35;", "{admin_notif.body}" }
+                                }
+                                div { style: "display:flex;gap:6px;align-items:center;flex-shrink:0;",
+                                    if link != "home" && !link.is_empty() {
+                                        button {
+                                            class: "ml-button ml-button--primary",
+                                            style: "width:auto;min-height:32px;padding:0 10px;font-size:12px;",
+                                            onclick: move |_| {
+                                                match link.as_str() {
+                                                    "walk_earn" => { selected.set(UserTab::Home); walk_open.set(true); }
+                                                    "wallet" => { selected.set(UserTab::Home); wallet_open.set(true); }
+                                                    "health_records" => { walk_open.set(false); wallet_open.set(false); selected.set(UserTab::Health); }
+                                                    "carecore_ai" => { selected.set(UserTab::Home); carecore_open.set(true); }
+                                                    "qa" => { selected.set(UserTab::Home); qa_open.set(true); }
+                                                    "activity" => { walk_open.set(false); wallet_open.set(false); selected.set(UserTab::Activity); }
+                                                    "call" => { walk_open.set(false); wallet_open.set(false); selected.set(UserTab::Call); }
+                                                    "profile" | "support" => { walk_open.set(false); wallet_open.set(false); selected.set(UserTab::Profile); }
+                                                    _ => { selected.set(UserTab::Home); }
+                                                }
+                                                active_admin_banner.set(None);
+                                            },
+                                            {crate::i18n::tr(&language(), "Open")}
+                                        }
+                                    }
+                                    button {
+                                        class: "ml-button ml-button--secondary",
+                                        style: "width:auto;min-height:32px;padding:0 10px;font-size:12px;",
+                                        onclick: move |_| active_admin_banner.set(None),
+                                        {crate::i18n::tr(&language(), "Dismiss")}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if selected() == UserTab::Home && info_page().is_none() && !carecore_open() && !qa_open() && !wallet_open() && !walk_open() {
                     header { class: "ml-topbar",
                         div { class: "ml-loc-row",
@@ -5328,7 +5698,7 @@ fn App() -> Element {
                             };
                             let goal_ratio = (daily_goal as f64 / max_chart_steps as f64).clamp(0.0, 1.0);
                             let y_goal = 128.0 - (goal_ratio * 106.0);
-                            let goal_k_label = format!("{:.1}k goal", daily_goal as f64 / 1000.0);
+                            let goal_k_label = format!("{:.1}{}", daily_goal as f64 / 1000.0, crate::i18n::tr(&language(), "k goal"));
 
                             let walk_txs = w_sum.as_ref().map(|s| s.transactions.clone()).unwrap_or_default();
                             let walk_withdraws = w_sum.as_ref().map(|s| s.withdrawals.clone()).unwrap_or_default();
@@ -5453,7 +5823,7 @@ fn App() -> Element {
                                         div { class: "ml-alert ml-alert--success", role: "status", "{msg}" }
                                     }
 
-                                    // Native Step Sync Card
+                                    // Automatic Step Sensor Card (Zero manual sync button required)
                                     div { class: "ml-card ml-list",
                                         div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
                                             div { style: "display:flex;align-items:center;gap:8px;",
@@ -5475,17 +5845,37 @@ fn App() -> Element {
                                                     onclick: move |_| {
                                                         walk_error.set(None);
                                                         walk_notice.set(None);
+                                                        let client = api.read().as_ref().ok().cloned();
+                                                        let mut sess_sig = session;
+                                                        let mut w_sum_sig = walk_summary;
+                                                        let mut w_sync_sig = walk_auto_syncing;
+                                                        let mut w_last_sig = walk_last_synced_steps;
+                                                        let mut w_notice_sig = walk_notice;
                                                         spawn(async move {
                                                             match medlive_location::request_activity_permission_async().await {
                                                                 Ok(snap) => {
                                                                     walk_device.set(snap.clone());
                                                                     if snap.permission == medlive_location::PermissionState::Granted {
                                                                         if let Ok(read) = medlive_location::read_device_today_steps_async().await {
+                                                                            let steps = read.today_steps;
                                                                             walk_device.set(read);
+                                                                            if let Some(client) = client {
+                                                                                auto_sync_walk_steps_if_needed(
+                                                                                    &client,
+                                                                                    &mut sess_sig,
+                                                                                    &mut w_sum_sig,
+                                                                                    &mut w_sync_sig,
+                                                                                    &mut w_last_sig,
+                                                                                    &mut w_notice_sig,
+                                                                                    true,
+                                                                                    steps,
+                                                                                )
+                                                                                .await;
+                                                                            }
                                                                         }
-                                                                        walk_notice.set(Some("Step permission active. Tap Sync Steps to claim coins.".to_string()));
+                                                                        walk_notice.set(Some("Auto-sync enabled! Steps & coins update automatically.".to_string()));
                                                                     } else {
-                                                                        walk_notice.set(Some("Approve the Android permission prompt, then tap Sync Device Steps.".to_string()));
+                                                                        walk_notice.set(Some("Allow the Android Physical Activity prompt — auto-sync will start immediately.".to_string()));
                                                                     }
                                                                 }
                                                                 Err(err) => walk_error.set(Some(err.to_string())),
@@ -5496,57 +5886,32 @@ fn App() -> Element {
                                                 }
                                             }
                                         }
-                                        button {
-                                            class: "ml-button ml-button--primary ml-button--block",
-                                            disabled: walk_busy(),
-                                            onclick: move |_| {
-                                                let client = api.read().as_ref().ok().cloned();
-                                                let active_session = session();
-                                                let sync_date = today_sync_iso.clone();
-                                                let base_steps = display_today_steps;
-                                                walk_busy.set(true);
-                                                walk_error.set(None);
-                                                walk_notice.set(None);
-                                                spawn(async move {
-                                                    let mut latest_steps = base_steps;
-                                                    if let Ok(snap) = medlive_location::read_device_today_steps_async().await {
-                                                        walk_device.set(snap.clone());
-                                                        if snap.today_steps > latest_steps {
-                                                            latest_steps = snap.today_steps;
-                                                        }
+                                        div {
+                                            class: "ml-wallet-bar",
+                                            style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
+                                            div { style: "display:grid;gap:3px;",
+                                                strong { class: "ml-small", style: "display:flex;align-items:center;gap:6px;",
+                                                    span {
+                                                        style: if dev_snap.permission == medlive_location::PermissionState::Granted {
+                                                            "width:8px;height:8px;border-radius:999px;background:#10B981;display:inline-block;"
+                                                        } else {
+                                                            "width:8px;height:8px;border-radius:999px;background:#F59E0B;display:inline-block;"
+                                                        },
                                                     }
-                                                    if let (Some(client), Some(active_session)) = (client, active_session) {
-                                                        match client.sync_walk_steps(
-                                                            &active_session, &sync_date, latest_steps, "device_sensor", None,
-                                                        ).await {
-                                                            Ok((updated_session, updated)) => {
-                                                                let gained = updated.newly_earned_coins;
-                                                                session.set(Some(updated_session));
-                                                                walk_summary.set(Some(updated));
-                                                                if gained > 0 {
-                                                                    walk_notice.set(Some(format!("Synced {latest_steps} steps and credited +{gained} coins!")));
-                                                                    let _ = medlive_location::show_local_notification_async(
-                                                                        "walk_reward",
-                                                                        "Walk & Earn Coins Earned!",
-                                                                        &format!("Synced {latest_steps} steps and credited +{gained} coins to your balance."),
-                                                                        "walk_earn",
-                                                                    ).await;
-                                                                } else {
-                                                                    walk_notice.set(Some(format!("Synced {latest_steps} steps for today.")));
-                                                                }
-                                                            }
-                                                            Err(err) => walk_error.set(Some(err.to_string())),
-                                                        }
+                                                    if walk_auto_syncing() || walk_busy() {
+                                                        {crate::i18n::tr(&language(), "Auto-syncing device steps…")}
+                                                    } else if dev_snap.permission == medlive_location::PermissionState::Granted || !cfg!(target_os = "android") {
+                                                        {format!("{} · {} {}", crate::i18n::tr(&language(), "Auto-sync active"), display_today_steps, crate::i18n::tr(&language(), "steps"))}
+                                                    } else {
+                                                        {crate::i18n::tr(&language(), "Enable step access above to start automatic syncing.")}
                                                     }
-                                                    walk_busy.set(false);
-                                                });
-                                            },
-                                            if walk_busy() {
-                                                {crate::i18n::tr(&language(), "Syncing steps…").to_string()}
-                                            } else if unsynced_steps > 0 {
-                                                {format!("{}: +{unsynced_steps}", crate::i18n::tr(&language(), "Sync Device Steps"))}
-                                            } else {
-                                                {crate::i18n::tr(&language(), "Sync Device Steps & Claim Coins").to_string()}
+                                                }
+                                                span { class: "ml-small ml-muted",
+                                                    {crate::i18n::tr(&language(), "Coins auto-credit every 1,000 steps")}
+                                                }
+                                            }
+                                            if unsynced_steps > 0 {
+                                                span { class: "ml-wallet-tx-credit", "+{unsynced_steps}" }
                                             }
                                         }
                                     }
@@ -5892,9 +6257,9 @@ fn App() -> Element {
                                             for tx in walk_txs.iter().take(12) {
                                                 div { key: "wtx-{tx.id}", class: "ml-wallet-bar",
                                                     div { style: "display:grid;gap:2px;",
-                                                        strong { class: "ml-small", "{tx.description.as_deref().unwrap_or(\"Walk&Earn activity\")}" }
+                                                        strong { class: "ml-small", {tx.description.as_deref().unwrap_or_else(|| crate::i18n::tr(&language(), "Walk&Earn activity"))} }
                                                         span { class: "ml-small ml-muted",
-                                                            "{tx.created_at.as_deref().unwrap_or(\"\").get(..10).unwrap_or(\"\")} · Bal: {tx.coins_after} coins"
+                                                            {format!("{} · {}: {} {}", tx.created_at.as_deref().unwrap_or("").get(..10).unwrap_or(""), crate::i18n::tr(&language(), "Bal"), tx.coins_after, crate::i18n::tr(&language(), "coins"))}
                                                         }
                                                     }
                                                     span {
@@ -5916,6 +6281,7 @@ fn App() -> Element {
                         if page_name == "contact" {
                             ContactPage {
                                 app_role: "patient".to_string(),
+                                language: language(),
                                 on_back: move |_| { info_page.set(None); },
                                 on_submit: move |data: ContactRequestData| {
                                     let api_client = api.read().as_ref().ok().cloned();
@@ -5946,6 +6312,7 @@ fn App() -> Element {
                             InformationPage {
                                 page: page_name,
                                 on_back: move |_| { info_page.set(None); },
+                                language: language(),
                             }
                         }
                     } else {
@@ -5957,14 +6324,14 @@ fn App() -> Element {
                         icon: ClinicalIcon::Home,
                         label: crate::i18n::text(&language(), "home").to_string(),
                         active: selected() == UserTab::Home,
-                        aria_label: Some("Home".to_string()),
+                        aria_label: Some(crate::i18n::tr(&language(), "Home").to_string()),
                         on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Home); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::PhoneCall,
                         label: crate::i18n::text(&language(), "call").to_string(),
                         active: selected() == UserTab::Call,
-                        aria_label: Some("Call".to_string()),
+                        aria_label: Some(crate::i18n::tr(&language(), "Call").to_string()),
                         on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Call); },
                     }
                     BottomTabButton {
@@ -5972,21 +6339,21 @@ fn App() -> Element {
                         label: crate::i18n::text(&language(), "activity").to_string(),
                         active: selected() == UserTab::Activity,
                         badge_count: if active_consultation_badge > 0 { Some(active_consultation_badge) } else { None },
-                        aria_label: Some("Activity".to_string()),
+                        aria_label: Some(crate::i18n::tr(&language(), "Activity").to_string()),
                         on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Activity); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::Records,
                         label: crate::i18n::text(&language(), "health").to_string(),
                         active: selected() == UserTab::Health,
-                        aria_label: Some("Health records".to_string()),
+                        aria_label: Some(crate::i18n::tr(&language(), "Health records").to_string()),
                         on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Health); },
                     }
                     BottomTabButton {
                         icon: ClinicalIcon::User,
                         label: crate::i18n::text(&language(), "profile").to_string(),
                         active: selected() == UserTab::Profile,
-                        aria_label: Some("Profile".to_string()),
+                        aria_label: Some(crate::i18n::tr(&language(), "Profile").to_string()),
                         on_click: move |_| { carecore_open.set(false); qa_open.set(false); wallet_open.set(false); walk_open.set(false); selected_detail_id.set(None); selected_chat_id.set(None); selected.set(UserTab::Profile); },
                     }
                 }

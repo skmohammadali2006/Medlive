@@ -1011,6 +1011,29 @@ pub struct LiveBannerConfig {
     pub live_label: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct RecentAdminNotification {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub notification_type: String,
+    #[serde(default)]
+    pub audience: String,
+    #[serde(default)]
+    pub target_user_id: Option<String>,
+    #[serde(default)]
+    pub deep_link: Option<String>,
+    #[serde(default)]
+    pub priority: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize)]
 pub struct AppRemoteConfig {
     #[serde(default)]
@@ -1023,6 +1046,8 @@ pub struct AppRemoteConfig {
     pub walk_and_earn_enabled: Option<bool>,
     #[serde(default)]
     pub live_banners: Vec<LiveBannerConfig>,
+    #[serde(default)]
+    pub recent_notifications: Vec<RecentAdminNotification>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3465,58 +3490,74 @@ impl SupabaseClient {
         }
         let valid_session = self.refresh_if_expiring(session).await?;
 
-        let (mut ai_response, mut specialty, mut urgency) = build_carecore_ai_triage(cleaned);
+        let (_, mut specialty, mut urgency) = build_carecore_ai_triage(cleaned);
+        let ai_response: String;
         let mut model_name = default_ai_model();
 
         let ai_url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "carecore-ai")
             .ok()
             .or_else(|| option_env!("MEDLIVE_CARECORE_AI_URL").filter(|v| !v.trim().is_empty()).map(str::to_string));
 
-        if let Some(ai_endpoint) = ai_url {
-            let recent: Vec<Value> = history
-                .iter()
-                .take(4)
-                .map(|h| json!({ "user_prompt": h.user_prompt, "ai_response": h.ai_response }))
-                .collect();
-            if let Ok(ext_res) = self
-                .http
-                .post(&ai_endpoint)
-                .header("apikey", doctor_publishable_key.trim())
-                .bearer_auth(&valid_session.access_token)
-                .json(&json!({
-                    "prompt": cleaned,
-                    "language": language,
-                    "specialty_hint": specialty,
-                    "history": recent,
-                }))
-                .send()
-                .await
-            {
-                if ext_res.status().is_success() {
-                    if let Ok(ext_json) = ext_res.json::<Value>().await {
-                        if let Some(reply) = ext_json.get("response").or_else(|| ext_json.get("answer")).and_then(Value::as_str) {
-                            if !reply.trim().is_empty() {
-                                ai_response = reply.trim().to_string();
-                            }
-                        }
-                        if let Some(spec) = ext_json.get("specialty").and_then(Value::as_str) {
-                            specialty = spec.to_string();
-                        }
-                        if let Some(urg) = ext_json.get("urgency").and_then(Value::as_str) {
-                            if matches!(urg, "routine" | "soon" | "urgent") {
-                                urgency = match urg {
-                                    "urgent" => "urgent",
-                                    "soon" => "soon",
-                                    _ => "routine",
-                                };
-                            }
-                        }
-                        if let Some(m) = ext_json.get("model").or_else(|| ext_json.get("model_name")).and_then(Value::as_str) {
-                            model_name = m.to_string();
-                        }
-                    }
-                }
+        let ai_endpoint = ai_url.ok_or_else(|| {
+            SupabaseError::InvalidConfiguration(
+                "CareCore AI endpoint is not configured in this build.".into(),
+            )
+        })?;
+        let recent: Vec<Value> = history
+            .iter()
+            .take(4)
+            .map(|h| json!({ "user_prompt": h.user_prompt, "ai_response": h.ai_response }))
+            .collect();
+        let ext_res = self
+            .http
+            .post(&ai_endpoint)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "prompt": cleaned,
+                "language": language,
+                "specialty_hint": specialty,
+                "history": recent,
+            }))
+            .send()
+            .await
+            .map_err(|_| SupabaseError::Network)?;
+
+        let ext_status = ext_res.status();
+        let ext_json: Value = ext_res.json().await.map_err(|_| SupabaseError::InvalidResponse)?;
+        if !ext_status.is_success() || ext_json.get("configured").and_then(Value::as_bool) == Some(false) {
+            let msg = ext_json
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or("CareCore AI Gemini service is unavailable. Check GEMINI_API_KEY and redeploy carecore-ai.");
+            return Err(SupabaseError::Api(msg.to_string()));
+        }
+
+        if let Some(reply) = ext_json.get("response").or_else(|| ext_json.get("answer")).and_then(Value::as_str) {
+            if !reply.trim().is_empty() {
+                ai_response = reply.trim().to_string();
+            } else {
+                return Err(SupabaseError::Api("CareCore AI received an empty answer from Gemini.".into()));
             }
+        } else {
+            return Err(SupabaseError::Api("CareCore AI did not return a Gemini response.".into()));
+        }
+        if let Some(spec) = ext_json.get("specialty").and_then(Value::as_str) {
+            specialty = spec.to_string();
+        }
+        if let Some(urg) = ext_json.get("urgency").and_then(Value::as_str) {
+            if matches!(urg, "routine" | "soon" | "urgent") {
+                urgency = match urg {
+                    "urgent" => "urgent",
+                    "soon" => "soon",
+                    _ => "routine",
+                };
+            }
+        }
+        if let Some(m) = ext_json.get("model").or_else(|| ext_json.get("model_name")).and_then(Value::as_str) {
+            model_name = m.to_string();
         }
 
         let insert_res = self
