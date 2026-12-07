@@ -76,7 +76,7 @@ begin
 
   insert into public.patient_wallets(patient_id, balance_paise)
   values (v_request.patient_id, 0)
-  on conflict (patient_id) do nothing;
+  on conflict on constraint patient_wallets_pkey do nothing;
 
   update public.patient_wallets w
      set balance_paise = w.balance_paise + v_debit_amount,
