@@ -665,6 +665,8 @@ fn App() -> Element {
     let mut email = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut confirm_password = use_signal(String::new);
+    let mut show_password = use_signal(|| false);
+    let mut show_confirm_password = use_signal(|| false);
     let mut date_of_birth = use_signal(String::new);
     let mut locality = use_signal(String::new);
     let mut terms_accepted = use_signal(|| false);
@@ -804,13 +806,17 @@ fn App() -> Element {
     use_effect(move || {
         if let Some(active_session) = session() {
             let patient_client = api.read().as_ref().ok().cloned();
+            let (doctor_url, doctor_key) = doctor_endpoint_config();
             if let Some(client) = patient_client {
                 spawn(async move {
                     match client.list_patient_health_records(&active_session).await {
                         Ok((updated_session, rows)) => {
                             if updated_session.access_token != active_session.access_token {
-                                session.set(Some(updated_session));
+                                session.set(Some(updated_session.clone()));
                             }
+                            client
+                                .sync_patient_vault_index(&updated_session, &doctor_url, &doctor_key, &rows)
+                                .await;
                             health_records.set(rows);
                             health_error.set(None);
                         }
@@ -1225,6 +1231,9 @@ fn App() -> Element {
                             }
                             if let Ok((updated_session, docs)) = client.list_patient_health_records(&active_session).await {
                                 active_session = updated_session;
+                                client
+                                    .sync_patient_vault_index(&active_session, &doctor_url, &doctor_key, &docs)
+                                    .await;
                                 health_records.set(docs);
                                 health_error.set(None);
                             }
@@ -1751,438 +1760,527 @@ fn App() -> Element {
     let profile_avatar = if profile_name.is_empty() { "ML".to_string() } else { profile_initial.clone() };
     let confirmation_email = email();
     let config_error = api.read().as_ref().err().map(ToString::to_string);
+    let pw_len = password().chars().count();
     let auth_page = match screen() {
         Screen::Welcome => rsx! {
-            section { class: "ml-auth-main",
-                div { class: "ml-auth-brand is-centered",
-                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
-                    span { class: "ml-auth-brand-name", "MedLive" }
-                }
-                div { class: "ml-auth-intro is-centered",
-                    h1 { class: "ml-auth-title", {crate::i18n::tr(&language(), "Good care starts with a conversation.")} }
-                }
-                div { class: "ml-auth-feature-list",
-                    div { class: "ml-auth-feature",
-                        span { class: "ml-auth-feature-icon", SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 18 } }
-                        div {
-                            strong { {crate::i18n::tr(&language(), "Verified medical professionals")} }
-                            p { {crate::i18n::tr(&language(), "Find clinicians available for your locality.")} }
+            div { class: "ml-auth-shell",
+                section { class: "ml-auth-main",
+                    div { class: "ml-auth-hero",
+                        div { class: "ml-auth-brand is-centered",
+                            img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
+                            span { class: "ml-auth-brand-name", "MedLive" }
+                        }
+                        span { class: "ml-auth-eyebrow-pill", {crate::i18n::tr(&language(), "VERIFIED TELEMEDICINE")} }
+                        h1 { class: "ml-auth-title", {crate::i18n::tr(&language(), "Good care starts with a conversation.")} }
+                        p { class: "ml-auth-subtitle", {crate::i18n::tr(&language(), "Keep prescriptions and consultation history organised.")} }
+                    }
+                    div { class: "ml-auth-bento-strip",
+                        div { class: "ml-auth-bento-pill",
+                            span { class: "ml-auth-feature-icon", SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 17 } }
+                            strong { {crate::i18n::tr(&language(), "Verified MDs")} }
+                            span { {crate::i18n::tr(&language(), "Instant matching")} }
+                        }
+                        div { class: "ml-auth-bento-pill",
+                            span { class: "ml-auth-feature-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 } }
+                            strong { {crate::i18n::tr(&language(), "Audio Consults")} }
+                            span { {crate::i18n::tr(&language(), "Private & encrypted")} }
+                        }
+                        div { class: "ml-auth-bento-pill",
+                            span { class: "ml-auth-feature-icon", SvgIcon { icon: ClinicalIcon::Records, size: 17 } }
+                            strong { {crate::i18n::tr(&language(), "Medical Vault")} }
+                            span { {crate::i18n::tr(&language(), "Prescriptions & labs")} }
                         }
                     }
-                    div { class: "ml-auth-feature",
-                        span { class: "ml-auth-feature-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 } }
-                        div {
-                            strong { {crate::i18n::tr(&language(), "Private audio consultations")} }
-                            p { {crate::i18n::tr(&language(), "Speak with a doctor and share reports in call chat.")} }
+                    if let Some(message) = config_error {
+                        div { class: "ml-alert ml-alert--warning", role: "status",
+                            strong { {crate::i18n::tr(&language(), "Backend configuration required")} }
+                            p { "{message}" }
+                            p { {crate::i18n::tr(&language(), "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild.")} }
                         }
                     }
-                    div { class: "ml-auth-feature",
-                        span { class: "ml-auth-feature-icon", SvgIcon { icon: ClinicalIcon::Records, size: 18 } }
-                        div {
-                            strong { {crate::i18n::tr(&language(), "Your health records")} }
-                            p { {crate::i18n::tr(&language(), "Keep prescriptions and consultation history organised.")} }
+                    div { class: "ml-auth-card",
+                        button {
+                            class: "ml-button ml-button--primary ml-button--block",
+                            onclick: move |_| {
+                                error.set(None);
+                                notice.set(None);
+                                screen.set(Screen::SignUp);
+                            },
+                            {crate::i18n::tr(&language(), "Create your account")}
+                        }
+                        button {
+                            class: "ml-button ml-button--secondary ml-button--block ml-auth-secondary",
+                            onclick: move |_| {
+                                error.set(None);
+                                notice.set(None);
+                                screen.set(Screen::SignIn);
+                            },
+                            {crate::i18n::tr(&language(), "I already have an account")}
                         }
                     }
-                }
-                if let Some(message) = config_error {
-                    div { class: "ml-alert ml-alert--warning", role: "status",
-                        strong { {crate::i18n::tr(&language(), "Backend configuration required")} }
-                        p { "{message}" }
-                        p { {crate::i18n::tr(&language(), "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild.")} }
+                    p { class: "ml-auth-footnote",
+                        {crate::i18n::tr(&language(), "Medlive is not an emergency response service. For a life-threatening emergency in India, call 112.")}
                     }
-                }
-                button {
-                    class: "ml-button ml-button--primary ml-button--block",
-                    onclick: move |_| {
-                        error.set(None);
-                        notice.set(None);
-                        screen.set(Screen::SignUp);
-                    },
-                    {crate::i18n::tr(&language(), "Create your account")}
-                }
-                button {
-                    class: "ml-button ml-button--secondary ml-button--block ml-auth-secondary",
-                    onclick: move |_| {
-                        error.set(None);
-                        notice.set(None);
-                        screen.set(Screen::SignIn);
-                    },
-                    {crate::i18n::tr(&language(), "I already have an account")}
-                }
-                p { class: "ml-auth-footnote",
-                    {crate::i18n::tr(&language(), "Medlive is not an emergency response service. For a life-threatening emergency in India, call 112.")}
-                }
-                a {
-                    class: "ml-auth-emergency",
-                    href: "tel:112",
-                    onclick: move |evt| {
-                        if medlive_location::open_dialer("112") {
-                            evt.prevent_default();
-                        }
-                    },
-                    {crate::i18n::tr(&language(), "Call emergency services · 112")}
+                    a {
+                        class: "ml-auth-emergency",
+                        href: "tel:112",
+                        onclick: move |evt| {
+                            if medlive_location::open_dialer("112") {
+                                evt.prevent_default();
+                            }
+                        },
+                        SvgIcon { icon: ClinicalIcon::Emergency, size: 15 }
+                        span { {crate::i18n::tr(&language(), "Call emergency services · 112")} }
+                    }
                 }
             }
         },
         Screen::SignUp => rsx! {
-            section { class: "ml-auth-main",
-                AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
-                div { class: "ml-auth-brand is-centered",
-                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
-                    span { class: "ml-auth-brand-name", "MedLive" }
-                }
-                div { class: "ml-auth-heading is-centered",
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Create your MedLive account")} }
-                }
-                AuthMessages { error: error(), notice: notice() }
+            div { class: "ml-auth-shell",
+                section { class: "ml-auth-main",
+                    AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
+                    div { class: "ml-auth-hero",
+                        div { class: "ml-auth-brand is-centered",
+                            img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
+                        }
+                        span { class: "ml-auth-eyebrow-pill", {crate::i18n::tr(&language(), "PATIENT PORTAL")} }
+                        h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Create your MedLive account")} }
+                        p { class: "ml-auth-subtitle", {crate::i18n::tr(&language(), "Complete details below to join MedLive in seconds.")} }
+                    }
+                    AuthMessages { error: error(), notice: notice() }
 
-                div { class: "ml-form-card",
-                    div { class: "ml-form-field",
-                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Full name")} }
-                        input {
-                            class: "ml-input",
-                            r#type: "text",
-                            value: full_name(),
-                            placeholder: {crate::i18n::tr(&language(), "Your name")},
-                            autocomplete: "name",
-                            aria_label: {crate::i18n::tr(&language(), "Full name")},
-                            oninput: move |event| full_name.set(event.value()),
-                        }
-                    }
-                    div { class: "ml-form-field",
-                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Mobile number")} }
-                        input {
-                            class: "ml-input",
-                            r#type: "tel",
-                            value: phone(),
-                            placeholder: "+91 98765 43210",
-                            autocomplete: "tel",
-                            aria_label: {crate::i18n::tr(&language(), "Mobile number")},
-                            oninput: move |event| phone.set(event.value()),
-                        }
-                        p { class: "ml-field-help", {crate::i18n::tr(&language(), "We use this for account contact. It is not phone-verified in this release.")} }
-                    }
-                    div { class: "ml-form-field",
-                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
-                        input {
-                            class: "ml-input",
-                            r#type: "email",
-                            value: email(),
-                            placeholder: "you@example.com",
-                            autocomplete: "email",
-                            aria_label: {crate::i18n::tr(&language(), "Email address")},
-                            oninput: move |event| email.set(event.value()),
-                        }
-                    }
-                    div { class: "ml-form-field",
-                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Password")} }
-                        input {
-                            class: "ml-input",
-                            r#type: "password",
-                            value: password(),
-                            placeholder: {crate::i18n::tr(&language(), "At least 8 characters")},
-                            autocomplete: "new-password",
-                            aria_label: {crate::i18n::tr(&language(), "Password")},
-                            oninput: move |event| password.set(event.value()),
-                        }
-                    }
-                    div { class: "ml-form-field",
-                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Confirm password")} }
-                        input {
-                            class: "ml-input",
-                            r#type: "password",
-                            value: confirm_password(),
-                            placeholder: {crate::i18n::tr(&language(), "Enter your password again")},
-                            autocomplete: "new-password",
-                            aria_label: {crate::i18n::tr(&language(), "Confirm password")},
-                            oninput: move |event| confirm_password.set(event.value()),
-                        }
-                    }
-                    label { class: "ml-consent-row",
-                        input {
-                            r#type: "checkbox",
-                            checked: terms_accepted(),
-                            onchange: move |event| terms_accepted.set(event.checked()),
-                            aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")},
-                        }
-                        span {
-                            {crate::i18n::tr(&language(), "I agree to the MedLive ")}
+                    div { class: "ml-auth-card",
+                        div { class: "ml-auth-seg",
                             button {
                                 r#type: "button",
-                                class: "ml-inline-link-btn",
-                                onclick: move |evt| {
-                                    evt.stop_propagation();
-                                    evt.prevent_default();
-                                    info_page.set(Some("terms".to_string()));
-                                },
-                                {crate::i18n::tr(&language(), "Terms of Service")}
+                                class: "ml-auth-seg-btn",
+                                onclick: move |_| { error.set(None); screen.set(Screen::SignIn); },
+                                {crate::i18n::tr(&language(), "Sign in")}
                             }
-                            {crate::i18n::tr(&language(), " and ")}
                             button {
                                 r#type: "button",
-                                class: "ml-inline-link-btn",
-                                onclick: move |evt| {
-                                    evt.stop_propagation();
-                                    evt.prevent_default();
-                                    info_page.set(Some("privacy".to_string()));
-                                },
-                                {crate::i18n::tr(&language(), "Privacy Policy")}
+                                class: "ml-auth-seg-btn is-active",
+                                onclick: move |_| {},
+                                {crate::i18n::tr(&language(), "Create account")}
                             }
-                            "."
                         }
-                    }
-                    button {
-                        class: "ml-button ml-button--primary ml-button--block",
-                        disabled: is_loading(),
-                        onclick: move |_| {
-                            error.set(None);
-                            notice.set(None);
+                        div { class: "ml-form-field",
+                            label { class: "ml-field-label", {crate::i18n::tr(&language(), "Full name")} }
+                            div { class: "ml-auth-input-wrap",
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::User, size: 17 } }
+                                input {
+                                    class: "ml-auth-input-ctrl",
+                                    r#type: "text",
+                                    value: full_name(),
+                                    placeholder: {crate::i18n::tr(&language(), "Your name")},
+                                    autocomplete: "name",
+                                    aria_label: {crate::i18n::tr(&language(), "Full name")},
+                                    oninput: move |event| full_name.set(event.value()),
+                                }
+                            }
+                        }
+                        div { class: "ml-form-field",
+                            label { class: "ml-field-label", {crate::i18n::tr(&language(), "Mobile number")} }
+                            div { class: "ml-auth-input-wrap",
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 } }
+                                input {
+                                    class: "ml-auth-input-ctrl",
+                                    r#type: "tel",
+                                    value: phone(),
+                                    placeholder: "+91 98765 43210",
+                                    autocomplete: "tel",
+                                    aria_label: {crate::i18n::tr(&language(), "Mobile number")},
+                                    oninput: move |event| phone.set(event.value()),
+                                }
+                            }
+                            p { class: "ml-field-help", {crate::i18n::tr(&language(), "We use this for account contact. It is not phone-verified in this release.")} }
+                        }
+                        div { class: "ml-form-field",
+                            label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
+                            div { class: "ml-auth-input-wrap",
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Message, size: 17 } }
+                                input {
+                                    class: "ml-auth-input-ctrl",
+                                    r#type: "email",
+                                    value: email(),
+                                    placeholder: "you@example.com",
+                                    autocomplete: "email",
+                                    aria_label: {crate::i18n::tr(&language(), "Email address")},
+                                    oninput: move |event| email.set(event.value()),
+                                }
+                            }
+                        }
+                        div { class: "ml-form-field",
+                            label { class: "ml-field-label", {crate::i18n::tr(&language(), "Password")} }
+                            div { class: "ml-auth-input-wrap",
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 17 } }
+                                input {
+                                    class: "ml-auth-input-ctrl",
+                                    r#type: if show_password() { "text" } else { "password" },
+                                    value: password(),
+                                    placeholder: {crate::i18n::tr(&language(), "At least 8 characters")},
+                                    autocomplete: "new-password",
+                                    aria_label: {crate::i18n::tr(&language(), "Password")},
+                                    oninput: move |event| password.set(event.value()),
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "ml-auth-eye-btn",
+                                    onclick: move |_| show_password.set(!show_password()),
+                                    if show_password() { {crate::i18n::tr(&language(), "Hide")} } else { {crate::i18n::tr(&language(), "Show")} }
+                                }
+                            }
+                            div { class: "ml-auth-strength-bar",
+                                span { class: if pw_len >= 12 { "ml-auth-strength-seg is-strong" } else if pw_len >= 8 { "ml-auth-strength-seg is-mid" } else if pw_len > 0 { "ml-auth-strength-seg is-weak" } else { "ml-auth-strength-seg" } }
+                                span { class: if pw_len >= 12 { "ml-auth-strength-seg is-strong" } else if pw_len >= 8 { "ml-auth-strength-seg is-mid" } else { "ml-auth-strength-seg" } }
+                                span { class: if pw_len >= 12 { "ml-auth-strength-seg is-strong" } else { "ml-auth-strength-seg" } }
+                            }
+                            p { class: "ml-field-help", {crate::i18n::tr(&language(), "Use a strong 8+ character password")} }
+                        }
+                        div { class: "ml-form-field",
+                            label { class: "ml-field-label", {crate::i18n::tr(&language(), "Confirm password")} }
+                            div { class: "ml-auth-input-wrap",
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 17 } }
+                                input {
+                                    class: "ml-auth-input-ctrl",
+                                    r#type: if show_confirm_password() { "text" } else { "password" },
+                                    value: confirm_password(),
+                                    placeholder: {crate::i18n::tr(&language(), "Enter your password again")},
+                                    autocomplete: "new-password",
+                                    aria_label: {crate::i18n::tr(&language(), "Confirm password")},
+                                    oninput: move |event| confirm_password.set(event.value()),
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "ml-auth-eye-btn",
+                                    onclick: move |_| show_confirm_password.set(!show_confirm_password()),
+                                    if show_confirm_password() { {crate::i18n::tr(&language(), "Hide")} } else { {crate::i18n::tr(&language(), "Show")} }
+                                }
+                            }
+                        }
+                        label { class: "ml-consent-row",
+                            input {
+                                r#type: "checkbox",
+                                checked: terms_accepted(),
+                                onchange: move |event| terms_accepted.set(event.checked()),
+                                aria_label: {crate::i18n::tr(&language(), "Agree to the Terms of Service and Privacy Policy")},
+                            }
+                            span {
+                                {crate::i18n::tr(&language(), "I agree to the MedLive ")}
+                                button {
+                                    r#type: "button",
+                                    class: "ml-inline-link-btn",
+                                    onclick: move |evt| {
+                                        evt.stop_propagation();
+                                        evt.prevent_default();
+                                        info_page.set(Some("terms".to_string()));
+                                    },
+                                    {crate::i18n::tr(&language(), "Terms of Service")}
+                                }
+                                {crate::i18n::tr(&language(), " and ")}
+                                button {
+                                    r#type: "button",
+                                    class: "ml-inline-link-btn",
+                                    onclick: move |evt| {
+                                        evt.stop_propagation();
+                                        evt.prevent_default();
+                                        info_page.set(Some("privacy".to_string()));
+                                    },
+                                    {crate::i18n::tr(&language(), "Privacy Policy")}
+                                }
+                                "."
+                            }
+                        }
+                        button {
+                            class: "ml-button ml-button--primary ml-button--block",
+                            disabled: is_loading(),
+                            onclick: move |_| {
+                                error.set(None);
+                                notice.set(None);
 
-                            let name = match validate_full_name(&full_name()) {
-                                Ok(value) => value,
-                                Err(message) => { error.set(Some(message.to_string())); return; }
-                            };
-                            let normalized_email = match normalize_email(&email()) {
-                                Some(value) => value,
-                                None => { error.set(Some("Enter a valid email address.".into())); return; }
-                            };
-                            let normalized_phone = match normalize_phone(&phone()) {
-                                Some(value) => value,
-                                None => { error.set(Some("Enter a valid mobile number with country code, or a 10-digit Indian number.".into())); return; }
-                            };
-                            if let Err(message) = validate_password(&password()) {
-                                error.set(Some(message.to_string()));
-                                return;
-                            }
-                            if password() != confirm_password() {
-                                error.set(Some("Your passwords do not match.".into()));
-                                return;
-                            }
-                            if !terms_accepted() {
-                                error.set(Some("Please accept the Terms of Service and Privacy Policy to continue.".into()));
-                                return;
-                            }
-                            let api_client = match api.read().clone() {
-                                Ok(client) => client,
-                                Err(configuration_error) => {
-                                    error.set(Some(configuration_error.to_string()));
+                                let name = match validate_full_name(&full_name()) {
+                                    Ok(value) => value,
+                                    Err(message) => { error.set(Some(message.to_string())); return; }
+                                };
+                                let normalized_email = match normalize_email(&email()) {
+                                    Some(value) => value,
+                                    None => { error.set(Some("Enter a valid email address.".into())); return; }
+                                };
+                                let normalized_phone = match normalize_phone(&phone()) {
+                                    Some(value) => value,
+                                    None => { error.set(Some("Enter a valid mobile number with country code, or a 10-digit Indian number.".into())); return; }
+                                };
+                                if let Err(message) = validate_password(&password()) {
+                                    error.set(Some(message.to_string()));
                                     return;
                                 }
-                            };
-
-                            email.set(normalized_email.clone());
-                            full_name.set(name.clone());
-                            phone.set(normalized_phone);
-                            let password_value = password();
-                            is_loading.set(true);
-
-                            spawn(async move {
-                                let signup_result = api_client.sign_up(&normalized_email, &password_value, &name).await;
-                                password.set(String::new());
-                                confirm_password.set(String::new());
-                                match signup_result {
-                                    Ok(SignUpOutcome::Session(new_session)) => {
-                                        session.set(Some(new_session));
-                                        is_new_profile.set(true);
-                                        notice.set(Some("Account created. Complete your patient profile to continue.".into()));
-                                        screen.set(Screen::CompleteProfile);
-                                    }
-                                    Ok(SignUpOutcome::EmailConfirmationRequired) => {
-                                        notice.set(Some("Check your inbox and confirm your email address. After confirmation, return here and sign in.".into()));
-                                        screen.set(Screen::EmailConfirmation);
-                                    }
-                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                                if password() != confirm_password() {
+                                    error.set(Some("Your passwords do not match.".into()));
+                                    return;
                                 }
-                                is_loading.set(false);
-                            });
-                        },
-                        if is_loading() {
-                            {crate::i18n::tr(&language(), "Creating account…")}
-                        } else {
-                            {crate::i18n::tr(&language(), "Create account")}
+                                if !terms_accepted() {
+                                    error.set(Some("Please accept the Terms of Service and Privacy Policy to continue.".into()));
+                                    return;
+                                }
+                                let api_client = match api.read().clone() {
+                                    Ok(client) => client,
+                                    Err(configuration_error) => {
+                                        error.set(Some(configuration_error.to_string()));
+                                        return;
+                                    }
+                                };
+
+                                email.set(normalized_email.clone());
+                                full_name.set(name.clone());
+                                phone.set(normalized_phone);
+                                let password_value = password();
+                                is_loading.set(true);
+
+                                spawn(async move {
+                                    let signup_result = api_client.sign_up(&normalized_email, &password_value, &name).await;
+                                    password.set(String::new());
+                                    confirm_password.set(String::new());
+                                    match signup_result {
+                                        Ok(SignUpOutcome::Session(new_session)) => {
+                                            session.set(Some(new_session));
+                                            is_new_profile.set(true);
+                                            notice.set(Some("Account created. Complete your patient profile to continue.".into()));
+                                            screen.set(Screen::CompleteProfile);
+                                        }
+                                        Ok(SignUpOutcome::EmailConfirmationRequired) => {
+                                            notice.set(Some("Check your inbox and confirm your email address. After confirmation, return here and sign in.".into()));
+                                            screen.set(Screen::EmailConfirmation);
+                                        }
+                                        Err(api_error) => error.set(Some(api_error.to_string())),
+                                    }
+                                    is_loading.set(false);
+                                });
+                            },
+                            if is_loading() {
+                                {crate::i18n::tr(&language(), "Creating account…")}
+                            } else {
+                                {crate::i18n::tr(&language(), "Create account")}
+                            }
                         }
                     }
-                }
-                p { class: "ml-auth-switch",
-                    {crate::i18n::tr(&language(), "Already registered? ")}
-                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "Sign in")} }
+                    p { class: "ml-auth-switch",
+                        {crate::i18n::tr(&language(), "Already registered? ")}
+                        button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "Sign in")} }
+                    }
                 }
             }
         },
         Screen::SignIn => rsx! {
-            section { class: "ml-auth-main",
-                AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
-                div { class: "ml-auth-brand is-centered",
-                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
-                    span { class: "ml-auth-brand-name", "MedLive" }
-                }
-                div { class: "ml-auth-heading is-centered",
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Sign in to MedLive")} }
-                }
-                AuthMessages { error: error(), notice: notice() }
-                div { class: "ml-form-card",
-                    div { class: "ml-form-field",
-                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
-                        input {
-                            class: "ml-input",
-                            r#type: "email",
-                            value: email(),
-                            placeholder: "you@example.com",
-                            autocomplete: "email",
-                            aria_label: {crate::i18n::tr(&language(), "Email address")},
-                            oninput: move |event| email.set(event.value()),
+            div { class: "ml-auth-shell",
+                section { class: "ml-auth-main",
+                    AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
+                    div { class: "ml-auth-hero",
+                        div { class: "ml-auth-brand is-centered",
+                            img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
                         }
+                        span { class: "ml-auth-eyebrow-pill", {crate::i18n::tr(&language(), "PATIENT PORTAL")} }
+                        h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Sign in to MedLive")} }
+                        p { class: "ml-auth-subtitle", {crate::i18n::tr(&language(), "Enter your registered email and password.")} }
                     }
-                    div { class: "ml-form-field",
-                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Password")} }
-                        input {
-                            class: "ml-input",
-                            r#type: "password",
-                            value: password(),
-                            placeholder: {crate::i18n::tr(&language(), "Your password")},
-                            autocomplete: "current-password",
-                            aria_label: {crate::i18n::tr(&language(), "Password")},
-                            oninput: move |event| password.set(event.value()),
-                        }
-                    }
-                    button { class: "ml-inline-button ml-forgot-link", onclick: move |_| { error.set(None); screen.set(Screen::ForgotPassword); }, {crate::i18n::tr(&language(), "Forgot password?")} }
-                    button {
-                        class: "ml-button ml-button--primary ml-button--block",
-                        disabled: is_loading(),
-                        onclick: move |_| {
-                            error.set(None);
-                            notice.set(None);
-                            let normalized_email = match normalize_email(&email()) {
-                                Some(value) => value,
-                                None => { error.set(Some("Enter the email address you registered with.".into())); return; }
-                            };
-                            if password().is_empty() {
-                                error.set(Some("Enter your password.".into()));
-                                return;
+                    AuthMessages { error: error(), notice: notice() }
+                    div { class: "ml-auth-card",
+                        div { class: "ml-auth-seg",
+                            button {
+                                r#type: "button",
+                                class: "ml-auth-seg-btn is-active",
+                                onclick: move |_| {},
+                                {crate::i18n::tr(&language(), "Sign in")}
                             }
-                            let api_client = match api.read().clone() {
-                                Ok(client) => client,
-                                Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
-                            };
-                            let password_value = password();
-                            is_loading.set(true);
-                            spawn(async move {
-                                let signin_result = api_client.sign_in(&normalized_email, &password_value).await;
-                                password.set(String::new());
-                                match signin_result {
-                                    Ok(new_session) => {
-                                        match api_client.get_patient_profile(&new_session).await {
-                                            Ok((refreshed_session, Some(saved_profile))) => {
-                                                language.set(crate::i18n::Language::from_code(&saved_profile.preferred_language).code().to_string());
-                                                session.set(Some(refreshed_session));
-                                                profile.set(Some(saved_profile));
-                                                is_new_profile.set(false);
-                                                selected.set(UserTab::Home);
-                                                screen.set(Screen::Main);
-                                            }
-                                            Ok((refreshed_session, None)) => {
-                                                let metadata_name = refreshed_session.user.user_metadata
-                                                    .get("full_name")
-                                                    .and_then(serde_json::Value::as_str)
-                                                    .unwrap_or("")
-                                                    .to_string();
-                                                session.set(Some(refreshed_session));
-                                                profile.set(None);
-                                                is_new_profile.set(true);
-                                                terms_accepted.set(false);
-                                                if !metadata_name.is_empty() { full_name.set(metadata_name); }
-                                                screen.set(Screen::CompleteProfile);
-                                            }
-                                            Err(api_error) => {
-                                                session.set(Some(new_session));
-                                                error.set(Some(api_error.to_string()));
+                            button {
+                                r#type: "button",
+                                class: "ml-auth-seg-btn",
+                                onclick: move |_| { error.set(None); screen.set(Screen::SignUp); },
+                                {crate::i18n::tr(&language(), "Create account")}
+                            }
+                        }
+                        div { class: "ml-form-field",
+                            label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
+                            div { class: "ml-auth-input-wrap",
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Message, size: 17 } }
+                                input {
+                                    class: "ml-auth-input-ctrl",
+                                    r#type: "email",
+                                    value: email(),
+                                    placeholder: "you@example.com",
+                                    autocomplete: "email",
+                                    aria_label: {crate::i18n::tr(&language(), "Email address")},
+                                    oninput: move |event| email.set(event.value()),
+                                }
+                            }
+                        }
+                        div { class: "ml-form-field",
+                            label { class: "ml-field-label", {crate::i18n::tr(&language(), "Password")} }
+                            div { class: "ml-auth-input-wrap",
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 17 } }
+                                input {
+                                    class: "ml-auth-input-ctrl",
+                                    r#type: if show_password() { "text" } else { "password" },
+                                    value: password(),
+                                    placeholder: {crate::i18n::tr(&language(), "Your password")},
+                                    autocomplete: "current-password",
+                                    aria_label: {crate::i18n::tr(&language(), "Password")},
+                                    oninput: move |event| password.set(event.value()),
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "ml-auth-eye-btn",
+                                    onclick: move |_| show_password.set(!show_password()),
+                                    if show_password() { {crate::i18n::tr(&language(), "Hide")} } else { {crate::i18n::tr(&language(), "Show")} }
+                                }
+                            }
+                        }
+                        button { class: "ml-inline-button ml-forgot-link", onclick: move |_| { error.set(None); screen.set(Screen::ForgotPassword); }, {crate::i18n::tr(&language(), "Forgot password?")} }
+                        button {
+                            class: "ml-button ml-button--primary ml-button--block",
+                            disabled: is_loading(),
+                            onclick: move |_| {
+                                error.set(None);
+                                notice.set(None);
+                                let normalized_email = match normalize_email(&email()) {
+                                    Some(value) => value,
+                                    None => { error.set(Some("Enter the email address you registered with.".into())); return; }
+                                };
+                                if password().is_empty() {
+                                    error.set(Some("Enter your password.".into()));
+                                    return;
+                                }
+                                let api_client = match api.read().clone() {
+                                    Ok(client) => client,
+                                    Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
+                                };
+                                let password_value = password();
+                                is_loading.set(true);
+                                spawn(async move {
+                                    let signin_result = api_client.sign_in(&normalized_email, &password_value).await;
+                                    password.set(String::new());
+                                    match signin_result {
+                                        Ok(new_session) => {
+                                            match api_client.get_patient_profile(&new_session).await {
+                                                Ok((refreshed_session, Some(saved_profile))) => {
+                                                    language.set(crate::i18n::Language::from_code(&saved_profile.preferred_language).code().to_string());
+                                                    session.set(Some(refreshed_session));
+                                                    profile.set(Some(saved_profile));
+                                                    is_new_profile.set(false);
+                                                    selected.set(UserTab::Home);
+                                                    screen.set(Screen::Main);
+                                                }
+                                                Ok((refreshed_session, None)) => {
+                                                    let metadata_name = refreshed_session.user.user_metadata
+                                                        .get("full_name")
+                                                        .and_then(serde_json::Value::as_str)
+                                                        .unwrap_or("")
+                                                        .to_string();
+                                                    session.set(Some(refreshed_session));
+                                                    profile.set(None);
+                                                    is_new_profile.set(true);
+                                                    terms_accepted.set(false);
+                                                    if !metadata_name.is_empty() { full_name.set(metadata_name); }
+                                                    screen.set(Screen::CompleteProfile);
+                                                }
+                                                Err(api_error) => {
+                                                    session.set(Some(new_session));
+                                                    error.set(Some(api_error.to_string()));
+                                                }
                                             }
                                         }
+                                        Err(api_error) => error.set(Some(api_error.to_string())),
                                     }
-                                    Err(api_error) => error.set(Some(api_error.to_string())),
-                                }
-                                is_loading.set(false);
-                            });
-                        },
-                        if is_loading() {
-                            {crate::i18n::tr(&language(), "Signing in…")}
-                        } else {
-                            {crate::i18n::tr(&language(), "Sign in")}
+                                    is_loading.set(false);
+                                });
+                            },
+                            if is_loading() {
+                                {crate::i18n::tr(&language(), "Signing in…")}
+                            } else {
+                                {crate::i18n::tr(&language(), "Sign in")}
+                            }
                         }
                     }
-                }
-                p { class: "ml-auth-switch",
-                    {crate::i18n::tr(&language(), "New to Medlive? ")}
-                    button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Create account")} }
+                    p { class: "ml-auth-switch",
+                        {crate::i18n::tr(&language(), "New to Medlive? ")}
+                        button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Create account")} }
+                    }
                 }
             }
         },
         Screen::EmailConfirmation => rsx! {
-            section { class: "ml-auth-main ml-auth-centred",
-                div { class: "ml-auth-success-icon", "✉" }
-                div { class: "ml-eyebrow", {crate::i18n::tr(&language(), "ONE MORE STEP")} }
-                h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Check your email")} }
-                p { class: "ml-page-description",
-                    {crate::i18n::tr(&language(), "We have requested an account confirmation link for ")}
-                    strong { "{confirmation_email}" }
-                    {crate::i18n::tr(&language(), ". Open the message and confirm your address before signing in.")}
+            div { class: "ml-auth-shell",
+                section { class: "ml-auth-main ml-auth-centred",
+                    div { class: "ml-auth-card ml-auth-centred",
+                        div { class: "ml-auth-success-icon", "✉" }
+                        div { class: "ml-eyebrow", {crate::i18n::tr(&language(), "ONE MORE STEP")} }
+                        h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Check your email")} }
+                        p { class: "ml-page-description",
+                            {crate::i18n::tr(&language(), "We have requested an account confirmation link for ")}
+                            strong { "{confirmation_email}" }
+                            {crate::i18n::tr(&language(), ". Open the message and confirm your address before signing in.")}
+                        }
+                        AuthMessages { error: error(), notice: notice() }
+                        button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "I have confirmed my email")} }
+                        button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Back to registration")} }
+                    }
                 }
-                AuthMessages { error: error(), notice: notice() }
-                button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignIn); }, {crate::i18n::tr(&language(), "I have confirmed my email")} }
-                button { class: "ml-button ml-button--secondary ml-button--block", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Back to registration")} }
             }
         },
         Screen::ForgotPassword => rsx! {
-            section { class: "ml-auth-main",
-                AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
-                div { class: "ml-auth-brand is-centered",
-                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
-                    span { class: "ml-auth-brand-name", "MedLive" }
-                }
-                div { class: "ml-auth-heading is-centered",
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Reset your password")} }
-                }
-                AuthMessages { error: error(), notice: notice() }
-                div { class: "ml-form-card",
-                    div { class: "ml-form-field",
-                        label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
-                        input {
-                            class: "ml-input",
-                            r#type: "email",
-                            value: email(),
-                            placeholder: "you@example.com",
-                            autocomplete: "email",
-                            aria_label: {crate::i18n::tr(&language(), "Recovery email address")},
-                            oninput: move |event| email.set(event.value()),
+            div { class: "ml-auth-shell",
+                section { class: "ml-auth-main",
+                    AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
+                    div { class: "ml-auth-hero",
+                        div { class: "ml-auth-brand is-centered",
+                            img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
                         }
+                        h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Reset your password")} }
                     }
-                    button {
-                        class: "ml-button ml-button--primary ml-button--block",
-                        disabled: is_loading(),
-                        onclick: move |_| {
-                            error.set(None);
-                            notice.set(None);
-                            let normalized_email = match normalize_email(&email()) {
-                                Some(value) => value,
-                                None => { error.set(Some("Enter a valid email address.".into())); return; }
-                            };
-                            let api_client = match api.read().clone() {
-                                Ok(client) => client,
-                                Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
-                            };
-                            is_loading.set(true);
-                            spawn(async move {
-                                match api_client.request_password_reset(&normalized_email).await {
-                                    Ok(()) => notice.set(Some("If an account exists for this address, a recovery email has been sent. Follow its instructions to continue.".into())),
-                                    Err(api_error) => error.set(Some(api_error.to_string())),
+                    AuthMessages { error: error(), notice: notice() }
+                    div { class: "ml-auth-card",
+                        div { class: "ml-form-field",
+                            label { class: "ml-field-label", {crate::i18n::tr(&language(), "Email address")} }
+                            div { class: "ml-auth-input-wrap",
+                                span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Message, size: 17 } }
+                                input {
+                                    class: "ml-auth-input-ctrl",
+                                    r#type: "email",
+                                    value: email(),
+                                    placeholder: "you@example.com",
+                                    autocomplete: "email",
+                                    aria_label: {crate::i18n::tr(&language(), "Recovery email address")},
+                                    oninput: move |event| email.set(event.value()),
                                 }
-                                is_loading.set(false);
-                            });
-                        },
-                        if is_loading() {
-                            {crate::i18n::tr(&language(), "Sending…")}
-                        } else {
-                            {crate::i18n::tr(&language(), "Send recovery email")}
+                            }
+                        }
+                        button {
+                            class: "ml-button ml-button--primary ml-button--block",
+                            disabled: is_loading(),
+                            onclick: move |_| {
+                                error.set(None);
+                                notice.set(None);
+                                let normalized_email = match normalize_email(&email()) {
+                                    Some(value) => value,
+                                    None => { error.set(Some("Enter a valid email address.".into())); return; }
+                                };
+                                let api_client = match api.read().clone() {
+                                    Ok(client) => client,
+                                    Err(configuration_error) => { error.set(Some(configuration_error.to_string())); return; }
+                                };
+                                is_loading.set(true);
+                                spawn(async move {
+                                    match api_client.request_password_reset(&normalized_email).await {
+                                        Ok(()) => notice.set(Some("If an account exists for this address, a recovery email has been sent. Follow its instructions to continue.".into())),
+                                        Err(api_error) => error.set(Some(api_error.to_string())),
+                                    }
+                                    is_loading.set(false);
+                                });
+                            },
+                            if is_loading() {
+                                {crate::i18n::tr(&language(), "Sending…")}
+                            } else {
+                                {crate::i18n::tr(&language(), "Send recovery email")}
+                            }
                         }
                     }
                 }
@@ -2925,7 +3023,7 @@ fn App() -> Element {
                         }
                         BentoSubTile {
                             icon: ClinicalIcon::Prescription,
-                            label: crate::i18n::tr(&language(), "Rx\nPDFs").to_string(),
+                            label: crate::i18n::tr(&language(), "Digital\nPrescriptions").to_string(),
                             on_click: move |_| {
                                 health_section.set("prescriptions".to_string());
                                 selected.set(UserTab::Health);
@@ -3269,7 +3367,7 @@ fn App() -> Element {
                         span { {crate::i18n::tr(&language(), "Verified MD online")} }
                     }
                     div { class: "ml-step-pill",
-                        strong { {crate::i18n::tr(&language(), "3. Signed Rx PDF")} }
+                        strong { {crate::i18n::tr(&language(), "3. Signed Prescription")} }
                         span { {crate::i18n::tr(&language(), "Saved to Health")} }
                     }
                 }
@@ -3677,7 +3775,7 @@ fn App() -> Element {
                                         }
                                         if let Some(pdf_url) = detail_pdf_url() {
                                             div { class: "ml-wallet-bar",
-                                                span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Signed Rx link ready (5 min)")} }
+                                                span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Signed prescription link ready (5 min)")} }
                                                 a {
                                                     class: "ml-button ml-button--secondary",
                                                     style: "width:auto;padding:0 14px;",
@@ -4861,24 +4959,22 @@ fn App() -> Element {
             } else if screen() != Screen::Main && onboarding_open() {
                 OnboardingCarousel {
                     brand_title: "MedLive".to_string(),
+                    brand_icon: Some(asset!("/assets/medlive-patient-icon.png")),
                     slides: vec![
                         OnboardingSlide {
-                            title: crate::i18n::tr(&language(), "Verified Doctors in Minutes").to_string(),
-                            description: crate::i18n::tr(&language(), "Connect over private audio consultations with nearby verified clinicians whenever care can't wait.").to_string(),
-                            spec_chip: crate::i18n::tr(&language(), "24/7 Doctor Matching").to_string(),
-                            hero_image: asset!("/assets/onboard-patient-1.jpg"),
+                            title: crate::i18n::tr(&language(), "Get doctor audio calls\nsitting at home").to_string(),
+                            description: crate::i18n::tr(&language(), "Connect with nearby verified clinicians in minutes.").to_string(),
+                            hero_image: Some(asset!("/assets/onboard-patient-1.jpg")),
                         },
                         OnboardingSlide {
-                            title: crate::i18n::tr(&language(), "Live Transcripts & Signed Rx").to_string(),
-                            description: crate::i18n::tr(&language(), "Multilingual call speech notes and tamper-verified digital prescription PDFs saved straight to your Health Vault.").to_string(),
-                            spec_chip: crate::i18n::tr(&language(), "EN · हिन्दी · বাংলা").to_string(),
-                            hero_image: asset!("/assets/onboard-patient-2.jpg"),
+                            title: crate::i18n::tr(&language(), "Get your prescription\ninstant online").to_string(),
+                            description: crate::i18n::tr(&language(), "Verified digital prescriptions saved to your Health Vault.").to_string(),
+                            hero_image: Some(asset!("/assets/onboard-patient-2.jpg")),
                         },
                         OnboardingSlide {
-                            title: crate::i18n::tr(&language(), "CareCore AI, Q&A & Walk&Earn").to_string(),
-                            description: crate::i18n::tr(&language(), "Ask CareCore AI for instant symptom triage, browse free doctor Q&A, and earn wallet credits by walking daily.").to_string(),
-                            spec_chip: crate::i18n::tr(&language(), "AI Triage + Step Rewards").to_string(),
-                            hero_image: asset!("/assets/onboard-patient-3.jpg"),
+                            title: crate::i18n::tr(&language(), "Follow up with doctors\nany time").to_string(),
+                            description: crate::i18n::tr(&language(), "CareCore AI guidance, free Q&A & Walk&Earn rewards.").to_string(),
+                            hero_image: None,
                         },
                     ],
                     doctor_variant: false,

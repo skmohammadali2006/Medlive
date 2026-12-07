@@ -705,6 +705,11 @@ fn App() -> Element {
     let mut detail_pdf_url = use_signal(|| None::<String>);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
     let mut loaded_doctor_chat_id = use_signal(|| None::<String>);
+    let mut patient_context = use_signal(|| None::<medlive_supabase::DoctorPatientContextResponse>);
+    let mut patient_context_loading = use_signal(|| false);
+    let mut patient_context_error = use_signal(|| None::<String>);
+    let mut patient_vault_file_url = use_signal(|| None::<(String, String)>);
+    let mut expanded_prior_visit_id = use_signal(|| None::<String>);
     let mut remote_app_config = use_signal(|| None::<medlive_supabase::AppRemoteConfig>);
     let mut active_admin_banner = use_signal(|| None::<medlive_supabase::RecentAdminNotification>);
     let mut chat_input = use_signal(String::new);
@@ -760,6 +765,7 @@ fn App() -> Element {
 
     let mut email = use_signal(String::new);
     let mut password = use_signal(String::new);
+    let mut show_doctor_password = use_signal(|| false);
     let mut full_name = use_signal(String::new);
     let mut phone = use_signal(String::new);
     let mut registration_number = use_signal(String::new);
@@ -953,6 +959,11 @@ fn App() -> Element {
         });
         if let Some(consultation_id) = selected_id {
             detail_pdf_url.set(None);
+            patient_vault_file_url.set(None);
+            patient_context_error.set(None);
+            patient_context.set(None);
+            expanded_prior_visit_id.set(None);
+            patient_context_loading.set(true);
             let client = client.read().as_ref().cloned();
             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
@@ -1022,6 +1033,18 @@ fn App() -> Element {
                         }
                         Err(_) => {}
                     }
+                    match client.get_doctor_patient_context(&latest_session, &consultation_id).await {
+                        Ok((updated_session, ctx_res)) => {
+                            latest_session = updated_session;
+                            if let Some(first) = ctx_res.previous_consultations.first() {
+                                expanded_prior_visit_id.set(Some(first.consultation.id.clone()));
+                            }
+                            patient_context.set(Some(ctx_res));
+                            patient_context_error.set(None);
+                        }
+                        Err(err) => patient_context_error.set(Some(err.to_string())),
+                    }
+                    patient_context_loading.set(false);
                     // Persist a rotated token once at the end. An unchanged token
                     // must not retrigger this session-dependent loader indefinitely.
                     if latest_session.access_token != active_session.access_token {
@@ -1032,6 +1055,11 @@ fn App() -> Element {
         } else {
             loaded_doctor_chat_id.set(None);
             detail_pdf_url.set(None);
+            patient_vault_file_url.set(None);
+            patient_context.set(None);
+            patient_context_loading.set(false);
+            patient_context_error.set(None);
+            expanded_prior_visit_id.set(None);
             clinical_note.set(None);
             prescriptions.set(Vec::new());
             chat_messages.set(Vec::new());
@@ -1644,24 +1672,22 @@ fn App() -> Element {
                 } else if onboarding_open() {
                     OnboardingCarousel {
                         brand_title: "MedLive Care".to_string(),
+                        brand_icon: Some(asset!("/assets/medlive-doctor-icon.png")),
                         slides: vec![
                             OnboardingSlide {
-                                title: "Instant Patient Dispatch".to_string(),
-                                description: "Toggle Online in one tap to receive nearby audio consultation requests backed by verified wallet pre-authorization.".to_string(),
-                                spec_chip: "Priority Queue Dispatch".to_string(),
-                                hero_image: asset!("/assets/onboard-doctor-1.jpg"),
+                                title: "Receive instant\npatient calls".to_string(),
+                                description: "Toggle Online to connect with verified nearby patients in seconds.".to_string(),
+                                hero_image: Some(asset!("/assets/onboard-doctor-1.jpg")),
                             },
                             OnboardingSlide {
-                                title: "Live Multilingual Consultation Room".to_string(),
-                                description: "Run crisp audio calls with real-time EN, বাংলা & हिन्दी transcription, structured SOAP notes, and file chat.".to_string(),
-                                spec_chip: "Audio + Live Transcriber".to_string(),
-                                hero_image: asset!("/assets/onboard-doctor-2.jpg"),
+                                title: "Full history & live\ncall transcripts".to_string(),
+                                description: "Review prior visits, active-call Health Vault files & speech notes.".to_string(),
+                                hero_image: Some(asset!("/assets/onboard-doctor-2.jpg")),
                             },
                             OnboardingSlide {
-                                title: "Signed Rx PDFs & Payouts".to_string(),
-                                description: "Sign tamper-evident prescriptions with your council seal and track settled consultation earnings directly to UPI or bank.".to_string(),
-                                spec_chip: "Verified MD Workflow".to_string(),
-                                hero_image: asset!("/assets/onboard-doctor-3.jpg"),
+                                title: "Issue prescriptions\n& track payouts".to_string(),
+                                description: "Sign verified digital prescriptions and settle earnings cleanly.".to_string(),
+                                hero_image: Some(asset!("/assets/onboard-doctor-3.jpg")),
                             },
                         ],
                         doctor_variant: true,
@@ -1673,7 +1699,7 @@ fn App() -> Element {
                         },
                     }
                 } else {
-                    main { class: "ml-care-main",
+                    main { class: "ml-auth-shell",
                         div { class: "ml-auth-main ml-care-auth-main",
                             if is_signup() {
                                 button {
@@ -1683,31 +1709,90 @@ fn App() -> Element {
                                     span { "Back to sign in" }
                                 }
                             }
-                            div { class: "ml-auth-brand is-centered",
-                                img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care", decoding: "async" }
-                                span { class: "ml-auth-brand-name", "MedLive Care" }
-                            }
-                            div { class: "ml-auth-heading is-centered",
+                            div { class: "ml-auth-hero",
+                                div { class: "ml-auth-brand is-centered",
+                                    img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care", decoding: "async" }
+                                    span { class: "ml-auth-brand-name", "MedLive Care" }
+                                }
+                                span { class: "ml-auth-eyebrow-pill is-doctor", "CLINICIAN PORTAL" }
                                 h1 { class: "ml-auth-title", if is_signup() { "Create your doctor account" } else { "Welcome back, doctor" } }
+                                p { class: "ml-auth-subtitle",
+                                    if is_signup() {
+                                        "Join verified physicians offering instant audio consultations."
+                                    } else {
+                                        "Sign in to open your consultation desk and patient workspace."
+                                    }
+                                }
                             }
-                            div { class: "ml-form-card",
+                            div { class: "ml-auth-card",
+                                div { class: "ml-auth-seg",
+                                    button {
+                                        r#type: "button",
+                                        class: if !is_signup() { "ml-auth-seg-btn is-active" } else { "ml-auth-seg-btn" },
+                                        onclick: move |_| { is_signup.set(false); error.set(String::new()); notice.set(String::new()); },
+                                        "Sign in"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if is_signup() { "ml-auth-seg-btn is-active" } else { "ml-auth-seg-btn" },
+                                        onclick: move |_| { is_signup.set(true); error.set(String::new()); notice.set(String::new()); },
+                                        "Register"
+                                    }
+                                }
                                 if is_signup() {
                                     div { class: "ml-form-field",
-                                        label { "Full name" }
-                                        input { class: "ml-input", value: "{full_name}", placeholder: "Dr. Full name", autocomplete: "name", oninput: move |e| full_name.set(e.value()) }
+                                        label { class: "ml-field-label", "Full name" }
+                                        div { class: "ml-auth-input-wrap",
+                                            span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::User, size: 17 } }
+                                            input { class: "ml-auth-input-ctrl", value: "{full_name}", placeholder: "Dr. Full name", autocomplete: "name", oninput: move |e| full_name.set(e.value()) }
+                                        }
                                     }
                                     div { class: "ml-form-field",
-                                        label { "Phone number" }
-                                        input { class: "ml-input", r#type: "tel", value: "{phone}", placeholder: "+91...", autocomplete: "tel", oninput: move |e| phone.set(e.value()) }
+                                        label { class: "ml-field-label", "Phone number" }
+                                        div { class: "ml-auth-input-wrap",
+                                            span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 } }
+                                            input { class: "ml-auth-input-ctrl", r#type: "tel", value: "{phone}", placeholder: "+91 98765 43210", autocomplete: "tel", oninput: move |e| phone.set(e.value()) }
+                                        }
                                     }
                                 }
                                 div { class: "ml-form-field",
-                                    label { "Email address" }
-                                    input { class: "ml-input", r#type: "email", value: "{email}", placeholder: "name@example.com", autocomplete: "email", oninput: move |e| email.set(e.value()) }
+                                    label { class: "ml-field-label", "Email address" }
+                                    div { class: "ml-auth-input-wrap",
+                                        span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::Message, size: 17 } }
+                                        input { class: "ml-auth-input-ctrl", r#type: "email", value: "{email}", placeholder: "doctor@clinic.in", autocomplete: "email", oninput: move |e| email.set(e.value()) }
+                                    }
                                 }
                                 div { class: "ml-form-field",
-                                    label { "Password" }
-                                    input { class: "ml-input", r#type: "password", value: "{password}", placeholder: "Your password", autocomplete: if is_signup() { "new-password" } else { "current-password" }, oninput: move |e| password.set(e.value()) }
+                                    label { class: "ml-field-label", "Password" }
+                                    div { class: "ml-auth-input-wrap",
+                                        span { class: "ml-auth-input-icon", SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 17 } }
+                                        input {
+                                            class: "ml-auth-input-ctrl",
+                                            r#type: if show_doctor_password() { "text" } else { "password" },
+                                            value: "{password}",
+                                            placeholder: "Your password",
+                                            autocomplete: if is_signup() { "new-password" } else { "current-password" },
+                                            oninput: move |e| password.set(e.value()),
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "ml-auth-eye-btn",
+                                            onclick: move |_| show_doctor_password.set(!show_doctor_password()),
+                                            if show_doctor_password() { "Hide" } else { "Show" }
+                                        }
+                                    }
+                                    if is_signup() {
+                                        {
+                                            let doc_pw_len = password().chars().count();
+                                            rsx! {
+                                                div { class: "ml-auth-strength-bar",
+                                                    span { class: if doc_pw_len >= 12 { "ml-auth-strength-seg is-strong" } else if doc_pw_len >= 8 { "ml-auth-strength-seg is-mid" } else if doc_pw_len > 0 { "ml-auth-strength-seg is-weak" } else { "ml-auth-strength-seg" } }
+                                                    span { class: if doc_pw_len >= 12 { "ml-auth-strength-seg is-strong" } else if doc_pw_len >= 8 { "ml-auth-strength-seg is-mid" } else { "ml-auth-strength-seg" } }
+                                                    span { class: if doc_pw_len >= 12 { "ml-auth-strength-seg is-strong" } else { "ml-auth-strength-seg" } }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 if is_signup() {
                                     label { class: "ml-consent-row",
@@ -1813,10 +1898,13 @@ fn App() -> Element {
                                 },
                                 if loading() { "Please wait…" } else if is_signup() { "Create doctor account" } else { "Sign in" }
                             }
+                        }
+                        p { class: "ml-auth-switch",
+                            if is_signup() { "Already registered? " } else { "New doctor? " }
                             button {
-                                class: "ml-button ml-button--secondary ml-button--block",
+                                class: "ml-inline-button",
                                 onclick: move |_| { is_signup.set(!is_signup()); error.set(String::new()); notice.set(String::new()); },
-                                if is_signup() { "Already registered? Sign in" } else { "Create a doctor account" }
+                                if is_signup() { "Sign in" } else { "Create a doctor account" }
                             }
                         }
                         p { class: "ml-auth-footnote", "New accounts remain pending until professional registration and submitted credentials are reviewed by an authorised administrator." }
@@ -1841,24 +1929,22 @@ fn App() -> Element {
                 } else if onboarding_open() {
                     OnboardingCarousel {
                         brand_title: "MedLive Care".to_string(),
+                        brand_icon: Some(asset!("/assets/medlive-doctor-icon.png")),
                         slides: vec![
                             OnboardingSlide {
-                                title: "Instant Patient Dispatch".to_string(),
-                                description: "Toggle Online in one tap to receive nearby audio consultation requests backed by verified wallet pre-authorization.".to_string(),
-                                spec_chip: "Priority Queue Dispatch".to_string(),
-                                hero_image: asset!("/assets/onboard-doctor-1.jpg"),
+                                title: "Receive instant\npatient calls".to_string(),
+                                description: "Toggle Online to connect with verified nearby patients in seconds.".to_string(),
+                                hero_image: Some(asset!("/assets/onboard-doctor-1.jpg")),
                             },
                             OnboardingSlide {
-                                title: "Live Multilingual Consultation Room".to_string(),
-                                description: "Run crisp audio calls with real-time EN, বাংলা & हिन्दी transcription, structured SOAP notes, and file chat.".to_string(),
-                                spec_chip: "Audio + Live Transcriber".to_string(),
-                                hero_image: asset!("/assets/onboard-doctor-2.jpg"),
+                                title: "Full history & live\ncall transcripts".to_string(),
+                                description: "Review prior visits, active-call Health Vault files & speech notes.".to_string(),
+                                hero_image: Some(asset!("/assets/onboard-doctor-2.jpg")),
                             },
                             OnboardingSlide {
-                                title: "Signed Rx PDFs & Payouts".to_string(),
-                                description: "Sign tamper-evident prescriptions with your council seal and track settled consultation earnings directly to UPI or bank.".to_string(),
-                                spec_chip: "Verified MD Workflow".to_string(),
-                                hero_image: asset!("/assets/onboard-doctor-3.jpg"),
+                                title: "Issue prescriptions\n& track payouts".to_string(),
+                                description: "Sign verified digital prescriptions and settle earnings cleanly.".to_string(),
+                                hero_image: Some(asset!("/assets/onboard-doctor-3.jpg")),
                             },
                         ],
                         doctor_variant: true,
@@ -2375,7 +2461,7 @@ fn App() -> Element {
             PeekBannerItem {
                 title: format!("{active_cases_count} Active\nConsultation(s)"),
                 cta_label: "Clinical Desk".to_string(),
-                footer: format!("{completed_count} completed · Audio & digital Rx"),
+                footer: format!("{completed_count} completed · Audio & prescriptions"),
                 tone: PeekBannerTone::Purple,
                 is_live: false,
                 live_label: None,
@@ -3001,14 +3087,19 @@ fn App() -> Element {
                                 "Call & Chat"
                             }
                             button {
+                                class: if active_emr_tab == "history" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                                onclick: move |_| emr_tab.set("history".to_string()),
+                                "History & Vault"
+                            }
+                            button {
                                 class: if active_emr_tab == "soap" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                 onclick: move |_| emr_tab.set("soap".to_string()),
-                                "Clinical Notes"
+                                "Notes"
                             }
                             button {
                                 class: if active_emr_tab == "rx" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
                                 onclick: move |_| emr_tab.set("rx".to_string()),
-                                "Rx Pad"
+                                "Prescription"
                             }
                         }
                     } else {
@@ -3187,6 +3278,16 @@ fn App() -> Element {
                                                 }
                                             }
                                         }
+                                        if !is_completed_record {
+                                            button {
+                                                r#type: "button",
+                                                class: "ml-button ml-button--secondary",
+                                                style: "width:100%;margin-top:4px;min-height:38px;font-size:12.5px;",
+                                                onclick: move |_| emr_tab.set("history".to_string()),
+                                                SvgIcon { icon: ClinicalIcon::Records, size: 15 }
+                                                span { "Patient History & Live-Call Health Vault" }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3348,7 +3449,7 @@ fn App() -> Element {
                                     }
                                     if let Some(pdf_url) = detail_pdf_url() {
                                         div { class: "ml-wallet-bar",
-                                            span { class: "ml-small ml-muted", "Signed Rx link ready (5 min)" }
+                                            span { class: "ml-small ml-muted", "Signed prescription link ready (5 min)" }
                                             a {
                                                 class: "ml-button ml-button--secondary",
                                                 style: "width:auto;padding:0 14px;",
@@ -3578,6 +3679,320 @@ fn App() -> Element {
                         } else {
                             div { class: "ml-note", "Tap Mark care started above to begin audio call & chat." }
                         }
+                    } else if active_emr_tab == "history" && !is_completed_record {
+                        {
+                            let ctx_cid = request.id.clone();
+                            rsx! {
+                                div { class: "ml-list",
+                                    div { class: "ml-card ml-list",
+                                        div { class: "ml-request-head",
+                                            div { style: "display:flex;align-items:center;gap:8px;",
+                                                SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 17 }
+                                                h3 { class: "ml-section-title", "Patient Health Vault" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "ml-button ml-button--secondary",
+                                                style: "width:auto;min-height:32px;padding:0 12px;font-size:12px;",
+                                                disabled: patient_context_loading(),
+                                                onclick: move |_| {
+                                                    let c = client.read().as_ref().cloned();
+                                                    let s = session();
+                                                    let cid = ctx_cid.clone();
+                                                    patient_context_loading.set(true);
+                                                    patient_context_error.set(None);
+                                                    spawn(async move {
+                                                        if let (Some(c), Some(s)) = (c, s) {
+                                                            match c.get_doctor_patient_context(&s, &cid).await {
+                                                                Ok((updated, res)) => {
+                                                                    session.set(Some(updated));
+                                                                    patient_context.set(Some(res));
+                                                                }
+                                                                Err(err) => patient_context_error.set(Some(err.to_string())),
+                                                            }
+                                                        }
+                                                        patient_context_loading.set(false);
+                                                    });
+                                                },
+                                                if patient_context_loading() { "Refreshing…" } else { "Refresh" }
+                                            }
+                                        }
+                                        p { class: "ml-small ml-muted", "Live-call security window: Patient-uploaded Health Vault records and complete prior consultations are unlocked only while this consultation call is active." }
+                                        if let Some(err_msg) = patient_context_error() {
+                                            div { class: "ml-alert ml-alert--warning", "{err_msg}" }
+                                        }
+                                        if patient_context_loading() && patient_context().is_none() {
+                                            p { class: "ml-small ml-muted", "Loading Health Vault and consultation history…" }
+                                        } else if let Some(ctx_data) = patient_context() {
+                                            if !ctx_data.vault_unlocked {
+                                                div { class: "ml-alert ml-alert--warning",
+                                                    {ctx_data.locked_reason.unwrap_or_else(|| "Health Vault access is locked once a consultation completes.".to_string())}
+                                                }
+                                            } else {
+                                                if ctx_data.health_vault.is_empty() {
+                                                    p { class: "ml-small ml-muted", "This patient has not uploaded any files to Health Vault." }
+                                                } else {
+                                                    for vdoc in ctx_data.health_vault.iter() {
+                                                        {
+                                                            let dl_url = vdoc.download_url.clone();
+                                                            let title_copy = vdoc.title.clone();
+                                                            let rec_id = vdoc.id.clone();
+                                                            let rec_path = vdoc.storage_path.clone();
+                                                            let cid_for_vault = request.id.clone();
+                                                            rsx! {
+                                                                div { key: "dv-{vdoc.id}", class: "ml-wallet-bar",
+                                                                    div { style: "display:grid;gap:2px;min-width:0;flex:1;",
+                                                                        strong { class: "ml-small", "{vdoc.title}" }
+                                                                        span { class: "ml-small ml-muted",
+                                                                            {format!("{} · {}", vdoc.record_type.replace('_', " "), vdoc.recorded_on.as_deref().or(vdoc.created_at.as_deref()).unwrap_or("").get(..10).unwrap_or(""))}
+                                                                        }
+                                                                    }
+                                                                    if let Some(url) = dl_url {
+                                                                        a {
+                                                                            class: "ml-button ml-button--secondary",
+                                                                            style: "width:auto;min-height:34px;padding:0 12px;font-size:12px;",
+                                                                            href: "{url}",
+                                                                            target: "_blank",
+                                                                            rel: "noopener",
+                                                                            "Open File"
+                                                                        }
+                                                                    } else {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "ml-button ml-button--secondary",
+                                                                            style: "width:auto;min-height:34px;padding:0 12px;font-size:12px;",
+                                                                            onclick: move |_| {
+                                                                                let c = client.read().as_ref().cloned();
+                                                                                let s = session();
+                                                                                let cid = cid_for_vault.clone();
+                                                                                let rid = rec_id.clone();
+                                                                                let rpath = rec_path.clone();
+                                                                                let t = title_copy.clone();
+                                                                                spawn(async move {
+                                                                                    if let (Some(c), Some(s)) = (c, s) {
+                                                                                        if let Ok((updated, signed_url)) = c.get_doctor_context_file_url(&s, &cid, "patient_vault", &rid, Some(&rpath)).await {
+                                                                                            session.set(Some(updated));
+                                                                                            patient_vault_file_url.set(Some((t, signed_url)));
+                                                                                        }
+                                                                                    }
+                                                                                });
+                                                                            },
+                                                                            "Open File"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if let Some((file_label, signed_url)) = patient_vault_file_url() {
+                                                    div { class: "ml-wallet-bar",
+                                                        span { class: "ml-small", "{file_label} (5 min link)" }
+                                                        a {
+                                                            class: "ml-button ml-button--primary",
+                                                            style: "width:auto;min-height:34px;padding:0 12px;font-size:12px;",
+                                                            href: "{signed_url}",
+                                                            target: "_blank",
+                                                            rel: "noopener",
+                                                            "Open Document"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    div { class: "ml-card ml-list",
+                                        div { class: "ml-request-head",
+                                            h3 { class: "ml-section-title", "Previous Consultations & Clinical Records" }
+                                            span { class: "ml-small ml-muted",
+                                                {format!("{} visits", patient_context().map(|c| c.previous_consultations.len()).unwrap_or(0))}
+                                            }
+                                        }
+                                        if let Some(ctx_data) = patient_context() {
+                                            if !ctx_data.vault_unlocked {
+                                                p { class: "ml-small ml-muted", "Prior cross-consultation history is locked." }
+                                            } else if ctx_data.previous_consultations.is_empty() {
+                                                p { class: "ml-small ml-muted", "No previous consultations found for this patient." }
+                                            } else {
+                                                for visit in ctx_data.previous_consultations.iter() {
+                                                    {
+                                                        let vid = visit.consultation.id.clone();
+                                                        let vid_toggle = vid.clone();
+                                                        let is_open = expanded_prior_visit_id().as_deref() == Some(vid.as_str());
+                                                        let vdate = visit.consultation.completed_at.as_deref().or(visit.consultation.created_at.as_deref()).unwrap_or("").get(..16).unwrap_or("").replace('T', " ");
+                                                        let vdoc_name = visit.doctor.as_ref().map(|d| d.full_name.clone()).unwrap_or_else(|| "Verified Clinician".to_string());
+                                                        let vsummary_spec = visit.consultation.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
+                                                        rsx! {
+                                                            div { key: "pvisit-{vid}", class: "ml-list", style: "padding:12px;border:1px solid var(--color-border);border-radius:16px;background:var(--color-background-subtle);",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    style: "width:100%;border:none;background:transparent;padding:0;text-align:left;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                                                                    onclick: move |_| {
+                                                                        if expanded_prior_visit_id().as_deref() == Some(vid_toggle.as_str()) {
+                                                                            expanded_prior_visit_id.set(None);
+                                                                        } else {
+                                                                            expanded_prior_visit_id.set(Some(vid_toggle.clone()));
+                                                                        }
+                                                                    },
+                                                                    div { style: "display:grid;gap:2px;min-width:0;flex:1;",
+                                                                        strong { class: "ml-small", "{vsummary_spec} · {vdoc_name}" }
+                                                                        span { class: "ml-small ml-muted", "{vdate} · {visit.consultation.request_type}" }
+                                                                    }
+                                                                    div { style: "display:flex;align-items:center;gap:6px;flex-shrink:0;",
+                                                                        StatusPill {
+                                                                            label: visit.consultation.status.to_uppercase(),
+                                                                            tone: Some(if visit.consultation.status == "completed" { "success" } else { "info" }.to_string()),
+                                                                        }
+                                                                        span { class: "ml-small ml-muted", if is_open { "▲" } else { "▼" } }
+                                                                    }
+                                                                }
+                                                                if is_open {
+                                                                    div { class: "ml-list", style: "margin-top:8px;padding-top:8px;border-top:1px solid var(--color-border);gap:10px;",
+                                                                        if let Some(sym) = visit.consultation.symptoms_summary.as_ref().filter(|s| !s.trim().is_empty()) {
+                                                                            div { class: "ml-soap-summary-item",
+                                                                                strong { class: "ml-small", "Reported Symptoms" }
+                                                                                p { class: "ml-small", "{sym}" }
+                                                                            }
+                                                                        }
+                                                                        if let Some(note) = visit.clinical_note.as_ref() {
+                                                                            div { class: "ml-list", style: "gap:6px;",
+                                                                                strong { class: "ml-small", "Clinical Notes (SOAP)" }
+                                                                                if let Some(s) = note.subjective.as_ref().filter(|x| !x.trim().is_empty()) {
+                                                                                    div { class: "ml-soap-summary-item", strong { class: "ml-small", "Subjective" } p { class: "ml-small", "{s}" } }
+                                                                                }
+                                                                                if let Some(o) = note.objective.as_ref().filter(|x| !x.trim().is_empty()) {
+                                                                                    div { class: "ml-soap-summary-item", strong { class: "ml-small", "Objective" } p { class: "ml-small", "{o}" } }
+                                                                                }
+                                                                                if let Some(a) = note.assessment.as_ref().filter(|x| !x.trim().is_empty()) {
+                                                                                    div { class: "ml-soap-summary-item", strong { class: "ml-small", "Assessment" } p { class: "ml-small", "{a}" } }
+                                                                                }
+                                                                                if let Some(p) = note.plan.as_ref().filter(|x| !x.trim().is_empty()) {
+                                                                                    div { class: "ml-soap-summary-item", strong { class: "ml-small", "Plan" } p { class: "ml-small", "{p}" } }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        if let Some(tsum) = visit.transcript_summary.as_ref() {
+                                                                            div { class: "ml-soap-summary-item",
+                                                                                strong { class: "ml-small", "AI Consultation Transcript Summary" }
+                                                                                if let Some(cc) = tsum.chief_complaint.as_ref().filter(|s| !s.trim().is_empty()) {
+                                                                                    p { class: "ml-small", "Chief complaint: {cc}" }
+                                                                                }
+                                                                                p { class: "ml-small", "{tsum.summary_text}" }
+                                                                            }
+                                                                        }
+                                                                        if !visit.transcript_segments.is_empty() {
+                                                                            div { class: "ml-list", style: "gap:4px;",
+                                                                                strong { class: "ml-small", {format!("Spoken Transcript ({} lines)", visit.transcript_segments.len())} }
+                                                                                for seg in visit.transcript_segments.iter().take(12) {
+                                                                                    div { key: "pseg-{seg.id}", class: "ml-small", style: "padding:4px 8px;border-radius:8px;background:var(--color-background-surface);",
+                                                                                        strong { "{seg.speaker_name}: " }
+                                                                                        span { {seg.english_translation.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&seg.transcript_text)} }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        if !visit.prescriptions.is_empty() {
+                                                                            div { class: "ml-list", style: "gap:6px;",
+                                                                                strong { class: "ml-small", "Prescriptions Issued" }
+                                                                                for prx in visit.prescriptions.iter() {
+                                                                                    {
+                                                                                        let prx_id = prx.id.clone();
+                                                                                        let diag = prx.diagnosis.clone().unwrap_or_else(|| "Prescription".to_string());
+                                                                                        let meds = prx.medicines.as_array().cloned().unwrap_or_default();
+                                                                                        let cid_curr = request.id.clone();
+                                                                                        rsx! {
+                                                                                            div { key: "prx-{prx.id}", class: "ml-list", style: "padding:8px 10px;border-radius:12px;background:var(--color-background-surface);border:1px solid var(--color-border);",
+                                                                                                strong { class: "ml-small", "{diag}" }
+                                                                                                for (m_i, med) in meds.iter().enumerate() {
+                                                                                                    span { key: "pm-{prx.id}-{m_i}", class: "ml-small ml-muted",
+                                                                                                        {format!("• {} {} {} {}", med.get("name").and_then(|v| v.as_str()).unwrap_or(""), med.get("dose").and_then(|v| v.as_str()).unwrap_or(""), med.get("frequency").and_then(|v| v.as_str()).unwrap_or(""), med.get("duration").and_then(|v| v.as_str()).unwrap_or(""))}
+                                                                                                    }
+                                                                                                }
+                                                                                                if let Some(instr) = prx.instructions.as_ref().filter(|s| !s.trim().is_empty()) {
+                                                                                                    span { class: "ml-small", "Advice: {instr}" }
+                                                                                                }
+                                                                                                if prx.pdf_storage_path.is_some() {
+                                                                                                    button {
+                                                                                                        r#type: "button",
+                                                                                                        class: "ml-button ml-button--secondary",
+                                                                                                        style: "width:auto;min-height:32px;padding:0 10px;font-size:12px;",
+                                                                                                        onclick: move |_| {
+                                                                                                            let c = client.read().as_ref().cloned();
+                                                                                                            let s = session();
+                                                                                                            let cid = cid_curr.clone();
+                                                                                                            let pid = prx_id.clone();
+                                                                                                            let d_lbl = diag.clone();
+                                                                                                            spawn(async move {
+                                                                                                                if let (Some(c), Some(s)) = (c, s) {
+                                                                                                                    if let Ok((updated, url)) = c.get_doctor_context_file_url(&s, &cid, "prior_prescription", &pid, None).await {
+                                                                                                                        session.set(Some(updated));
+                                                                                                                        patient_vault_file_url.set(Some((d_lbl, url)));
+                                                                                                                    }
+                                                                                                                }
+                                                                                                            });
+                                                                                                        },
+                                                                                                        "Open Prescription PDF"
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        if !visit.messages.is_empty() {
+                                                                            div { class: "ml-list", style: "gap:4px;",
+                                                                                strong { class: "ml-small", {format!("Consultation Chat & Attachments ({})", visit.messages.len())} }
+                                                                                for msg in visit.messages.iter().take(20) {
+                                                                                    {
+                                                                                        let mid = msg.id.clone();
+                                                                                        let has_file = msg.storage_path.is_some();
+                                                                                        let label = msg.body.clone();
+                                                                                        let cid_curr = request.id.clone();
+                                                                                        rsx! {
+                                                                                            div { key: "pmsg-{msg.id}", class: "ml-small", style: "display:flex;justify-content:space-between;gap:8px;align-items:center;",
+                                                                                                span { "{msg.body}" }
+                                                                                                if has_file {
+                                                                                                    button {
+                                                                                                        r#type: "button",
+                                                                                                        class: "ml-inline-button",
+                                                                                                        onclick: move |_| {
+                                                                                                            let c = client.read().as_ref().cloned();
+                                                                                                            let s = session();
+                                                                                                            let cid = cid_curr.clone();
+                                                                                                            let m = mid.clone();
+                                                                                                            let lbl = label.clone();
+                                                                                                            spawn(async move {
+                                                                                                                if let (Some(c), Some(s)) = (c, s) {
+                                                                                                                    if let Ok((updated, url)) = c.get_doctor_context_file_url(&s, &cid, "prior_attachment", &m, None).await {
+                                                                                                                        session.set(Some(updated));
+                                                                                                                        patient_vault_file_url.set(Some((lbl, url)));
+                                                                                                                    }
+                                                                                                                }
+                                                                                                            });
+                                                                                                        },
+                                                                                                        "Open File"
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else if active_emr_tab == "soap" {
                         div { class: "ml-soap-card",
                             div { class: "ml-soap-row",
@@ -3640,7 +4055,7 @@ fn App() -> Element {
                         }
                     } else {
                         div { class: "ml-soap-card",
-                            h2 { class: "ml-section-title", "Digital Rx Pad" }
+                            h2 { class: "ml-section-title", "Digital Prescription" }
                             label { "Diagnosis" }
                             input { value: "{prescription_diagnosis}", placeholder: "Primary diagnosis", oninput: move |e| prescription_diagnosis.set(e.value()) }
                             div { class: "ml-divider" }
@@ -3687,7 +4102,7 @@ fn App() -> Element {
                                     rx_med_name.set(String::new());
                                     rx_med_dose.set(String::new());
                                 },
-                                "+ Add medicine to Rx"
+                                "+ Add medicine"
                             }
                             if !parsed_medicines.is_empty() {
                                 div { style: "display:flex;flex-direction:column;gap:8px;",
@@ -3775,7 +4190,7 @@ fn App() -> Element {
                                 rsx! {
                                 div { class: "ml-request-card",
                                     div { class: "ml-request-head",
-                                        strong { "Rx Summary" }
+                                        strong { "Prescription Summary" }
                                         StatusPill { label: prescription_status.to_uppercase(), tone: Some(if prescription_status == "signed" { "success" } else { "warning" }.to_string()) }
                                     }
                                     if let Some(diagnosis) = prescription.diagnosis.clone() { p { class: "ml-small", "Diagnosis: {diagnosis}" } }
@@ -3813,7 +4228,7 @@ fn App() -> Element {
                                                     prescription_issuing.set(false);
                                                 });
                                             },
-                                            if prescription_issuing() { "Generating PDF…" } else { "Issue Rx & Generate PDF" }
+                                            if prescription_issuing() { "Generating PDF…" } else { "Issue Digital Prescription" }
                                         }
                                     } else {
                                         p { class: "ml-small ml-muted", "Issued at {prescription.signed_at.clone().unwrap_or_default()}" }

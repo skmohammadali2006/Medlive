@@ -2578,14 +2578,193 @@ input[type="file"] {{
 .ml-switch.is-on span {{ transform: translateX(23px); }}
 
 /* Auth & Onboarding */
+.ml-auth-shell {{
+  min-height: 100dvh;
+  width: 100%;
+  background:
+    radial-gradient(circle at 12% 4%, rgba(35, 51, 142, 0.11) 0%, transparent 44%),
+    radial-gradient(circle at 90% 10%, rgba(190, 29, 60, 0.08) 0%, transparent 38%),
+    var(--color-background-canvas);
+}}
+[data-theme="dark"] .ml-auth-shell {{
+  background:
+    radial-gradient(circle at 14% 4%, rgba(96, 128, 255, 0.16) 0%, transparent 45%),
+    radial-gradient(circle at 90% 12%, rgba(225, 29, 72, 0.12) 0%, transparent 38%),
+    var(--color-background-canvas);
+}}
 .ml-auth-main {{
   width: 100%;
   max-width: 480px;
   margin: 0 auto;
-  padding: calc(20px + env(safe-area-inset-top, 0px)) 16px 36px;
+  padding: calc(18px + env(safe-area-inset-top, 0px)) 16px calc(36px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 16px;
+}}
+.ml-auth-hero {{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 6px 8px 2px;
+}}
+.ml-auth-eyebrow-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 10%, var(--color-background-surface));
+  border: 1px solid color-mix(in srgb, var(--color-clinical-indigo) 20%, var(--color-border));
+  color: var(--color-clinical-indigo);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}}
+.ml-auth-eyebrow-pill.is-doctor {{
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-background-surface));
+  border-color: color-mix(in srgb, var(--color-accent) 22%, var(--color-border));
+  color: var(--color-accent);
+}}
+.ml-auth-card {{
+  background: var(--color-background-surface);
+  border: 1px solid color-mix(in srgb, var(--color-clinical-indigo) 12%, var(--color-border));
+  border-radius: 26px;
+  padding: 20px 18px;
+  box-shadow: 0 22px 52px rgba(16, 30, 90, 0.08), 0 4px 14px rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}}
+[data-theme="dark"] .ml-auth-card {{
+  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.36);
+}}
+.ml-auth-seg {{
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 16px;
+  background: var(--color-background-subtle);
+  border: 1px solid var(--color-border);
+}}
+.ml-auth-seg-btn {{
+  min-height: 40px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 180ms cubic-bezier(.22, 1, .36, 1);
+}}
+.ml-auth-seg-btn.is-active {{
+  background: var(--color-background-surface);
+  color: var(--color-clinical-indigo);
+  box-shadow: 0 3px 10px rgba(16, 30, 90, 0.09);
+}}
+[data-theme="dark"] .ml-auth-seg-btn.is-active {{
+  color: var(--color-text-primary);
+}}
+.ml-auth-input-wrap {{
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 0 13px;
+  border-radius: 15px;
+  background: var(--color-background-subtle);
+  border: 1.5px solid var(--color-border);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}}
+.ml-auth-input-wrap:focus-within {{
+  background: var(--color-background-surface);
+  border-color: var(--color-clinical-indigo);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-clinical-indigo) 12%, transparent);
+}}
+.ml-auth-input-icon {{
+  color: var(--color-text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}}
+.ml-auth-input-wrap:focus-within .ml-auth-input-icon {{
+  color: var(--color-clinical-indigo);
+}}
+.ml-auth-input-ctrl {{
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 14.5px;
+  font-weight: 600;
+  padding: 12px 0;
+}}
+.ml-auth-input-ctrl::placeholder {{
+  color: var(--color-text-tertiary);
+  font-weight: 500;
+}}
+.ml-auth-eye-btn {{
+  border: none;
+  background: transparent;
+  padding: 6px;
+  border-radius: 8px;
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+  flex-shrink: 0;
+}}
+.ml-auth-eye-btn:hover {{
+  color: var(--color-text-primary);
+}}
+.ml-auth-strength-bar {{
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-top: 4px;
+}}
+.ml-auth-strength-seg {{
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-border);
+  transition: background 180ms ease;
+}}
+.ml-auth-strength-seg.is-weak {{ background: #EF4444; }}
+.ml-auth-strength-seg.is-mid {{ background: #F59E0B; }}
+.ml-auth-strength-seg.is-strong {{ background: #10B981; }}
+.ml-auth-bento-strip {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}}
+.ml-auth-bento-pill {{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 13px 8px;
+  border-radius: 18px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 6px 18px rgba(16, 30, 90, 0.04);
+}}
+.ml-auth-bento-pill strong {{
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--color-text-primary);
+  line-height: 1.2;
+}}
+.ml-auth-bento-pill span {{
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  line-height: 1.25;
 }}
 .ml-auth-centred {{ text-align: center; align-items: center; }}
 .ml-auth-brand {{
@@ -2604,29 +2783,36 @@ input[type="file"] {{
   padding: 6px 0 4px;
 }}
 .ml-auth-brand-image {{
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
   object-fit: cover;
   background: #FFFFFF;
   border: 1px solid var(--color-border);
   box-shadow: var(--shadow-low);
 }}
 .ml-auth-brand.is-centered .ml-auth-brand-image {{
-  width: 62px;
-  height: 62px;
-  border-radius: 18px;
-  box-shadow: 0 10px 26px rgba(35, 51, 142, 0.14);
+  width: 70px;
+  height: 70px;
+  border-radius: 22px;
+  box-shadow: 0 14px 32px rgba(35, 51, 142, 0.16), 0 0 0 5px color-mix(in srgb, var(--color-clinical-indigo) 7%, transparent);
 }}
 .ml-auth-brand-name {{
-  font-size: 23px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
+  font-size: 24px;
+  font-weight: 850;
+  letter-spacing: -0.03em;
   color: var(--color-clinical-indigo);
   line-height: 1.15;
 }}
 .ml-auth-intro, .ml-auth-heading {{ display: flex; flex-direction: column; gap: 6px; }}
 .ml-auth-intro.is-centered, .ml-auth-heading.is-centered {{ align-items: center; text-align: center; }}
+.ml-auth-subtitle {{
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  max-width: 340px;
+}}
 .ml-inline-link-btn {{
   display: inline;
   border: 0;
@@ -2653,8 +2839,8 @@ input[type="file"] {{
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: #F1F5F9;
-  color: #334155;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 9%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -2662,7 +2848,7 @@ input[type="file"] {{
 }}
 [data-theme="dark"] .ml-auth-feature-icon {{
   background: #1E293B;
-  color: #CBD5E1;
+  color: #93C5FD;
 }}
 .ml-auth-feature p {{ margin: 2px 0 0; font-size: 13px; color: var(--color-text-secondary); }}
 .ml-auth-actions {{ display: flex; flex-direction: column; gap: 10px; }}
@@ -2675,31 +2861,32 @@ input[type="file"] {{
   justify-content: center;
   gap: 6px;
   min-height: 44px;
-  border-radius: 13px;
+  border-radius: 15px;
   background: var(--color-error-muted);
+  border: 1px solid color-mix(in srgb, var(--color-error) 20%, transparent);
   color: var(--color-error);
   font-size: 13px;
   font-weight: 800;
   text-decoration: none;
 }}
-.ml-auth-footnote {{ margin: 0; font-size: 12px; color: var(--color-text-tertiary); text-align: center; }}
+.ml-auth-footnote {{ margin: 0; font-size: 12px; color: var(--color-text-tertiary); text-align: center; line-height: 1.45; }}
 .ml-auth-success-icon {{
-  width: 56px;
-  height: 56px;
-  border-radius: 18px;
+  width: 60px;
+  height: 60px;
+  border-radius: 20px;
   background: var(--color-accent-muted);
   color: var(--color-accent);
   display: grid;
   place-items: center;
-  font-size: 24px;
+  font-size: 26px;
 }}
 .ml-auth-back, .ml-info-back {{
   display: inline-flex;
   align-items: center;
   gap: 6px;
   width: fit-content;
-  min-height: 40px;
-  padding: 0 14px;
+  min-height: 38px;
+  padding: 0 13px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-full);
   background: var(--color-background-surface);
@@ -3731,21 +3918,21 @@ input[type="file"] {{
   gap: 2px;
 }}
 
-/* First-Time 3-Slide Editorial Onboarding Showcase (preserves MedLive palette tokens) */
-@keyframes mlOnboardVisualIn {{
+/* First-Time 3-Slide Minimalist Editorial Onboarding (Screenshot-Inspired + MedLive Design Tokens) */
+@keyframes mlOnboardArtIn {{
   from {{
     opacity: 0;
-    transform: scale(1.035);
+    transform: translate3d(0, 12px, 0) scale(0.965);
   }}
   to {{
     opacity: 1;
-    transform: scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }}
 }}
-@keyframes mlOnboardCopyIn {{
+@keyframes mlOnboardTitleIn {{
   from {{
     opacity: 0;
-    transform: translate3d(18px, 0, 0);
+    transform: translate3d(0, 10px, 0);
   }}
   to {{
     opacity: 1;
@@ -3756,189 +3943,180 @@ input[type="file"] {{
   min-height: 100dvh;
   max-width: 480px;
   margin: 0 auto;
+  padding: calc(14px + env(safe-area-inset-top)) 22px calc(30px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  background: var(--color-background-surface);
-  color: var(--color-text-primary);
+  justify-content: space-between;
+  gap: 14px;
   box-sizing: border-box;
   overflow: hidden;
+  transition: background-color 320ms ease;
 }}
-.ml-onboarding-hero {{
-  position: relative;
-  flex: 1 1 54%;
-  min-height: 300px;
-  max-height: 56dvh;
-  background: #F4F6FB;
-  overflow: hidden;
-}}
-.ml-onboarding-hero-img {{
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  animation: mlOnboardVisualIn 460ms cubic-bezier(.22, 1, .36, 1) both;
-}}
-.ml-onboarding-hero-fade {{
-  position: absolute;
-  inset: 0;
-  background:
-    linear-gradient(180deg, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0) 26%),
-    linear-gradient(180deg, transparent 58%, var(--color-background-surface) 100%);
-  pointer-events: none;
-}}
-.ml-onboarding-topbar {{
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  padding: calc(14px + env(safe-area-inset-top)) 18px 12px;
+.ml-onboarding-shell.is-slide-0 {{ background: #F2F7FC; }}
+.ml-onboarding-shell.is-slide-1 {{ background: #FDF6F2; }}
+.ml-onboarding-shell.is-slide-2 {{ background: #F3F3FD; }}
+[data-theme="dark"] .ml-onboarding-shell.is-slide-0 {{ background: #0E1729; }}
+[data-theme="dark"] .ml-onboarding-shell.is-slide-1 {{ background: #16141F; }}
+[data-theme="dark"] .ml-onboarding-shell.is-slide-2 {{ background: #11152A; }}
+.ml-onboarding-navrow {{
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  z-index: 2;
+  min-height: 36px;
 }}
-.ml-onboarding-brand {{
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: #0F172A;
-}}
-.ml-onboarding-skip {{
-  border: none;
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: #334155;
-  padding: 7px 14px;
-  border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: transform 160ms ease, opacity 160ms ease;
-}}
-.ml-onboarding-skip:active {{
-  transform: scale(0.95);
-  opacity: 0.78;
-}}
-.ml-onboarding-spec {{
-  position: absolute;
-  left: 20px;
-  bottom: 18px;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.90);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
-  font-size: 11.5px;
-  font-weight: 750;
-  color: #1E293B;
-}}
-.ml-onboarding-spec-dot {{
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--color-clinical-indigo);
-}}
-.ml-onboarding-spec-dot.is-doctor {{
-  background: var(--color-accent);
-}}
-.ml-onboarding-sheet {{
-  flex: 1 0 auto;
-  padding: 14px 22px calc(26px + env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 20px;
-  background: var(--color-background-surface);
-}}
-.ml-onboarding-bars {{
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 7px;
-}}
-.ml-onboarding-bar {{
-  height: 3.5px;
+.ml-onboarding-back {{
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: none;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--color-text-tertiary) 24%, transparent);
-  cursor: pointer;
-  overflow: hidden;
-  transition: background 260ms ease, transform 220ms ease;
-}}
-.ml-onboarding-bar.is-done {{
-  background: color-mix(in srgb, var(--color-clinical-indigo) 45%, transparent);
-}}
-.ml-onboarding-bar.is-active {{
-  background: var(--color-clinical-indigo);
-}}
-.ml-onboarding-copy-block {{
-  display: grid;
-  gap: 10px;
-  text-align: left;
-  animation: mlOnboardCopyIn 340ms cubic-bezier(.22, 1, .36, 1) both;
-}}
-.ml-onboarding-title {{
-  margin: 0;
-  font-size: 27px;
-  line-height: 1.15;
-  font-weight: 850;
-  letter-spacing: -0.032em;
-  color: var(--color-text-primary);
-}}
-.ml-onboarding-copy {{
-  margin: 0;
-  font-size: 15px;
-  line-height: 1.54;
+  background: transparent;
   color: var(--color-text-secondary);
-}}
-.ml-onboarding-actions {{
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}}
-.ml-onboarding-back-btn {{
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
-  border: 1px solid var(--color-border);
-  background: var(--color-background-subtle);
-  color: var(--color-text-primary);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: transform 160ms ease, background 160ms ease;
-}}
-.ml-onboarding-back-btn:active {{
-  transform: scale(0.95);
-}}
-.ml-onboarding-next-btn {{
-  flex: 1;
-  min-height: 50px;
-  border-radius: 15px;
-  font-size: 15.5px;
-  font-weight: 750;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  cursor: pointer;
+}}
+.ml-onboarding-back.is-hidden {{
+  visibility: hidden;
+  pointer-events: none;
+}}
+.ml-onboarding-skip {{
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  padding: 6px 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}}
+.ml-onboarding-brandlock {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin: 2px auto 0;
+}}
+.ml-onboarding-brandicon {{
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: #FFFFFF;
+  box-shadow: 0 4px 12px rgba(16, 30, 90, 0.12);
+}}
+.ml-onboarding-brandname {{
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--color-clinical-indigo);
+}}
+[data-theme="dark"] .ml-onboarding-brandname {{
+  color: #E2E8F0;
+}}
+.ml-onboarding-artstage {{
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 6px;
+  min-height: 230px;
+}}
+.ml-onboarding-artimg {{
+  width: 100%;
+  max-width: 288px;
+  aspect-ratio: 1 / 1;
+  object-fit: contain;
+  border-radius: 28px;
+  animation: mlOnboardArtIn 420ms cubic-bezier(.22, 1, .36, 1) both;
+}}
+.ml-onboarding-artsvg {{
+  width: 100%;
+  max-width: 288px;
+  aspect-ratio: 1 / 1;
+  display: block;
+  animation: mlOnboardArtIn 420ms cubic-bezier(.22, 1, .36, 1) both;
+}}
+.ml-onboarding-bottom {{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 18px;
+  padding-bottom: 10px;
+}}
+.ml-onboarding-title {{
+  margin: 0;
+  max-width: 300px;
+  font-size: 23.5px;
+  line-height: 1.24;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--color-text-primary);
+  white-space: pre-line;
+  animation: mlOnboardTitleIn 340ms cubic-bezier(.22, 1, .36, 1) both;
+}}
+.ml-onboarding-sub {{
+  margin: -10px 0 0;
+  max-width: 290px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}}
+.ml-onboarding-dots {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}}
+.ml-onboarding-dot {{
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 24%, transparent);
+  cursor: pointer;
+  transition: all 220ms ease;
+}}
+.ml-onboarding-dot.is-active {{
+  width: 20px;
+  background: var(--color-clinical-indigo);
+}}
+.ml-onboarding-cta {{
+  min-width: 210px;
+  min-height: 50px;
+  padding: 0 32px;
+  border: none;
+  border-radius: 999px;
+  font-size: 15.5px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: transform 150ms ease, filter 150ms ease;
+}}
+.ml-onboarding-cta:active {{
+  transform: scale(0.97);
+}}
+.ml-onboarding-cta.is-slide-0 {{
+  background: #DCEEFB;
+  color: #101E5A;
+}}
+.ml-onboarding-cta.is-slide-1 {{
+  background: #FCE3D7;
+  color: #101E5A;
+}}
+.ml-onboarding-cta.is-slide-2 {{
+  background: #E0E2FB;
+  color: #101E5A;
+}}
+.ml-onboarding-cta.is-doctor.is-slide-2 {{
+  background: var(--color-clinical-indigo);
+  color: #FFFFFF;
+}}
+[data-theme="dark"] .ml-onboarding-cta {{
+  background: var(--color-clinical-indigo);
+  color: #FFFFFF;
 }}
 
 /*

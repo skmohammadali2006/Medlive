@@ -911,8 +911,8 @@ pub fn ContactPage(
                 "Patients pay ₹200 upfront via MedLive Wallet before requesting a paid consultation. Once you mark a consultation completed, ₹190 is credited straight to your verified Doctor Wallet ledger—no pending UPI verification required.",
             ),
             (
-                "How do I send a digital prescription (Rx PDF)?",
-                "Open the active consultation workspace, record clinical findings and medications (Medicine | Dose | Frequency | Duration), verify every field, and tap Acknowledge & Issue Rx to generate and share the signed PDF with the patient.",
+                "How do I send a digital prescription?",
+                "Open the active consultation workspace, record clinical findings and medications (Medicine | Dose | Frequency | Duration), verify every field, and tap Issue Prescription to generate and share the signed PDF with the patient.",
             ),
             (
                 "What happens if I miss or decline an incoming call?",
@@ -939,7 +939,7 @@ pub fn ContactPage(
             ),
             (
                 "Where are my Prescriptions & Medical Vault files stored?",
-                "All doctor-issued Rx PDFs and uploaded lab reports live securely under Health records -> Medical Vault with encrypted private storage accessible only to you and the treating doctor.",
+                "All doctor-issued digital prescriptions and uploaded lab reports live securely under Health records -> Medical Vault with encrypted private storage accessible only to you and the treating doctor.",
             ),
             (
                 "What if I have an emergency?",
@@ -1077,19 +1077,19 @@ pub fn ContactPage(
     }
 }
 
-/// Slide definition for the editorial 3-slide first-time onboarding showcase.
+/// Slide definition for the 3-slide first-time onboarding showcase.
 #[derive(Clone, PartialEq)]
 pub struct OnboardingSlide {
     pub title: String,
     pub description: String,
-    pub spec_chip: String,
-    pub hero_image: Asset,
+    pub hero_image: Option<Asset>,
 }
 
-/// Editorial 2-zone animated onboarding flow preserving MedLive's exact color system.
+/// Minimalist 3-slide editorial onboarding flow matching MedLive's clinical design system.
 #[component]
 pub fn OnboardingCarousel(
     brand_title: String,
+    #[props(default = None)] brand_icon: Option<Asset>,
     slides: Vec<OnboardingSlide>,
     #[props(default = false)] doctor_variant: bool,
     #[props(default = "Skip".to_string())] skip_label: String,
@@ -1104,10 +1104,15 @@ pub fn OnboardingCarousel(
     let idx = active_idx().min(total - 1);
     let current = slides.get(idx).cloned();
     let is_last = idx + 1 >= total;
+    let slide_tone_cls = match idx % 3 {
+        0 => "is-slide-0",
+        1 => "is-slide-1",
+        _ => "is-slide-2",
+    };
 
     rsx! {
         div {
-            class: "ml-onboarding-shell",
+            class: "ml-onboarding-shell {slide_tone_cls}",
             ontouchstart: move |evt| {
                 if let Some(t) = evt.touches().first() {
                     let x = t.client_coordinates().x;
@@ -1132,87 +1137,139 @@ pub fn OnboardingCarousel(
                 touch_start_x.set(None);
                 touch_last_x.set(None);
             },
-            if let Some(slide) = current {
-                div { class: "ml-onboarding-hero",
-                    div { class: "ml-onboarding-topbar",
-                        div { class: "ml-onboarding-brand",
-                            SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 15 }
-                            span { "{brand_title}" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "ml-onboarding-skip",
-                            onclick: move |_| on_finish.call(()),
-                            "{skip_label}"
-                        }
+            div { style: "display:grid;gap:6px;",
+                div { class: "ml-onboarding-navrow",
+                    button {
+                        r#type: "button",
+                        class: if idx > 0 { "ml-onboarding-back" } else { "ml-onboarding-back is-hidden" },
+                        aria_label: "Previous slide",
+                        onclick: move |_| active_idx.set(idx.saturating_sub(1)),
+                        SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                     }
-                    img {
-                        key: "onboard-img-{idx}",
-                        class: "ml-onboarding-hero-img",
-                        src: slide.hero_image,
-                        alt: "",
-                        decoding: "async",
-                    }
-                    div { class: "ml-onboarding-hero-fade" }
-                    div { class: "ml-onboarding-spec",
-                        span { class: if doctor_variant { "ml-onboarding-spec-dot is-doctor" } else { "ml-onboarding-spec-dot" } }
-                        span { "{slide.spec_chip}" }
+                    button {
+                        r#type: "button",
+                        class: "ml-onboarding-skip",
+                        onclick: move |_| on_finish.call(()),
+                        "{skip_label}"
                     }
                 }
-                div { class: "ml-onboarding-sheet",
-                    div { style: "display:grid;gap:18px;",
-                        div { class: "ml-onboarding-bars", role: "tablist",
-                            for dot_i in 0..total {
-                                {
-                                    let bar_cls = if dot_i == idx {
-                                        "ml-onboarding-bar is-active"
-                                    } else if dot_i < idx {
-                                        "ml-onboarding-bar is-done"
-                                    } else {
-                                        "ml-onboarding-bar"
-                                    };
-                                    rsx! {
-                                        button {
-                                            key: "onboard-bar-{dot_i}",
-                                            r#type: "button",
-                                            role: "tab",
-                                            aria_selected: dot_i == idx,
-                                            aria_label: format!("Slide {}", dot_i + 1),
-                                            class: "{bar_cls}",
-                                            onclick: move |_| active_idx.set(dot_i),
-                                        }
+                div { class: "ml-onboarding-brandlock",
+                    if let Some(icon_asset) = brand_icon {
+                        img { class: "ml-onboarding-brandicon", src: icon_asset, alt: "{brand_title}", decoding: "async" }
+                    } else {
+                        SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 22 }
+                    }
+                    span { class: "ml-onboarding-brandname", "{brand_title}" }
+                }
+            }
+            if let Some(slide) = current {
+                div { class: "ml-onboarding-artstage",
+                    if let Some(img_asset) = slide.hero_image {
+                        img {
+                            key: "onboard-art-{idx}",
+                            class: "ml-onboarding-artimg",
+                            src: img_asset,
+                            alt: "",
+                            decoding: "async",
+                        }
+                    } else {
+                        svg {
+                            key: "onboard-svg-{idx}",
+                            class: "ml-onboarding-artsvg",
+                            view_box: "0 0 320 320",
+                            fill: "none",
+                            "aria-hidden": "true",
+                            // Soft periwinkle ambient blob backdrop
+                            path {
+                                d: "M48 164c-14-46 18-92 66-98 44-5 74-26 116-14 48 14 70 64 56 108-12 38-36 74-86 80-48 6-66-14-106-22-24-5-38-28-46-54z",
+                                fill: "#DCE1FA",
+                            }
+                            path {
+                                d: "M72 224c28-14 78-18 118-6 36 11 58 2 76-18",
+                                stroke: "#818CF8",
+                                stroke_width: "10",
+                                stroke_linecap: "round",
+                                opacity: "0.35",
+                            }
+                            // Minimalist house outline
+                            path {
+                                d: "M82 140L160 82L238 140V236H82V140Z",
+                                fill: "#FFFFFF",
+                                stroke: "#101E5A",
+                                stroke_width: "3",
+                                stroke_linejoin: "round",
+                            }
+                            path {
+                                d: "M100 132L160 88L220 132",
+                                stroke: "#38BDF8",
+                                stroke_width: "5",
+                                stroke_linecap: "round",
+                            }
+                            // Patient figure relaxing indoors holding device
+                            circle { cx: "136", cy: "152", r: "16", fill: "#FDBA9A", stroke: "#101E5A", stroke_width: "2.8" }
+                            path {
+                                d: "M121 149c4-11 26-12 30 1-5-4-11-4-16-2-5 2-9 3-14 1z",
+                                fill: "#101E5A",
+                            }
+                            path {
+                                d: "M110 212c2-24 14-36 27-36s24 12 26 36H110Z",
+                                fill: "#F48C72",
+                                stroke: "#101E5A",
+                                stroke_width: "2.8",
+                                stroke_linejoin: "round",
+                            }
+                            // Cozy armchair silhouette
+                            rect { x: "94", y: "184", width: "16", height: "52", rx: "6", fill: "#E0E7FF", stroke: "#101E5A", stroke_width: "2.5" }
+                            // Laptop on table
+                            path { d: "M166 204h48l8 16h-62l6-16Z", fill: "#818CF8", stroke: "#101E5A", stroke_width: "2.6", stroke_linejoin: "round" }
+                            rect { x: "162", y: "220", width: "64", height: "16", rx: "4", fill: "#F1F5F9", stroke: "#101E5A", stroke_width: "2.5" }
+                            // Floating follow-up telehealth doctor card
+                            rect { x: "176", y: "126", width: "92", height: "54", rx: "12", fill: "#FFFFFF", stroke: "#101E5A", stroke_width: "2.6" }
+                            circle { cx: "200", cy: "153", r: "12", fill: "#DCEEFB", stroke: "#101E5A", stroke_width: "2.2" }
+                            rect { x: "220", y: "142", width: "36", height: "6", rx: "3", fill: "#818CF8" }
+                            rect { x: "220", y: "155", width: "26", height: "6", rx: "3", fill: "#CBD5E1" }
+                            // Base horizon line + tiny sparkles
+                            line { x1: "54", y1: "236", x2: "268", y2: "236", stroke: "#101E5A", stroke_width: "3", stroke_linecap: "round" }
+                            circle { cx: "70", cy: "106", r: "6", fill: "#F48C72", opacity: "0.7" }
+                            circle { cx: "256", cy: "98", r: "5", fill: "#818CF8", opacity: "0.75" }
+                        }
+                    }
+                }
+                div { class: "ml-onboarding-bottom",
+                    div { key: "onboard-title-{idx}", style: "display:grid;gap:14px;justify-items:center;",
+                        h1 { class: "ml-onboarding-title", "{slide.title}" }
+                        if !slide.description.trim().is_empty() {
+                            p { class: "ml-onboarding-sub", "{slide.description}" }
+                        }
+                    }
+                    div { class: "ml-onboarding-dots", role: "tablist",
+                        for dot_i in 0..total {
+                            {
+                                rsx! {
+                                    button {
+                                        key: "onboard-dot-{dot_i}",
+                                        r#type: "button",
+                                        role: "tab",
+                                        aria_selected: dot_i == idx,
+                                        aria_label: format!("Slide {}", dot_i + 1),
+                                        class: if dot_i == idx { "ml-onboarding-dot is-active" } else { "ml-onboarding-dot" },
+                                        onclick: move |_| active_idx.set(dot_i),
                                     }
                                 }
                             }
                         }
-                        div { key: "onboard-copy-{idx}", class: "ml-onboarding-copy-block",
-                            h1 { class: "ml-onboarding-title", "{slide.title}" }
-                            p { class: "ml-onboarding-copy", "{slide.description}" }
-                        }
                     }
-                    div { class: "ml-onboarding-actions",
-                        if idx > 0 {
-                            button {
-                                r#type: "button",
-                                class: "ml-onboarding-back-btn",
-                                aria_label: "Previous slide",
-                                onclick: move |_| active_idx.set(idx.saturating_sub(1)),
-                                SvgIcon { icon: ClinicalIcon::Back, size: 18 }
+                    button {
+                        r#type: "button",
+                        class: if doctor_variant { "ml-onboarding-cta is-doctor {slide_tone_cls}" } else { "ml-onboarding-cta {slide_tone_cls}" },
+                        onclick: move |_| {
+                            if is_last {
+                                on_finish.call(());
+                            } else {
+                                active_idx.set((idx + 1).min(total - 1));
                             }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "ml-button ml-button--primary ml-onboarding-next-btn",
-                            onclick: move |_| {
-                                if is_last {
-                                    on_finish.call(());
-                                } else {
-                                    active_idx.set((idx + 1).min(total - 1));
-                                }
-                            },
-                            span { if is_last { "{done_label}" } else { "{next_label}" } }
-                            SvgIcon { icon: ClinicalIcon::ChevronRight, size: 17 }
-                        }
+                        },
+                        if is_last { "{done_label}" } else { "{next_label}" }
                     }
                 }
             }

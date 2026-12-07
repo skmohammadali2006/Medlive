@@ -140,9 +140,9 @@ fn lookup_pair(source: &str) -> Option<(&'static str, &'static str)> {
             "मेरे प्रिस्क्रिप्शन और मेडिकल वॉल्ट फ़ाइलें कहाँ सहेजी जाती हैं?",
             "আমার প্রেসক্রিপশন ও মেডিকেল ভল্টের ফাইল কোথায় সংরক্ষিত থাকে?",
         ),
-        "All doctor-issued Rx PDFs and uploaded lab reports live securely under Health records -> Medical Vault with encrypted private storage accessible only to you and the treating doctor." => (
-            "सभी प्रिस्क्रिप्शन PDF और रिपोर्ट स्वास्थ्य रिकॉर्ड -> मेडिकल वॉल्ट में सुरक्षित रहते हैं।",
-            "সব প্রেসক্রিপশন PDF ও রিপোর্ট স্বাস্থ্য রেকর্ড -> মেডিকেল ভল্টে সুরক্ষিত থাকে।",
+        "All doctor-issued digital prescriptions and uploaded lab reports live securely under Health records -> Medical Vault with encrypted private storage accessible only to you and the treating doctor." => (
+            "सभी प्रिस्क्रिप्शन दस्तावेज़ और रिपोर्ट स्वास्थ्य रिकॉर्ड -> मेडिकल वॉल्ट में सुरक्षित रहते हैं।",
+            "সব প্রেসক্রিপশন নথি ও রিপোর্ট স্বাস্থ্য রেকর্ড -> মেডিকেল ভল্টে সুরক্ষিত থাকে।",
         ),
         "What if I have an emergency?" => (
             "यदि कोई चिकित्सा आपातकाल हो तो क्या करें?",
