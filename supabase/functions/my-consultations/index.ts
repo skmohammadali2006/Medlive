@@ -70,7 +70,7 @@ Deno.serve(async (req: Request) => {
         { headers },
       ).catch(() => null),
       fetch(
-        `${doctorUrl}/rest/v1/prescriptions?consultation_id=eq.${cid}&status=eq.signed&select=id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at&order=signed_at.desc,created_at.desc&limit=10`,
+        `${doctorUrl}/rest/v1/prescriptions?consultation_id=eq.${cid}&status=eq.signed&select=id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_sha256&order=signed_at.desc,created_at.desc&limit=10`,
         { headers },
       ).catch(() => null),
       fetch(
