@@ -116,20 +116,24 @@ async function transcribeWithGemini(
     "- Return strict JSON matching: {\"spoken_text\": string, \"detected_language\": \"en\"|\"bn\"|\"hi\", \"english_translation\": string|null}.",
   ].join("\n");
 
-  const model = (Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() && !Deno.env.get("GEMINI_TRANSCRIBE_MODEL")!.trim().startsWith("gemini-2.5") ? Deno.env.get("GEMINI_TRANSCRIBE_MODEL")!.trim() : "gemini-3.5-flash-lite");
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const configuredModel = Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() || "";
+  const candidateModels = Array.from(
+    new Set(
+      [
+        configuredModel,
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-2.0-flash",
+      ].filter((m) => m.length > 0),
+    ),
+  );
 
-  const callGemini = async (includeJsonMode: boolean) => {
-    const requestBody: Record<string, unknown> = {
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { text: prompt },
-            { inlineData: { mimeType, data: audioBase64 } },
-          ],
-        },
-      ],
+  const callGeminiModel = async (modelName: string, includeThinkingBudget: boolean) => {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.1,
+      responseMimeType: "application/json",
     };
     // Keep the first attempt in JSON mode. Some provider/model combinations reject
     // optional generation settings for audio inputs, so retry once with provider defaults.
@@ -147,55 +151,51 @@ async function transcribeWithGemini(
     });
   };
 
-  let res = await callGemini(true);
-  if (res.status === 400) {
-    const firstErr = await res.text().catch(() => "");
-    console.error(
-      "Gemini transcribe request rejected; retrying with default generation settings:",
-      JSON.stringify({
-        status: 400,
-        model,
-        mime_type: mimeType,
-        audio_base64_length: audioBase64.length,
-        provider_error: firstErr.slice(0, 400),
-      }),
-    );
-    res = await callGemini(false);
-    if (res.status === 400) {
-      const retryErr = await res.text().catch(() => "");
-      console.error(
-        "Gemini transcribe retry rejected:",
-        JSON.stringify({
-          status: 400,
-          model,
-          mime_type: mimeType,
-          audio_base64_length: audioBase64.length,
-          provider_error: retryErr.slice(0, 400),
-        }),
-      );
-      return {
-        configured: true,
-        spokenText: "",
-        detectedLanguage: "en",
-        englishTranslation: null,
-        errorReason: "The transcription provider rejected the audio request.",
-      };
+  let res: Response | null = null;
+  let lastStatus = 0;
+  let lastDetail = "";
+  for (const modelName of candidateModels) {
+    let attempt = await callGeminiModel(modelName, modelName.includes("2.5") || modelName.includes("3."));
+    if (attempt.status === 400) {
+      const firstErr = await attempt.text().catch(() => "");
+      lastStatus = 400;
+      lastDetail = firstErr;
+      if (/thinking/i.test(firstErr)) {
+        attempt = await callGeminiModel(modelName, false);
+      } else {
+        console.error(`Gemini transcribe ${modelName} error:`, 400, firstErr.slice(0, 240));
+        continue;
+      }
+    }
+    if (attempt.ok) {
+      res = attempt;
+      break;
+    }
+    lastStatus = attempt.status;
+    lastDetail = await attempt.text().catch(() => "");
+    console.error(`Gemini transcribe ${modelName} error:`, attempt.status, lastDetail.slice(0, 240));
+    if (attempt.status === 401 || attempt.status === 403) {
+      break;
     }
   }
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    console.error("Gemini transcribe error:", res.status, errText.slice(0, 240));
-    let detail = errText.slice(0, 120);
-    try {
-      const parsedErr = JSON.parse(errText);
-      detail = String(parsedErr?.error?.message ?? detail).slice(0, 120);
-    } catch {}
+
+  if (!res || !res.ok) {
+    const reason =
+      lastStatus === 401 || lastStatus === 403
+        ? `Gemini API key rejected (${lastStatus}).`
+        : lastStatus === 429
+          ? "Gemini quota reached (429) — retrying."
+          : lastStatus === 400
+            ? `Audio clip format rejected (400).`
+            : lastStatus > 0
+              ? `Transcription provider error (${lastStatus}).`
+              : "The transcription provider is temporarily unavailable.";
     return {
       configured: true,
       spokenText: "",
       detectedLanguage: "en",
       englishTranslation: null,
-      errorReason: "The transcription provider is temporarily unavailable.",
+      errorReason: reason,
     };
   }
 
@@ -299,9 +299,14 @@ async function generateConversationSummary(
   if (apiKey) {
     try {
       const configuredModel = Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() || "";
-      const model = configuredModel && !configuredModel.startsWith("gemini-2.5")
-        ? configuredModel
-        : "gemini-3.5-flash-lite";
+      const summaryCandidates = Array.from(
+        new Set(
+          [configuredModel, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-2.0-flash"].filter(
+            (m) => m.length > 0,
+          ),
+        ),
+      );
+      let model = summaryCandidates[0] || "gemini-2.5-flash";
       const prompt = [
         "Create a factual summary from the verified audio transcript of this telehealth consultation.",
         "Use only information explicitly present in the transcript. Do not add a diagnosis, medication, clinical note, or treatment that was not spoken.",
@@ -312,19 +317,29 @@ async function generateConversationSummary(
         "Keep summary_text to 2-4 concise sentences and key_points to 3-6 factual bullets.",
       ].join("\n\n");
 
-      const gemRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
-          }),
-          signal: AbortSignal.timeout(15000),
-        },
-      );
-      if (gemRes.ok) {
+      let gemRes: Response | null = null;
+      for (const candidate of summaryCandidates) {
+        const attempt = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: prompt }] }],
+              generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
+            }),
+            signal: AbortSignal.timeout(15000),
+          },
+        );
+        if (attempt.ok) {
+          gemRes = attempt;
+          model = candidate;
+          break;
+        }
+        console.error(`Gemini summary ${candidate} failed`, attempt.status);
+        if (attempt.status === 401 || attempt.status === 403) break;
+      }
+      if (gemRes && gemRes.ok) {
         const gemJson = await gemRes.json();
         const raw = gemJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
         const parsed = JSON.parse(raw) as {
@@ -340,7 +355,7 @@ async function generateConversationSummary(
             : [];
           generatedBy = model;
         }
-      } else {
+      } else if (gemRes) {
         console.error("Gemini summary generation failed", gemRes.status);
       }
     } catch (err) {
@@ -582,7 +597,6 @@ Deno.serve(async (req: Request) => {
   sessionUrl.searchParams.set("doctor_id", `eq.${consultation.doctor_id}`);
   sessionUrl.searchParams.set("patient_id", `eq.${consultation.patient_id}`);
   sessionUrl.searchParams.set("status", "eq.connected");
-  sessionUrl.searchParams.set("started_at", "not.is.null");
   sessionUrl.searchParams.set("ended_at", "is.null");
   sessionUrl.searchParams.set("last_activity_at", `gte.${new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()}`);
   sessionUrl.searchParams.set("limit", "1");
@@ -597,7 +611,7 @@ Deno.serve(async (req: Request) => {
     return reply(400, { error: "A valid audio chunk is required." });
   }
 
-  let quotaAllowed = false;
+  let quotaAllowed = true;
   try {
     const quotaRes = await fetch(`${doctorUrl}/rest/v1/rpc/consume_consultation_transcript_quota`, {
       method: "POST",
@@ -608,11 +622,14 @@ Deno.serve(async (req: Request) => {
         p_action: "transcribe-chunk",
       }),
     });
-    if (!quotaRes.ok) {
+    if (quotaRes.ok) {
+      quotaAllowed = (await quotaRes.json()) === true;
+    } else if (quotaRes.status === 404) {
+      console.warn("consume_consultation_transcript_quota RPC not installed yet; allowing chunk.");
+    } else {
       console.error("Transcript quota check failed", quotaRes.status);
       return reply(503, { error: "Live transcription is temporarily unavailable." });
     }
-    quotaAllowed = (await quotaRes.json()) === true;
   } catch {
     return reply(503, { error: "Live transcription is temporarily unavailable." });
   }

@@ -292,4 +292,81 @@ describe("FCM Admin Dispatch", () => {
     expect(resendRes.status).toBe(200);
     expect(sentPayloads).toHaveLength(4);
   });
+
+  it("relays FCM dispatch to Doctor Supabase push-tokens when Admin Worker omits FCM_SERVICE_ACCOUNT_JSON", async () => {
+    const env: Env = {
+      ENVIRONMENT: "development",
+      ALLOW_DEV_ACCESS_BYPASS: "true",
+      ADMIN_SUPABASE_URL: "https://admin.example.supabase.co",
+      ADMIN_SUPABASE_SERVICE_ROLE_KEY: "sb_secret_admin",
+      PATIENT_SUPABASE_URL: "https://patient.example.supabase.co",
+      PATIENT_SUPABASE_SERVICE_ROLE_KEY: "sb_secret_patient",
+      DOCTOR_SUPABASE_URL: "https://doctor.example.supabase.co",
+      DOCTOR_SUPABASE_SERVICE_ROLE_KEY: "sb_secret_doctor",
+    };
+
+    let relayPayload: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(requestUrl(input as string | URL | Request));
+      if (url.pathname === "/rest/v1/admin_users") {
+        return Response.json([
+          {
+            id: "adm-owner",
+            email: "owner@medlive.in",
+            full_name: "Owner",
+            role_key: "owner_root",
+            status: "active",
+            passkey_enrolled: true,
+            mfa_enforced: true,
+            access_expires_at: null,
+            session_revoked_at: null,
+            last_login_at: null,
+            last_mfa_at: null,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      }
+      if (url.pathname === "/rest/v1/admin_permissions") return Response.json([]);
+      if (url.pathname === "/functions/v1/push-tokens" && init?.method === "POST") {
+        relayPayload = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        return Response.json({ ok: true, configured: true, targets: 3, sent: 3, failed: 0 });
+      }
+      if (url.pathname === "/rest/v1/app_remote_configs" && init?.method === "POST") {
+        return Response.json([JSON.parse(String(init.body ?? "{}"))]);
+      }
+      if (url.pathname === "/rest/v1/admin_notification_campaigns" && init?.method === "POST") {
+        return Response.json([{ id: "camp-relay-1" }]);
+      }
+      return Response.json([]);
+    });
+
+    const res = await app.fetch(
+      new Request("https://localhost/api/communications/campaigns", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Medlive-Dev-Admin-Email": "owner@medlive.in",
+        },
+        body: JSON.stringify({
+          title: "Relay Check",
+          body: "Notification dispatched through Doctor push-tokens relay.",
+          audience: "all_patients",
+          mode: "send_now",
+        }),
+      }),
+      env,
+    );
+
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as {
+      ok: boolean;
+      push_delivery?: { configured: boolean; sent: number; targets: number; remote_mirror_synced?: boolean };
+    };
+    expect(body.ok).toBe(true);
+    expect(body.push_delivery?.configured).toBe(true);
+    expect(body.push_delivery?.sent).toBe(3);
+    expect(body.push_delivery?.remote_mirror_synced).toBe(true);
+    expect(relayPayload?.["action"]).toBe("dispatch");
+    expect(relayPayload?.["app_target"]).toBe("medlive_patient");
+  });
 });

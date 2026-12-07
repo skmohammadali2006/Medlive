@@ -2881,24 +2881,19 @@ input[type="file"] {{
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  width: fit-content;
-  min-width: 40px;
-  min-height: 40px;
-  padding: 0 14px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
   border: 1px solid color-mix(in srgb, var(--color-border) 88%, transparent);
   border-radius: 999px;
   background: color-mix(in srgb, var(--color-background-surface) 94%, transparent);
   color: var(--color-text-primary);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
-  font-size: 13px;
-  font-weight: 700;
   cursor: pointer;
   flex-shrink: 0;
   -webkit-tap-highlight-color: transparent;
   transition: transform 180ms cubic-bezier(.22, 1, .36, 1), background-color 180ms ease, border-color 180ms ease;
 }}
-.ml-onboarding-back {{ width: 40px; height: 40px; padding: 0; }}
 .ml-onboarding-back:active, .ml-auth-back:active, .ml-info-back:active {{ transform: scale(0.96); }}
 .ml-auth-back:hover, .ml-info-back:hover, .ml-onboarding-back:not(.is-hidden):hover {{
   background: var(--color-background-subtle);

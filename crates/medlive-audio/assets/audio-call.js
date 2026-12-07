@@ -64,6 +64,7 @@ let txUploads = 0;
 let txSaved = 0;
 let txLastOutcome = "idle";
 let txUsingRecorder = false;
+let txCallConnected = cfg.role === "answerer" || call.status === "connected";
 let unlockHandler = null;
 
 function audioElement() {
@@ -267,6 +268,10 @@ function encodeWav16k(floatChunks, inputRate) {
 
 async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
   if (!transcriptEndpoint || !blob || blob.size < 350) return;
+  if (!txCallConnected) {
+    txLastOutcome = "wait-connect";
+    return;
+  }
   try {
     txUploads += 1;
     txLastOutcome = "uploading";
@@ -300,7 +305,11 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       txLastOutcome = `err-${response.status}`;
-      emit("tx-status", { message: body.error || `Live transcript unavailable (${response.status})` });
+      if (response.status === 409 && txSaved === 0) {
+        emit("tx-status", { message: "Waiting for call audio to connect…" });
+      } else {
+        emit("tx-status", { message: body.error || `Live transcript unavailable (${response.status})` });
+      }
       return;
     }
     if (body && body.configured === false) {
@@ -570,13 +579,13 @@ function startTranscriptMonitor(rawStream) {
     emit("tx-status", { message: "Listening — speak clearly to transcribe." });
 
     // On Android WebView, suspended AudioContext or hardware AEC can starve ScriptProcessor.
-    // If real voiced PCM has not appeared within 1200ms, disconnect AudioContext tap and switch cleanly to MediaRecorder.
+    // Give WAV16k AudioContext 3500ms after connect before switching cleanly to MediaRecorder.
     txWatchdogTimer = setTimeout(() => {
       if (!stopped && transcriptEnabled && localStream && txVoicedFrames < 3 && !txFallbackRecorder) {
         disconnectAudioContextTap();
         startFallbackRecorderCycle(localStream);
       }
-    }, 1200);
+    }, 3500);
   } catch (err) {
     txLastOutcome = "init-err";
     disconnectAudioContextTap();
@@ -729,10 +738,14 @@ async function start() {
       const state = pc?.connectionState || "closed";
       emit("connection", { state });
       if (state === "connected") {
+        txCallConnected = true;
         reconnectAttempts = 0;
         if (reconnectTimer) clearTimeout(reconnectTimer);
         reconnectTimer = null;
         ensureRemotePlayback().catch(() => {});
+        if (transcriptEnabled && localStream && !txProcessor && !txFallbackRecorder) {
+          startTranscriptMonitor(localStream);
+        }
         emit("status", { status: "connected" });
       }
       if (state === "failed" || state === "disconnected") {
@@ -747,9 +760,13 @@ async function start() {
       const state = pc?.iceConnectionState || "closed";
       emit("ice", { state });
       if (state === "connected" || state === "completed") {
+        txCallConnected = true;
         reconnectAttempts = 0;
         if (reconnectTimer) clearTimeout(reconnectTimer);
         reconnectTimer = null;
+        if (transcriptEnabled && localStream && !txProcessor && !txFallbackRecorder) {
+          startTranscriptMonitor(localStream);
+        }
       } else if (state === "failed") {
         scheduleIceRestart(600);
       } else if (state === "disconnected") {
@@ -766,7 +783,11 @@ async function start() {
     document.addEventListener("touchstart", unlockHandler, true);
 
     pollTask = pollSignals();
-    startTranscriptMonitor(localStream);
+    if (txCallConnected) {
+      startTranscriptMonitor(localStream);
+    } else {
+      emit("tx-status", { message: "Waiting for peer to answer before transcribing…" });
+    }
     diagTimer = setInterval(emitDiagnostics, 2000);
 
     if (cfg.role === "initiator") {
