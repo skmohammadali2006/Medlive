@@ -600,15 +600,20 @@ Deno.serve(async (req: Request) => {
       anyOnlineVerifiedDoctorExists(doctorUrl, serviceRoleKey),
       readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id)),
     ]);
-    const message = anyOnline
-      ? "No verified online doctor is currently covering your area or schedule right now. ₹200 has been refunded to your MedLive Wallet."
-      : "No verified doctor is currently online right now. ₹200 has been refunded to your MedLive Wallet.";
+    const paidAndRefunded = created.payment_status === "paid";
+    const message = paidAndRefunded
+      ? (anyOnline
+        ? "No verified online doctor is currently covering your area right now. Your ₹200 wallet debit has been refunded."
+        : "No verified doctor is currently online right now. Your ₹200 wallet debit has been refunded.")
+      : (anyOnline
+        ? "No verified online doctor is currently covering your area right now. No wallet debit was taken for this emergency request."
+        : "No verified doctor is currently online right now. No wallet debit was taken for this emergency request.");
     return reply(200, {
       request: {
         request_id: created.request_id,
         assigned_doctor_id: null,
         request_status: "expired",
-        payment_status: "refunded",
+        payment_status: paidAndRefunded ? "refunded" : String(created.payment_status ?? "deferred"),
         offer_expires_at: null,
         matched_doctor: null,
         online_doctor_found: false,
