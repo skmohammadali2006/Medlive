@@ -10,11 +10,157 @@ import { DataTable, ReasonActionModal } from "../components/UiPrimitives";
 interface OverviewResponse {
   dataSources: { adminConfigured: boolean; patientConfigured: boolean; doctorConfigured: boolean };
   stats: Record<string, number>;
+  trends?: {
+    windowDays: number;
+    sourceSampleLimits: { patientProfiles: number; consultations: number };
+    daily: Array<{
+      date: string;
+      patientRegistrations: number;
+      consultationRequests: number;
+      completedConsultations: number;
+      revenuePaise: number;
+      gtvPaise: number;
+    }>;
+  };
+  distributions?: {
+    doctorVerification: Array<{ label: string; value: number }>;
+    consultationStatus: Array<{ label: string; value: number }>;
+    paymentStatus: Array<{ label: string; value: number }>;
+  };
   queues: {
     activeConsultations: Array<{ id: string; status: string; specialty?: string; request_type?: string; patient_price_paise?: number; created_at: string }>;
     activeCalls: Array<{ id: string; consultation_id: string; status: string; started_at?: string | null }>;
     openIncidents: Array<{ id: string; severity: string; component: string; title: string; created_at: string }>;
   };
+}
+
+type TrendPoint = NonNullable<OverviewResponse["trends"]>["daily"][number];
+
+function chartDate(date: string): string {
+  const parsed = new Date(date + "T00:00:00Z");
+  return Number.isNaN(parsed.getTime())
+    ? date
+    : parsed.toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" });
+}
+
+function TrendChartCard({
+  title,
+  subtitle,
+  data,
+  series,
+}: {
+  title: string;
+  subtitle: string;
+  data: TrendPoint[];
+  series: Array<{ key: keyof TrendPoint; label: string; className: string }>;
+}) {
+  const width = 600;
+  const height = 190;
+  const left = 18;
+  const right = 14;
+  const top = 14;
+  const bottom = 30;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const max = Math.max(1, ...data.flatMap((point) => series.map((item) => Number(point[item.key] ?? 0))));
+  const xAt = (index: number) => left + (data.length <= 1 ? plotWidth / 2 : (index / (data.length - 1)) * plotWidth);
+  const yAt = (value: number) => top + plotHeight - (value / max) * plotHeight;
+  const paths = series.map((item) => ({
+    ...item,
+    points: data.map((point, index) => `${xAt(index)},${yAt(Number(point[item.key] ?? 0))}`).join(" "),
+  }));
+
+  return (
+    <div className="card analytics-card">
+      <div className="analytics-card-head">
+        <div><h3>{title}</h3><p>{subtitle}</p></div>
+        <span className="analytics-period">14 DAYS</span>
+      </div>
+      <svg className="analytics-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}>
+        {[0, 1, 2, 3].map((step) => {
+          const y = top + (plotHeight / 3) * step;
+          return <line key={step} x1={left} x2={width - right} y1={y} y2={y} className="chart-gridline" />;
+        })}
+        {paths.map((item) => (
+          <g key={String(item.key)}>
+            <polyline points={item.points} className={`chart-line ${item.className}`} />
+            {data.map((point, index) => (
+              <circle key={point.date} cx={xAt(index)} cy={yAt(Number(point[item.key] ?? 0))} r="3.2" className={`chart-dot ${item.className}`} />
+            ))}
+          </g>
+        ))}
+        {data.map((point, index) => index % 3 === 0 || index === data.length - 1 ? (
+          <text key={point.date} x={xAt(index)} y={height - 7} textAnchor="middle" className="chart-axis-label">{chartDate(point.date)}</text>
+        ) : null)}
+      </svg>
+      <div className="analytics-legend">
+        {series.map((item) => <span key={String(item.key)}><i className={item.className}></i>{item.label}</span>)}
+      </div>
+      <div className="analytics-chart-foot"><span>{data.length} daily buckets</span><span>Recent platform sample</span></div>
+    </div>
+  );
+}
+
+function FinanceBarsCard({ data }: { data: TrendPoint[] }) {
+  const max = Math.max(1, ...data.flatMap((point) => [point.revenuePaise, point.gtvPaise]));
+  return (
+    <div className="card analytics-card">
+      <div className="analytics-card-head">
+        <div><h3>Revenue and transaction volume</h3><p>Completed consultations, daily totals</p></div>
+        <span className="analytics-period">INR</span>
+      </div>
+      <div className="finance-chart" role="img" aria-label="Daily platform revenue and gross transaction value">
+        {data.map((point) => (
+          <div className="finance-day" key={point.date} title={`${chartDate(point.date)}. Revenue ${formatInr(point.revenuePaise)}. GTV ${formatInr(point.gtvPaise)}`}>
+            <div className="finance-bars">
+              <i className="finance-bar revenue" style={{ height: `${Math.max(2, point.revenuePaise / max * 100)}%` }} />
+              <i className="finance-bar gtv" style={{ height: `${Math.max(2, point.gtvPaise / max * 100)}%` }} />
+            </div>
+            <span>{chartDate(point.date).split(" ")[0]}</span>
+          </div>
+        ))}
+      </div>
+      <div className="analytics-legend"><span><i className="revenue"></i>Platform revenue</span><span><i className="gtv"></i>Gross transaction volume</span></div>
+      <div className="analytics-chart-foot"><span>Completed consultation records only</span><span>Amounts in INR</span></div>
+    </div>
+  );
+}
+
+function DistributionCard({
+  title,
+  subtitle,
+  data,
+}: {
+  title: string;
+  subtitle: string;
+  data: Array<{ label: string; value: number }>;
+}) {
+  const total = data.reduce((sum, item) => sum + Number(item.value ?? 0), 0);
+  const palette = ["distribution-a", "distribution-b", "distribution-c", "distribution-d", "distribution-e", "distribution-f"];
+  return (
+    <div className="card analytics-card distribution-card">
+      <div className="analytics-card-head">
+        <div><h3>{title}</h3><p>{subtitle}</p></div>
+        <strong className="distribution-total num">{total.toLocaleString("en-IN")}</strong>
+      </div>
+      {data.length === 0 || total === 0 ? (
+        <div className="analytics-empty">No records in this sample yet.</div>
+      ) : (
+        <div className="distribution-list">
+          {data.map((item, index) => {
+            const percent = total ? (Number(item.value) / total) * 100 : 0;
+            return (
+              <div className="distribution-row" key={item.label}>
+                <div className="distribution-label"><span><i className={palette[index % palette.length]}></i>{item.label.replaceAll("_", " ")}</span><b className="num">{item.value.toLocaleString("en-IN")}</b></div>
+                <div className="distribution-track"><i className={palette[index % palette.length]} style={{ width: `${percent}%` }} /></div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div className="analytics-chart-foot"><span>Share of loaded records</span><span>Updates with overview refresh</span></div>
+    </div>
+  );
 }
 
 export function OverviewPage({
@@ -121,6 +267,26 @@ export function OverviewPage({
           <div className="kpi-label">Walk&amp;Earn &amp; CareCore AI</div>
           <div className="kpi-value num">{s.walkCoinsIssued ?? 0} coins</div>
           <div className="kpi-meta num">Redeemed: {s.walkCoinsRedeemed ?? 0} • AI requests: {s.carecoreAiRequests ?? 0} (Urgent: {s.carecoreUrgentAlerts ?? 0})</div>
+        </div>
+      </div>
+
+      <div className="grid-2 analytics-grid">
+        <TrendChartCard
+          title="Platform activity"
+          subtitle="Patient registrations and consultation demand"
+          data={data.trends?.daily ?? []}
+          series={[
+            { key: "patientRegistrations", label: "Patient registrations", className: "chart-aqua" },
+            { key: "consultationRequests", label: "Consultation requests", className: "chart-violet" },
+          ]}
+        />
+        <FinanceBarsCard data={data.trends?.daily ?? []} />
+        <DistributionCard title="Doctor verification" subtitle="Clinician onboarding status" data={data.distributions?.doctorVerification ?? []} />
+        <DistributionCard title="Consultation status" subtitle="Consultation records in the loaded sample" data={data.distributions?.consultationStatus ?? []} />
+        <DistributionCard title="Payment status" subtitle="Payment outcomes in the loaded sample" data={data.distributions?.paymentStatus ?? []} />
+        <div className="card analytics-note-card">
+          <div className="analytics-note-icon"><ShieldAlert size={20} /></div>
+          <div><h3>How to read these charts</h3><p>Daily trends cover the latest 14 calendar days. Distribution and KPI cards use bounded recent records from each source. They are operational views, not a complete financial ledger or audited historical report.</p></div>
         </div>
       </div>
 
