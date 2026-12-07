@@ -708,6 +708,7 @@ fn App() -> Element {
     let mut patient_context = use_signal(|| None::<medlive_supabase::DoctorPatientContextResponse>);
     let mut patient_context_loading = use_signal(|| false);
     let mut patient_context_error = use_signal(|| None::<String>);
+    let mut patient_context_refreshed_for_call = use_signal(|| None::<String>);
     let mut patient_vault_file_url = use_signal(|| None::<(String, String)>);
     let mut expanded_prior_visit_id = use_signal(|| None::<String>);
     let mut remote_app_config = use_signal(|| None::<medlive_supabase::AppRemoteConfig>);
@@ -962,6 +963,7 @@ fn App() -> Element {
             patient_vault_file_url.set(None);
             patient_context_error.set(None);
             patient_context.set(None);
+            patient_context_refreshed_for_call.set(None);
             expanded_prior_visit_id.set(None);
             patient_context_loading.set(true);
             let client = client.read().as_ref().cloned();
@@ -1057,6 +1059,7 @@ fn App() -> Element {
             detail_pdf_url.set(None);
             patient_vault_file_url.set(None);
             patient_context.set(None);
+            patient_context_refreshed_for_call.set(None);
             patient_context_loading.set(false);
             patient_context_error.set(None);
             expanded_prior_visit_id.set(None);
@@ -1226,6 +1229,48 @@ fn App() -> Element {
             spawn(async move {
                 let _ = medlive_location::set_audio_communication_mode_async(true, spk).await;
             });
+
+            // The consultation page can load before the patient accepts the audio call.
+            // Refresh the locked context after WebRTC connects so the doctor sees the
+            // Health Vault and prior visits without having to press Refresh manually.
+            let connected_consultation_id = active_consultation_id.peek().clone();
+            if let Some(consultation_id) = connected_consultation_id {
+                let already_refreshed = patient_context_refreshed_for_call
+                    .peek()
+                    .as_deref()
+                    == Some(consultation_id.as_str());
+                if !already_refreshed {
+                    patient_context_refreshed_for_call.set(Some(consultation_id.clone()));
+                    patient_context_loading.set(true);
+                    patient_context_error.set(None);
+                    let context_client = client.read().as_ref().cloned();
+                    let context_session = (*session.peek()).clone();
+                    spawn(async move {
+                        if let (Some(context_client), Some(context_session)) =
+                            (context_client, context_session)
+                        {
+                            match context_client
+                                .get_doctor_patient_context(&context_session, &consultation_id)
+                                .await
+                            {
+                                Ok((updated_session, context)) => {
+                                    session.set(Some(updated_session));
+                                    if let Some(first) = context.previous_consultations.first() {
+                                        expanded_prior_visit_id
+                                            .set(Some(first.consultation.id.clone()));
+                                    }
+                                    patient_context.set(Some(context));
+                                    patient_context_error.set(None);
+                                }
+                                Err(err) => {
+                                    patient_context_error.set(Some(err.to_string()));
+                                }
+                            }
+                        }
+                        patient_context_loading.set(false);
+                    });
+                }
+            }
         } else if matches!(st.as_str(), "ended" | "failed" | "call declined" | "call failed") {
             if active_audio_call.peek().is_some() {
                 active_audio_call.set(None);
