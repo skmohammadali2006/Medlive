@@ -2,6 +2,11 @@
 -- Apply only to the Medlive Doctor Supabase project after the transcript/app-remote-config migration.
 -- Existing in-progress consultations and medical/financial history are preserved.
 
+-- The existing consultation status guard permits maintenance transitions only under this
+-- transaction-scoped internal dispatch context. It does not grant client callers access.
+select set_config('request.jwt.claim.role', 'service_role', true);
+select set_config('medlive.internal_dispatch', 'on', true);
+
 -- 1. Refund only the exact amount actually debited for this consultation.
 create or replace function public.refund_patient_wallet_for_consultation(
   p_consultation_id uuid,
