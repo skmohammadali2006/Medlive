@@ -7,6 +7,7 @@ import {
   S3Client,
 } from "npm:@aws-sdk/client-s3@3.850.0";
 import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.850.0";
+import fontkit from "npm:@pdf-lib/fontkit@1.1.1";
 import { PDFDocument, StandardFonts, rgb } from "npm:pdf-lib@1.17.1";
 
 const PATIENT_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
@@ -27,6 +28,39 @@ const MIME_LIMITS: Record<string, number> = {
 const CHAT_LIMIT = 15 * 1024 * 1024;
 
 type Participant = { id: string; role: "patient" | "doctor" };
+
+const GOOGLE_FONTS_COMMIT = "4662aa00aa3cbe69de11428b65ead922c2ab9683";
+let prescriptionFontBytesPromise: Promise<{ devanagari: Uint8Array; bengali: Uint8Array }> | null = null;
+
+async function loadPrescriptionFontBytes() {
+  if (!prescriptionFontBytesPromise) {
+    prescriptionFontBytesPromise = (async () => {
+      const base = `https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl`;
+      const [devanagariResponse, bengaliResponse] = await Promise.all([
+        fetch(`${base}/notosansdevanagari/NotoSansDevanagari%5Bwdth%2Cwght%5D.ttf`),
+        fetch(`${base}/notosansbengali/NotoSansBengali%5Bwdth%2Cwght%5D.ttf`),
+      ]);
+      if (!devanagariResponse.ok || !bengaliResponse.ok) {
+        throw new Error("The Hindi and Bengali prescription fonts could not be loaded.");
+      }
+      const [devanagari, bengali] = await Promise.all([
+        devanagariResponse.arrayBuffer(),
+        bengaliResponse.arrayBuffer(),
+      ]);
+      if (devanagari.byteLength < 100_000 || bengali.byteLength < 100_000) {
+        throw new Error("The prescription font files are incomplete.");
+      }
+      return {
+        devanagari: new Uint8Array(devanagari),
+        bengali: new Uint8Array(bengali),
+      };
+    })().catch((error) => {
+      prescriptionFontBytesPromise = null;
+      throw error;
+    });
+  }
+  return await prescriptionFontBytesPromise;
+}
 
 function response(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: CORS });
