@@ -699,7 +699,7 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
   const [data, setData] = useState<{
     campaigns: Array<Record<string, unknown>>;
     moderation_reports: Array<Record<string, unknown>>;
-    push_stats?: { fcm_configured: boolean; patient_tokens: number; doctor_tokens: number; in_app_mirror: boolean };
+    push_stats?: { fcm_configured: boolean; fcm_relay_available?: boolean; patient_tokens: number; doctor_tokens: number; in_app_mirror: boolean };
   } | null>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -757,6 +757,7 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
         sent: number;
         failed: number;
         remote_mirror_synced?: boolean;
+        remote_mirror_error?: string;
         error?: string;
       };
     }>("/api/communications/campaigns", {
@@ -777,7 +778,7 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
     setNotice(
       mode === "send_now"
         ? delivery
-          ? `Dispatched (${delivery.sent}/${delivery.targets} FCM devices${delivery.remote_mirror_synced ? " + In-App Live Mirror synced" : ""}${delivery.error ? `; FCM note: ${delivery.error}` : delivery.configured ? "" : "; FCM secret missing — delivered via In-App Live Mirror"}).`
+          ? `Dispatched (${delivery.sent}/${delivery.targets} FCM devices${delivery.remote_mirror_synced ? " + In-App Live Mirror synced" : delivery.remote_mirror_error ? ` + Mirror Error: ${delivery.remote_mirror_error}` : ""}${delivery.error ? `; FCM note: ${delivery.error}` : delivery.configured ? "" : "; FCM secret missing on Worker & Relay — delivered via In-App Live Mirror"}).`
           : "Campaign recorded & dispatched cleanly."
         : "Campaign draft saved.",
     );
@@ -794,12 +795,12 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
     try {
       const res = await apiRequest<{
         ok: boolean;
-        push_delivery?: { configured: boolean; targets: number; sent: number; failed: number; remote_mirror_synced?: boolean; error?: string };
+        push_delivery?: { configured: boolean; targets: number; sent: number; failed: number; remote_mirror_synced?: boolean; remote_mirror_error?: string; error?: string };
       }>(`/api/communications/campaigns/${id}/resend`, { method: "POST" });
       const delivery = res.push_delivery;
       setNotice(
         delivery
-          ? `Re-dispatched (${delivery.sent}/${delivery.targets} FCM devices${delivery.remote_mirror_synced ? " + In-App Live Mirror synced" : ""}).`
+          ? `Re-dispatched (${delivery.sent}/${delivery.targets} FCM devices${delivery.remote_mirror_synced ? " + In-App Live Mirror synced" : delivery.remote_mirror_error ? ` + Mirror Error: ${delivery.remote_mirror_error}` : ""}).`
           : "Campaign re-dispatched.",
       );
       await load();
@@ -836,8 +837,8 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
       {stats ? (
         <div className="card" style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-            <span className={`badge ${stats.fcm_configured ? "success" : "warning"}`}>
-              FCM Service: {stats.fcm_configured ? "Configured" : "Fallback Mirror Only"}
+            <span className={`badge ${stats.fcm_configured || stats.fcm_relay_available ? "success" : "warning"}`}>
+              FCM Service: {stats.fcm_configured ? "Configured" : stats.fcm_relay_available ? "Ready (Doctor Relay)" : "Fallback Mirror Only"}
             </span>
             <span className="badge info">Patient App Devices: {stats.patient_tokens}</span>
             <span className="badge info">Doctor App Devices: {stats.doctor_tokens}</span>
