@@ -415,10 +415,6 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 .ml-main.is-subtab, .ml-care-main.is-subtab {{
   padding-top: calc(16px + env(safe-area-inset-top, 0px));
 }}
-@keyframes mlEnter {{
-  from {{ opacity: 0; transform: translateY(6px); }}
-  to {{ opacity: 1; transform: translateY(0); }}
-}}
 
 /* Borderless Top Bar & Search Row */
 .ml-topbar, .ml-care-topbar {{
@@ -4224,10 +4220,11 @@ input[type="file"] {{
 }}
 
 @media (prefers-reduced-motion: reduce) {{
-  .ml-main, .ml-care-main, .ml-call-panel--ringing, .ml-call-wave span,
-  .ml-onboarding-visual, .ml-onboarding-hero-img, .ml-onboarding-copy-block {{ animation: none !important; }}
+  .ml-main, .ml-care-main, .ml-auth-main, .ml-call-panel--ringing, .ml-call-wave span,
+  .ml-onboarding-artimg, .ml-onboarding-artsvg, .ml-onboarding-title {{ animation: none !important; }}
   .ml-triage-chip, .ml-service-tile, .ml-button, .ml-call-deck-orb,
-  .ml-onboarding-bar, .ml-online-morph-input, .ml-online-morph-input::before {{ transition: none !important; }}
+  .ml-onboarding-back, .ml-auth-back, .ml-info-back, .ml-onboarding-dot,
+  .ml-onboarding-cta, .ml-online-morph-input, .ml-online-morph-input::before {{ transition: none !important; }}
 }}
 "#,
         light_vars = light_vars,
@@ -4244,6 +4241,5 @@ input[type="file"] {{
         r_page = radius::PAGE_PX,
         m_fast = motion::FAST_MS,
         m_norm = motion::NORMAL_MS,
-        m_enter = motion::PAGE_ENTER_MS,
     )
 }
