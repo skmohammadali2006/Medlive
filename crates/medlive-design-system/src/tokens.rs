@@ -410,7 +410,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   display: flex;
   flex-direction: column;
   gap: 14px;
-  animation: mlEnter {m_enter}ms var(--ease-standard) both;
+  animation: mlOnboardArtIn 420ms cubic-bezier(.22, 1, .36, 1) both;
 }}
 .ml-main.is-subtab, .ml-care-main.is-subtab {{
   padding-top: calc(16px + env(safe-area-inset-top, 0px));
@@ -2600,6 +2600,7 @@ input[type="file"] {{
   display: flex;
   flex-direction: column;
   gap: 16px;
+  animation: mlOnboardArtIn 420ms cubic-bezier(.22, 1, .36, 1) both;
 }}
 .ml-auth-hero {{
   display: flex;
@@ -2880,20 +2881,32 @@ input[type="file"] {{
   place-items: center;
   font-size: 26px;
 }}
-.ml-auth-back, .ml-info-back {{
+.ml-onboarding-back, .ml-auth-back, .ml-info-back {{
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 8px;
   width: fit-content;
-  min-height: 38px;
-  padding: 0 13px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-full);
-  background: var(--color-background-surface);
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 88%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-background-surface) 94%, transparent);
   color: var(--color-text-primary);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
+  flex-shrink: 0;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 180ms cubic-bezier(.22, 1, .36, 1), background-color 180ms ease, border-color 180ms ease;
+}}
+.ml-onboarding-back {{ width: 40px; height: 40px; padding: 0; }}
+.ml-onboarding-back:active, .ml-auth-back:active, .ml-info-back:active {{ transform: scale(0.96); }}
+.ml-auth-back:hover, .ml-info-back:hover, .ml-onboarding-back:not(.is-hidden):hover {{
+  background: var(--color-background-subtle);
+  border-color: color-mix(in srgb, var(--color-clinical-indigo) 30%, var(--color-border));
 }}
 
 /* Full-Screen Brand Splash Screens */
@@ -3940,16 +3953,24 @@ input[type="file"] {{
   }}
 }}
 .ml-onboarding-shell {{
-  min-height: 100dvh;
-  max-width: 480px;
-  margin: 0 auto;
-  padding: calc(14px + env(safe-area-inset-top)) 22px calc(30px + env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 14px;
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  width: 100vw;
+  height: 100dvh;
+  min-height: 100svh;
+  max-height: 100dvh;
+  max-width: none;
+  margin: 0;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) max(20px, calc((100vw - 480px) / 2 + 22px)) calc(14px + env(safe-area-inset-bottom, 0px));
+  display: grid;
+  grid-template-rows: auto minmax(148px, 1fr) auto;
+  gap: clamp(8px, 1.4dvh, 14px);
   box-sizing: border-box;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   transition: background-color 320ms ease;
 }}
 .ml-onboarding-shell.is-slide-0 {{ background: #F2F7FC; }}
@@ -3962,20 +3983,12 @@ input[type="file"] {{
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 36px;
+  min-height: 40px;
 }}
 .ml-onboarding-back {{
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   padding: 0;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
 }}
 .ml-onboarding-back.is-hidden {{
   visibility: hidden;
@@ -4015,24 +4028,27 @@ input[type="file"] {{
   color: #E2E8F0;
 }}
 .ml-onboarding-artstage {{
-  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 8px 6px;
-  min-height: 230px;
+  padding: 4px 0;
+  min-height: clamp(148px, 26dvh, 240px);
 }}
 .ml-onboarding-artimg {{
-  width: 100%;
+  width: min(100%, min(34dvh, 288px));
   max-width: 288px;
+  max-height: 100%;
   aspect-ratio: 1 / 1;
   object-fit: contain;
   border-radius: 28px;
   animation: mlOnboardArtIn 420ms cubic-bezier(.22, 1, .36, 1) both;
 }}
 .ml-onboarding-artsvg {{
-  width: 100%;
+  width: min(100%, min(34dvh, 288px));
   max-width: 288px;
+  max-height: 100%;
   aspect-ratio: 1 / 1;
   display: block;
   animation: mlOnboardArtIn 420ms cubic-bezier(.22, 1, .36, 1) both;
@@ -4042,8 +4058,8 @@ input[type="file"] {{
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 18px;
-  padding-bottom: 10px;
+  gap: clamp(10px, 1.8dvh, 18px);
+  padding-bottom: 4px;
 }}
 .ml-onboarding-title {{
   margin: 0;
@@ -4117,6 +4133,25 @@ input[type="file"] {{
 [data-theme="dark"] .ml-onboarding-cta {{
   background: var(--color-clinical-indigo);
   color: #FFFFFF;
+}}
+
+.ml-onboarding-header {{
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}}
+
+@media (max-height: 620px) {{
+  .ml-onboarding-shell {{
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    gap: 6px;
+    grid-template-rows: auto minmax(120px, 1fr) auto;
+  }}
+  .ml-onboarding-artstage {{ min-height: 120px; }}
+  .ml-onboarding-bottom {{ gap: 9px; }}
+  .ml-onboarding-title {{ font-size: 21px; }}
+  .ml-onboarding-sub {{ font-size: 12.5px; }}
 }}
 
 /*
