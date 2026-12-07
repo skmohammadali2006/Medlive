@@ -61,8 +61,8 @@ Deno.serve(async (req: Request) => {
   const token = authorization.replace(/^Bearer\s+/i, "").trim();
   if (!token) return reply(401, { error: "Patient session required." });
 
-  const authRes = await fetch(\`\${PATIENT_URL}/auth/v1/user\`, {
-    headers: { apikey: PATIENT_PUBLISHABLE_KEY, Authorization: \`Bearer \${token}\` },
+  const authRes = await fetch(`${PATIENT_URL}/auth/v1/user`, {
+    headers: { apikey: PATIENT_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` },
   });
   if (!authRes.ok) return reply(401, { error: "Invalid or expired patient session." });
   const user = await authRes.json();
@@ -100,10 +100,10 @@ Deno.serve(async (req: Request) => {
       const item = (h ?? {}) as Record<string, unknown>;
       const q = String(item.user_prompt ?? "").slice(0, 300);
       const a = String(item.ai_response ?? "").slice(0, 400);
-      return q && a ? \`Patient asked: \${q}\\nCareCore answered: \${a}\` : "";
+      return q && a ? `Patient asked: ${q}\nCareCore answered: ${a}` : "";
     })
     .filter(Boolean)
-    .join("\\n---\\n");
+    .join("\n---\n");
 
   const systemPrompt = [
     "You are CareCore AI, Medlive's warm, medically accurate clinical triage health assistant in India.",
@@ -112,16 +112,16 @@ Deno.serve(async (req: Request) => {
     "- Respond in the SAME language the user typed in (English, বাংলা / Bengali, or हिन्दी / Hindi); if unclear, use language code hint: " + appLanguage + ".",
     "- Give practical safe home-care guidance, ask 1-2 helpful clarifying things to notice, and clearly list red-flag symptoms (calling 112 immediately if life-threatening like chest pain, stroke signs, or severe breathing difficulty).",
     "- NEVER prescribe schedule-H/restricted prescription medicines or replace a doctor.",
-    \`- Pick the best specialty strictly from: \${VALID_SPECIALTIES.join(", ")}.\`,
-    "- Return strict JSON matching: {\\"response\\": string, \\"specialty\\": string, \\"urgency\\": \\"routine\\"|\\"soon\\"|\\"urgent\\"}.",
+    `- Pick the best specialty strictly from: ${VALID_SPECIALTIES.join(", ")}.`,
+    "- Return strict JSON matching: {\"response\": string, \"specialty\": string, \"urgency\": \"routine\"|\"soon\"|\"urgent\"}.",
     "- Keep response focused (3-6 sentences, easy to read on mobile).",
-  ].join("\\n");
+  ].join("\n");
 
   const userContent = historyBlock
-    ? \`Recent conversation context:\\n\${historyBlock}\\n\\nNew patient question: \${prompt}\`
-    : \`Patient question: \${prompt}\`;
+    ? `Recent conversation context:\n${historyBlock}\n\nNew patient question: ${prompt}`
+    : `Patient question: ${prompt}`;
 
-  const endpoint = \`https://generativelanguage.googleapis.com/v1beta/models/\${encodeURIComponent(model)}:generateContent?key=\${encodeURIComponent(apiKey)}\`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const callGemini = async (includeThinkingBudget: boolean) => {
     const generationConfig: Record<string, unknown> = {
@@ -135,7 +135,7 @@ Deno.serve(async (req: Request) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: \`\${systemPrompt}\\n\\n\${userContent}\` }] }],
+        contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userContent}` }] }],
         generationConfig,
       }),
       signal: AbortSignal.timeout(25000),
@@ -152,7 +152,7 @@ Deno.serve(async (req: Request) => {
         console.error("CareCore Gemini HTTP error:", res.status, errPreview.slice(0, 240));
         return reply(502, {
           configured: true,
-          error: \`Gemini API rejected request (\${res.status}).\`,
+          error: `Gemini API rejected request (${res.status}).`,
           model,
         });
       }
@@ -160,10 +160,10 @@ Deno.serve(async (req: Request) => {
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
       console.error("CareCore Gemini HTTP error:", res.status, detail.slice(0, 240));
-      let msg = \`Gemini API error (\${res.status}).\`;
+      let msg = `Gemini API error (${res.status}).`;
       try {
         const parsedErr = JSON.parse(detail);
-        if (parsedErr?.error?.message) msg = \`Gemini API: \${String(parsedErr.error.message).slice(0, 140)}\`;
+        if (parsedErr?.error?.message) msg = `Gemini API: ${String(parsedErr.error.message).slice(0, 140)}`;
       } catch {}
       return reply(502, { configured: true, error: msg, model });
     }
@@ -175,14 +175,14 @@ Deno.serve(async (req: Request) => {
     const raw = parts
       .filter((p: Record<string, unknown>) => !p?.thought && typeof p?.text === "string")
       .map((p: Record<string, unknown>) => String(p.text))
-      .join("\\n")
+      .join("\n")
       .trim();
 
     if (!raw) {
       return reply(502, { configured: true, error: "Gemini returned an empty response.", model });
     }
 
-    const stripped = raw.replace(/^\`\`\`(?:json)?\\s*/i, "").replace(/\\s*\`\`\`$/i, "").trim();
+    const stripped = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
     const jsonStart = stripped.indexOf("{");
     const jsonEnd = stripped.lastIndexOf("}");
     const jsonSlice = jsonStart >= 0 && jsonEnd > jsonStart ? stripped.slice(jsonStart, jsonEnd + 1) : stripped;
@@ -202,9 +202,9 @@ Deno.serve(async (req: Request) => {
       specialtyRaw = parsed.specialty ?? specialtyRaw;
       urgencyRaw = parsed.urgency ?? urgencyRaw;
     } catch {
-      const textMatch = stripped.match(/"response"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"/);
+      const textMatch = stripped.match(/"response"\s*:\s*"((?:[^"\\]|\\.)*)"/);
       answer = textMatch
-        ? textMatch[1].replace(/\\\\"/g, "\\"").replace(/\\\\n/g, "\\n").trim()
+        ? textMatch[1].replace(/\\"/g, "\"").replace(/\\n/g, "\n").trim()
         : (stripped.startsWith("{") ? "" : stripped);
     }
 
