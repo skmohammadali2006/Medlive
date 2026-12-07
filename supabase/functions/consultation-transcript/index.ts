@@ -119,29 +119,30 @@ async function transcribeWithGemini(
   const model = (Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() && !Deno.env.get("GEMINI_TRANSCRIBE_MODEL")!.trim().startsWith("gemini-2.5") ? Deno.env.get("GEMINI_TRANSCRIBE_MODEL")!.trim() : "gemini-3.5-flash-lite");
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
-  const callGemini = async (includeThinkingBudget: boolean) => {
-    const generationConfig: Record<string, unknown> = {
-      temperature: 0.1,
-      responseMimeType: "application/json",
+  const callGemini = async (includeJsonMode: boolean) => {
+    const requestBody: Record<string, unknown> = {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType, data: audioBase64 } },
+          ],
+        },
+      ],
     };
-    if (includeThinkingBudget) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    // Keep the first attempt in JSON mode. Some provider/model combinations reject
+    // optional generation settings for audio inputs, so retry once with provider defaults.
+    if (includeJsonMode) {
+      requestBody.generationConfig = {
+        temperature: 0.1,
+        responseMimeType: "application/json",
+      };
     }
     return await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: prompt },
-              { inlineData: { mimeType, data: audioBase64 } },
-            ],
-          },
-        ],
-        generationConfig,
-      }),
+      body: JSON.stringify(requestBody),
       signal: AbortSignal.timeout(25000),
     });
   };
@@ -149,15 +150,29 @@ async function transcribeWithGemini(
   let res = await callGemini(true);
   if (res.status === 400) {
     const firstErr = await res.text().catch(() => "");
-    if (/thinking/i.test(firstErr)) {
-      res = await callGemini(false);
-    } else {
-      console.error("Gemini transcribe error:", res.status, firstErr.slice(0, 240));
-      let detail = firstErr.slice(0, 120);
-      try {
-        const parsedErr = JSON.parse(firstErr);
-        detail = String(parsedErr?.error?.message ?? detail).slice(0, 120);
-      } catch {}
+    console.error(
+      "Gemini transcribe request rejected; retrying with default generation settings:",
+      JSON.stringify({
+        status: 400,
+        model,
+        mime_type: mimeType,
+        audio_base64_length: audioBase64.length,
+        provider_error: firstErr.slice(0, 400),
+      }),
+    );
+    res = await callGemini(false);
+    if (res.status === 400) {
+      const retryErr = await res.text().catch(() => "");
+      console.error(
+        "Gemini transcribe retry rejected:",
+        JSON.stringify({
+          status: 400,
+          model,
+          mime_type: mimeType,
+          audio_base64_length: audioBase64.length,
+          provider_error: retryErr.slice(0, 400),
+        }),
+      );
       return {
         configured: true,
         spokenText: "",
@@ -167,7 +182,6 @@ async function transcribeWithGemini(
       };
     }
   }
-
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     console.error("Gemini transcribe error:", res.status, errText.slice(0, 240));
