@@ -116,8 +116,8 @@ async function transcribeWithGemini(
     "- Return strict JSON matching: {\"spoken_text\": string, \"detected_language\": \"en\"|\"bn\"|\"hi\", \"english_translation\": string|null}.",
   ].join("\n");
 
-  const model = Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() || "gemini-2.5-flash";
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const model = (Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() && !Deno.env.get("GEMINI_TRANSCRIBE_MODEL")!.trim().startsWith("gemini-2.5") ? Deno.env.get("GEMINI_TRANSCRIBE_MODEL")!.trim() : "gemini-3.5-flash-lite");
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   const callGemini = async (includeThinkingBudget: boolean) => {
     const generationConfig: Record<string, unknown> = {
@@ -129,7 +129,7 @@ async function transcribeWithGemini(
     }
     return await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         contents: [
           {
@@ -163,7 +163,7 @@ async function transcribeWithGemini(
         spokenText: "",
         detectedLanguage: "en",
         englishTranslation: null,
-        errorReason: `Gemini ${res.status}${detail ? `: ${detail}` : ""}`,
+        errorReason: "The transcription provider rejected the audio request.",
       };
     }
   }
@@ -181,7 +181,7 @@ async function transcribeWithGemini(
       spokenText: "",
       detectedLanguage: "en",
       englishTranslation: null,
-      errorReason: `Gemini ${res.status}${detail ? `: ${detail}` : ""}`,
+      errorReason: "The transcription provider is temporarily unavailable.",
     };
   }
 
@@ -246,23 +246,13 @@ async function generateConversationSummary(
     "id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
   );
   segUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+  segUrl.searchParams.set("audio_call_session_id", "not.is.null");
   segUrl.searchParams.set("order", "started_at_ms.asc,seq.asc");
   segUrl.searchParams.set("limit", "500");
 
-  const [segRes, noteRes, rxRes] = await Promise.all([
-    fetch(segUrl, { headers: adminHeaders(serviceRoleKey) }),
-    fetch(
-      `${doctorUrl}/rest/v1/clinical_notes?consultation_id=eq.${encodeURIComponent(consultationId)}&select=subjective,assessment,plan&limit=1`,
-      { headers: adminHeaders(serviceRoleKey) },
-    ).catch(() => null),
-    fetch(
-      `${doctorUrl}/rest/v1/prescriptions?consultation_id=eq.${encodeURIComponent(consultationId)}&select=diagnosis,medicines,instructions,follow_up_on,status&order=created_at.desc&limit=1`,
-      { headers: adminHeaders(serviceRoleKey) },
-    ).catch(() => null),
-  ]);
-
+  const segRes = await fetch(segUrl, { headers: adminHeaders(serviceRoleKey) });
   if (!segRes.ok) {
-    throw new Error("Could not read consultation transcript segments.");
+    throw new Error("Could not read verified call transcript segments.");
   }
   const segments = (await segRes.json()) as TranscriptSegmentRow[];
   if (!Array.isArray(segments) || segments.length === 0) {
@@ -279,35 +269,40 @@ async function generateConversationSummary(
     })
     .join("\n");
 
-  const noteRows = noteRes && noteRes.ok ? await noteRes.json() : [];
-  const rxRows = rxRes && rxRes.ok ? await rxRes.json() : [];
-  const note = Array.isArray(noteRows) ? noteRows[0] : null;
-  const rx = Array.isArray(rxRows) ? rxRows[0] : null;
+  const patientLines = segments
+    .filter((s) => s.speaker_role === "patient")
+    .map((s) => s.english_translation || s.transcript_text);
+  const doctorLines = segments
+    .filter((s) => s.speaker_role === "doctor")
+    .map((s) => s.english_translation || s.transcript_text);
 
-  let chiefComplaint = note?.subjective ? String(note.subjective).slice(0, 240) : "";
+  let chiefComplaint = patientLines[0]?.slice(0, 240) || "General teleconsultation";
   let summaryText = "";
   let keyPoints: string[] = [];
-  let generatedBy = "structured-digest";
+  let generatedBy = "structured-transcript-digest";
 
   const apiKey = Deno.env.get("GEMINI_API_KEY")?.trim();
   if (apiKey) {
     try {
-      const model = Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() || "gemini-2.5-flash";
+      const configuredModel = Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() || "";
+      const model = configuredModel && !configuredModel.startsWith("gemini-2.5")
+        ? configuredModel
+        : "gemini-3.5-flash-lite";
       const prompt = [
-        "Summarize this telehealth consultation conversation between the Doctor and Patient for clinical documentation & admin audit.",
+        "Create a factual summary from the verified audio transcript of this telehealth consultation.",
+        "Use only information explicitly present in the transcript. Do not add a diagnosis, medication, clinical note, or treatment that was not spoken.",
+        "Mark unclear or conflicting details as unclear. Do not infer missing medical facts.",
         "Dialogue:",
         dialogue.slice(0, 24000),
-        rx ? `Prescription context: ${JSON.stringify(rx).slice(0, 1200)}` : "",
-        note ? `SOAP context: ${JSON.stringify(note).slice(0, 1200)}` : "",
         "Return strict JSON matching: {\"chief_complaint\": string, \"summary_text\": string, \"key_points\": string[] }.",
-        "Keep summary_text clear (2-4 concise sentences) and key_points (3-6 factual bullets covering symptoms, assessment, advice, and prescribed treatment).",
-      ].filter(Boolean).join("\n\n");
+        "Keep summary_text to 2-4 concise sentences and key_points to 3-6 factual bullets.",
+      ].join("\n\n");
 
       const gemRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
             generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
@@ -331,23 +326,19 @@ async function generateConversationSummary(
             : [];
           generatedBy = model;
         }
+      } else {
+        console.error("Gemini summary generation failed", gemRes.status);
       }
     } catch (err) {
-      console.error("Gemini summary fallback triggered:", err);
+      console.error("Gemini summary fallback", err instanceof Error ? err.name : "UnknownError");
     }
   }
 
   if (!summaryText) {
-    const patientLines = segments.filter((s) => s.speaker_role === "patient").map((s) => s.english_translation || s.transcript_text);
-    const doctorLines = segments.filter((s) => s.speaker_role === "doctor").map((s) => s.english_translation || s.transcript_text);
-    if (!chiefComplaint) {
-      chiefComplaint = patientLines[0]?.slice(0, 180) || "General teleconsultation";
-    }
     summaryText = [
       `Discussion included ${segments.length} transcribed turns (${patientLines.length} patient, ${doctorLines.length} doctor).`,
       patientLines[0] ? `Patient reported: ${patientLines[0].slice(0, 220)}.` : "",
-      doctorLines[doctorLines.length - 1] ? `Clinician guidance: ${doctorLines[doctorLines.length - 1].slice(0, 220)}.` : "",
-      rx?.diagnosis ? `Recorded diagnosis: ${String(rx.diagnosis)}.` : "",
+      doctorLines[doctorLines.length - 1] ? `Clinician stated: ${doctorLines[doctorLines.length - 1].slice(0, 220)}.` : "",
     ].filter(Boolean).join(" ");
     keyPoints = [
       ...patientLines.slice(0, 2).map((line) => `Patient: ${line.slice(0, 160)}`),
@@ -467,18 +458,15 @@ Deno.serve(async (req: Request) => {
     return reply(400, { error: "A valid consultation_id is required." });
   }
 
-  if (action === "summarize" && isInternal) {
-    try {
-      const summary = await generateConversationSummary(doctorUrl, serviceRoleKey, consultationId);
-      return reply(200, { ok: true, summary });
-    } catch (err) {
-      return reply(502, { error: err instanceof Error ? err.message : "Could not generate summary." });
-    }
+  if (!token && !isInternal) {
+    return reply(401, { error: "A Medlive patient or doctor session is required." });
   }
 
-  if (!token) return reply(401, { error: "A Medlive patient or doctor session is required." });
-  const participant = await resolveParticipant(token, doctorUrl);
-  if (!participant) return reply(401, { error: "Your session is invalid or expired." });
+  let participant: { id: string; role: "patient" | "doctor" } | null = null;
+  if (!isInternal) {
+    participant = await resolveParticipant(token, doctorUrl);
+    if (!participant) return reply(401, { error: "Your session is invalid or expired." });
+  }
 
   const cRes = await fetch(
     `${doctorUrl}/rest/v1/consultation_requests?id=eq.${encodeURIComponent(consultationId)}&select=id,patient_id,doctor_id,patient_display_name,status&limit=1`,
@@ -487,105 +475,196 @@ Deno.serve(async (req: Request) => {
   const cRows = cRes.ok ? await cRes.json() : [];
   const consultation = cRows?.[0];
   if (!consultation) return reply(404, { error: "Consultation not found." });
-  const isMember =
+
+  const isMember = participant && (
     (participant.role === "patient" && consultation.patient_id === participant.id) ||
-    (participant.role === "doctor" && consultation.doctor_id === participant.id);
-  if (!isMember) return reply(403, { error: "You are not a participant in this consultation." });
+    (participant.role === "doctor" && consultation.doctor_id === participant.id)
+  );
+  if (!isInternal && !isMember) {
+    return reply(403, { error: "You are not a participant in this consultation." });
+  }
 
   if (action === "summarize") {
+    if (!isInternal && participant?.role !== "doctor") {
+      return reply(403, { error: "Only the assigned doctor can generate the clinical conversation summary." });
+    }
+    if (!["in_progress", "completed"].includes(String(consultation.status))) {
+      return reply(409, { error: "A summary is available only for a started consultation." });
+    }
+
+    const sessionUrl = new URL(`${doctorUrl}/rest/v1/audio_call_sessions`);
+    sessionUrl.searchParams.set("select", "id");
+    sessionUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+    sessionUrl.searchParams.set("doctor_id", `eq.${consultation.doctor_id}`);
+    sessionUrl.searchParams.set("patient_id", `eq.${consultation.patient_id}`);
+    sessionUrl.searchParams.set("status", "in.(connected,ended)");
+    sessionUrl.searchParams.set("started_at", "not.is.null");
+    sessionUrl.searchParams.set("limit", "1");
+    const sessionRes = await fetch(sessionUrl, { headers: adminHeaders(serviceRoleKey) });
+    const sessionRows = sessionRes.ok ? await sessionRes.json() : [];
+    if (!Array.isArray(sessionRows) || sessionRows.length === 0) {
+      return reply(409, { error: "A verified audio call session is required before summarizing." });
+    }
+
+    const actorId = isInternal ? String(consultation.doctor_id ?? "") : String(participant?.id ?? "");
+    if (!actorId) return reply(403, { error: "A doctor identity is required to generate the summary." });
+
+    let quotaAllowed = false;
+    try {
+      const quotaRes = await fetch(`${doctorUrl}/rest/v1/rpc/consume_consultation_transcript_quota`, {
+        method: "POST",
+        headers: adminHeaders(serviceRoleKey),
+        body: JSON.stringify({
+          p_consultation_id: consultationId,
+          p_user_id: actorId,
+          p_action: "summarize",
+        }),
+      });
+      if (!quotaRes.ok) {
+        console.error("Transcript summary quota check failed", quotaRes.status);
+        return reply(503, { error: "Summary generation is temporarily unavailable." });
+      }
+      quotaAllowed = (await quotaRes.json()) === true;
+    } catch {
+      return reply(503, { error: "Summary generation is temporarily unavailable." });
+    }
+    if (!quotaAllowed) {
+      return reply(429, { error: "Summary limit reached. Try again later." });
+    }
+
     try {
       const summary = await generateConversationSummary(doctorUrl, serviceRoleKey, consultationId);
       return reply(200, { ok: true, summary });
     } catch (err) {
-      return reply(502, { error: err instanceof Error ? err.message : "Could not generate summary." });
+      console.error("Consultation summary failed", err instanceof Error ? err.name : "UnknownError");
+      return reply(502, { error: "The consultation summary could not be generated." });
     }
   }
 
-  if (action === "transcribe-chunk" || action === "ingest-text") {
-    if (!["in_progress", "accepted", "completed", "active"].includes(String(consultation.status))) {
-      return reply(409, { error: "Live transcription is only active for started consultations." });
-    }
+  if (action === "ingest-text") {
+    return reply(403, { error: "Client-submitted transcript text is disabled. Live transcripts must come from a verified audio call." });
+  }
+  if (action !== "transcribe-chunk") {
+    return reply(400, { error: "Unsupported transcript action." });
+  }
+  if (isInternal || !participant) {
+    return reply(403, { error: "A patient or doctor session is required for live transcription." });
+  }
+  if (consultation.status !== "in_progress") {
+    return reply(409, { error: "Live transcription is available only during an active consultation call." });
+  }
 
-    const languageMode =
-      input.language_mode === "en" || input.language_mode === "bn" || input.language_mode === "hi"
-        ? input.language_mode
-        : "auto";
-    const callSessionId = typeof input.call_session_id === "string" && /^[0-9a-f-]{36}$/i.test(input.call_session_id)
-      ? input.call_session_id
-      : null;
-    const rawStarted = Number(input.started_at_ms);
-    const startedAtMs = Number.isFinite(rawStarted) && rawStarted > 1_600_000_000_000
-      ? Math.round(rawStarted)
-      : Date.now();
+  const callSessionId = typeof input.call_session_id === "string" && /^[0-9a-f-]{36}$/i.test(input.call_session_id)
+    ? input.call_session_id
+    : "";
+  if (!callSessionId) {
+    return reply(400, { error: "A verified audio call session ID is required." });
+  }
 
-    let speakerName = participant.role === "patient"
-      ? (String(consultation.patient_display_name ?? "").trim() || "Patient")
-      : "Doctor";
-    if (participant.role === "doctor") {
-      const dRes = await fetch(
-        `${doctorUrl}/rest/v1/doctor_profiles?id=eq.${encodeURIComponent(participant.id)}&select=full_name&limit=1`,
-        { headers: adminHeaders(serviceRoleKey) },
-      ).catch(() => null);
-      if (dRes && dRes.ok) {
-        const dRows = await dRes.json();
-        speakerName = formatDoctorSpeakerName(dRows?.[0]?.full_name);
-      }
-    }
+  const sessionUrl = new URL(`${doctorUrl}/rest/v1/audio_call_sessions`);
+  sessionUrl.searchParams.set("select", "id,status,started_at,ended_at,last_activity_at");
+  sessionUrl.searchParams.set("id", `eq.${callSessionId}`);
+  sessionUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+  sessionUrl.searchParams.set("doctor_id", `eq.${consultation.doctor_id}`);
+  sessionUrl.searchParams.set("patient_id", `eq.${consultation.patient_id}`);
+  sessionUrl.searchParams.set("status", "eq.connected");
+  sessionUrl.searchParams.set("started_at", "not.is.null");
+  sessionUrl.searchParams.set("ended_at", "is.null");
+  sessionUrl.searchParams.set("last_activity_at", `gte.${new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()}`);
+  sessionUrl.searchParams.set("limit", "1");
+  const sessionRes = await fetch(sessionUrl, { headers: adminHeaders(serviceRoleKey) });
+  const sessionRows = sessionRes.ok ? await sessionRes.json() : [];
+  if (!Array.isArray(sessionRows) || sessionRows.length === 0) {
+    return reply(409, { error: "The audio call session is not active or does not belong to this consultation." });
+  }
 
-    let spokenText = "";
-    let detectedLanguage: "en" | "bn" | "hi" = languageMode === "auto" ? "en" : languageMode;
-    let englishTranslation: string | null = null;
-    let configured = true;
-    let errorReason: string | undefined;
+  const audioBase64 = typeof input.audio_base64 === "string" ? input.audio_base64.trim() : "";
+  if (audioBase64.length < 100 || audioBase64.length > 2_500_000) {
+    return reply(400, { error: "A valid audio chunk is required." });
+  }
 
-    if (action === "ingest-text") {
-      spokenText = typeof input.text === "string" ? input.text.trim().slice(0, 3900) : "";
-      if (!spokenText) return reply(200, { skipped: true, segment: null });
-    } else {
-      const audioBase64 = typeof input.audio_base64 === "string" ? input.audio_base64.trim() : "";
-      if (audioBase64.length < 100 || audioBase64.length > 2_500_000) {
-        return reply(200, { skipped: true, segment: null });
-      }
-      const mimeType = sanitizeAudioMime(input.mime_type);
-      const tx = await transcribeWithGemini(audioBase64, mimeType, languageMode, participant.role);
-      configured = tx.configured;
-      spokenText = tx.spokenText;
-      detectedLanguage = tx.detectedLanguage;
-      englishTranslation = tx.englishTranslation;
-      errorReason = tx.errorReason;
-      if (!spokenText) {
-        return reply(200, { configured, skipped: true, segment: null, error_reason: errorReason ?? null });
-      }
-    }
-
-    const insertRes = await fetch(`${doctorUrl}/rest/v1/consultation_transcript_segments`, {
+  let quotaAllowed = false;
+  try {
+    const quotaRes = await fetch(`${doctorUrl}/rest/v1/rpc/consume_consultation_transcript_quota`, {
       method: "POST",
-      headers: {
-        ...adminHeaders(serviceRoleKey),
-        Prefer: "return=representation",
-      },
+      headers: adminHeaders(serviceRoleKey),
       body: JSON.stringify({
-        consultation_id: consultationId,
-        audio_call_session_id: callSessionId,
-        speaker_id: participant.id,
-        speaker_role: participant.role,
-        speaker_name: speakerName,
-        language_mode: languageMode,
-        detected_language: detectedLanguage,
-        transcript_text: spokenText,
-        english_translation: englishTranslation,
-        started_at_ms: startedAtMs,
+        p_consultation_id: consultationId,
+        p_user_id: participant.id,
+        p_action: "transcribe-chunk",
       }),
     });
-    if (!insertRes.ok) {
-      const detail = await insertRes.text().catch(() => "");
-      console.error("Failed to save transcript segment:", detail.slice(0, 220));
-      return reply(502, { error: "Could not save live transcript." });
+    if (!quotaRes.ok) {
+      console.error("Transcript quota check failed", quotaRes.status);
+      return reply(503, { error: "Live transcription is temporarily unavailable." });
     }
-    const inserted = await insertRes.json();
-    const segment = Array.isArray(inserted) ? inserted[0] : inserted;
-    return reply(201, { configured, segment });
+    quotaAllowed = (await quotaRes.json()) === true;
+  } catch {
+    return reply(503, { error: "Live transcription is temporarily unavailable." });
+  }
+  if (!quotaAllowed) {
+    return reply(429, { error: "Live transcription limit reached for this call. Try again shortly." });
   }
 
+  const languageMode =
+    input.language_mode === "en" || input.language_mode === "bn" || input.language_mode === "hi"
+      ? input.language_mode
+      : "auto";
+  const rawStarted = Number(input.started_at_ms);
+  const startedAtMs = Number.isFinite(rawStarted) && rawStarted > 1_600_000_000_000
+    ? Math.round(rawStarted)
+    : Date.now();
+
+  let speakerName = participant.role === "patient"
+    ? (String(consultation.patient_display_name ?? "").trim() || "Patient")
+    : "Doctor";
+  if (participant.role === "doctor") {
+    const dRes = await fetch(
+      `${doctorUrl}/rest/v1/doctor_profiles?id=eq.${encodeURIComponent(participant.id)}&select=full_name&limit=1`,
+      { headers: adminHeaders(serviceRoleKey) },
+    ).catch(() => null);
+    if (dRes && dRes.ok) {
+      const dRows = await dRes.json();
+      speakerName = formatDoctorSpeakerName(dRows?.[0]?.full_name);
+    }
+  }
+
+  const mimeType = sanitizeAudioMime(input.mime_type);
+  const tx = await transcribeWithGemini(audioBase64, mimeType, languageMode, participant.role);
+  if (!tx.spokenText) {
+    return reply(200, {
+      configured: tx.configured,
+      skipped: true,
+      segment: null,
+      error_reason: tx.errorReason ?? null,
+    });
+  }
+
+  const insertRes = await fetch(`${doctorUrl}/rest/v1/consultation_transcript_segments`, {
+    method: "POST",
+    headers: {
+      ...adminHeaders(serviceRoleKey),
+      Prefer: "return=representation",
+    },
+    body: JSON.stringify({
+      consultation_id: consultationId,
+      audio_call_session_id: callSessionId,
+      speaker_id: participant.id,
+      speaker_role: participant.role,
+      speaker_name: speakerName,
+      language_mode: languageMode,
+      detected_language: tx.detectedLanguage,
+      transcript_text: tx.spokenText,
+      english_translation: tx.englishTranslation,
+      started_at_ms: startedAtMs,
+    }),
+  });
+  if (!insertRes.ok) {
+    console.error("Failed to save transcript segment", insertRes.status);
+    return reply(502, { error: "Could not save live transcript." });
+  }
+  const inserted = await insertRes.json();
+  const segment = Array.isArray(inserted) ? inserted[0] : inserted;
+  return reply(201, { configured: tx.configured, segment });
   return reply(400, { error: "Unsupported transcript action." });
 });
