@@ -2881,19 +2881,23 @@ input[type="file"] {{
   font-size: 26px;
 }}
 .ml-auth-back, .ml-info-back {{
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text-secondary);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  width: fit-content;
-  min-height: 38px;
-  padding: 0 13px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-full);
-  background: var(--color-background-surface);
-  color: var(--color-text-primary);
-  font-size: 13px;
-  font-weight: 700;
+  justify-content: center;
   cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}}
+.ml-auth-back:active, .ml-info-back:active, .ml-onboarding-back:active {{
+  background: var(--color-background-muted);
+  transform: scale(0.95);
 }}
 
 /* Full-Screen Brand Splash Screens */

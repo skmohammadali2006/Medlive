@@ -1246,7 +1246,8 @@ fn App() -> Element {
                                 patient_wallet.set(Some(summary));
                             }
                             if let Some(cfg) = client.get_app_remote_config(&doctor_url, &doctor_key, "medlive_patient").await {
-                                remote_app_config.set(Some(cfg));
+                                remote_app_config.set(Some(cfg.clone()));
+                                process_patient_remote_notifications(&cfg, &active_session.user.id, active_admin_banner).await;
                             }
                             if active_session.access_token != initial_token {
                                 session.set(Some(active_session));
@@ -1331,26 +1332,7 @@ fn App() -> Element {
                                         active_audio_call.set(call);
                                     }
                                 } else if push.notification_type == "prescription_issued" {
-                                    if matches!(
-                                push.notification_type.as_str(),
-                                "promotional" | "reminder" | "announcement" | "alert" | "emergency_broadcast"
-                            ) || push.notification_type.starts_with("custom_")
-                            {
-                                active_admin_banner.set(Some(medlive_supabase::RecentAdminNotification {
-                                    id: format!("push-{}", now_unix_ms()),
-                                    title: push.title.clone(),
-                                    body: push.body.clone(),
-                                    notification_type: push.notification_type.clone(),
-                                    audience: "all_patients".to_string(),
-                                    target_user_id: None,
-                                    deep_link: if push.deep_link.is_empty() { None } else { Some(push.deep_link.clone()) },
-                                    priority: if push.notification_type == "emergency_broadcast" { "urgent".to_string() } else { "standard".to_string() },
-                                    created_at: String::new(),
-                                    created_at_ms: now_unix_ms(),
-                                }));
-                            }
-
-                            if push.tapped {
+                                    if push.tapped {
                                         selected.set(UserTab::Activity);
                                     }
                                     if let Ok((updated, rx)) = client
@@ -1363,10 +1345,7 @@ fn App() -> Element {
                                 }
                             }
 
-                            if matches!(
-                                push.notification_type.as_str(),
-                                "withdrawal_update" | "wallet_credit" | "walk_reward"
-                            ) {
+                            if matches!(push.notification_type.as_str(), "withdrawal_update" | "wallet_credit" | "walk_reward") {
                                 if let Ok((updated, summary)) = client
                                     .get_patient_wallet_summary(&active_session, &doctor_url, &doctor_key)
                                     .await
@@ -1393,7 +1372,7 @@ fn App() -> Element {
 
                             if matches!(
                                 push.notification_type.as_str(),
-                                "promotional" | "reminder" | "announcement" | "alert" | "emergency_broadcast"
+                                "promotional" | "reminder" | "walk_earn" | "announcement" | "alert" | "emergency_broadcast" | "custom" | "general"
                             ) || push.notification_type.starts_with("custom_")
                             {
                                 active_admin_banner.set(Some(medlive_supabase::RecentAdminNotification {
@@ -3548,15 +3527,16 @@ fn App() -> Element {
                 if let (Some(detail_cid), None) = (selected_detail_id(), selected_chat_id()) {
                     div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
                         button {
+                            r#type: "button",
                             class: "ml-auth-back",
+                            aria_label: crate::i18n::tr(&language(), "Back to Activity"),
                             onclick: move |_| {
                                 selected_detail_id.set(None);
                                 consultation_detail.set(None);
                                 detail_pdf_url.set(None);
                                 consultation_detail_error.set(None);
                             },
-                            SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                            span { {crate::i18n::tr(&language(), "Back to Activity")} }
+                            SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                         }
                         if let Some(d) = consultation_detail() {
                             StatusPill {
@@ -5145,10 +5125,11 @@ fn App() -> Element {
                         section { class: "ml-main is-subtab",
                             div { style: "display:flex;align-items:center;justify-content:flex-start;gap:10px;",
                                 button {
+                                    r#type: "button",
                                     class: "ml-auth-back",
+                                    aria_label: crate::i18n::tr(&language(), "Back"),
                                     onclick: move |_| wallet_open.set(false),
-                                    SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                    span { {crate::i18n::tr(&language(), "Back")} }
+                                    SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                                 }
                             }
                             div { class: "ml-wallet-hero",
@@ -5316,10 +5297,11 @@ fn App() -> Element {
                         section { class: "ml-main is-subtab",
                             div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
                                 button {
+                                    r#type: "button",
                                     class: "ml-auth-back",
+                                    aria_label: crate::i18n::tr(&language(), "Back"),
                                     onclick: move |_| carecore_open.set(false),
-                                    SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                    span { {crate::i18n::tr(&language(), "Back")} }
+                                    SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                                 }
                                 StatusPill { label: "CareCore AI".to_string(), tone: Some("info".to_string()) }
                             }
@@ -5512,10 +5494,11 @@ fn App() -> Element {
                         section { class: "ml-main is-subtab",
                             div { style: "display:flex;align-items:center;justify-content:flex-start;gap:10px;",
                                 button {
+                                    r#type: "button",
                                     class: "ml-auth-back",
+                                    aria_label: crate::i18n::tr(&language(), "Back"),
                                     onclick: move |_| qa_open.set(false),
-                                    SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                    span { {crate::i18n::tr(&language(), "Back")} }
+                                    SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                                 }
                             }
                             SectionHeading { title: crate::i18n::tr(&language(), "Free Doctor Q&A").to_string(), subtitle: None }
@@ -5807,10 +5790,11 @@ fn App() -> Element {
                                     // Top Navigation & Sensor Health Bar
                                     div { class: "ml-walk-topbar",
                                         button {
+                                            r#type: "button",
                                             class: "ml-auth-back",
+                                            aria_label: crate::i18n::tr(&language(), "Back"),
                                             onclick: move |_| walk_open.set(false),
-                                            SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                            span { {crate::i18n::tr(&language(), "Back")} }
+                                            SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                                         }
                                     }
 
@@ -6830,10 +6814,11 @@ fn request_direct_doctor_call(
 fn AuthBackButton(language: String, on_click: EventHandler<()>) -> Element {
     rsx! {
         button {
+            r#type: "button",
             class: "ml-auth-back",
+            aria_label: crate::i18n::tr(&language, "Back"),
             onclick: move |_| on_click.call(()),
-            SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-            span { {crate::i18n::tr(&language, "Back")} }
+            SvgIcon { icon: ClinicalIcon::Back, size: 18 }
         }
     }
 }

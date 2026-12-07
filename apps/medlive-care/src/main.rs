@@ -1367,7 +1367,8 @@ fn App() -> Element {
                                 qa_questions.set(qas);
                             }
                             if let Some(cfg) = c.get_app_remote_config(&doctor_url, &doctor_key, "medlive_doctor").await {
-                                remote_app_config.set(Some(cfg));
+                                remote_app_config.set(Some(cfg.clone()));
+                                process_doctor_remote_notifications(&cfg, Some(active_session.user.id.as_str()), active_admin_banner).await;
                             }
                             if active_session.access_token != (*session.peek()).as_ref().map(|s| s.access_token.as_str()).unwrap_or("") {
                                 session.set(Some(active_session));
@@ -1460,26 +1461,7 @@ fn App() -> Element {
                             }
 
                             if push.notification_type == "withdrawal_update" {
-                                if matches!(
-                                push.notification_type.as_str(),
-                                "promotional" | "reminder" | "announcement" | "alert" | "emergency_broadcast"
-                            ) || push.notification_type.starts_with("custom_")
-                            {
-                                active_admin_banner.set(Some(medlive_supabase::RecentAdminNotification {
-                                    id: format!("doc-push-{}", doctor_now_unix_ms()),
-                                    title: push.title.clone(),
-                                    body: push.body.clone(),
-                                    notification_type: push.notification_type.clone(),
-                                    audience: "all_doctors".to_string(),
-                                    target_user_id: None,
-                                    deep_link: if push.deep_link.is_empty() { None } else { Some(push.deep_link.clone()) },
-                                    priority: if push.notification_type == "emergency_broadcast" { "urgent".to_string() } else { "standard".to_string() },
-                                    created_at: String::new(),
-                                    created_at_ms: doctor_now_unix_ms(),
-                                }));
-                            }
-
-                            if push.tapped {
+                                if push.tapped {
                                     selected.set(DoctorTab::Earnings);
                                 }
                                 if let Ok((updated, summary)) = c.get_doctor_wallet_summary(&active_session).await {
@@ -1494,7 +1476,7 @@ fn App() -> Element {
 
                             if matches!(
                                 push.notification_type.as_str(),
-                                "promotional" | "reminder" | "announcement" | "alert" | "emergency_broadcast"
+                                "promotional" | "reminder" | "walk_earn" | "announcement" | "alert" | "emergency_broadcast" | "custom" | "general"
                             ) || push.notification_type.starts_with("custom_")
                             {
                                 active_admin_banner.set(Some(medlive_supabase::RecentAdminNotification {
@@ -1703,10 +1685,11 @@ fn App() -> Element {
                         div { class: "ml-auth-main ml-care-auth-main",
                             if is_signup() {
                                 button {
+                                    r#type: "button",
                                     class: "ml-auth-back",
+                                    aria_label: "Back to sign in",
                                     onclick: move |_| { is_signup.set(false); error.set(String::new()); notice.set(String::new()); },
-                                    SvgIcon { icon: ClinicalIcon::Back, size: 15 }
-                                    span { "Back to sign in" }
+                                    SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                                 }
                             }
                             div { class: "ml-auth-hero",
@@ -3070,13 +3053,14 @@ fn App() -> Element {
                             }
                         }
                         button {
-                            class: "ml-button ml-button--secondary",
-                            style: "width:auto;min-height:34px;padding:0 12px;font-size:12px;",
+                            r#type: "button",
+                            class: "ml-auth-back",
+                            aria_label: "Back to consultations",
                             onclick: move |_| {
                                 active_consultation_id.set(None);
                                 detail_pdf_url.set(None);
                             },
-                            "← All"
+                            SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                         }
                     }
                     if !is_completed_record {

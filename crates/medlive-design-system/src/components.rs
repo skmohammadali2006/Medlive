@@ -598,10 +598,11 @@ pub fn InformationPage(
     rsx! {
         section { class: "ml-main ml-info-page",
             button {
+                r#type: "button",
                 class: "ml-info-back",
+                aria_label: crate::i18n::ui_tr(&language, "Back"),
                 onclick: move |_| on_back.call(()),
-                SvgIcon { icon: ClinicalIcon::Back, size: 16 }
-                span { {crate::i18n::ui_tr(&language, "Back")} }
+                SvgIcon { icon: ClinicalIcon::Back, size: 18 }
             }
             div { class: "ml-page-top",
                 h1 { class: "ml-page-heading", "{title}" }
@@ -951,10 +952,11 @@ pub fn ContactPage(
     rsx! {
         section { class: "ml-main ml-info-page",
             button {
+                r#type: "button",
                 class: "ml-info-back",
+                aria_label: crate::i18n::ui_tr(&language, "Back"),
                 onclick: move |_| on_back.call(()),
-                SvgIcon { icon: ClinicalIcon::Back, size: 16 }
-                span { {crate::i18n::ui_tr(&language, "Back")} }
+                SvgIcon { icon: ClinicalIcon::Back, size: 18 }
             }
             div { class: "ml-page-top",
                 h1 { class: "ml-page-heading", {crate::i18n::ui_tr(&language, "Help & Support")} }

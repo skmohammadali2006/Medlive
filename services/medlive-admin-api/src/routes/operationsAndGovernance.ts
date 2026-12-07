@@ -392,9 +392,12 @@ async function appendRemoteNotificationsToDoctor(
   },
   appTargets: Array<"medlive_patient" | "medlive_doctor">,
   entry: RemoteNotificationMirrorEntry,
-): Promise<boolean> {
-  if (!ctx.clients.doctor.isConfigured) return false;
+): Promise<{ ok: boolean; error?: string }> {
+  if (!ctx.clients.doctor.isConfigured) {
+    return { ok: false, error: "Doctor Supabase client is not configured" };
+  }
   let mirroredAny = false;
+  let lastError: string | undefined;
   for (const appTarget of appTargets) {
     try {
       const existingRows = await ctx.clients.doctor
@@ -427,11 +430,11 @@ async function appendRemoteNotificationsToDoctor(
         "app_target",
       );
       mirroredAny = true;
-    } catch {
-      // Non-fatal mirror failure; FCM push still runs independently.
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : "Could not mirror to app_remote_configs";
     }
   }
-  return mirroredAny;
+  return { ok: mirroredAny, ...(lastError && !mirroredAny ? { error: lastError } : {}) };
 }
 
 commsRoutes.get("/", async (c) => {
@@ -452,6 +455,7 @@ commsRoutes.get("/", async (c) => {
     moderation_reports: reports,
     push_stats: {
       fcm_configured: Boolean(ctx.env.FCM_SERVICE_ACCOUNT_JSON?.trim()),
+      fcm_relay_available: Boolean(ctx.env.DOCTOR_SUPABASE_URL?.trim() && ctx.env.DOCTOR_SUPABASE_SERVICE_ROLE_KEY?.trim()),
       patient_tokens: patientTokens,
       doctor_tokens: doctorTokens,
       in_app_mirror: ctx.clients.doctor.isConfigured,
@@ -526,7 +530,7 @@ async function dispatchCampaignPayload(
     params.audience === "emergency_broadcast";
 
   let fcmError: string | undefined;
-  const fcmResult = await sendAdminFcmPush(ctx.env, ctx.clients, {
+  let fcmResult = await sendAdminFcmPush(ctx.env, ctx.clients, {
     appTarget,
     broadcast,
     userIds: broadcast || !params.targetUserId ? undefined : [params.targetUserId],
@@ -545,10 +549,65 @@ async function dispatchCampaignPayload(
     return { configured: Boolean(ctx.env.FCM_SERVICE_ACCOUNT_JSON?.trim()), targets: 0, sent: 0, failed: 0 };
   });
 
+  // If FCM_SERVICE_ACCOUNT_JSON is not duplicated on the Admin Worker, relay cleanly via Doctor Supabase push-tokens.
+  const doctorBase = String(ctx.env.DOCTOR_SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
+  const doctorKey = String(ctx.env.DOCTOR_SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
+  if (!fcmResult.configured && doctorBase && doctorKey) {
+    try {
+      const relayRes = await fetch(`${doctorBase}/functions/v1/push-tokens`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: doctorKey,
+          Authorization: `Bearer ${doctorKey}`,
+          "x-medlive-internal-key": doctorKey,
+        },
+        body: JSON.stringify({
+          action: "dispatch",
+          app_target: appTarget,
+          broadcast,
+          user_ids: broadcast || !params.targetUserId ? undefined : [params.targetUserId],
+          notification_type: params.notificationType,
+          channel: params.priority === "urgent" ? "medlive_calls" : "medlive_updates",
+          title: params.title,
+          body: params.body,
+          data: {
+            campaign_id: params.campaignId,
+            audience: params.audience,
+            priority: params.priority,
+            ...(params.deepLink ? { deep_link: params.deepLink } : {}),
+          },
+        }),
+      });
+      if (relayRes.ok) {
+        const relayJson = (await relayRes.json().catch(() => ({}))) as {
+          configured?: boolean;
+          targets?: number;
+          sent?: number;
+          failed?: number;
+        };
+        fcmResult = {
+          configured: Boolean(relayJson.configured),
+          targets: Number(relayJson.targets ?? 0),
+          sent: Number(relayJson.sent ?? 0),
+          failed: Number(relayJson.failed ?? 0),
+        };
+        if (fcmResult.configured) {
+          fcmError = undefined;
+        }
+      } else {
+        const detail = await relayRes.text().catch(() => "");
+        fcmError = `Doctor push-tokens relay HTTP ${relayRes.status}${detail ? `: ${detail.slice(0, 120)}` : ""}`;
+      }
+    } catch (relayErr) {
+      fcmError = relayErr instanceof Error ? relayErr.message : "Doctor push-tokens relay failed";
+    }
+  }
+
   const mirrorTargets: Array<"medlive_patient" | "medlive_doctor"> =
     appTarget === "all" ? ["medlive_patient", "medlive_doctor"] : [appTarget];
   const nowIso = new Date().toISOString();
-  const mirrored = await appendRemoteNotificationsToDoctor(ctx, mirrorTargets, {
+  const mirrorResult = await appendRemoteNotificationsToDoctor(ctx, mirrorTargets, {
     id: params.campaignId,
     title: params.title,
     body: params.body,
@@ -563,7 +622,8 @@ async function dispatchCampaignPayload(
 
   return {
     ...fcmResult,
-    remote_mirror_synced: mirrored,
+    remote_mirror_synced: mirrorResult.ok,
+    ...(mirrorResult.error ? { remote_mirror_error: mirrorResult.error } : {}),
     ...(fcmError ? { error: fcmError } : {}),
   };
 }
