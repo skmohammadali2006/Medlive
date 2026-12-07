@@ -225,14 +225,14 @@ begin
     where id = v_existing.id;
   end if;
 
-  update public.patient_walk_balances
-  set coin_balance = patient_walk_balances.coin_balance + v_new_coins,
-      lifetime_coins_earned = lifetime_coins_earned + v_new_coins,
-      lifetime_steps = lifetime_steps + v_step_delta,
+  update public.patient_walk_balances as wb
+  set coin_balance = wb.coin_balance + v_new_coins,
+      lifetime_coins_earned = wb.lifetime_coins_earned + v_new_coins,
+      lifetime_steps = wb.lifetime_steps + v_step_delta,
       daily_step_goal = v_goal,
       updated_at = now()
-  where patient_id = v_uid
-  returning * into v_balance;
+  where wb.patient_id = v_uid
+  returning wb.* into v_balance;
 
   if v_new_coins > 0 then
     insert into public.patient_walk_transactions(
