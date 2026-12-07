@@ -19,12 +19,19 @@ overviewRoutes.get("/overview", async (c) => {
 
   const { patient, doctor, admin } = ctx.clients;
 
+  const now = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const trendWindowStart = new Date(now);
+  trendWindowStart.setUTCHours(0, 0, 0, 0);
+  trendWindowStart.setUTCDate(trendWindowStart.getUTCDate() - 13);
+
   const [
     patientProfiles,
     walkBalances,
     aiLogs,
     doctorProfiles,
     consultations,
+    completedConsultationsInWindow,
     activeCalls,
     wallets,
     doctorLedger,
@@ -42,6 +49,13 @@ overviewRoutes.get("/overview", async (c) => {
       order: "created_at.desc",
       limit: "1000",
     }),
+    doctor.select<{ id: string; completed_at: string; patient_price_paise: number; platform_fee_paise: number }>("consultation_requests", {
+      status: "eq.completed",
+      completed_at: `gte.${trendWindowStart.toISOString()}`,
+      select: "id,completed_at,patient_price_paise,platform_fee_paise",
+      order: "completed_at.desc",
+      limit: "1000",
+    }).catch(() => []),
     doctor.select<{ id: string; consultation_id: string; status: string; started_at: string | null }>("audio_call_sessions", {
       select: "id,consultation_id,status,started_at",
       order: "created_at.desc",
@@ -59,8 +73,6 @@ overviewRoutes.get("/overview", async (c) => {
     admin.select<{ id: string }>("admin_approval_requests", { status: "eq.pending", select: "id", limit: "100" }).catch(() => []),
   ]);
 
-  const now = Date.now();
-  const dayMs = 24 * 60 * 60 * 1000;
   const trendByDate = new Map<string, {
     date: string;
     patientRegistrations: number;
@@ -87,15 +99,17 @@ overviewRoutes.get("/overview", async (c) => {
     if (point) point.patientRegistrations += 1;
   }
   for (const consultation of consultations) {
-    const date = String(consultation.created_at ?? "").slice(0, 10);
-    const point = trendByDate.get(date);
-    if (!point) continue;
-    point.consultationRequests += 1;
-    if (consultation.status === "completed") {
-      point.completedConsultations += 1;
-      point.revenuePaise += Number(consultation.platform_fee_paise ?? 0);
-      point.gtvPaise += Number(consultation.patient_price_paise ?? 0);
-    }
+    const requestDate = String(consultation.created_at ?? "").slice(0, 10);
+    const requestPoint = trendByDate.get(requestDate);
+    if (requestPoint) requestPoint.consultationRequests += 1;
+  }
+  for (const consultation of completedConsultationsInWindow) {
+    const completedDate = String(consultation.completed_at ?? "").slice(0, 10);
+    const completedPoint = trendByDate.get(completedDate);
+    if (!completedPoint) continue;
+    completedPoint.completedConsultations += 1;
+    completedPoint.revenuePaise += Number(consultation.platform_fee_paise ?? 0);
+    completedPoint.gtvPaise += Number(consultation.patient_price_paise ?? 0);
   }
   const dailyTrends = Array.from(trendByDate.values());
 
@@ -183,7 +197,7 @@ overviewRoutes.get("/overview", async (c) => {
     },
     trends: {
       windowDays: 14,
-      sourceSampleLimits: { patientProfiles: 1000, consultations: 1000 },
+      sourceSampleLimits: { patientProfiles: 1000, consultations: 1000, completedConsultations: 1000 },
       daily: dailyTrends,
     },
     distributions: {
