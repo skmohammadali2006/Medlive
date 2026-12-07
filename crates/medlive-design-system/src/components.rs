@@ -1154,9 +1154,11 @@ pub fn OnboardingCarousel(
                         decoding: "async",
                     }
                     div { class: "ml-onboarding-hero-fade" }
-                    div { class: "ml-onboarding-spec",
-                        span { class: if doctor_variant { "ml-onboarding-spec-dot is-doctor" } else { "ml-onboarding-spec-dot" } }
-                        span { "{slide.spec_chip}" }
+                    if !slide.spec_chip.trim().is_empty() {
+                        div { class: "ml-onboarding-spec",
+                            span { class: if doctor_variant { "ml-onboarding-spec-dot is-doctor" } else { "ml-onboarding-spec-dot" } }
+                            span { "{slide.spec_chip}" }
+                        }
                     }
                 }
                 div { class: "ml-onboarding-sheet",
