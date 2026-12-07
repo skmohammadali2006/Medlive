@@ -3465,7 +3465,8 @@ impl SupabaseClient {
         }
         let valid_session = self.refresh_if_expiring(session).await?;
 
-        let (mut ai_response, mut specialty, mut urgency) = build_carecore_ai_triage(cleaned);
+        let (_, mut specialty, mut urgency) = build_carecore_ai_triage(cleaned);
+        let ai_response: String;
         let mut model_name = default_ai_model();
 
         let ai_url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "carecore-ai")

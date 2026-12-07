@@ -1078,7 +1078,7 @@ pub fn ContactPage(
 }
 
 /// Slide definition for the editorial 3-slide first-time onboarding showcase.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct OnboardingSlide {
     pub title: String,
     pub description: String,
@@ -1099,6 +1099,7 @@ pub fn OnboardingCarousel(
 ) -> Element {
     let mut active_idx = use_signal(|| 0usize);
     let mut touch_start_x = use_signal(|| None::<f64>);
+    let mut touch_last_x = use_signal(|| None::<f64>);
     let total = slides.len().max(1);
     let idx = active_idx().min(total - 1);
     let current = slides.get(idx).cloned();
@@ -1109,21 +1110,27 @@ pub fn OnboardingCarousel(
             class: "ml-onboarding-shell",
             ontouchstart: move |evt| {
                 if let Some(t) = evt.touches().first() {
-                    touch_start_x.set(Some(t.client_coordinates().x));
+                    let x = t.client_coordinates().x;
+                    touch_start_x.set(Some(x));
+                    touch_last_x.set(Some(x));
                 }
             },
-            ontouchend: move |evt| {
-                if let Some(start_x) = *touch_start_x.peek() {
-                    if let Some(t) = evt.changed_touches().first() {
-                        let dx = t.client_coordinates().x - start_x;
-                        if dx < -42.0 && idx + 1 < total {
-                            active_idx.set(idx + 1);
-                        } else if dx > 42.0 && idx > 0 {
-                            active_idx.set(idx - 1);
-                        }
+            ontouchmove: move |evt| {
+                if let Some(t) = evt.touches().first() {
+                    touch_last_x.set(Some(t.client_coordinates().x));
+                }
+            },
+            ontouchend: move |_| {
+                if let (Some(start_x), Some(end_x)) = (*touch_start_x.peek(), *touch_last_x.peek()) {
+                    let dx = end_x - start_x;
+                    if dx < -42.0 && idx + 1 < total {
+                        active_idx.set(idx + 1);
+                    } else if dx > 42.0 && idx > 0 {
+                        active_idx.set(idx - 1);
                     }
                 }
                 touch_start_x.set(None);
+                touch_last_x.set(None);
             },
             if let Some(slide) = current {
                 div { class: "ml-onboarding-hero",
