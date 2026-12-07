@@ -493,7 +493,6 @@ begin
   from public.doctor_profiles p
   where p.verification_status = 'verified'
     and p.is_accepting_requests = true
-    and p.is_online = true
     and (
       v_request.specialty is null
       or exists (
@@ -556,8 +555,7 @@ begin
     from public.doctor_profiles p
     where p.verification_status = 'verified'
       and p.is_accepting_requests = true
-      and p.is_online = true
-      and (
+        and (
         v_request.specialty is null
         or exists (
           select 1 from public.doctor_specialties s
