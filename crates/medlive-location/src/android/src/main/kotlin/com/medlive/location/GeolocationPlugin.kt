@@ -1238,6 +1238,25 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
+  fun hasCompletedOnboarding(): Int {
+    return try {
+      val prefs = activity.applicationContext.getSharedPreferences("medlive_ui_prefs_v1", Activity.MODE_PRIVATE)
+      if (prefs.getBoolean("onboarding_done_v1", false)) 1 else 0
+    } catch (_: Exception) {
+      0
+    }
+  }
+
+  fun markCompletedOnboarding(): Int {
+    return try {
+      val prefs = activity.applicationContext.getSharedPreferences("medlive_ui_prefs_v1", Activity.MODE_PRIVATE)
+      prefs.edit().putBoolean("onboarding_done_v1", true).apply()
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
   companion object {
     @Volatile
     private var activeActivityRef: java.lang.ref.WeakReference<Activity>? = null

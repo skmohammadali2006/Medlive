@@ -6,9 +6,9 @@ use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
     BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    LiveAudioTranscriberCard, PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow,
-    SectionHeading, StatusPill, SvgIcon, TranscriptSummaryView, TranscriptTurnView,
-    CLINICAL_CONCERNS,
+    LiveAudioTranscriberCard, OnboardingCarousel, OnboardingSlide, PeekBannerItem, PeekBannerTone,
+    PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill, SvgIcon,
+    TranscriptSummaryView, TranscriptTurnView, CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
@@ -438,6 +438,7 @@ fn App() -> Element {
         SupabaseClient::new(&doctor_url, &doctor_key)
     });
     let mut screen = use_signal(|| Screen::Welcome);
+    let mut onboarding_open = use_signal(|| false);
     let mut selected = use_signal(|| UserTab::Home);
     let mut language = use_signal(|| "en".to_string());
     let mut info_page = use_signal(|| None::<String>);
@@ -557,6 +558,13 @@ fn App() -> Element {
         let client = api.read().as_ref().ok().cloned();
         spawn(async move {
             let stored = SecureSessionStore::load_async().await.ok().flatten();
+            if stored.is_none() {
+                if !medlive_location::has_completed_onboarding_async().await {
+                    onboarding_open.set(true);
+                }
+            } else {
+                medlive_location::mark_completed_onboarding_async().await;
+            }
             if let (Some(client), Some(serialized)) = (client, stored) {
                 if let Some((saved_session, cached_profile)) = decode_stored_patient_bundle(&serialized) {
                     let cached_profile = cached_profile.filter(|p| p.id == saved_session.user.id);
@@ -3148,7 +3156,7 @@ fn App() -> Element {
         UserTab::Activity => rsx! {
             section { class: "ml-main is-subtab",
                 div { class: "ml-page-top",
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Consultation activity.")} }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Consultant Activity")} }
                 }
                 {render_live_call_banner()}
                 if let Some(message) = request_notice() {
@@ -4566,6 +4574,44 @@ fn App() -> Element {
                         img { class: "ml-splash-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
                         span { class: "ml-splash-title is-patient", "MedLive" }
                     }
+                }
+            } else if screen() != Screen::Main && onboarding_open() {
+                OnboardingCarousel {
+                    brand_title: "MedLive".to_string(),
+                    slides: vec![
+                        OnboardingSlide {
+                            eyebrow: crate::i18n::tr(&language(), "STEP 1 OF 3").to_string(),
+                            title: crate::i18n::tr(&language(), "Verified Doctors in Minutes").to_string(),
+                            description: crate::i18n::tr(&language(), "Connect over private audio consultations with nearby verified clinicians whenever care can't wait.").to_string(),
+                            badge: crate::i18n::tr(&language(), "24/7 Doctor Matching").to_string(),
+                            icon: ClinicalIcon::PhoneCall,
+                        },
+                        OnboardingSlide {
+                            eyebrow: crate::i18n::tr(&language(), "STEP 2 OF 3").to_string(),
+                            title: crate::i18n::tr(&language(), "Live Transcripts & Signed Rx").to_string(),
+                            description: crate::i18n::tr(&language(), "Multilingual call speech notes and tamper-verified digital prescription PDFs saved straight to your Health Vault.").to_string(),
+                            badge: crate::i18n::tr(&language(), "EN · हिन्दी · বাংলা").to_string(),
+                            icon: ClinicalIcon::Prescription,
+                        },
+                        OnboardingSlide {
+                            eyebrow: crate::i18n::tr(&language(), "STEP 3 OF 3").to_string(),
+                            title: crate::i18n::tr(&language(), "CareCore AI, Q&A & Walk&Earn").to_string(),
+                            description: crate::i18n::tr(&language(), "Ask CareCore AI for instant symptom triage, browse free doctor Q&A, and earn wallet credits by walking daily.").to_string(),
+                            badge: crate::i18n::tr(&language(), "AI Triage + Step Rewards").to_string(),
+                            icon: ClinicalIcon::Sparkles,
+                        },
+                    ],
+                    doctor_variant: false,
+                    skip_label: crate::i18n::tr(&language(), "Skip").to_string(),
+                    back_label: crate::i18n::tr(&language(), "Back").to_string(),
+                    next_label: crate::i18n::tr(&language(), "Next").to_string(),
+                    done_label: crate::i18n::tr(&language(), "Get Started").to_string(),
+                    on_finish: move |_| {
+                        onboarding_open.set(false);
+                        spawn(async move {
+                            medlive_location::mark_completed_onboarding_async().await;
+                        });
+                    },
                 }
             } else if screen() == Screen::Main {
                 if selected() == UserTab::Home && info_page().is_none() && !carecore_open() && !qa_open() && !wallet_open() && !walk_open() {

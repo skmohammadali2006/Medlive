@@ -695,6 +695,20 @@ mod android_bridge {
     ) -> std::result::Result<i32, String> {
         call_i32_method(plugin, "setAudioCommunicationModeJson", Some(&config_json))
     }
+
+    #[allow(non_snake_case)]
+    pub(super) fn hasCompletedOnboarding(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "hasCompletedOnboarding", None)
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn markCompletedOnboarding(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "markCompletedOnboarding", None)
+    }
 }
 
 /// Live GPS position with human-readable locality label.
@@ -1204,6 +1218,60 @@ pub async fn schedule_walk_reminder_async(
     {
         let _ = daily_goal;
         WalkReminderSettings { enabled, hour, minute }
+    }
+}
+
+static ONBOARDING_COMPLETED_FALLBACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Returns whether this app installation has completed or skipped first-time onboarding.
+pub async fn has_completed_onboarding_async() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-onboard-get".to_string())
+            .spawn(move || {
+                let done = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::hasCompletedOnboarding(&p).ok())
+                    == Some(1);
+                let _ = sender.send(done);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        receiver.await.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        ONBOARDING_COMPLETED_FALLBACK.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Persists completion of the 3-slide first-time onboarding flow on this device.
+pub async fn mark_completed_onboarding_async() {
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("medlive-onboard-set".to_string())
+            .spawn(move || {
+                let ok = GeolocationPlugin::new()
+                    .ok()
+                    .and_then(|p| android_bridge::markCompletedOnboarding(&p).ok())
+                    == Some(1);
+                let _ = sender.send(ok);
+            })
+            .is_ok()
+        {
+            let _ = receiver.await;
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        ONBOARDING_COMPLETED_FALLBACK.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

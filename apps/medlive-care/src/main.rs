@@ -2,9 +2,9 @@ use dioxus::prelude::*;
 use medlive_design_system::{
     clinical_stylesheet, BentoHeroTile, BentoSubTile, BottomTabButton, ChatBubble, ClinicalIcon,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, InformationPage,
-    LiveAudioTranscriberCard, MetricCard, PeekBannerItem, PeekBannerTone, PeekLiveBannerRail,
-    AccountMenuRow, SectionHeading, StatusPill, SvgIcon, TranscriptSummaryView,
-    TranscriptTurnView,
+    LiveAudioTranscriberCard, MetricCard, OnboardingCarousel, OnboardingSlide,
+    OnlineStatusMorphSwitch, PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow,
+    SectionHeading, StatusPill, SvgIcon, TranscriptSummaryView, TranscriptTurnView,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::AudioCallSession;
@@ -703,6 +703,7 @@ fn App() -> Element {
     let mut registered_push_user = use_signal(|| None::<String>);
     let mut registered_fcm_token = use_signal(|| None::<String>);
     let mut request_action_busy = use_signal(|| false);
+    let mut onboarding_open = use_signal(|| false);
     let mut is_signup = use_signal(|| false);
     let mut consent_accepted = use_signal(|| false);
     let mut notice = use_signal(String::new);
@@ -726,6 +727,13 @@ fn App() -> Element {
         let auth_client = client.read().as_ref().cloned();
         spawn(async move {
             let stored = SecureSessionStore::load_async().await.ok().flatten();
+            if stored.is_none() {
+                if !medlive_location::has_completed_onboarding_async().await {
+                    onboarding_open.set(true);
+                }
+            } else {
+                medlive_location::mark_completed_onboarding_async().await;
+            }
             if let (Some(auth_client), Some(serialized)) = (auth_client, stored) {
                 if let Some((saved_session, cached_profile)) = decode_stored_doctor_bundle(&serialized) {
                     let has_cached_profile = cached_profile.is_some();
@@ -1520,6 +1528,40 @@ fn App() -> Element {
                             on_back: move |_| { info_page.set(None); },
                         }
                     }
+                } else if onboarding_open() {
+                    OnboardingCarousel {
+                        brand_title: "MedLive Care".to_string(),
+                        slides: vec![
+                            OnboardingSlide {
+                                eyebrow: "STEP 1 OF 3".to_string(),
+                                title: "Instant Patient Dispatch".to_string(),
+                                description: "Toggle Online in one tap to receive nearby audio consultation requests backed by verified wallet pre-authorization.".to_string(),
+                                badge: "Priority Queue Dispatch".to_string(),
+                                icon: ClinicalIcon::Stethoscope,
+                            },
+                            OnboardingSlide {
+                                eyebrow: "STEP 2 OF 3".to_string(),
+                                title: "Live Multilingual Consultation Room".to_string(),
+                                description: "Run crisp audio calls with real-time EN, বাংলা & हिन्दी transcription, structured SOAP notes, and file chat.".to_string(),
+                                badge: "Audio + Live Transcriber".to_string(),
+                                icon: ClinicalIcon::Mic,
+                            },
+                            OnboardingSlide {
+                                eyebrow: "STEP 3 OF 3".to_string(),
+                                title: "Signed Rx PDFs & Payouts".to_string(),
+                                description: "Sign tamper-evident prescriptions with your council seal and track settled consultation earnings directly to UPI or bank.".to_string(),
+                                badge: "Verified MD Workflow".to_string(),
+                                icon: ClinicalIcon::Prescription,
+                            },
+                        ],
+                        doctor_variant: true,
+                        on_finish: move |_| {
+                            onboarding_open.set(false);
+                            spawn(async move {
+                                medlive_location::mark_completed_onboarding_async().await;
+                            });
+                        },
+                    }
                 } else {
                     main { class: "ml-care-main",
                         div { class: "ml-auth-main ml-care-auth-main",
@@ -1685,6 +1727,40 @@ fn App() -> Element {
                             page: page_name,
                             on_back: move |_| { info_page.set(None); },
                         }
+                    }
+                } else if onboarding_open() {
+                    OnboardingCarousel {
+                        brand_title: "MedLive Care".to_string(),
+                        slides: vec![
+                            OnboardingSlide {
+                                eyebrow: "STEP 1 OF 3".to_string(),
+                                title: "Instant Patient Dispatch".to_string(),
+                                description: "Toggle Online in one tap to receive nearby audio consultation requests backed by verified wallet pre-authorization.".to_string(),
+                                badge: "Priority Queue Dispatch".to_string(),
+                                icon: ClinicalIcon::Stethoscope,
+                            },
+                            OnboardingSlide {
+                                eyebrow: "STEP 2 OF 3".to_string(),
+                                title: "Live Multilingual Consultation Room".to_string(),
+                                description: "Run crisp audio calls with real-time EN, বাংলা & हिन्दी transcription, structured SOAP notes, and file chat.".to_string(),
+                                badge: "Audio + Live Transcriber".to_string(),
+                                icon: ClinicalIcon::Mic,
+                            },
+                            OnboardingSlide {
+                                eyebrow: "STEP 3 OF 3".to_string(),
+                                title: "Signed Rx PDFs & Payouts".to_string(),
+                                description: "Sign tamper-evident prescriptions with your council seal and track settled consultation earnings directly to UPI or bank.".to_string(),
+                                badge: "Verified MD Workflow".to_string(),
+                                icon: ClinicalIcon::Prescription,
+                            },
+                        ],
+                        doctor_variant: true,
+                        on_finish: move |_| {
+                            onboarding_open.set(false);
+                            spawn(async move {
+                                medlive_location::mark_completed_onboarding_async().await;
+                            });
+                        },
                     }
                 } else {
                     header { class: "ml-care-topbar",
@@ -4617,11 +4693,10 @@ fn App() -> Element {
                                     tone: Some("warning".to_string()),
                                 }
                             }
-                            button {
-                                class: if is_online { "ml-duty-switch is-online" } else { "ml-duty-switch" },
+                            OnlineStatusMorphSwitch {
+                                online: is_online,
                                 disabled: current_profile.verification_status != "verified" || loading(),
-                                aria_label: if is_online { "Go offline" } else { "Go online" },
-                                onclick: move |_| {
+                                on_toggle: move |_| {
                                     let c = client.read().as_ref().cloned(); let s = session(); let next = !is_online;
                                     loading.set(true); error.set(String::new());
                                     spawn(async move {
@@ -4646,10 +4721,6 @@ fn App() -> Element {
                                         loading.set(false);
                                     });
                                 },
-                                div { class: "ml-duty-switch-track",
-                                    div { class: "ml-duty-switch-thumb" }
-                                }
-                                span { class: "ml-duty-switch-label", if is_online { "Online" } else { "Offline" } }
                             }
                         }
                     }

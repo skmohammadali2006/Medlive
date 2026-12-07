@@ -1047,3 +1047,154 @@ pub fn ContactPage(
         }
     }
 }
+
+/// Slide definition for the animated 3-slide first-time onboarding flow.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OnboardingSlide {
+    pub eyebrow: String,
+    pub title: String,
+    pub description: String,
+    pub badge: String,
+    pub icon: ClinicalIcon,
+}
+
+/// First-time user 3-slide animated onboarding carousel preserving MedLive's exact color tokens.
+#[component]
+pub fn OnboardingCarousel(
+    brand_title: String,
+    slides: Vec<OnboardingSlide>,
+    #[props(default = false)] doctor_variant: bool,
+    #[props(default = "Skip".to_string())] skip_label: String,
+    #[props(default = "Back".to_string())] back_label: String,
+    #[props(default = "Next".to_string())] next_label: String,
+    #[props(default = "Get Started".to_string())] done_label: String,
+    on_finish: EventHandler<()>,
+) -> Element {
+    let mut active_idx = use_signal(|| 0usize);
+    let total = slides.len().max(1);
+    let idx = active_idx().min(total - 1);
+    let current = slides.get(idx).cloned();
+    let is_last = idx + 1 >= total;
+
+    rsx! {
+        div { class: "ml-onboarding-shell",
+            div { class: "ml-onboarding-topbar",
+                div { class: "ml-onboarding-brand",
+                    SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 18 }
+                    span { "{brand_title}" }
+                }
+                button {
+                    r#type: "button",
+                    class: "ml-onboarding-skip",
+                    onclick: move |_| on_finish.call(()),
+                    "{skip_label}"
+                }
+            }
+            if let Some(slide) = current {
+                div { class: "ml-onboarding-stage",
+                    div {
+                        key: "onboard-slide-{idx}",
+                        class: "ml-onboarding-card",
+                        div { class: if doctor_variant { "ml-onboarding-halo is-doctor" } else { "ml-onboarding-halo" },
+                            SvgIcon { icon: slide.icon, size: 42 }
+                        }
+                        span { class: "ml-onboarding-eyebrow", "{slide.eyebrow}" }
+                        h1 { class: "ml-onboarding-title", "{slide.title}" }
+                        p { class: "ml-onboarding-copy", "{slide.description}" }
+                        div { class: "ml-onboarding-badge",
+                            SvgIcon { icon: ClinicalIcon::Sparkles, size: 14 }
+                            span { "{slide.badge}" }
+                        }
+                    }
+                }
+            }
+            div { class: "ml-onboarding-footer",
+                div { class: "ml-onboarding-dots", role: "tablist",
+                    for dot_i in 0..total {
+                        {
+                            let is_cur = dot_i == idx;
+                            rsx! {
+                                button {
+                                    key: "onboard-dot-{dot_i}",
+                                    r#type: "button",
+                                    role: "tab",
+                                    aria_selected: is_cur,
+                                    aria_label: format!("Slide {}", dot_i + 1),
+                                    class: if is_cur { "ml-onboarding-dot is-active" } else { "ml-onboarding-dot" },
+                                    onclick: move |_| active_idx.set(dot_i),
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "ml-onboarding-actions",
+                    if idx > 0 {
+                        button {
+                            r#type: "button",
+                            class: "ml-button ml-button--secondary",
+                            style: "flex:1;",
+                            onclick: move |_| active_idx.set(idx.saturating_sub(1)),
+                            "{back_label}"
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "ml-button ml-button--primary",
+                        style: if idx > 0 { "flex:2;" } else { "width:100%;" },
+                        onclick: move |_| {
+                            if is_last {
+                                on_finish.call(());
+                            } else {
+                                active_idx.set((idx + 1).min(total - 1));
+                            }
+                        },
+                        if is_last { "{done_label}" } else { "{next_label}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/*
+ * From Uiverse.io by Shoh2008 - https://uiverse.io/Shoh2008/brown-bulldog-12
+ * MIT License, Copyright (c) Shoh2008 (c0der)
+ */
+#[component]
+pub fn OnlineStatusMorphSwitch(
+    online: bool,
+    disabled: bool,
+    #[props(default = "Online".to_string())] online_label: String,
+    #[props(default = "Offline".to_string())] offline_label: String,
+    on_toggle: EventHandler<()>,
+) -> Element {
+    let status_text = if online { online_label } else { offline_label };
+    let aria = if online { "Go offline" } else { "Go online" };
+    rsx! {
+        div { class: "ml-online-morph-control",
+            div { class: "ml-online-morph-wrapper",
+                input {
+                    r#type: "checkbox",
+                    class: "ml-online-morph-input",
+                    checked: online,
+                    disabled: disabled,
+                    aria_label: "{aria}",
+                    onchange: move |_| {
+                        if !disabled {
+                            on_toggle.call(());
+                        }
+                    },
+                }
+            }
+            span {
+                class: if online { "ml-online-morph-label is-online" } else { "ml-online-morph-label" },
+                onclick: move |_| {
+                    if !disabled {
+                        on_toggle.call(());
+                    }
+                },
+                "{status_text}"
+            }
+        }
+    }
+}

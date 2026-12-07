@@ -84,13 +84,17 @@ Deno.serve(async (req: Request) => {
 
   const apiKey = Deno.env.get("GEMINI_API_KEY")?.trim();
   if (!apiKey) {
-    return reply(200, {
+    return reply(503, {
       configured: false,
-      model: "carecore-ai-triage-v1",
+      error: "GEMINI_API_KEY secret is missing in Doctor Supabase Edge Function secrets.",
+      model: "gemini-unconfigured",
     });
   }
 
-  const model = Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() || "gemini-2.5-flash";
+  const model =
+    Deno.env.get("GEMINI_AI_MODEL")?.trim() ||
+    Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() ||
+    "gemini-2.5-flash";
   const historyBlock = history
     .map((h: unknown) => {
       const item = (h ?? {}) as Record<string, unknown>;
@@ -104,57 +108,123 @@ Deno.serve(async (req: Request) => {
   const systemPrompt = [
     "You are CareCore AI, Medlive's warm, medically accurate clinical triage health assistant in India.",
     "Guidelines:",
-    "- Answer the user's specific question directly and clearly in simple patient-friendly language.",
+    "- Answer the user's specific question directly, thoroughly, and clearly in patient-friendly language.",
     "- Respond in the SAME language the user typed in (English, বাংলা / Bengali, or हिन्दी / Hindi); if unclear, use language code hint: " + appLanguage + ".",
     "- Give practical safe home-care guidance, ask 1-2 helpful clarifying things to notice, and clearly list red-flag symptoms (calling 112 immediately if life-threatening like chest pain, stroke signs, or severe breathing difficulty).",
     "- NEVER prescribe schedule-H/restricted prescription medicines or replace a doctor.",
     `- Pick the best specialty strictly from: ${VALID_SPECIALTIES.join(", ")}.`,
     "- Return strict JSON matching: {\"response\": string, \"specialty\": string, \"urgency\": \"routine\"|\"soon\"|\"urgent\"}.",
-    "- Keep response concise (3-6 sentences, easy to read on mobile).",
+    "- Keep response focused (3-6 sentences, easy to read on mobile).",
   ].join("\n");
 
   const userContent = historyBlock
     ? `Recent conversation context:\n${historyBlock}\n\nNew patient question: ${prompt}`
     : `Patient question: ${prompt}`;
 
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const callGemini = async (includeThinkingBudget: boolean) => {
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.35,
+      responseMimeType: "application/json",
+    };
+    if (includeThinkingBudget) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+    return await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userContent}` }] }],
+        generationConfig,
+      }),
+      signal: AbortSignal.timeout(25000),
+    });
+  };
+
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userContent}` }] }],
-          generationConfig: { temperature: 0.3, responseMimeType: "application/json" },
-        }),
-        signal: AbortSignal.timeout(15000),
-      },
-    );
+    let res = await callGemini(true);
+    if (res.status === 400) {
+      const errPreview = await res.text().catch(() => "");
+      if (/thinking/i.test(errPreview)) {
+        res = await callGemini(false);
+      } else {
+        console.error("CareCore Gemini HTTP error:", res.status, errPreview.slice(0, 240));
+        return reply(502, {
+          configured: true,
+          error: `Gemini API rejected request (${res.status}).`,
+          model,
+        });
+      }
+    }
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
-      console.error("CareCore Gemini HTTP error:", res.status, detail.slice(0, 200));
-      return reply(200, { configured: true, fallback: true, model });
+      console.error("CareCore Gemini HTTP error:", res.status, detail.slice(0, 240));
+      let msg = `Gemini API error (${res.status}).`;
+      try {
+        const parsedErr = JSON.parse(detail);
+        if (parsedErr?.error?.message) msg = `Gemini API: ${String(parsedErr.error.message).slice(0, 140)}`;
+      } catch {}
+      return reply(502, { configured: true, error: msg, model });
     }
+
     const payload = await res.json();
-    const raw = payload?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-    const parsed = JSON.parse(raw) as {
-      response?: string;
-      specialty?: string;
-      urgency?: string;
-    };
-    const answer = String(parsed.response ?? "").trim();
-    if (!answer) {
-      return reply(200, { configured: true, fallback: true, model });
+    const parts = Array.isArray(payload?.candidates?.[0]?.content?.parts)
+      ? payload.candidates[0].content.parts
+      : [];
+    const raw = parts
+      .filter((p: Record<string, unknown>) => !p?.thought && typeof p?.text === "string")
+      .map((p: Record<string, unknown>) => String(p.text))
+      .join("\n")
+      .trim();
+
+    if (!raw) {
+      return reply(502, { configured: true, error: "Gemini returned an empty response.", model });
     }
+
+    const stripped = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    const jsonStart = stripped.indexOf("{");
+    const jsonEnd = stripped.lastIndexOf("}");
+    const jsonSlice = jsonStart >= 0 && jsonEnd > jsonStart ? stripped.slice(jsonStart, jsonEnd + 1) : stripped;
+
+    let answer = "";
+    let specialtyRaw: unknown = input.specialty_hint ?? "General Medicine";
+    let urgencyRaw: unknown = "routine";
+    try {
+      const parsed = JSON.parse(jsonSlice) as {
+        response?: string;
+        answer?: string;
+        reply?: string;
+        specialty?: string;
+        urgency?: string;
+      };
+      answer = String(parsed.response ?? parsed.answer ?? parsed.reply ?? "").trim();
+      specialtyRaw = parsed.specialty ?? specialtyRaw;
+      urgencyRaw = parsed.urgency ?? urgencyRaw;
+    } catch {
+      const textMatch = stripped.match(/"response"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+      answer = textMatch
+        ? textMatch[1].replace(/\\"/g, "\"").replace(/\\n/g, "\n").trim()
+        : (stripped.startsWith("{") ? "" : stripped);
+    }
+
+    if (!answer) {
+      return reply(502, { configured: true, error: "Gemini response could not be read.", model });
+    }
+
     return reply(200, {
       configured: true,
       response: answer.slice(0, 3500),
-      specialty: normalizeSpecialty(parsed.specialty),
-      urgency: normalizeUrgency(parsed.urgency),
+      specialty: normalizeSpecialty(specialtyRaw),
+      urgency: normalizeUrgency(urgencyRaw),
       model,
     });
   } catch (err) {
     console.error("CareCore AI error:", err);
-    return reply(200, { configured: true, fallback: true, model });
+    return reply(502, {
+      configured: true,
+      error: err instanceof Error ? err.message : "Could not reach Gemini API.",
+      model,
+    });
   }
 });
