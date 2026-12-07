@@ -135,24 +135,18 @@ async function transcribeWithGemini(
       temperature: 0.1,
       responseMimeType: "application/json",
     };
-    if (includeThinkingBudget) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    // Keep the first attempt in JSON mode. Some provider/model combinations reject
+    // optional generation settings for audio inputs, so retry once with provider defaults.
+    if (includeJsonMode) {
+      requestBody.generationConfig = {
+        temperature: 0.1,
+        responseMimeType: "application/json",
+      };
     }
     return await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: prompt },
-              { inlineData: { mimeType, data: audioBase64 } },
-            ],
-          },
-        ],
-        generationConfig,
-      }),
+      body: JSON.stringify(requestBody),
       signal: AbortSignal.timeout(25000),
     });
   };
