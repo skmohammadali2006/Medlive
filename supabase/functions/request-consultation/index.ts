@@ -492,9 +492,18 @@ Deno.serve(async (req: Request) => {
   const profile = profiles?.[0];
   if (!profile?.full_name) return reply(403, { error: "Complete your patient profile before requesting a consultation." });
 
-  const requestType = "standard";
+  const rawRequestType = typeof input.request_type === "string"
+    ? input.request_type.trim().toLowerCase()
+    : typeof input.requestType === "string"
+      ? input.requestType.trim().toLowerCase()
+      : "standard";
+  if (rawRequestType !== "standard" && rawRequestType !== "emergency") {
+    return reply(400, { error: "Choose a valid consultation type.", code: "INVALID_REQUEST_TYPE" });
+  }
+  const requestType = rawRequestType;
   const immediateDispatch = true;
-  const allowSpecialtyFallback = input.allow_specialty_fallback !== false;
+  // Specialty fallback is opt-in. The database keeps it within coverage and general-medicine scope.
+  const allowSpecialtyFallback = input.allow_specialty_fallback === true;
   const specialty = typeof input.specialty === "string" ? input.specialty.trim().slice(0, 80) : "";
   const symptoms = typeof input.symptoms_summary === "string" ? input.symptoms_summary.trim().slice(0, 4000) : "";
   const latitude = input.patient_latitude == null ? null : Number(input.patient_latitude);
