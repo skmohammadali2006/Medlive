@@ -1179,16 +1179,17 @@ Deno.serve(async (req: Request) => {
           console.error("Prescription push dispatch warning:", err);
         }
       }
-      return response(200, { prescription: issued });
+      const { pdf_storage_path: _internalPdfStoragePath, ...patientSafePrescription } = issued;
+      return response(200, { prescription: patientSafePrescription });
     }
 
     if (action === "list-patient-prescriptions") {
       if (participant.role !== "patient") return response(403, { error: "Patient account required." });
       const rows = await doctorRows("prescriptions", {
-        select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_storage_path",
+        select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_sha256",
         patient_id: `eq.${participant.id}`,
         status: "eq.signed",
-        order: "created_at.desc",
+        order: "signed_at.desc,created_at.desc",
         limit: "100",
       });
       return response(200, { prescriptions: rows });
