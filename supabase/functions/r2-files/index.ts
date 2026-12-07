@@ -168,6 +168,13 @@ async function deletePatientVaultIndexRow(recordId: string, patientId: string) {
   ).catch(() => {});
 }
 
+function isPatientVaultObjectKey(key: string, patientId: string) {
+  const prefix = `patients/${patientId}/records/`;
+  if (!key.startsWith(prefix) || key.startsWith("/") || key.includes("\\\\")) return false;
+  const segments = key.split("/");
+  return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
 async function verifyActiveConsultationForDoctor(consultationId: string, doctorId: string) {
   if (!/^[0-9a-f-]{36}$/i.test(consultationId)) {
     throw new Error("A valid consultation ID is required.");
@@ -182,15 +189,20 @@ async function verifyActiveConsultationForDoctor(consultationId: string, doctorI
   if (!consultation) {
     throw new Error("Consultation not found for this clinician.");
   }
+
+  // Access is granted only while this clinician's exact patient call is connected.
+  // Accepted/in-progress consultation status alone is not proof of an active call.
   const calls = await doctorRows("audio_call_sessions", {
     consultation_id: `eq.${consultationId}`,
-    status: "in.(ringing,connected,active)",
-    select: "id,status",
+    doctor_id: `eq.${doctorId}`,
+    patient_id: `eq.${consultation.patient_id}`,
+    status: "eq.connected",
+    started_at: "not.is.null",
+    ended_at: "is.null",
+    select: "id,status,started_at,ended_at",
     limit: "1",
   }).catch(() => []);
-  const statusStr = String(consultation.status ?? "");
-  const isActiveCall = Array.isArray(calls) && calls.length > 0;
-  const vaultUnlocked = statusStr === "in_progress" || statusStr === "accepted" || isActiveCall;
+  const vaultUnlocked = Array.isArray(calls) && calls.length > 0;
   return {
     consultation,
     patientId: String(consultation.patient_id ?? ""),
@@ -1545,7 +1557,7 @@ Deno.serve(async (req: Request) => {
 
       let key = "";
       if (kind === "patient_vault") {
-        if (storagePathArg && storagePathArg.startsWith(`patients/${patientId}/records/`)) {
+        if (storagePathArg && isPatientVaultObjectKey(storagePathArg, patientId)) {
           key = storagePathArg;
         } else if (/^[0-9a-f-]{36}$/i.test(itemId)) {
           const indexed = await doctorRows("patient_health_vault_index", {
@@ -1554,7 +1566,12 @@ Deno.serve(async (req: Request) => {
             select: "storage_path",
             limit: "1",
           }).catch(() => []);
-          key = indexed?.[0]?.storage_path ?? "";
+          const indexedKey = typeof indexed?.[0]?.storage_path === "string"
+            ? indexed[0].storage_path
+            : "";
+          if (isPatientVaultObjectKey(indexedKey, patientId)) {
+            key = indexedKey;
+          }
         }
       } else if (kind === "prior_prescription") {
         const rxRows = await doctorRows("prescriptions", {
