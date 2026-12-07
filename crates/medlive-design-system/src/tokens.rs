@@ -3953,7 +3953,9 @@ input[type="file"] {{
   inset: 0;
   z-index: 10000;
   width: 100vw;
+  height: 100vh;
   height: 100dvh;
+  min-height: 100vh;
   min-height: 100svh;
   max-height: 100dvh;
   max-width: none;
