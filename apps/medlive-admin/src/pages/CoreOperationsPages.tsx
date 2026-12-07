@@ -12,7 +12,7 @@ interface OverviewResponse {
   stats: Record<string, number>;
   trends?: {
     windowDays: number;
-    sourceSampleLimits: { patientProfiles: number; consultations: number };
+    sourceSampleLimits: { patientProfiles: number; consultations: number; completedConsultations: number };
     daily: Array<{
       date: string;
       patientRegistrations: number;
