@@ -3912,7 +3912,7 @@ fn App() -> Element {
                                                                                                 if let Some(instr) = prx.instructions.as_ref().filter(|s| !s.trim().is_empty()) {
                                                                                                     span { class: "ml-small", "Advice: {instr}" }
                                                                                                 }
-                                                                                                if prx.pdf_storage_path.is_some() {
+                                                                                                if prx.status == "signed" {
                                                                                                     button {
                                                                                                         r#type: "button",
                                                                                                         class: "ml-button ml-button--secondary",

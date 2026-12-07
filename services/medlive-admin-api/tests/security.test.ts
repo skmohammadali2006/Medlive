@@ -3,7 +3,7 @@ import { hasPermission, ROLE_PERMISSION_MATRIX } from "@medlive/admin-shared";
 import app from "../src/index";
 import { redactSensitiveValues } from "../src/clients/supabase";
 import type { Env } from "../src/env";
-import { verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
+import { createAccessSessionId, hasBiometricMfaEvidence, verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
 import {
   AuthorizationError,
   assertCanDecideApproval,
@@ -48,6 +48,28 @@ describe("Medlive Admin Security & RBAC", () => {
     expect(hasPermission(ROLE_PERMISSION_MATRIX.finance_admin, "ai.config_change")).toBe(false);
     expect(hasPermission(ROLE_PERMISSION_MATRIX.owner_root, "security.team_manage")).toBe(true);
     expect(ROLE_PERMISSION_MATRIX.analyst).not.toContain("records.view_restricted");
+  });
+
+  it("derives a stable opaque session ID when Cloudflare omits the optional jti claim", async () => {
+    const token = "header.payload.signature";
+    const first = await createAccessSessionId(token);
+    const second = await createAccessSessionId(token);
+    const other = await createAccessSessionId("different.header.signature");
+
+    expect(first).toMatch(/^cf-jwt-sha256:[a-f0-9]{64}$/);
+    expect(first).toBe(second);
+    expect(first).not.toBe(other);
+    expect(await createAccessSessionId(token, "cloudflare-jti-123")).toBe("cloudflare-jti-123");
+  });
+
+  it("recognizes only documented biometric identity-provider AMR values", () => {
+    for (const method of ["face", "fpt", "iris", "retina", "vbm"]) {
+      expect(hasBiometricMfaEvidence([method])).toBe(true);
+    }
+    for (const method of ["otp", "swk", "hwk", "mfa", "webauthn", "fido"]) {
+      expect(hasBiometricMfaEvidence([method])).toBe(false);
+    }
+    expect(hasBiometricMfaEvidence([])).toBe(false);
   });
 
   it("applies active allow/deny overrides and ignores expired overrides", () => {
@@ -526,6 +548,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       },
     };
     const invitations: Array<Record<string, unknown>> = [];
+    let issuedToken = "";
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = new URL(requestUrl(input));
@@ -551,6 +574,12 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
           }
           return Response.json([]);
         }
+      }
+
+      if (url.pathname === "/auth/v1/invite" && method === "POST") {
+        const redirect = url.searchParams.get("redirect_to") ?? "";
+        issuedToken = new URL(redirect).searchParams.get("invite_token") ?? "";
+        return Response.json({ id: "auth-invited-1", email: "newops@medlive.in" });
       }
 
       if (url.pathname === "/rest/v1/admin_invitations") {
@@ -581,8 +610,12 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       devEnv,
     );
     expect(inviteRes.status).toBe(201);
-    const invitePayload = (await inviteRes.json()) as { invite_token: string };
-    expect(invitePayload.invite_token.length).toBeGreaterThanOrEqual(32);
+    const invitePayload = (await inviteRes.json()) as { invitation_sent: boolean; email: string; role_key: string };
+    expect(invitePayload.invitation_sent).toBe(true);
+    expect(invitePayload.email).toBe("newops@medlive.in");
+    expect(invitePayload.role_key).toBe("operations_admin");
+    expect("invite_token" in invitePayload).toBe(false);
+    expect(issuedToken.length).toBeGreaterThanOrEqual(32);
     expect(adminUsers["newops@medlive.in"]?.status).toBe("invited");
 
     // Before acceptance, /api/me returns invitation_pending: true
@@ -600,7 +633,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       new Request("https://localhost/api/security/invitations/accept", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Medlive-Dev-Admin-Email": "newops@medlive.in" },
-        body: JSON.stringify({ token: invitePayload.invite_token }),
+        body: JSON.stringify({ token: issuedToken }),
       }),
       devEnv,
     );

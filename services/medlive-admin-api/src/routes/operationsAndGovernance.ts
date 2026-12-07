@@ -1216,35 +1216,39 @@ infraRoutes.get("/health", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "infra.view", { action: "infra.health_view", moduleKey: "infrastructure" });
 
-  const [adminHealth, patientHealth, doctorHealth, incidents] = await Promise.all([
+  const [adminHealth, patientHealth, doctorHealth, authHealth, incidents] = await Promise.all([
     ctx.clients.admin.ping(),
     ctx.clients.patient.ping(),
     ctx.clients.doctor.ping(),
+    ctx.clients.admin.pingAuth(),
     ctx.clients.admin.select("admin_incidents", { select: "*", order: "created_at.desc", limit: "30" }).catch(() => []),
   ]);
+
+  const r2Configured = Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID && ctx.env.R2_ACCESS_KEY_ID);
 
   return c.json({
     checked_at: new Date().toISOString(),
     environment: ctx.env.ENVIRONMENT,
     services: [
-      { id: "supabase_admin", name: "Admin Control Plane Supabase", ...adminHealth },
-      { id: "supabase_patient", name: "Medlive Patient Supabase", ...patientHealth },
-      { id: "supabase_doctor", name: "Medlive Doctor Supabase", ...doctorHealth },
+      { id: "supabase_admin", name: "Admin Control Plane Database", ...adminHealth, ok: adminHealth.healthy },
+      { id: "supabase_patient", name: "Medlive Patient Database", ...patientHealth, ok: patientHealth.healthy },
+      { id: "supabase_doctor", name: "Medlive Doctor Database", ...doctorHealth, ok: doctorHealth.healthy },
+      { id: "supabase_auth", name: "Admin Email & Password Authentication", ...authHealth, ok: authHealth.healthy },
       {
-        id: "r2_private_files",
-        name: "Cloudflare R2 Bucket (medlive-private-files)",
-        configured: Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID),
-        ok: Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID),
-        latencyMs: 0,
-        detail: ctx.env.R2_BUCKET_NAME ? `Bucket ${ctx.env.R2_BUCKET_NAME} configured` : "R2 env vars not attached in current environment",
+        id: "cloudflare_access",
+        name: "Cloudflare Access & Biometric MFA",
+        configured: Boolean(ctx.env.CF_ACCESS_TEAM_DOMAIN && ctx.env.CF_ACCESS_AUD),
+        ok: Boolean(ctx.claims.mfaVerified),
+        latencyMs: null,
+        detail: ctx.claims.mfaVerified ? "Signed Access assertion verified. Biometric MFA evidence present for this request." : "No verified biometric MFA evidence on this request.",
       },
       {
-        id: "admin_password_auth",
-        name: "Medlive Email & Password Authentication",
-        configured: Boolean(ctx.env.ADMIN_SUPABASE_URL && ctx.env.ADMIN_SUPABASE_SERVICE_ROLE_KEY),
-        ok: Boolean(ctx.env.ADMIN_SUPABASE_URL && ctx.env.ADMIN_SUPABASE_SERVICE_ROLE_KEY),
-        latencyMs: 0,
-        detail: "Supabase Auth verifies administrator passwords. The admin_users directory enforces active status and role permissions.",
+        id: "r2_private_files",
+        name: "Cloudflare R2 Private Files",
+        configured: r2Configured,
+        ok: r2Configured ? null : false,
+        latencyMs: null,
+        detail: r2Configured ? "Credentials are configured, but a read-only bucket probe is not yet wired." : "R2 bucket, account, or access-key configuration is missing. Storage health is not verified.",
       },
     ],
     secret_readiness: [
@@ -1338,9 +1342,15 @@ securityRoutes.get("/", async (c) => {
 
   const { admin } = ctx.clients;
   const [users, invitations, sessions, approvals, overrides] = await Promise.all([
-    admin.select("admin_users", { select: "*", order: "created_at.desc", limit: "100" }).catch(() => []),
+    admin.select("admin_users", {
+      select: "id,email,full_name,role_key,status,passkey_enrolled,mfa_enforced,access_expires_at,session_revoked_at,last_login_at,last_mfa_at,created_at",
+      order: "created_at.desc", limit: "100",
+    }).catch(() => []),
     admin.select("admin_invitations", { select: "id,email,full_name,role_key,status,expires_at,accepted_at,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
-    admin.select("admin_sessions", { select: "*", order: "created_at.desc", limit: "50" }).catch(() => []),
+    admin.select("admin_sessions", {
+      select: "id,admin_user_id,device_label,auth_method,ip_address,mfa_verified_at,expires_at,revoked_at,created_at",
+      order: "created_at.desc", limit: "100",
+    }).catch(() => []),
     admin.select("admin_approval_requests", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
     admin.select("admin_user_permission_overrides", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
   ]);
@@ -1364,47 +1374,61 @@ securityRoutes.post("/invite", async (c) => {
   const email = (body.email ?? "").trim().toLowerCase();
   const fullName = (body.full_name ?? "").trim();
   const roleKey = body.role_key;
+  const selectedRole = ADMIN_ROLES.find((role) => role.key === roleKey);
 
-  if (!email.includes("@") || fullName.length < 2 || !roleKey) {
-    return c.json({ error: "Valid email, full_name and role_key are required." }, 400);
+  const [emailLocalPart, emailDomain] = email.split("@");
+  const validEmail = Boolean(
+    emailLocalPart && emailDomain && emailDomain.includes(".") && !email.includes(" "),
+  );
+  if (!validEmail || fullName.length < 2 || fullName.length > 120 || !selectedRole) {
+    return c.json({ error: "Valid email, full name (2 to 120 characters), and an existing role are required." }, 400);
+  }
+  if (roleKey === "owner_root") {
+    return c.json({ error: "Owner / Root Admin is reserved for the original system owner and cannot be assigned to staff." }, 403);
+  }
+  if (selectedRole.privileged && ctx.identity.admin.role_key !== "owner_root") {
+    return c.json({ error: "Only the Owner / Root Admin can invite staff into privileged roles." }, 403);
   }
 
-  const tokenBytes = crypto.getRandomValues(new Uint8Array(24));
+  const existingUsers = await ctx.clients.admin.select<{ id: string; status: string }>("admin_users", { email: `eq.${email}`, limit: "1" });
+  if (existingUsers.length) {
+    return c.json({ error: `An admin account for ${email} already exists (${existingUsers[0]?.status ?? "unknown"}). Revoke or resolve that account before sending another invitation.` }, 409);
+  }
+
+  const nowIso = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
   const rawToken = Array.from(tokenBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawToken));
   const tokenHash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 
-  const [invite] = await ctx.clients.admin.insert("admin_invitations", {
+  const [adminUser] = await ctx.clients.admin.insert<{ id: string; status: string }>("admin_users", {
     email,
     full_name: fullName,
     role_key: roleKey,
-    token_hash: tokenHash,
+    status: "invited",
     invited_by: ctx.identity.admin.id,
-    status: "pending",
+    passkey_enrolled: false,
+    mfa_enforced: true,
   });
+  if (!adminUser) return c.json({ error: "Could not create the invited admin record." }, 500);
 
-  // Ensure an authenticatable row exists in admin_users with 'invited' state so CF Access + token acceptance succeeds cleanly
-  const existingUsers = await ctx.clients.admin.select<{ id: string; status: string }>("admin_users", {
-    email: `eq.${email}`,
-    limit: "1",
-  });
-  let adminUser = existingUsers[0] ?? null;
-  if (!adminUser) {
-    const insertedUsers = await ctx.clients.admin.insert<{ id: string; status: string }>("admin_users", {
-      email,
-      full_name: fullName,
-      role_key: roleKey,
-      status: "invited",
-      passkey_enrolled: false,
-      mfa_enforced: true,
+  let inviteId: string | null = null;
+  try {
+    const [invite] = await ctx.clients.admin.insert<{ id: string }>("admin_invitations", {
+      email, full_name: fullName, role_key: roleKey, token_hash: tokenHash,
+      invited_by: ctx.identity.admin.id, status: "pending", expires_at: expiresAt,
     });
-    adminUser = insertedUsers[0] ?? null;
-  } else if (adminUser.status !== "active") {
-    await ctx.clients.admin.update("admin_users", { id: `eq.${adminUser.id}` }, {
-      full_name: fullName,
-      role_key: roleKey,
-      status: "invited",
-    });
+    inviteId = invite?.id ?? null;
+    if (!inviteId) throw new Error("Could not create the one-time invitation record.");
+
+    const redirectTo = `https://admin.skmohammadali.in/?invite_token=${encodeURIComponent(rawToken)}`;
+    await ctx.clients.admin.inviteAuthUserByEmail(email, { full_name: fullName, role_key: roleKey }, redirectTo);
+  } catch (error) {
+    if (inviteId) await ctx.clients.admin.delete("admin_invitations", { id: `eq.${inviteId}` }).catch(() => undefined);
+    await ctx.clients.admin.delete("admin_users", { id: `eq.${adminUser.id}` }).catch(() => undefined);
+    console.error("Medlive admin invitation failed:", error);
+    return c.json({ error: "The staff invitation email could not be sent. Check the Admin Supabase Auth email provider and redirect URL configuration, then try again." }, 502);
   }
 
   await recordAuditLog(ctx.clients, {
@@ -1413,25 +1437,20 @@ securityRoutes.post("/invite", async (c) => {
     moduleKey: "security",
     targetProject: "admin",
     targetId: email,
-    newValue: { email, full_name: fullName, role_key: roleKey },
+    newValue: { email, full_name: fullName, role_key: roleKey, status: "invited" },
+    reason: "Staff invitation email sent through Supabase Auth",
     ipAddress: ctx.ipAddress,
     result: "success",
   });
 
-  return c.json(
-    {
-      ok: true,
-      invitation: invite,
-      admin_user: adminUser,
-      invite_token: rawToken,
-      notice: "Deliver this one-time token securely to the invited admin; they must sign in with Cloudflare Access passkey and accept the invite.",
-    },
-    201,
-  );
+  return c.json({ ok: true, invitation_sent: true, email, role_key: roleKey, expires_at: expiresAt }, 201);
 });
 
 securityRoutes.post("/invitations/accept", async (c) => {
   const ctx = c.get("adminCtx");
+  if (!ctx.claims.mfaVerified || !ctx.claims.accessSub) {
+    return c.json({ error: "Complete Cloudflare biometric verification before activating this admin account." }, 403);
+  }
   const body = (await c.req.json().catch(() => ({}))) as { token?: string };
   const rawToken = (body.token ?? "").trim();
   if (rawToken.length < 16) {
@@ -1475,9 +1494,11 @@ securityRoutes.post("/invitations/accept", async (c) => {
     role_key: invite.role_key,
     full_name: invite.full_name,
     status: "active",
+    cf_access_sub: ctx.claims.accessSub,
     passkey_enrolled: ctx.claims.mfaVerified,
+    mfa_enforced: true,
     last_login_at: nowIso,
-    last_mfa_at: ctx.claims.mfaVerified ? nowIso : null,
+    last_mfa_at: nowIso,
   });
 
   await recordAuditLog(ctx.clients, {
@@ -1510,8 +1531,8 @@ securityRoutes.post("/users/:id/role-propose", async (c) => {
     reason?: string;
   };
   const reason = (body.reason ?? "").trim();
-  if (!body.new_role_key || reason.length < 5) {
-    return c.json({ error: "new_role_key and reason (>= 5 chars) are required." }, 400);
+  if (!ADMIN_ROLES.some((role) => role.key === body.new_role_key) || body.new_role_key === "owner_root" || reason.length < 5) {
+    return c.json({ error: "Choose an existing staff role other than owner_root and provide a reason of at least 5 characters." }, 400);
   }
 
   const approval = await createApprovalRequest(ctx, {
@@ -1570,6 +1591,41 @@ securityRoutes.post("/users/:id/override-propose", async (c) => {
   });
 
   return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
+});
+
+securityRoutes.post("/sessions/:id/revoke", async (c) => {
+  const ctx = c.get("adminCtx");
+  const sessionId = c.req.param("id");
+  await enforcePermission(ctx, "security.team_manage", {
+    action: "security.revoke_single_session",
+    moduleKey: "security",
+    targetProject: "admin",
+    targetId: sessionId,
+  });
+  const rows = await ctx.clients.admin.select<{ id: string; admin_user_id: string; revoked_at: string | null }>(
+    "admin_sessions", { id: `eq.${sessionId}`, select: "id,admin_user_id,revoked_at", limit: "1" },
+  );
+  const session = rows[0];
+  if (!session) return c.json({ error: "Administrator session not found." }, 404);
+  if (session.revoked_at) return c.json({ error: "This session has already been revoked." }, 409);
+
+  const revokedAt = new Date().toISOString();
+  const updated = await ctx.clients.admin.update("admin_sessions", { id: `eq.${sessionId}`, revoked_at: "is.null" }, {
+    revoked_at: revokedAt,
+  });
+  if (!updated.length) return c.json({ error: "Session state changed before revocation. Refresh the session list." }, 409);
+
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "security.single_session_revoked",
+    moduleKey: "security",
+    targetProject: "admin",
+    targetId: sessionId,
+    newValue: { admin_user_id: session.admin_user_id, revoked_at: revokedAt },
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+  return c.json({ ok: true, session_id: sessionId, revoked_at: revokedAt });
 });
 
 securityRoutes.post("/users/:id/revoke-sessions", async (c) => {
@@ -1815,8 +1871,12 @@ async function executeApprovedAction(
 
     case "security.team_manage": {
       const targetAdminId = String(p.target_admin_id ?? approval.target_id);
+      const nextRoleKey = String(p.new_role_key);
+      if (!ADMIN_ROLES.some((role) => role.key === nextRoleKey) || nextRoleKey === "owner_root") {
+        throw new Error("Approved staff role is invalid. owner_root cannot be assigned through the staff role workflow.");
+      }
       await ctx.clients.admin.update("admin_users", { id: `eq.${targetAdminId}` }, {
-        role_key: String(p.new_role_key),
+        role_key: nextRoleKey,
         status: String(p.status ?? "active"),
         updated_at: new Date().toISOString(),
       });

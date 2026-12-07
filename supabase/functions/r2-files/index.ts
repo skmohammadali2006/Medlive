@@ -8,6 +8,7 @@ import {
   S3Client,
 } from "npm:@aws-sdk/client-s3@3.850.0";
 import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3.850.0";
+import fontkit from "npm:@pdf-lib/fontkit@1.1.1";
 import { PDFDocument, StandardFonts, rgb } from "npm:pdf-lib@1.17.1";
 
 const PATIENT_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
@@ -28,6 +29,39 @@ const MIME_LIMITS: Record<string, number> = {
 const CHAT_LIMIT = 15 * 1024 * 1024;
 
 type Participant = { id: string; role: "patient" | "doctor" };
+
+const GOOGLE_FONTS_COMMIT = "4662aa00aa3cbe69de11428b65ead922c2ab9683";
+let prescriptionFontBytesPromise: Promise<{ devanagari: Uint8Array; bengali: Uint8Array }> | null = null;
+
+async function loadPrescriptionFontBytes() {
+  if (!prescriptionFontBytesPromise) {
+    prescriptionFontBytesPromise = (async () => {
+      const base = `https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl`;
+      const [devanagariResponse, bengaliResponse] = await Promise.all([
+        fetch(`${base}/notosansdevanagari/NotoSansDevanagari%5Bwdth%2Cwght%5D.ttf`),
+        fetch(`${base}/notosansbengali/NotoSansBengali%5Bwdth%2Cwght%5D.ttf`),
+      ]);
+      if (!devanagariResponse.ok || !bengaliResponse.ok) {
+        throw new Error("The Hindi and Bengali prescription fonts could not be loaded.");
+      }
+      const [devanagari, bengali] = await Promise.all([
+        devanagariResponse.arrayBuffer(),
+        bengaliResponse.arrayBuffer(),
+      ]);
+      if (devanagari.byteLength < 100_000 || bengali.byteLength < 100_000) {
+        throw new Error("The prescription font files are incomplete.");
+      }
+      return {
+        devanagari: new Uint8Array(devanagari),
+        bengali: new Uint8Array(bengali),
+      };
+    })().catch((error) => {
+      prescriptionFontBytesPromise = null;
+      throw error;
+    });
+  }
+  return await prescriptionFontBytesPromise;
+}
 
 function response(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: CORS });
@@ -343,6 +377,28 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   if (medicines.length === 0) throw new Error("A prescription must contain at least one medicine.");
 
   const pdf = await PDFDocument.create();
+  const prescriptionTextForFonts = [
+    doctor.full_name,
+    doctor.registration_number,
+    doctor.registration_council,
+    consultation.patient_display_name,
+    consultation.specialty,
+    prescription.diagnosis,
+    prescription.instructions,
+    ...medicines.flatMap((item: Record<string, unknown>) => [
+      item.name, item.dose, item.frequency, item.duration,
+    ]),
+  ].map((value) => String(value ?? "")).join(" ");
+  const needsDevanagari = /[\u0900-\u097F]/u.test(prescriptionTextForFonts);
+  const needsBengali = /[\u0980-\u09FF]/u.test(prescriptionTextForFonts);
+  let devanagariFont: Awaited<ReturnType<typeof pdf.embedFont>> | null = null;
+  let bengaliFont: Awaited<ReturnType<typeof pdf.embedFont>> | null = null;
+  if (needsDevanagari || needsBengali) {
+    const fontBytes = await loadPrescriptionFontBytes();
+    pdf.registerFontkit(fontkit);
+    if (needsDevanagari) devanagariFont = await pdf.embedFont(fontBytes.devanagari, { subset: true });
+    if (needsBengali) bengaliFont = await pdf.embedFont(fontBytes.bengali, { subset: true });
+  }
   let signatureImage: Awaited<ReturnType<typeof pdf.embedPng>> | null = null;
   if (signatureKey.startsWith(`doctors/${participant.id}/signatures/`)) {
     const signatureObject = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: signatureKey }));
@@ -393,7 +449,47 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     .replace(/[–—]/g, "-")
     .replace(/[•·]/g, "|")
     .replace(/₹/g, "Rs.")
-    .replace(/[^\x20-\xFF]/g, "");
+    .replace(/[\u0000-\u001F\u007F]/g, " ");
+
+  const splitTextRuns = (value: string, baseFont: typeof font) => {
+    const runs: Array<{ text: string; font: typeof font }> = [];
+    for (const character of value) {
+      const previousFont = runs.length ? runs[runs.length - 1].font : baseFont;
+      const isMarkOrJoiner = /\p{M}/u.test(character) || character === "\u200C" || character === "\u200D";
+      const selectedFont = /[\u0900-\u097F]/u.test(character)
+        ? (devanagariFont ?? baseFont)
+        : /[\u0980-\u09FF]/u.test(character)
+          ? (bengaliFont ?? baseFont)
+          : (isMarkOrJoiner && (previousFont === devanagariFont || previousFont === bengaliFont)
+            ? previousFont
+            : baseFont);
+      const last = runs[runs.length - 1];
+      if (last && last.font === selectedFont) last.text += character;
+      else runs.push({ text: character, font: selectedFont });
+    }
+    return runs;
+  };
+
+  const measureText = (value: string, size: number, baseFont: typeof font) =>
+    splitTextRuns(value, baseFont).reduce(
+      (width, run) => width + run.font.widthOfTextAtSize(run.text, size),
+      0,
+    );
+
+  const drawUnicodeText = (
+    target: typeof page,
+    value: unknown,
+    options: Parameters<typeof target.drawText>[1],
+  ) => {
+    const text = String(value ?? "");
+    const size = options.size ?? 12;
+    const baseFont = options.font ?? font;
+    let cursorX = options.x ?? 0;
+    for (const run of splitTextRuns(text, baseFont)) {
+      target.drawText(run.text, { ...options, x: cursorX, font: run.font });
+      cursorX += run.font.widthOfTextAtSize(run.text, size);
+    }
+  };
 
   const wrapLines = (value: unknown, size: number, maxWidth: number, strong = false) => {
     const selectedFont = strong ? bold : font;
@@ -402,7 +498,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     let line = "";
     for (const word of words) {
       const candidate = line ? `${line} ${word}` : word;
-      if (line && selectedFont.widthOfTextAtSize(candidate, size) > maxWidth) {
+      if (line && measureText(candidate, size, selectedFont) > maxWidth) {
         lines.push(line);
         line = word;
       } else {
@@ -439,7 +535,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     target.drawRectangle({ x: 16, y: pageHeight - 23.5, width: 130, height: 2.5, color: crimson });
 
     // Subtle Rx background watermark in page center
-    target.drawText("Rx", {
+    drawUnicodeText(target, "Rx", {
       x: pageWidth / 2 - 96, y: pageHeight / 2 - 48,
       size: 168, font: bold, color: watermarkInk,
     });
@@ -462,11 +558,11 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     target.drawRectangle({ x: margin + 17.2, y: pageHeight - 71, width: 5.6, height: 18, color: crimson });
     target.drawRectangle({ x: margin + 11, y: pageHeight - 64.8, width: 18, height: 5.6, color: crimson });
 
-    target.drawText("MEDLIVE", { x: margin + 48, y: pageHeight - 54, size: 18.5, font: bold, color: slate900 });
-    target.drawText("DIGITAL TELEMEDICINE CLINIC & VERIFIED RX", {
+    drawUnicodeText(target, "MEDLIVE", { x: margin + 48, y: pageHeight - 54, size: 18.5, font: bold, color: slate900 });
+    drawUnicodeText(target, "DIGITAL TELEMEDICINE CLINIC & VERIFIED RX", {
       x: margin + 48, y: pageHeight - 68, size: 7.2, font: bold, color: indigo700,
     });
-    target.drawText("Telemedicine Practice Guidelines Compliant Electronic Record", {
+    drawUnicodeText(target, "Telemedicine Practice Guidelines Compliant Electronic Record", {
       x: margin + 48, y: pageHeight - 80, size: 6.8, font: italic, color: muted,
     });
 
@@ -479,16 +575,16 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       x: pageWidth - margin - 182, y: pageHeight - 52, width: 182, height: 18,
       color: indigo700,
     });
-    target.drawText(`RX REF: RX-${rxShortId}`, {
+    drawUnicodeText(target, `RX REF: RX-${rxShortId}`, {
       x: pageWidth - margin - 172, y: pageHeight - 46, size: 8, font: bold, color: white,
     });
-    target.drawText(docDisplay.slice(0, 30), {
+    drawUnicodeText(target, docDisplay.slice(0, 30), {
       x: pageWidth - margin - 172, y: pageHeight - 66, size: 9, font: bold, color: slate900,
     });
-    target.drawText(`Reg: ${clean(doctor.registration_number || "Verified").slice(0, 26)}`, {
+    drawUnicodeText(target, `Reg: ${clean(doctor.registration_number || "Verified").slice(0, 26)}`, {
       x: pageWidth - margin - 172, y: pageHeight - 79, size: 7.2, font, color: muted,
     });
-    target.drawText(`Issued ${issuedDate} | ${issuedTime}`, {
+    drawUnicodeText(target, `Issued ${issuedDate} | ${issuedTime}`, {
       x: pageWidth - margin - 172, y: pageHeight - 91, size: 7.2, font: bold, color: teal700,
     });
 
@@ -497,7 +593,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       x: margin, y: pageHeight - 134, width: contentWidth, height: 18,
       color: indigo50, borderColor: indigo100, borderWidth: 0.6,
     });
-    target.drawText(
+    drawUnicodeText(target, 
       isContinuation
         ? `CONTINUED PRESCRIPTION | RX-${rxShortId} | Patient: ${clean(consultation.patient_display_name || "Patient").slice(0, 28)}`
         : `AUDIO TELECONSULTATION | Specialty: ${clean(consultation.specialty || "General Medicine").slice(0, 26)} | Channel: End-to-End Clinical Call`,
@@ -519,7 +615,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       color: pillBg, borderColor: border, borderWidth: 0.5,
     });
     page.drawRectangle({ x: margin, y: y - 7, width: 4, height: 22, color: accent });
-    page.drawText(clean(title).toUpperCase(), { x: margin + 12, y: y + 1, size: 8.2, font: bold, color: accent });
+    drawUnicodeText(page, clean(title).toUpperCase(), { x: margin + 12, y: y + 1, size: 8.2, font: bold, color: accent });
     if (badge) {
       const bText = clean(badge);
       const bWidth = bold.widthOfTextAtSize(bText, 7.2) + 14;
@@ -527,7 +623,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
         x: pageWidth - margin - bWidth - 6, y: y - 3, width: bWidth, height: 14,
         color: white, borderColor: accent, borderWidth: 0.6,
       });
-      page.drawText(bText, {
+      drawUnicodeText(page, bText, {
         x: pageWidth - margin - bWidth + 1, y: y + 1.5, size: 7.2, font: bold, color: accent,
       });
     }
@@ -551,14 +647,14 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     end: { x: margin + cardWidth, y: cardTop - 20 },
     thickness: 0.6, color: border,
   });
-  page.drawText("PATIENT DETAILS", { x: margin + 12, y: cardTop - 13, size: 7, font: bold, color: indigo700 });
-  page.drawText(clean(consultation.patient_display_name || "Patient").slice(0, 34), {
+  drawUnicodeText(page, "PATIENT DETAILS", { x: margin + 12, y: cardTop - 13, size: 7, font: bold, color: indigo700 });
+  drawUnicodeText(page, clean(consultation.patient_display_name || "Patient").slice(0, 34), {
     x: margin + 12, y: cardTop - 37, size: 11.5, font: bold, color: slate900,
   });
-  page.drawText(`Consultation ID: ${clean(prescription.consultation_id).slice(0, 18)}...`, {
+  drawUnicodeText(page, `Consultation ID: ${clean(prescription.consultation_id).slice(0, 18)}...`, {
     x: margin + 12, y: cardTop - 53, size: 8, font, color: muted,
   });
-  page.drawText(`Specialty: ${clean(consultation.specialty || "General Medicine").slice(0, 32)}`, {
+  drawUnicodeText(page, `Specialty: ${clean(consultation.specialty || "General Medicine").slice(0, 32)}`, {
     x: margin + 12, y: cardTop - 67, size: 8, font: bold, color: teal700,
   });
 
@@ -574,14 +670,14 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     end: { x: docX + cardWidth, y: cardTop - 20 },
     thickness: 0.6, color: border,
   });
-  page.drawText("PRESCRIBING CLINICIAN", { x: docX + 12, y: cardTop - 13, size: 7, font: bold, color: indigo700 });
-  page.drawText(docDisplay.slice(0, 34), {
+  drawUnicodeText(page, "PRESCRIBING CLINICIAN", { x: docX + 12, y: cardTop - 13, size: 7, font: bold, color: indigo700 });
+  drawUnicodeText(page, docDisplay.slice(0, 34), {
     x: docX + 12, y: cardTop - 37, size: 11.5, font: bold, color: slate900,
   });
-  page.drawText(`Reg No: ${clean(doctor.registration_number || "Verified").slice(0, 28)} | ${docExpLabel}`, {
+  drawUnicodeText(page, `Reg No: ${clean(doctor.registration_number || "Verified").slice(0, 28)} | ${docExpLabel}`, {
     x: docX + 12, y: cardTop - 53, size: 8, font, color: muted,
   });
-  page.drawText(`Council: ${clean(doctor.registration_council || "Medical Council").slice(0, 32)}`, {
+  drawUnicodeText(page, `Council: ${clean(doctor.registration_council || "Medical Council").slice(0, 32)}`, {
     x: docX + 12, y: cardTop - 67, size: 8, font, color: muted,
   });
   y = cardTop - cardHeight - 18;
@@ -602,13 +698,13 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   });
   let diagY = y - 6;
   for (const dl of diagLines) {
-    page.drawText(dl, { x: margin + 14, y: diagY, size: 11, font: bold, color: slate900 });
+    drawUnicodeText(page, dl, { x: margin + 14, y: diagY, size: 11, font: bold, color: slate900 });
     diagY -= 14.5;
   }
   if (symLines.length > 0) {
     diagY -= 4;
     for (const sl of symLines) {
-      page.drawText(sl, { x: margin + 14, y: diagY, size: 8.6, font: italic, color: muted });
+      drawUnicodeText(page, sl, { x: margin + 14, y: diagY, size: 8.6, font: italic, color: muted });
       diagY -= 12;
     }
   }
@@ -633,11 +729,11 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
 
   const drawMedTableHeader = () => {
     page.drawRectangle({ x: margin, y: y - 7, width: contentWidth, height: 22, color: slate900 });
-    page.drawText("#", { x: colIdx + 2, y: y + 0.5, size: 7.4, font: bold, color: white });
-    page.drawText("MEDICINE / FORMULATION", { x: colMed, y: y + 0.5, size: 7.4, font: bold, color: white });
-    page.drawText("DOSAGE", { x: colDose, y: y + 0.5, size: 7.4, font: bold, color: white });
-    page.drawText("FREQUENCY / TIMING", { x: colFreq, y: y + 0.5, size: 7.4, font: bold, color: white });
-    page.drawText("DURATION", { x: colDur, y: y + 0.5, size: 7.4, font: bold, color: white });
+    drawUnicodeText(page, "#", { x: colIdx + 2, y: y + 0.5, size: 7.4, font: bold, color: white });
+    drawUnicodeText(page, "MEDICINE / FORMULATION", { x: colMed, y: y + 0.5, size: 7.4, font: bold, color: white });
+    drawUnicodeText(page, "DOSAGE", { x: colDose, y: y + 0.5, size: 7.4, font: bold, color: white });
+    drawUnicodeText(page, "FREQUENCY / TIMING", { x: colFreq, y: y + 0.5, size: 7.4, font: bold, color: white });
+    drawUnicodeText(page, "DURATION", { x: colDur, y: y + 0.5, size: 7.4, font: bold, color: white });
     y -= 9;
   };
 
@@ -663,15 +759,15 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       borderColor: border, borderWidth: 0.6,
     });
     page.drawCircle({ x: colIdx + 6, y: y - 16, size: 7.5, color: indigo700 });
-    page.drawText(String(i + 1), {
+    drawUnicodeText(page, String(i + 1), {
       x: colIdx + (i + 1 >= 10 ? 2.2 : 3.8), y: y - 18.5, size: 7, font: bold, color: white,
     });
 
     const ry = y - 16;
-    nameLines.forEach((ln, idx) => page.drawText(ln, { x: colMed, y: ry - idx * 12.2, size: 9.6, font: bold, color: slate900 }));
-    doseLines.forEach((ln, idx) => page.drawText(ln, { x: colDose, y: ry - idx * 12.2, size: 8.8, font, color: slate900 }));
-    freqLines.forEach((ln, idx) => page.drawText(ln, { x: colFreq, y: ry - idx * 12.2, size: 8.8, font, color: slate900 }));
-    durLines.forEach((ln, idx) => page.drawText(ln, { x: colDur, y: ry - idx * 12.2, size: 8.8, font: bold, color: indigo700 }));
+    nameLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colMed, y: ry - idx * 12.2, size: 9.6, font: bold, color: slate900 }));
+    doseLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colDose, y: ry - idx * 12.2, size: 8.8, font, color: slate900 }));
+    freqLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colFreq, y: ry - idx * 12.2, size: 8.8, font, color: slate900 }));
+    durLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colDur, y: ry - idx * 12.2, size: 8.8, font: bold, color: indigo700 }));
 
     y -= rowHeight;
   }
@@ -688,7 +784,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     });
     let iy = y - 6;
     for (const il of instLines) {
-      page.drawText(il, { x: margin + 12, y: iy, size: 9.4, font, color: slate900 });
+      drawUnicodeText(page, il, { x: margin + 12, y: iy, size: 9.4, font, color: slate900 });
       iy -= 13.5;
     }
     y -= instH + 8;
@@ -701,8 +797,8 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       color: amber50, borderColor: rgb(0.95, 0.78, 0.45), borderWidth: 0.8,
     });
     page.drawRectangle({ x: margin, y: y - 34, width: 4, height: 34, color: amber700 });
-    page.drawText("SCHEDULED FOLLOW-UP REVIEW", { x: margin + 14, y: y - 14, size: 7.2, font: bold, color: amber700 });
-    page.drawText(`Recommended follow-up consultation on: ${clean(prescription.follow_up_on)}`, {
+    drawUnicodeText(page, "SCHEDULED FOLLOW-UP REVIEW", { x: margin + 14, y: y - 14, size: 7.2, font: bold, color: amber700 });
+    drawUnicodeText(page, `Recommended follow-up consultation on: ${clean(prescription.follow_up_on)}`, {
       x: margin + 14, y: y - 27, size: 9.8, font: bold, color: slate900,
     });
     y -= 48;
@@ -721,7 +817,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     end: { x: pageWidth - margin, y: y - 12 },
     thickness: 0.6, color: border,
   });
-  page.drawText("AUTHORIZED DIGITAL SIGNATURE & COUNCIL SEAL", {
+  drawUnicodeText(page, "AUTHORIZED DIGITAL SIGNATURE & COUNCIL SEAL", {
     x: margin + 12, y: y - 4, size: 7.2, font: bold, color: indigo700,
   });
 
@@ -738,8 +834,8 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       color: border,
     });
   }
-  page.drawText(docDisplay, { x: margin + 14, y: y - 68, size: 9.6, font: bold, color: slate900 });
-  page.drawText(
+  drawUnicodeText(page, docDisplay, { x: margin + 14, y: y - 68, size: 9.6, font: bold, color: slate900 });
+  drawUnicodeText(page, 
     clean(`Reg: ${clean(doctor.registration_number || "Verified")} | ${clean(doctor.registration_council || "Registered Medical Practitioner")}`),
     { x: margin + 14, y: y - 80, size: 7.5, font, color: muted },
   );
@@ -749,29 +845,25 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   const sealCy = y - 50;
   page.drawCircle({ x: sealCx, y: sealCy, size: 28, color: teal50, borderColor: teal700, borderWidth: 1.2 });
   page.drawCircle({ x: sealCx, y: sealCy, size: 22, color: white, borderColor: teal700, borderWidth: 0.6 });
-  page.drawText("VERIFIED", { x: sealCx - 17, y: sealCy + 2, size: 6.5, font: bold, color: teal700 });
-  page.drawText("MD RX", { x: sealCx - 12, y: sealCy - 7, size: 6.5, font: bold, color: indigo700 });
+  drawUnicodeText(page, "VERIFIED", { x: sealCx - 17, y: sealCy + 2, size: 6.5, font: bold, color: teal700 });
+  drawUnicodeText(page, "MD RX", { x: sealCx - 12, y: sealCy - 7, size: 6.5, font: bold, color: indigo700 });
 
   page.drawRectangle({
     x: pageWidth - margin - 112, y: y - 78, width: 100, height: 56,
     color: teal50, borderColor: teal700, borderWidth: 0.8,
   });
-  page.drawText("TAMPER-EVIDENT", {
-    x: pageWidth - margin - 104, y: y - 34, size: 7, font: bold, color: teal700,
+  drawUnicodeText(page, "DIGEST STORED SEPARATELY", {
+    x: pageWidth - margin - 104, y: y - 34, size: 6.4, font: bold, color: teal700,
   });
-  page.drawText(`ID: RX-${rxShortId}`, {
+  drawUnicodeText(page, `ID: RX-${rxShortId}`, {
     x: pageWidth - margin - 104, y: y - 48, size: 7.2, font: bold, color: slate900,
   });
-  page.drawText(issuedDate, {
+  drawUnicodeText(page, issuedDate, {
     x: pageWidth - margin - 104, y: y - 60, size: 7, font, color: muted,
   });
-  page.drawText("SHA-256 SEALED", {
+  drawUnicodeText(page, "SHA-256 DIGEST", {
     x: pageWidth - margin - 104, y: y - 71, size: 6.5, font: bold, color: indigo700,
   });
-
-  const pdfBytes = await pdf.save();
-  const digest = await crypto.subtle.digest("SHA-256", pdfBytes);
-  const hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 
   const pages = pdf.getPages();
   pages.forEach((target, index) => {
@@ -781,13 +873,13 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       thickness: 0.7,
       color: border,
     });
-    target.drawText("Valid electronic medical prescription generated by Medlive Telehealth. Consult your physician for dosage changes.", {
+    drawUnicodeText(target, "Valid electronic medical prescription generated by Medlive Telehealth. Consult your physician for dosage changes.", {
       x: margin, y: 39, size: 6.7, font: italic, color: muted,
     });
-    target.drawText(`Document Integrity SHA-256: ${hash.slice(0, 28)}...`, {
-      x: margin, y: 27, size: 6.8, font, color: muted,
+    drawUnicodeText(target, "Integrity digest stored with the signed prescription record.", {
+      x: margin, y: 27, size: 6.3, font, color: muted,
     });
-    target.drawText(`Page ${index + 1} of ${pages.length}`, {
+    drawUnicodeText(target, `Page ${index + 1} of ${pages.length}`, {
       x: pageWidth - margin - 50, y: 27, size: 7.2, font: bold, color: indigo700,
     });
   });
@@ -1131,10 +1223,16 @@ Deno.serve(async (req: Request) => {
       const id = typeof input.id === "string" ? input.id : "";
       const rows = await patientRows(token, "GET", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}&select=id,storage_path`);
       const key = rows?.[0]?.storage_path;
-      if (!key || !key.startsWith(`patients/${participant.id}/records/`)) return response(404, { error: "Medical record not found." });
-      if (key.startsWith(`patients/${participant.id}/records/`)) {
+      if (!key) return response(404, { error: "Medical record not found." });
+      const r2Prefix = `patients/${participant.id}/records/`;
+      if (key.startsWith(r2Prefix) && !key.split("/").includes("..")) {
         await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
       } else {
+        // The row was fetched by ID and authenticated patient_id. Legacy keys use the
+        // authenticated Storage API, never the R2 bucket.
+        if (key.startsWith("/") || key.includes("\\\\") || key.split("/").includes("..")) {
+          return response(400, { error: "The medical record storage reference is invalid." });
+        }
         await deleteLegacyStorageObject(
           PATIENT_URL,
           PATIENT_KEY,
@@ -1183,16 +1281,17 @@ Deno.serve(async (req: Request) => {
           console.error("Prescription push dispatch warning:", err);
         }
       }
-      return response(200, { prescription: issued });
+      const { pdf_storage_path: _internalPdfStoragePath, ...patientSafePrescription } = issued;
+      return response(200, { prescription: patientSafePrescription });
     }
 
     if (action === "list-patient-prescriptions") {
       if (participant.role !== "patient") return response(403, { error: "Patient account required." });
       const rows = await doctorRows("prescriptions", {
-        select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_storage_path",
+        select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_sha256",
         patient_id: `eq.${participant.id}`,
         status: "eq.signed",
-        order: "created_at.desc",
+        order: "signed_at.desc,created_at.desc",
         limit: "100",
       });
       return response(200, { prescriptions: rows });
@@ -1343,7 +1442,7 @@ Deno.serve(async (req: Request) => {
           }).catch(() => []),
           doctorRows("prescriptions", {
             consultation_id: inFilter,
-            select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_storage_path",
+            select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_sha256",
             order: "created_at.desc",
             limit: "100",
           }).catch(() => []),

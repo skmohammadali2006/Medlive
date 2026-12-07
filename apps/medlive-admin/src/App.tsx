@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { AdminIdentity, AdminModuleKey } from "@medlive/admin-shared";
 import { ShieldAlert } from "lucide-react";
-import { ApiError, apiRequest, getAccessToken, signInWithPassword, signOut } from "./api/client";
+import { ApiError, apiRequest, captureAuthRedirect, getAccessToken, setPasswordForInvite, signInWithPassword, signOut } from "./api/client";
 import { ADMIN_NAV_ITEMS, AdminShell } from "./components/AdminShell";
 import {
   ConsultationDetailDrawer,
@@ -34,6 +34,8 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [invitationPending, setInvitationPending] = useState(false);
   const [inviteTokenInput, setInviteTokenInput] = useState("");
+  const [invitePassword, setInvitePassword] = useState("");
+  const [confirmInvitePassword, setConfirmInvitePassword] = useState("");
   const [email, setEmail] = useState("connect@skmohammadali.in");
   const [password, setPassword] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
@@ -92,20 +94,38 @@ export default function App() {
   const acceptInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    if (invitePassword.length < 12) {
+      setAuthError("Create a password with at least 12 characters.");
+      return;
+    }
+    if (invitePassword !== confirmInvitePassword) {
+      setAuthError("The password and confirmation do not match.");
+      return;
+    }
+    if (!inviteTokenInput.trim()) {
+      setAuthError("The one-time invitation token is missing. Open the original invitation link.");
+      return;
+    }
     try {
+      await setPasswordForInvite(invitePassword);
       await apiRequest("/api/security/invitations/accept", {
         method: "POST",
-        body: JSON.stringify({ token: inviteTokenInput }),
+        body: JSON.stringify({ token: inviteTokenInput.trim() }),
       });
       setInviteTokenInput("");
+      setInvitePassword("");
+      setConfirmInvitePassword("");
+      window.history.replaceState({}, document.title, window.location.pathname);
       await loadIdentity();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Failed to accept invitation token.");
+      setAuthError(err instanceof Error ? err.message : "Failed to activate your administrator account.");
     }
   };
 
   useEffect(() => {
-    loadIdentity();
+    const invitationToken = captureAuthRedirect();
+    if (invitationToken) setInviteTokenInput(invitationToken);
+    void loadIdentity();
   }, []);
 
   if (loading) {
@@ -134,14 +154,22 @@ export default function App() {
           </p>
           {invitationPending ? (
             <form onSubmit={acceptInvite} style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 12 }}>
-              <input
-                className="input mono"
-                placeholder="Paste your one-time invitation token..."
-                value={inviteTokenInput}
-                onChange={(e) => setInviteTokenInput(e.target.value)}
-                required
-              />
-              <button type="submit" className="btn btn-primary">Activate Admin Account</button>
+              <p className="kpi-meta">Your invitation has verified your email. Create your own Medlive password, then complete biometric verification through Cloudflare Access.</p>
+              <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600 }}>
+                Create password
+                <input className="input" type="password" autoComplete="new-password" minLength={12}
+                  value={invitePassword} onChange={(e) => setInvitePassword(e.target.value)} required />
+              </label>
+              <label style={{ display: "grid", gap: 6, fontSize: 13, fontWeight: 600 }}>
+                Confirm password
+                <input className="input" type="password" autoComplete="new-password" minLength={12}
+                  value={confirmInvitePassword} onChange={(e) => setConfirmInvitePassword(e.target.value)} required />
+              </label>
+              {inviteTokenInput ? null : (
+                <input className="input mono" placeholder="One-time invitation token..."
+                  value={inviteTokenInput} onChange={(e) => setInviteTokenInput(e.target.value)} required />
+              )}
+              <button type="submit" className="btn btn-primary">Set Password &amp; Activate Account</button>
             </form>
           ) : (
             <form onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 18 }}>

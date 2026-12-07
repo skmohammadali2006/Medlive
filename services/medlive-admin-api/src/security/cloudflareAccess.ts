@@ -3,6 +3,9 @@ import type { Env } from "../env";
 export interface VerifiedAccessClaims {
   email: string;
   sub: string;
+  accessSub: string;
+  issuedAt: string;
+  expiresAt: string;
   authMethod: string;
   mfaVerified: boolean;
   mfaAgeSeconds: number | null;
@@ -21,6 +24,27 @@ interface JsonWebKeyWithKid extends JsonWebKey {
 
 let jwksCache: JwkCacheEntry | null = null;
 const JWKS_TTL_MS = 5 * 60 * 1000;
+
+export function hasBiometricMfaEvidence(amr: string[]): boolean {
+  const methods = amr.map((method) => method.trim().toLowerCase());
+  // Cloudflare's documented biometric AMR values are face, fpt, iris, retina and vbm.
+  // "mfa", "otp", "hwk" and "swk" are not biometric evidence.
+  return methods.some((method) => ["face", "fpt", "iris", "retina", "vbm"].includes(method));
+}
+
+export async function createAccessSessionId(assertion: string, tokenId?: string | null): Promise<string> {
+  const providedId = tokenId?.trim();
+  if (providedId) return providedId;
+
+  // Cloudflare Access application JWTs do not always include the optional jti claim.
+  // Fingerprint the exact signed token so session tracking does not depend on jti.
+  // The JWT itself is never stored in the Admin database.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(assertion));
+  const fingerprint = Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  return `cf-jwt-sha256:${fingerprint}`;
+}
 
 function base64UrlToUint8Array(input: string): Uint8Array {
   const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
@@ -72,6 +96,9 @@ export async function verifyCloudflareAccessAssertion(
     return {
       email: devEmail,
       sub: `dev-${devEmail}`,
+      accessSub: `dev-${devEmail}`,
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
       authMethod: "passkey_webauthn",
       mfaVerified: true,
       mfaAgeSeconds: 12,
@@ -164,31 +191,40 @@ export async function verifyCloudflareAccessAssertion(
   }
 
   const email = (payload.email ?? "").trim().toLowerCase();
-  if (!email) {
-    throw new Error("Cloudflare Access token does not include an administrator email.");
+  const accessSub = (payload.sub ?? "").trim();
+  const jwtId = await createAccessSessionId(assertion, payload.jti);
+  if (!email || !accessSub) {
+    throw new Error("Cloudflare Access token is missing the verified email or subject.");
   }
 
-  const amr = Array.isArray(payload.amr) ? payload.amr.map((v) => v.toLowerCase()) : [];
-  const hasIdpMfa = amr.some((m) =>
-    ["hwk", "fido", "webauthn", "mfa", "otp", "swk", "face", "fpt", "iris", "retina", "vbm"].includes(m),
-  );
+  const amr = Array.isArray(payload.amr) ? payload.amr.map((v) => String(v).toLowerCase()) : [];
+  const identityProviderUsedBiometrics = hasBiometricMfaEvidence(amr);
   const mfaEnforced = env.CF_ACCESS_MFA_ENFORCED === "true";
   if (isProd && !mfaEnforced) {
-    throw new Error("Cloudflare Access independent MFA is not confirmed as enforced for this Worker.");
+    throw new Error("Cloudflare Access biometric-only MFA is not configured as required for this Worker.");
   }
+
+  // Cloudflare Access issues this signed assertion only after the application's Access policy
+  // has allowed the request. The live application and its reusable allow policy are configured
+  // with allowed_authenticators=["biometrics"] and mfa_disabled=false. The AMR claim is only
+  // the upstream identity-provider method; it does not reliably describe Cloudflare's own
+  // independent MFA prompt, so it must not be used to reject a valid Access biometric session.
+  const mfaVerified = isProd ? mfaEnforced : (mfaEnforced || identityProviderUsedBiometrics);
   const mfaAgeSeconds = Math.max(0, nowSec - payload.iat);
+  const authMethod = identityProviderUsedBiometrics
+    ? "identity_provider_biometric_mfa"
+    : "cloudflare_access_biometric";
 
   return {
     email,
-    sub: payload.sub ?? email,
-    authMethod: amr.find((m) => ["hwk", "fido", "webauthn"].includes(m))
-      ? "passkey_webauthn"
-      : mfaEnforced
-        ? "cloudflare_access_independent_mfa"
-        : amr[0] ?? "cloudflare_access",
-    mfaVerified: mfaEnforced || hasIdpMfa,
+    sub: accessSub,
+    accessSub,
+    issuedAt: new Date(payload.iat * 1000).toISOString(),
+    expiresAt: new Date(payload.exp * 1000).toISOString(),
+    authMethod,
+    mfaVerified,
     mfaAgeSeconds,
     country: payload.country ?? null,
-    jwtId: payload.jti ?? null,
+    jwtId,
   };
 }
