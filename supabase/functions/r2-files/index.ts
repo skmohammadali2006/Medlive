@@ -367,12 +367,12 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     const runs: Array<{ text: string; font: typeof font }> = [];
     for (const character of value) {
       const previousFont = runs.length ? runs[runs.length - 1].font : baseFont;
-      const isMark = /\p{M}/u.test(character);
+      const isMarkOrJoiner = /\p{M}/u.test(character) || character === "\u200C" || character === "\u200D";
       const selectedFont = /[\u0900-\u097F]/u.test(character)
         ? (devanagariFont ?? baseFont)
         : /[\u0980-\u09FF]/u.test(character)
           ? (bengaliFont ?? baseFont)
-          : (isMark && (previousFont === devanagariFont || previousFont === bengaliFont)
+          : (isMarkOrJoiner && (previousFont === devanagariFont || previousFont === bengaliFont)
             ? previousFont
             : baseFont);
       const last = runs[runs.length - 1];
@@ -398,7 +398,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     const baseFont = options.font ?? font;
     let cursorX = options.x ?? 0;
     for (const run of splitTextRuns(text, baseFont)) {
-      drawUnicodeText(target, run.text, { ...options, x: cursorX, font: run.font });
+      target.drawText(run.text, { ...options, x: cursorX, font: run.font });
       cursorX += run.font.widthOfTextAtSize(run.text, size);
     }
   };
