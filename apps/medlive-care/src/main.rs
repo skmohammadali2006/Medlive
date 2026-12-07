@@ -1970,7 +1970,7 @@ fn App() -> Element {
                             spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
                         }, "Sign out" }
                     }
-                main { class: "ml-care-main", key: "doctor-profile-completion",
+                main { class: "ml-care-main", key: "{203}",
                     SectionHeading { title: "Complete your professional profile".to_string(), subtitle: Some("Your account remains pending until an authorised review is complete.".to_string()) }
                     label { "Full name" }
                     input { value: "{full_name}", placeholder: "Dr. Full name", oninput: move |e| full_name.set(e.value()) }
