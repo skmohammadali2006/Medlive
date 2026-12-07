@@ -2,3 +2,4 @@ packages:
   - "packages/*"
   - "services/*"
   - "apps/medlive-admin"
+  - "apps/medlive-landing"
