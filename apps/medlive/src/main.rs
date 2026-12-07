@@ -6643,7 +6643,7 @@ fn request_direct_doctor_call(
                 patient_latitude: Some(coords.latitude),
                 patient_longitude: Some(coords.longitude),
                 immediate_dispatch: true,
-                allow_specialty_fallback: true,
+                allow_specialty_fallback: false,
             };
             match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
                 Ok((updated_session, created)) => {
