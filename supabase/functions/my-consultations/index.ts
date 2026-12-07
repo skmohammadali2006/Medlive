@@ -74,7 +74,7 @@ Deno.serve(async (req: Request) => {
         { headers },
       ).catch(() => null),
       fetch(
-        `${doctorUrl}/rest/v1/consultation_messages?consultation_id=eq.${cid}&select=id,consultation_id,sender_id,message_type,body,storage_path,created_at&order=created_at.asc&limit=100`,
+        `${doctorUrl}/rest/v1/consultation_messages?consultation_id=eq.${cid}&select=id,consultation_id,sender_id,message_type,body,created_at&order=created_at.asc&limit=100`,
         { headers },
       ).catch(() => null),
       fetch(
