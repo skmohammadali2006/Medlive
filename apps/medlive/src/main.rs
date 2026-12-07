@@ -4865,19 +4865,19 @@ fn App() -> Element {
                         OnboardingSlide {
                             title: crate::i18n::tr(&language(), "Verified Doctors in Minutes").to_string(),
                             description: crate::i18n::tr(&language(), "Connect over private audio consultations with nearby verified clinicians whenever care can't wait.").to_string(),
-                            spec_chip: crate::i18n::tr(&language(), "24/7 Doctor Matching").to_string(),
+                            spec_chip: String::new(),
                             hero_image: asset!("/assets/onboard-patient-1.jpg"),
                         },
                         OnboardingSlide {
                             title: crate::i18n::tr(&language(), "Live Transcripts & Signed Rx").to_string(),
                             description: crate::i18n::tr(&language(), "Multilingual call speech notes and tamper-verified digital prescription PDFs saved straight to your Health Vault.").to_string(),
-                            spec_chip: crate::i18n::tr(&language(), "EN · हिन्दी · বাংলা").to_string(),
+                            spec_chip: String::new(),
                             hero_image: asset!("/assets/onboard-patient-2.jpg"),
                         },
                         OnboardingSlide {
                             title: crate::i18n::tr(&language(), "CareCore AI, Q&A & Walk&Earn").to_string(),
                             description: crate::i18n::tr(&language(), "Ask CareCore AI for instant symptom triage, browse free doctor Q&A, and earn wallet credits by walking daily.").to_string(),
-                            spec_chip: crate::i18n::tr(&language(), "AI Triage + Step Rewards").to_string(),
+                            spec_chip: String::new(),
                             hero_image: asset!("/assets/onboard-patient-3.jpg"),
                         },
                     ],
@@ -6643,7 +6643,7 @@ fn request_direct_doctor_call(
                 patient_latitude: Some(coords.latitude),
                 patient_longitude: Some(coords.longitude),
                 immediate_dispatch: true,
-                allow_specialty_fallback: true,
+                allow_specialty_fallback: false,
             };
             match client.request_consultation(&active_session, &doctor_url, &doctor_key, &input).await {
                 Ok((updated_session, created)) => {

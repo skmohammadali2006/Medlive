@@ -66,15 +66,15 @@ Deno.serve(async (req: Request) => {
           ).catch(() => null)
         : Promise.resolve(null),
       fetch(
-        `${doctorUrl}/rest/v1/clinical_notes?consultation_id=eq.${cid}&select=id,subjective,objective,assessment,plan,approved_at,created_at,updated_at&order=created_at.desc&limit=1`,
+        `${doctorUrl}/rest/v1/clinical_notes?consultation_id=eq.${cid}&approved_at=not.is.null&select=id,subjective,objective,assessment,plan,approved_at,created_at,updated_at&order=approved_at.desc,created_at.desc&limit=1`,
         { headers },
       ).catch(() => null),
       fetch(
-        `${doctorUrl}/rest/v1/prescriptions?consultation_id=eq.${cid}&select=id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_storage_path&order=created_at.desc&limit=10`,
+        `${doctorUrl}/rest/v1/prescriptions?consultation_id=eq.${cid}&status=eq.signed&select=id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_sha256&order=signed_at.desc,created_at.desc&limit=10`,
         { headers },
       ).catch(() => null),
       fetch(
-        `${doctorUrl}/rest/v1/consultation_messages?consultation_id=eq.${cid}&select=id,consultation_id,sender_id,message_type,body,storage_path,created_at&order=created_at.asc&limit=100`,
+        `${doctorUrl}/rest/v1/consultation_messages?consultation_id=eq.${cid}&select=id,consultation_id,sender_id,message_type,body,created_at&order=created_at.asc&limit=100`,
         { headers },
       ).catch(() => null),
       fetch(

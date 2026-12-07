@@ -492,9 +492,18 @@ Deno.serve(async (req: Request) => {
   const profile = profiles?.[0];
   if (!profile?.full_name) return reply(403, { error: "Complete your patient profile before requesting a consultation." });
 
-  const requestType = "standard";
+  const rawRequestType = typeof input.request_type === "string"
+    ? input.request_type.trim().toLowerCase()
+    : typeof input.requestType === "string"
+      ? input.requestType.trim().toLowerCase()
+      : "standard";
+  if (rawRequestType !== "standard" && rawRequestType !== "emergency") {
+    return reply(400, { error: "Choose a valid consultation type.", code: "INVALID_REQUEST_TYPE" });
+  }
+  const requestType = rawRequestType;
   const immediateDispatch = true;
-  const allowSpecialtyFallback = input.allow_specialty_fallback !== false;
+  // Specialty fallback is opt-in. The database keeps it within coverage and general-medicine scope.
+  const allowSpecialtyFallback = input.allow_specialty_fallback === true;
   const specialty = typeof input.specialty === "string" ? input.specialty.trim().slice(0, 80) : "";
   const symptoms = typeof input.symptoms_summary === "string" ? input.symptoms_summary.trim().slice(0, 4000) : "";
   const latitude = input.patient_latitude == null ? null : Number(input.patient_latitude);
@@ -563,8 +572,15 @@ Deno.serve(async (req: Request) => {
         code: "INSUFFICIENT_WALLET_BALANCE",
       });
     }
-    if (details.includes("active consultation request")) {
-      return reply(409, { error: "You already have an active consultation request." });
+    if (
+      details.includes("active consultation request") ||
+      details.includes("consultation_requests_one_active_per_patient_idx") ||
+      (details.includes("23505") && details.includes("consultation_requests"))
+    ) {
+      return reply(409, {
+        error: "You already have an active consultation request. Resume or finish it before creating another.",
+        code: "ACTIVE_CONSULTATION_EXISTS",
+      });
     }
     console.error("create_matched_consultation_request failed", details.slice(0, 500));
     return reply(502, { error: "The consultation request could not be created." });
@@ -591,15 +607,20 @@ Deno.serve(async (req: Request) => {
       anyOnlineVerifiedDoctorExists(doctorUrl, serviceRoleKey),
       readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id)),
     ]);
-    const message = anyOnline
-      ? "No verified online doctor is currently covering your area or schedule right now. ₹200 has been refunded to your MedLive Wallet."
-      : "No verified doctor is currently online right now. ₹200 has been refunded to your MedLive Wallet.";
+    const paidAndRefunded = created.payment_status === "paid";
+    const message = paidAndRefunded
+      ? (anyOnline
+        ? "No verified online doctor is currently covering your area right now. Your ₹200 wallet debit has been refunded."
+        : "No verified doctor is currently online right now. Your ₹200 wallet debit has been refunded.")
+      : (anyOnline
+        ? "No verified online doctor is currently covering your area right now. No wallet debit was taken for this emergency request."
+        : "No verified doctor is currently online right now. No wallet debit was taken for this emergency request.");
     return reply(200, {
       request: {
         request_id: created.request_id,
         assigned_doctor_id: null,
         request_status: "expired",
-        payment_status: "refunded",
+        payment_status: paidAndRefunded ? "refunded" : String(created.payment_status ?? "deferred"),
         offer_expires_at: null,
         matched_doctor: null,
         online_doctor_found: false,
