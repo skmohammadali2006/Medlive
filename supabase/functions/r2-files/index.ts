@@ -168,6 +168,13 @@ async function deletePatientVaultIndexRow(recordId: string, patientId: string) {
   ).catch(() => {});
 }
 
+function isPatientVaultObjectKey(key: string, patientId: string) {
+  const prefix = `patients/${patientId}/records/`;
+  if (!key.startsWith(prefix) || key.startsWith("/") || key.includes("\\")) return false;
+  const segments = key.split("/");
+  return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
 async function verifyActiveConsultationForDoctor(consultationId: string, doctorId: string) {
   if (!/^[0-9a-f-]{36}$/i.test(consultationId)) {
     throw new Error("A valid consultation ID is required.");
@@ -182,15 +189,20 @@ async function verifyActiveConsultationForDoctor(consultationId: string, doctorI
   if (!consultation) {
     throw new Error("Consultation not found for this clinician.");
   }
+
+  // Access is granted only while this clinician's exact patient call is connected.
+  // Accepted/in-progress consultation status alone is not proof of an active call.
   const calls = await doctorRows("audio_call_sessions", {
     consultation_id: `eq.${consultationId}`,
-    status: "in.(ringing,connected,active)",
-    select: "id,status",
+    doctor_id: `eq.${doctorId}`,
+    patient_id: `eq.${consultation.patient_id}`,
+    status: "eq.connected",
+    started_at: "not.is.null",
+    ended_at: "is.null",
+    select: "id,status,started_at,ended_at",
     limit: "1",
   }).catch(() => []);
-  const statusStr = String(consultation.status ?? "");
-  const isActiveCall = Array.isArray(calls) && calls.length > 0;
-  const vaultUnlocked = statusStr === "in_progress" || statusStr === "accepted" || isActiveCall;
+  const vaultUnlocked = Array.isArray(calls) && calls.length > 0;
   return {
     consultation,
     patientId: String(consultation.patient_id ?? ""),
@@ -1403,7 +1415,8 @@ Deno.serve(async (req: Request) => {
       const prevConsultations = await doctorRows("consultation_requests", {
         patient_id: `eq.${patientId}`,
         id: `neq.${consultationId}`,
-        select: "id,doctor_id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
+        status: "eq.completed",
+        select: "id,doctor_id,specialty,request_type,status,symptoms_summary,created_at,accepted_at,completed_at",
         order: "created_at.desc",
         limit: "25",
       }).catch(() => []);
@@ -1436,19 +1449,21 @@ Deno.serve(async (req: Request) => {
         const [notes, rxRows, msgRows, sumRows, segRows] = await Promise.all([
           doctorRows("clinical_notes", {
             consultation_id: inFilter,
+            approved_at: "not.is.null",
             select: "id,consultation_id,subjective,objective,assessment,plan,approved_at,created_at,updated_at",
             order: "created_at.desc",
             limit: "100",
           }).catch(() => []),
           doctorRows("prescriptions", {
             consultation_id: inFilter,
+            status: "eq.signed",
             select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_sha256",
             order: "created_at.desc",
             limit: "100",
           }).catch(() => []),
           doctorRows("consultation_messages", {
             consultation_id: inFilter,
-            select: "id,consultation_id,sender_id,message_type,body,storage_path,created_at",
+            select: "id,consultation_id,sender_id,message_type,body,created_at",
             order: "created_at.asc",
             limit: "400",
           }).catch(() => []),
@@ -1459,6 +1474,7 @@ Deno.serve(async (req: Request) => {
           }).catch(() => []),
           doctorRows("consultation_transcript_segments", {
             consultation_id: inFilter,
+            audio_call_session_id: "not.is.null",
             select: "id,consultation_id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
             order: "started_at_ms.asc,seq.asc",
             limit: "800",
@@ -1545,7 +1561,7 @@ Deno.serve(async (req: Request) => {
 
       let key = "";
       if (kind === "patient_vault") {
-        if (storagePathArg && storagePathArg.startsWith(`patients/${patientId}/records/`)) {
+        if (storagePathArg && isPatientVaultObjectKey(storagePathArg, patientId)) {
           key = storagePathArg;
         } else if (/^[0-9a-f-]{36}$/i.test(itemId)) {
           const indexed = await doctorRows("patient_health_vault_index", {
@@ -1554,16 +1570,22 @@ Deno.serve(async (req: Request) => {
             select: "storage_path",
             limit: "1",
           }).catch(() => []);
-          key = indexed?.[0]?.storage_path ?? "";
+          const indexedKey = typeof indexed?.[0]?.storage_path === "string"
+            ? indexed[0].storage_path
+            : "";
+          if (isPatientVaultObjectKey(indexedKey, patientId)) {
+            key = indexedKey;
+          }
         }
       } else if (kind === "prior_prescription") {
         const rxRows = await doctorRows("prescriptions", {
           id: `eq.${itemId}`,
           patient_id: `eq.${patientId}`,
-          select: "id,pdf_storage_path",
+          status: "eq.signed",
+          select: "id,status,pdf_storage_path",
           limit: "1",
         });
-        key = rxRows?.[0]?.pdf_storage_path ?? "";
+        key = rxRows?.[0]?.status === "signed" ? rxRows[0].pdf_storage_path ?? "" : "";
       } else if (kind === "prior_attachment") {
         const msgRows = await doctorRows("consultation_messages", {
           id: `eq.${itemId}`,

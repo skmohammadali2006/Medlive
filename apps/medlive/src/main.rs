@@ -1740,10 +1740,11 @@ fn App() -> Element {
     let confirmation_email = email();
     let config_error = api.read().as_ref().err().map(ToString::to_string);
     let pw_len = password().chars().count();
+    let patient_profile_screen_key = if is_new_profile() { "patient-profile-create" } else { "patient-profile-edit" };
     let auth_page = match screen() {
         Screen::Welcome => rsx! {
             div { class: "ml-auth-shell",
-                section { class: "ml-auth-main",
+                section { class: "ml-auth-main", key: "{101}",
                     div { class: "ml-auth-hero",
                         div { class: "ml-auth-brand is-centered",
                             img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
@@ -1816,7 +1817,7 @@ fn App() -> Element {
         },
         Screen::SignUp => rsx! {
             div { class: "ml-auth-shell",
-                section { class: "ml-auth-main",
+                section { class: "ml-auth-main", key: "{102}",
                     AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
                     div { class: "ml-auth-hero",
                         div { class: "ml-auth-brand is-centered",
@@ -2051,7 +2052,7 @@ fn App() -> Element {
         },
         Screen::SignIn => rsx! {
             div { class: "ml-auth-shell",
-                section { class: "ml-auth-main",
+                section { class: "ml-auth-main", key: "{103}",
                     AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
                     div { class: "ml-auth-hero",
                         div { class: "ml-auth-brand is-centered",
@@ -2188,7 +2189,7 @@ fn App() -> Element {
         },
         Screen::EmailConfirmation => rsx! {
             div { class: "ml-auth-shell",
-                section { class: "ml-auth-main ml-auth-centred",
+                section { class: "ml-auth-main ml-auth-centred", key: "{104}",
                     div { class: "ml-auth-card ml-auth-centred",
                         div { class: "ml-auth-success-icon", "✉" }
                         div { class: "ml-eyebrow", {crate::i18n::tr(&language(), "ONE MORE STEP")} }
@@ -2207,7 +2208,7 @@ fn App() -> Element {
         },
         Screen::ForgotPassword => rsx! {
             div { class: "ml-auth-shell",
-                section { class: "ml-auth-main",
+                section { class: "ml-auth-main", key: "{105}",
                     AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
                     div { class: "ml-auth-hero",
                         div { class: "ml-auth-brand is-centered",
@@ -2266,7 +2267,7 @@ fn App() -> Element {
             }
         },
         Screen::CompleteProfile => rsx! {
-            section { class: "ml-auth-main",
+            section { class: "ml-auth-main", key: "{patient_profile_screen_key}",
                 AuthBackButton { language: language(), on_click: move |_| {
                     if is_new_profile() { error.set(None); screen.set(Screen::SignIn); }
                     else { error.set(None); screen.set(Screen::Main); }
@@ -2723,7 +2724,7 @@ fn App() -> Element {
 
     let main_page = match selected() {
         UserTab::Home => rsx! {
-            section { class: "ml-main",
+            section { class: "ml-main", key: "{110}",
                 {
                     let trimmed_q = symptom_query().trim().to_string();
                     if !trimmed_q.is_empty() {
@@ -3331,7 +3332,7 @@ fn App() -> Element {
             }
         },
         UserTab::Call => rsx! {
-            section { class: "ml-main is-subtab",
+            section { class: "ml-main is-subtab", key: "{111}",
                 div { class: "ml-page-top",
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Call a doctor")} }
                 }
@@ -3507,7 +3508,7 @@ fn App() -> Element {
             }
         },
         UserTab::Activity => rsx! {
-            section { class: "ml-main is-subtab",
+            section { class: "ml-main is-subtab", key: "{112}",
                 div { class: "ml-page-top",
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Consultant Activity")} }
                 }
@@ -4335,7 +4336,7 @@ fn App() -> Element {
             }
         },
         UserTab::Health => rsx! {
-            section { class: "ml-main is-subtab",
+            section { class: "ml-main is-subtab", key: "{113}",
                 div { class: "ml-page-top",
                     h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Your health records.")} }
                 }
@@ -4695,7 +4696,7 @@ fn App() -> Element {
                 }
             }
             rsx! {
-                section { class: "ml-main is-subtab",
+                section { class: "ml-main is-subtab", key: "{114}",
                     div { class: "ml-page-top",
                         h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Account")} }
                     }
@@ -5122,7 +5123,7 @@ fn App() -> Element {
                 }
                 main {
                     if wallet_open() {
-                        section { class: "ml-main is-subtab",
+                        section { class: "ml-main is-subtab", key: "{120}",
                             div { style: "display:flex;align-items:center;justify-content:flex-start;gap:10px;",
                                 button {
                                     r#type: "button",
@@ -5294,7 +5295,7 @@ fn App() -> Element {
                             }
                         }
                     } else if carecore_open() {
-                        section { class: "ml-main is-subtab",
+                        section { class: "ml-main is-subtab", key: "{121}",
                             div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
                                 button {
                                     r#type: "button",
@@ -5491,7 +5492,7 @@ fn App() -> Element {
                             }
                         }
                     } else if qa_open() {
-                        section { class: "ml-main is-subtab",
+                        section { class: "ml-main is-subtab", key: "{122}",
                             div { style: "display:flex;align-items:center;justify-content:flex-start;gap:10px;",
                                 button {
                                     r#type: "button",
@@ -5786,7 +5787,7 @@ fn App() -> Element {
                             let today_sync_iso = today_iso.clone();
 
                             rsx! {
-                                section { class: "ml-main is-subtab",
+                                section { class: "ml-main is-subtab", key: "{123}",
                                     // Top Navigation & Sensor Health Bar
                                     div { class: "ml-walk-topbar",
                                         button {
@@ -6489,7 +6490,7 @@ fn App() -> Element {
                     }
                 }
             } else if let Some(page_name) = info_page() {
-                main { class: "ml-main is-subtab",
+                main { class: "ml-main is-subtab", key: "{124}",
                     InformationPage {
                         page: page_name,
                         on_back: move |_| { info_page.set(None); },
