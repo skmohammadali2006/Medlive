@@ -3,6 +3,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "npm:@aws-sdk/client-s3@3.850.0";
@@ -108,6 +109,105 @@ function doctorAdminHeaders() {
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!key) throw new Error("Doctor service role is not configured.");
   return { apikey: key, Authorization: `Bearer ${key}` };
+}
+
+async function patientAdminRows(path: string) {
+  const key = Deno.env.get("PATIENT_SUPABASE_SERVICE_ROLE_KEY");
+  if (!key) return null;
+  const res = await fetch(`${PATIENT_URL}/rest/v1/${path}`, {
+    headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: "application/json" },
+  }).catch(() => null);
+  if (!res || !res.ok) return null;
+  return await res.json().catch(() => null);
+}
+
+async function syncPatientVaultIndexRow(record: {
+  id?: string;
+  patient_id: string;
+  record_type: string;
+  title: string;
+  storage_path: string;
+  mime_type?: string | null;
+  recorded_on?: string | null;
+  created_at?: string | null;
+}) {
+  const doctorUrl = Deno.env.get("SUPABASE_URL");
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!doctorUrl || !serviceKey || !record.id) return;
+  await fetch(`${doctorUrl}/rest/v1/patient_health_vault_index?on_conflict=id`, {
+    method: "POST",
+    headers: {
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
+      "Content-Type": "application/json",
+      Prefer: "resolution=merge-duplicates,return=minimal",
+    },
+    body: JSON.stringify({
+      id: record.id,
+      patient_id: record.patient_id,
+      record_type: record.record_type,
+      title: record.title,
+      storage_path: record.storage_path,
+      mime_type: record.mime_type ?? null,
+      recorded_on: record.recorded_on ?? null,
+      created_at: record.created_at ?? new Date().toISOString(),
+    }),
+  }).catch(() => {});
+}
+
+async function deletePatientVaultIndexRow(recordId: string, patientId: string) {
+  const doctorUrl = Deno.env.get("SUPABASE_URL");
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!doctorUrl || !serviceKey || !recordId) return;
+  await fetch(
+    `${doctorUrl}/rest/v1/patient_health_vault_index?id=eq.${encodeURIComponent(recordId)}&patient_id=eq.${encodeURIComponent(patientId)}`,
+    {
+      method: "DELETE",
+      headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+    },
+  ).catch(() => {});
+}
+
+function isPatientVaultObjectKey(key: string, patientId: string) {
+  const prefix = `patients/${patientId}/records/`;
+  if (!key.startsWith(prefix) || key.startsWith("/") || key.includes("\\")) return false;
+  const segments = key.split("/");
+  return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
+async function verifyActiveConsultationForDoctor(consultationId: string, doctorId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(consultationId)) {
+    throw new Error("A valid consultation ID is required.");
+  }
+  const rows = await doctorRows("consultation_requests", {
+    id: `eq.${consultationId}`,
+    doctor_id: `eq.${doctorId}`,
+    select: "id,patient_id,doctor_id,status,specialty,request_type,created_at",
+    limit: "1",
+  });
+  const consultation = rows?.[0];
+  if (!consultation) {
+    throw new Error("Consultation not found for this clinician.");
+  }
+
+  // Access is granted only while this clinician's exact patient call is connected.
+  // Accepted/in-progress consultation status alone is not proof of an active call.
+  const calls = await doctorRows("audio_call_sessions", {
+    consultation_id: `eq.${consultationId}`,
+    doctor_id: `eq.${doctorId}`,
+    patient_id: `eq.${consultation.patient_id}`,
+    status: "eq.connected",
+    started_at: "not.is.null",
+    ended_at: "is.null",
+    select: "id,status,started_at,ended_at",
+    limit: "1",
+  }).catch(() => []);
+  const vaultUnlocked = Array.isArray(calls) && calls.length > 0;
+  return {
+    consultation,
+    patientId: String(consultation.patient_id ?? ""),
+    vaultUnlocked,
+  };
 }
 
 async function resolveParticipant(token: string): Promise<Participant | null> {
@@ -1003,7 +1103,20 @@ Deno.serve(async (req: Request) => {
           mime_type: mime,
           recorded_on: input.recorded_on ?? null,
         });
-        return response(201, { record: created?.[0], file_size_bytes: verified.size });
+        const createdRecord = created?.[0];
+        if (createdRecord?.id) {
+          await syncPatientVaultIndexRow({
+            id: String(createdRecord.id),
+            patient_id: participant.id,
+            record_type: String(createdRecord.record_type ?? type),
+            title: String(createdRecord.title ?? title),
+            storage_path: String(createdRecord.storage_path ?? key),
+            mime_type: createdRecord.mime_type ?? mime,
+            recorded_on: createdRecord.recorded_on ?? null,
+            created_at: createdRecord.created_at ?? null,
+          });
+        }
+        return response(201, { record: createdRecord, file_size_bytes: verified.size });
       }
 
       if (kind === "doctor_credential") {
@@ -1141,6 +1254,7 @@ Deno.serve(async (req: Request) => {
         );
       }
       await patientRows(token, "DELETE", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}`);
+      await deletePatientVaultIndexRow(id, participant.id);
       return response(200, { deleted: true });
     }
 
@@ -1193,6 +1307,305 @@ Deno.serve(async (req: Request) => {
         limit: "100",
       });
       return response(200, { prescriptions: rows });
+    }
+
+    if (action === "sync-patient-vault-index") {
+      if (participant.role !== "patient") return response(403, { error: "Patient account required." });
+      const rows = Array.isArray(input.records) ? input.records.slice(0, 60) : [];
+      for (const raw of rows) {
+        if (!raw || typeof raw !== "object") continue;
+        const r = raw as Record<string, unknown>;
+        const id = typeof r.id === "string" ? r.id.trim() : "";
+        const title = typeof r.title === "string" ? r.title.trim() : "";
+        const recordType = typeof r.record_type === "string" ? r.record_type.trim() : "other";
+        const storagePath = typeof r.storage_path === "string" ? r.storage_path.trim() : "";
+        if (!/^[0-9a-f-]{36}$/i.test(id) || !title || !storagePath) continue;
+        await syncPatientVaultIndexRow({
+          id,
+          patient_id: participant.id,
+          record_type: recordType,
+          title,
+          storage_path: storagePath,
+          mime_type: typeof r.mime_type === "string" ? r.mime_type : null,
+          recorded_on: typeof r.recorded_on === "string" ? r.recorded_on : null,
+          created_at: typeof r.created_at === "string" ? r.created_at : null,
+        });
+      }
+      return response(200, { synced: true });
+    }
+
+    if (action === "doctor-patient-context") {
+      if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
+      const consultationId = typeof input.consultation_id === "string" ? input.consultation_id.trim() : "";
+      const { patientId, vaultUnlocked } = await verifyActiveConsultationForDoctor(consultationId, participant.id);
+      if (!vaultUnlocked) {
+        return response(200, {
+          patient_id: patientId,
+          consultation_id: consultationId,
+          vault_unlocked: false,
+          locked_reason: "Patient Health Vault and full prior cross-visit records are available only during an active consultation call.",
+          health_vault: [],
+          previous_consultations: [],
+        });
+      }
+
+      // 1) Load patient Health Vault records (Patient service role if present + Doctor mirror + R2 object prefix fallback).
+      const vaultByPath = new Map<string, Record<string, unknown>>();
+      const remoteVault = await patientAdminRows(
+        `patient_health_records?patient_id=eq.${encodeURIComponent(patientId)}&select=id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at&order=created_at.desc&limit=50`,
+      );
+      if (Array.isArray(remoteVault)) {
+        for (const rec of remoteVault) {
+          if (rec?.storage_path) {
+            vaultByPath.set(String(rec.storage_path), { ...rec });
+          }
+        }
+      }
+      const indexedVault = await doctorRows("patient_health_vault_index", {
+        patient_id: `eq.${patientId}`,
+        select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at",
+        order: "created_at.desc",
+        limit: "50",
+      }).catch(() => []);
+      if (Array.isArray(indexedVault)) {
+        for (const rec of indexedVault) {
+          if (rec?.storage_path && !vaultByPath.has(String(rec.storage_path))) {
+            vaultByPath.set(String(rec.storage_path), { ...rec });
+          }
+        }
+      }
+      try {
+        const listed = await r2.client.send(new ListObjectsV2Command({
+          Bucket: r2.bucket,
+          Prefix: `patients/${patientId}/records/`,
+          MaxKeys: 50,
+        }));
+        for (const obj of listed.Contents ?? []) {
+          const objKey = obj.Key ?? "";
+          if (!objKey || vaultByPath.has(objKey)) continue;
+          const fileName = objKey.split("/").pop() ?? "Uploaded Health Record";
+          const isPdf = fileName.toLowerCase().endsWith(".pdf");
+          const isPng = fileName.toLowerCase().endsWith(".png");
+          vaultByPath.set(objKey, {
+            id: objKey,
+            patient_id: patientId,
+            record_type: "health_vault",
+            title: fileName,
+            storage_path: objKey,
+            mime_type: isPdf ? "application/pdf" : isPng ? "image/png" : "image/jpeg",
+            recorded_on: obj.LastModified ? obj.LastModified.toISOString().slice(0, 10) : null,
+            created_at: obj.LastModified ? obj.LastModified.toISOString() : null,
+          });
+        }
+      } catch (err) {
+        console.error("R2 vault listing warning:", err);
+      }
+
+      const healthVault = await Promise.all(
+        Array.from(vaultByPath.values()).map(async (item) => {
+          const storagePath = String(item.storage_path ?? "");
+          const downloadUrl = storagePath.startsWith(`patients/${patientId}/records/`)
+            ? await signGet(r2, storagePath).catch(() => null)
+            : null;
+          return { ...item, download_url: downloadUrl };
+        }),
+      );
+
+      // 2) Load ALL previous consultations of this patient across the platform + complete notes/Rx/transcripts/chat.
+      const prevConsultations = await doctorRows("consultation_requests", {
+        patient_id: `eq.${patientId}`,
+        id: `neq.${consultationId}`,
+        status: "eq.completed",
+        select: "id,doctor_id,specialty,request_type,status,symptoms_summary,created_at,accepted_at,completed_at",
+        order: "created_at.desc",
+        limit: "25",
+      }).catch(() => []);
+
+      const prevList = Array.isArray(prevConsultations) ? prevConsultations : [];
+      const priorIds = prevList.map((c: Record<string, unknown>) => String(c.id ?? "")).filter(Boolean);
+      const doctorIds = Array.from(
+        new Set(prevList.map((c: Record<string, unknown>) => String(c.doctor_id ?? "")).filter((id) => /^[0-9a-f-]{36}$/i.test(id))),
+      );
+
+      let doctorMap = new Map<string, Record<string, unknown>>();
+      if (doctorIds.length > 0) {
+        const docs = await doctorRows("doctor_profiles", {
+          id: `in.(${doctorIds.join(",")})`,
+          select: "id,full_name,years_experience,registration_number,registration_council",
+        }).catch(() => []);
+        if (Array.isArray(docs)) {
+          doctorMap = new Map(docs.map((d: Record<string, unknown>) => [String(d.id), d]));
+        }
+      }
+
+      let notesByCid = new Map<string, Record<string, unknown>>();
+      let rxByCid = new Map<string, Array<Record<string, unknown>>>();
+      let msgsByCid = new Map<string, Array<Record<string, unknown>>>();
+      let txSumByCid = new Map<string, Record<string, unknown>>();
+      let txSegByCid = new Map<string, Array<Record<string, unknown>>>();
+
+      if (priorIds.length > 0) {
+        const inFilter = `in.(${priorIds.join(",")})`;
+        const [notes, rxRows, msgRows, sumRows, segRows] = await Promise.all([
+          doctorRows("clinical_notes", {
+            consultation_id: inFilter,
+            approved_at: "not.is.null",
+            select: "id,consultation_id,subjective,objective,assessment,plan,approved_at,created_at,updated_at",
+            order: "created_at.desc",
+            limit: "100",
+          }).catch(() => []),
+          doctorRows("prescriptions", {
+            consultation_id: inFilter,
+            status: "eq.signed",
+            select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,created_at,pdf_sha256",
+            order: "created_at.desc",
+            limit: "100",
+          }).catch(() => []),
+          doctorRows("consultation_messages", {
+            consultation_id: inFilter,
+            select: "id,consultation_id,sender_id,message_type,body,created_at",
+            order: "created_at.asc",
+            limit: "400",
+          }).catch(() => []),
+          doctorRows("consultation_transcript_summaries", {
+            consultation_id: inFilter,
+            select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at",
+            limit: "50",
+          }).catch(() => []),
+          doctorRows("consultation_transcript_segments", {
+            consultation_id: inFilter,
+            audio_call_session_id: "not.is.null",
+            select: "id,consultation_id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
+            order: "started_at_ms.asc,seq.asc",
+            limit: "800",
+          }).catch(() => []),
+        ]);
+
+        if (Array.isArray(notes)) {
+          for (const n of notes) {
+            const cid = String(n.consultation_id ?? "");
+            if (cid && !notesByCid.has(cid)) notesByCid.set(cid, n);
+          }
+        }
+        if (Array.isArray(rxRows)) {
+          for (const rx of rxRows) {
+            const cid = String(rx.consultation_id ?? "");
+            if (!cid) continue;
+            const list = rxByCid.get(cid) ?? [];
+            list.push(rx);
+            rxByCid.set(cid, list);
+          }
+        }
+        if (Array.isArray(msgRows)) {
+          for (const m of msgRows) {
+            const cid = String(m.consultation_id ?? "");
+            if (!cid) continue;
+            const list = msgsByCid.get(cid) ?? [];
+            list.push(m);
+            msgsByCid.set(cid, list);
+          }
+        }
+        if (Array.isArray(sumRows)) {
+          for (const s of sumRows) {
+            const cid = String(s.consultation_id ?? "");
+            if (cid) txSumByCid.set(cid, s);
+          }
+        }
+        if (Array.isArray(segRows)) {
+          for (const seg of segRows) {
+            const cid = String(seg.consultation_id ?? "");
+            if (!cid) continue;
+            const list = txSegByCid.get(cid) ?? [];
+            list.push(seg);
+            txSegByCid.set(cid, list);
+          }
+        }
+      }
+
+      const previousConsultations = prevList.map((c: Record<string, unknown>) => {
+        const cid = String(c.id ?? "");
+        const docId = String(c.doctor_id ?? "");
+        return {
+          consultation: c,
+          doctor: doctorMap.get(docId) ?? null,
+          clinical_note: notesByCid.get(cid) ?? null,
+          prescriptions: rxByCid.get(cid) ?? [],
+          messages: msgsByCid.get(cid) ?? [],
+          transcript_summary: txSumByCid.get(cid) ?? null,
+          transcript_segments: txSegByCid.get(cid) ?? [],
+        };
+      });
+
+      return response(200, {
+        patient_id: patientId,
+        consultation_id: consultationId,
+        vault_unlocked: true,
+        locked_reason: null,
+        health_vault: healthVault,
+        previous_consultations: previousConsultations,
+      });
+    }
+
+    if (action === "doctor-vault-download-url") {
+      if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
+      const consultationId = typeof input.consultation_id === "string" ? input.consultation_id.trim() : "";
+      const kind = typeof input.kind === "string" ? input.kind : "";
+      const itemId = typeof input.id === "string" ? input.id.trim() : "";
+      const storagePathArg = typeof input.storage_path === "string" ? input.storage_path.trim() : "";
+      const { patientId, vaultUnlocked } = await verifyActiveConsultationForDoctor(consultationId, participant.id);
+      if (!vaultUnlocked) {
+        return response(403, {
+          error: "Patient Health Vault & prior attachments are only available during an active consultation or call.",
+        });
+      }
+
+      let key = "";
+      if (kind === "patient_vault") {
+        if (storagePathArg && isPatientVaultObjectKey(storagePathArg, patientId)) {
+          key = storagePathArg;
+        } else if (/^[0-9a-f-]{36}$/i.test(itemId)) {
+          const indexed = await doctorRows("patient_health_vault_index", {
+            id: `eq.${itemId}`,
+            patient_id: `eq.${patientId}`,
+            select: "storage_path",
+            limit: "1",
+          }).catch(() => []);
+          const indexedKey = typeof indexed?.[0]?.storage_path === "string"
+            ? indexed[0].storage_path
+            : "";
+          if (isPatientVaultObjectKey(indexedKey, patientId)) {
+            key = indexedKey;
+          }
+        }
+      } else if (kind === "prior_prescription") {
+        const rxRows = await doctorRows("prescriptions", {
+          id: `eq.${itemId}`,
+          patient_id: `eq.${patientId}`,
+          status: "eq.signed",
+          select: "id,status,pdf_storage_path",
+          limit: "1",
+        });
+        key = rxRows?.[0]?.status === "signed" ? rxRows[0].pdf_storage_path ?? "" : "";
+      } else if (kind === "prior_attachment") {
+        const msgRows = await doctorRows("consultation_messages", {
+          id: `eq.${itemId}`,
+          select: "id,consultation_id,storage_path",
+          limit: "1",
+        });
+        const msg = msgRows?.[0];
+        if (!msg?.consultation_id) return response(404, { error: "Attachment not found." });
+        const ownerRows = await doctorRows("consultation_requests", {
+          id: `eq.${msg.consultation_id}`,
+          patient_id: `eq.${patientId}`,
+          select: "id",
+          limit: "1",
+        });
+        if (!ownerRows?.[0]) return response(403, { error: "Attachment does not belong to this patient." });
+        key = msg.storage_path ?? "";
+      }
+
+      if (!key) return response(404, { error: "File record not found." });
+      return response(200, { download_url: await signGet(r2, key), expires_in: 300 });
     }
 
     return response(400, { error: "Unsupported file operation." });

@@ -893,6 +893,43 @@ pub struct PatientConsultationDetail {
     pub transcript_summary: Option<TranscriptSummary>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatientVaultRecordForDoctor {
+    pub id: String,
+    #[serde(default)]
+    pub patient_id: Option<String>,
+    #[serde(default)]
+    pub record_type: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub storage_path: String,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub recorded_on: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub download_url: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct DoctorPatientContextResponse {
+    #[serde(default)]
+    pub patient_id: String,
+    #[serde(default)]
+    pub consultation_id: String,
+    #[serde(default)]
+    pub vault_unlocked: bool,
+    #[serde(default)]
+    pub locked_reason: Option<String>,
+    #[serde(default)]
+    pub health_vault: Vec<PatientVaultRecordForDoctor>,
+    #[serde(default)]
+    pub previous_consultations: Vec<PatientConsultationDetail>,
+}
+
 #[derive(Deserialize)]
 struct PatientConsultationsEnvelope {
     consultations: Vec<PatientConsultation>,
@@ -1644,6 +1681,93 @@ impl SupabaseClient {
         ).send().await.map_err(|_| SupabaseError::Network)?;
         let rows: Vec<PatientHealthRecord> = Self::read_json(response).await?;
         Ok((valid_session, rows))
+    }
+
+    /// Mirrors a patient's Health Vault record index to Doctor Supabase so a treating physician can view them only during an active call.
+    pub async fn sync_patient_vault_index(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        records: &[PatientHealthRecord],
+    ) {
+        if records.is_empty() {
+            return;
+        }
+        let payload_rows: Vec<Value> = records
+            .iter()
+            .take(60)
+            .map(|r| {
+                json!({
+                    "id": r.id,
+                    "record_type": r.record_type,
+                    "title": r.title,
+                    "storage_path": r.storage_path,
+                    "mime_type": r.mime_type,
+                    "recorded_on": r.recorded_on,
+                    "created_at": r.created_at,
+                })
+            })
+            .collect();
+        let _: Result<(AuthSession, Value), SupabaseError> = self
+            .call_r2(
+                session,
+                doctor_project_url,
+                doctor_publishable_key,
+                json!({
+                    "action": "sync-patient-vault-index",
+                    "records": payload_rows,
+                }),
+            )
+            .await;
+    }
+
+    /// Loads patient previous consultations (notes, transcripts, prescriptions, chat) and active-call-only Health Vault records.
+    pub async fn get_doctor_patient_context(
+        &self,
+        session: &AuthSession,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, DoctorPatientContextResponse), SupabaseError> {
+        let base = self.base_url.clone();
+        let key = self.publishable_key.clone();
+        self.call_r2(
+            session,
+            &base,
+            &key,
+            json!({
+                "action": "doctor-patient-context",
+                "consultation_id": consultation_id.trim(),
+            }),
+        )
+        .await
+    }
+
+    /// Generates a short-lived signed download URL for an active-call Health Vault file, prior prescription, or attachment.
+    pub async fn get_doctor_context_file_url(
+        &self,
+        session: &AuthSession,
+        consultation_id: &str,
+        kind: &str,
+        id: &str,
+        storage_path: Option<&str>,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let base = self.base_url.clone();
+        let key = self.publishable_key.clone();
+        let (valid_session, env): (AuthSession, R2UrlEnvelope) = self
+            .call_r2(
+                session,
+                &base,
+                &key,
+                json!({
+                    "action": "doctor-vault-download-url",
+                    "consultation_id": consultation_id.trim(),
+                    "kind": kind,
+                    "id": id.trim(),
+                    "storage_path": storage_path.unwrap_or(""),
+                }),
+            )
+            .await?;
+        Ok((valid_session, env.download_url))
     }
 
     pub async fn upload_patient_health_record(
