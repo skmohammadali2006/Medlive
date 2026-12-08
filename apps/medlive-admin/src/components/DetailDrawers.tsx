@@ -729,16 +729,18 @@ function RestrictedRecordUnlock({
 
 export function ConsultationDetailDrawer({
   consultationId,
+  initialTab = "Request",
   identity,
   onClose,
   onUpdated,
 }: {
   consultationId: string;
+  initialTab?: (typeof CONSULT_TABS)[number];
   identity: AdminIdentity;
   onClose: () => void;
   onUpdated: () => void;
 }) {
-  const [tab, setTab] = useState<(typeof CONSULT_TABS)[number]>("Request");
+  const [tab, setTab] = useState<(typeof CONSULT_TABS)[number]>(initialTab);
   const [payload, setPayload] = useState<{ consultation?: Record<string, unknown>; records_locked?: boolean; tabs?: Record<string, unknown> } | null>(null);
   const [verifiedDoctors, setVerifiedDoctors] = useState<Array<{ id: string; full_name: string }>>([]);
   const [targetDoctorId, setTargetDoctorId] = useState("");
@@ -762,6 +764,10 @@ export function ConsultationDetailDrawer({
       setError(e instanceof Error ? e.message : "Failed to load consultation");
     }
   };
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [consultationId, initialTab]);
 
   useEffect(() => {
     load(false);
@@ -1027,7 +1033,9 @@ export function ConsultationDetailDrawer({
                                 </div>
                                 <div style={{ fontSize: 13.5, lineHeight: 1.45 }}>{String(seg.transcript_text ?? "")}</div>
                                 {seg.english_translation ? (
-                                  <div className="kpi-meta" style={{ fontSize: 12 }}>English: {String(seg.english_translation)}</div>
+                                  <div style={{ fontSize: 12.5, padding: "5px 8px", borderRadius: 8, background: "rgba(15, 23, 42, 0.04)", color: "var(--text-secondary)" }}>
+                                    <strong>Live Translation (EN):</strong> {String(seg.english_translation)}
+                                  </div>
                                 ) : null}
                               </div>
                             );

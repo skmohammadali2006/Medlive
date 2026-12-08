@@ -1750,7 +1750,6 @@ fn App() -> Element {
                             img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
                             span { class: "ml-auth-brand-name", "MedLive" }
                         }
-                        span { class: "ml-auth-eyebrow-pill", {crate::i18n::tr(&language(), "VERIFIED TELEMEDICINE")} }
                         h1 { class: "ml-auth-title", {crate::i18n::tr(&language(), "Good care starts with a conversation.")} }
                         p { class: "ml-auth-subtitle", {crate::i18n::tr(&language(), "Keep prescriptions and consultation history organised.")} }
                     }
@@ -1823,7 +1822,6 @@ fn App() -> Element {
                         div { class: "ml-auth-brand is-centered",
                             img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
                         }
-                        span { class: "ml-auth-eyebrow-pill", {crate::i18n::tr(&language(), "PATIENT PORTAL")} }
                         h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Create your MedLive account")} }
                         p { class: "ml-auth-subtitle", {crate::i18n::tr(&language(), "Complete details below to join MedLive in seconds.")} }
                     }
@@ -2058,7 +2056,6 @@ fn App() -> Element {
                         div { class: "ml-auth-brand is-centered",
                             img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
                         }
-                        span { class: "ml-auth-eyebrow-pill", {crate::i18n::tr(&language(), "PATIENT PORTAL")} }
                         h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Sign in to MedLive")} }
                         p { class: "ml-auth-subtitle", {crate::i18n::tr(&language(), "Enter your registered email and password.")} }
                     }
@@ -4175,9 +4172,15 @@ fn App() -> Element {
                     rsx! {
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
-                            h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Consultation chat")} }
-                            div { class: "ml-request-actions",
-                                button { class: "ml-section-link", onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); }, {crate::i18n::tr(&language(), "Close")} }
+                            div { style: "display:flex;align-items:center;gap:10px;",
+                                button {
+                                    r#type: "button",
+                                    class: "ml-auth-back",
+                                    aria_label: crate::i18n::tr(&language(), "Back"),
+                                    onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); },
+                                    SvgIcon { icon: ClinicalIcon::Back, size: 18 }
+                                }
+                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Consultation chat")} }
                             }
                         }
                         p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Secure text messages and private PDF/JPEG/PNG attachments with your assigned doctor. Chat remains separate from the audio call, so messages stay available if a call reconnects.")} }

@@ -45,6 +45,7 @@ export default function App() {
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
   const [selectedDoctorId, setSelectedDoctorId] = useState<string | null>(null);
   const [selectedConsultationId, setSelectedConsultationId] = useState<string | null>(null);
+  const [selectedConsultationTab, setSelectedConsultationTab] = useState<"Request" | "Transcript & Summary">("Request");
   const [refreshTick, setRefreshTick] = useState(0);
 
   const loadIdentity = async () => {
@@ -200,14 +201,34 @@ export default function App() {
       onSelectModule={setActiveModule}
       onOpenPatient={setSelectedPatientId}
       onOpenDoctor={setSelectedDoctorId}
-      onOpenConsultation={setSelectedConsultationId}
+      onOpenConsultation={(id) => {
+        setSelectedConsultationTab("Request");
+        setSelectedConsultationId(id);
+      }}
       onRefreshIdentity={loadIdentity}
       onLogout={handleLogout}
     >
-      {activeModule === "overview" && <OverviewPage key={refreshTick} onOpenConsultation={setSelectedConsultationId} onSelectModule={setActiveModule} />}
+      {activeModule === "overview" && (
+        <OverviewPage
+          key={refreshTick}
+          onOpenConsultation={(id) => {
+            setSelectedConsultationTab("Request");
+            setSelectedConsultationId(id);
+          }}
+          onSelectModule={setActiveModule}
+        />
+      )}
       {activeModule === "patients" && <PatientsPage key={refreshTick} identity={identity} onOpenPatient={setSelectedPatientId} />}
       {activeModule === "doctors" && <DoctorsPage key={refreshTick} onOpenDoctor={setSelectedDoctorId} />}
-      {activeModule === "consultations" && <ConsultationsPage key={refreshTick} onOpenConsultation={setSelectedConsultationId} />}
+      {activeModule === "consultations" && (
+        <ConsultationsPage
+          key={refreshTick}
+          onOpenConsultation={(id, tabName) => {
+            setSelectedConsultationTab(tabName === "Transcript & Summary" ? "Transcript & Summary" : "Request");
+            setSelectedConsultationId(id);
+          }}
+        />
+      )}
       {activeModule === "finance" && <FinancePage key={refreshTick} identity={identity} />}
       {activeModule === "walk_earn" && <WalkEarnPage key={refreshTick} identity={identity} />}
       {activeModule === "medical_records" && <MedicalRecordsPage key={refreshTick} />}
@@ -242,6 +263,7 @@ export default function App() {
       {selectedConsultationId ? (
         <ConsultationDetailDrawer
           consultationId={selectedConsultationId}
+          initialTab={selectedConsultationTab}
           identity={identity}
           onClose={() => setSelectedConsultationId(null)}
           onUpdated={() => setRefreshTick((n) => n + 1)}

@@ -1751,7 +1751,6 @@ fn App() -> Element {
                                     img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-doctor-icon.png"), alt: "MedLive Care", decoding: "async" }
                                     span { class: "ml-auth-brand-name", "MedLive Care" }
                                 }
-                                span { class: "ml-auth-eyebrow-pill is-doctor", "CLINICIAN PORTAL" }
                                 h1 { class: "ml-auth-title", if is_signup() { "Create your doctor account" } else { "Welcome back, doctor" } }
                                 p { class: "ml-auth-subtitle",
                                     if is_signup() {

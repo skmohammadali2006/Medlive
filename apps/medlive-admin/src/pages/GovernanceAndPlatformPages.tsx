@@ -310,13 +310,15 @@ export function WalkEarnPage({ identity }: { identity: AdminIdentity }) {
  * 7) Medical Records & Prescriptions (Section G)
  * ========================================================================== */
 export function MedicalRecordsPage() {
-  const [tab, setTab] = useState<"prescriptions" | "vault" | "notes">("prescriptions");
+  const [tab, setTab] = useState<"prescriptions" | "vault" | "notes" | "transcripts">("prescriptions");
   const [reason, setReason] = useState("");
   const [filterMissingPdf, setFilterMissingPdf] = useState(false);
   const [data, setData] = useState<{
     vault_documents: Array<Record<string, unknown>>;
     prescriptions: Array<Record<string, unknown>>;
     clinical_notes: Array<Record<string, unknown>>;
+    transcript_segments?: Array<Record<string, unknown>>;
+    transcript_summaries?: Array<Record<string, unknown>>;
     r2_binding_configured: boolean;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -360,6 +362,7 @@ export function MedicalRecordsPage() {
         <button type="button" className={`tab-btn ${tab === "prescriptions" ? "active" : ""}`} onClick={() => setTab("prescriptions")}>Prescriptions ({data.prescriptions.length})</button>
         <button type="button" className={`tab-btn ${tab === "vault" ? "active" : ""}`} onClick={() => setTab("vault")}>Patient Vault Files ({data.vault_documents.length})</button>
         <button type="button" className={`tab-btn ${tab === "notes" ? "active" : ""}`} onClick={() => setTab("notes")}>Clinical SOAP Notes ({data.clinical_notes.length})</button>
+        <button type="button" className={`tab-btn ${tab === "transcripts" ? "active" : ""}`} onClick={() => setTab("transcripts")}>Live Transcripts &amp; Translations ({(data.transcript_segments ?? []).length})</button>
       </div>
 
       {tab === "prescriptions" && (
@@ -386,6 +389,40 @@ export function MedicalRecordsPage() {
         <div className="card">
           <h3 style={{ marginTop: 0, fontSize: 15 }}>Doctor Clinical Notes Audit</h3>
           <DataTable rows={data.clinical_notes} empty="No clinical notes logged." />
+        </div>
+      )}
+
+      {tab === "transcripts" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className="card">
+            <h3 style={{ marginTop: 0, fontSize: 15 }}>Conversation AI Summaries</h3>
+            <DataTable rows={data.transcript_summaries ?? []} empty="No conversation summaries generated yet." />
+          </div>
+          <div className="card">
+            <h3 style={{ marginTop: 0, fontSize: 15 }}>Live Spoken Utterances &amp; Bilingual Translations</h3>
+            {(data.transcript_segments ?? []).length === 0 ? (
+              <div className="kpi-meta">No live audio transcript or translation turns recorded yet.</div>
+            ) : (
+              <div style={{ display: "grid", gap: 10 }}>
+                {(data.transcript_segments ?? []).map((seg, idx) => (
+                  <div key={String(seg.id ?? idx)} style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", display: "grid", gap: 4 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
+                      <strong>{String(seg.speaker_name ?? seg.speaker_role ?? "Speaker")} ({String(seg.speaker_role ?? "")})</strong>
+                      <span className="kpi-meta">
+                        {String(seg.detected_language ?? "en").toUpperCase()} &bull; Consultation {shortId(String(seg.consultation_id ?? ""))} &bull; {formatDateTime(String(seg.created_at ?? ""))}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 13.5 }}>{String(seg.transcript_text ?? "")}</div>
+                    {seg.english_translation ? (
+                      <div style={{ fontSize: 12.5, padding: "4px 8px", borderRadius: 6, background: "rgba(15, 23, 42, 0.04)" }}>
+                        <strong>Live Translation (EN):</strong> {String(seg.english_translation)}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </>
