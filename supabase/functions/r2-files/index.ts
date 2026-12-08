@@ -1416,7 +1416,8 @@ Deno.serve(async (req: Request) => {
         patient_id: `eq.${patientId}`,
         id: `neq.${consultationId}`,
         status: "eq.completed",
-        select: "id,doctor_id,specialty,request_type,status,symptoms_summary,created_at,accepted_at,completed_at",
+        // Keep every non-optional field required by PatientConsultation in the Rust client.
+        select: "id,doctor_id,specialty,request_type,status,payment_status,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
         order: "created_at.desc",
         limit: "25",
       }).catch(() => []);
