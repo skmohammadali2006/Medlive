@@ -557,6 +557,14 @@ mod android_bridge {
     }
 
     #[allow(non_snake_case)]
+    pub(super) fn openEmail(
+        plugin: &GeolocationPlugin,
+        email_address: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "openEmail", Some(&email_address))
+    }
+
+    #[allow(non_snake_case)]
     pub(super) fn installBackHandler(
         plugin: &GeolocationPlugin,
     ) -> std::result::Result<i32, String> {
@@ -913,6 +921,22 @@ pub fn open_dialer(phone: &str) -> bool {
     #[cfg(not(target_os = "android"))]
     {
         let _ = phone;
+        false
+    }
+}
+
+/// Open the device's default email app addressed to `email`. Returns `true` when launched natively.
+pub fn open_email(email: &str) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(android_bridge::openEmail(&plugin, email.to_string()), Ok(1));
+        }
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = email;
         false
     }
 }

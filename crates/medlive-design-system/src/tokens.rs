@@ -1279,86 +1279,293 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 .ml-ai-shell {{
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
+  min-height: calc(100dvh - 40px);
 }}
-.ml-ai-hero {{
-  border-radius: 20px;
-  padding: 16px;
-  background: linear-gradient(135deg, #EEF6FF 0%, #F4F1FF 100%);
-  border: 1px solid color-mix(in srgb, var(--color-clinical-cyan) 30%, var(--color-border));
+.ml-ai-header {{
   display: flex;
   align-items: center;
   gap: 12px;
+  padding-top: 2px;
+}}
+.ml-ai-header-copy {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.ml-ai-header-title-row {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}}
+.ml-ai-title {{
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
+  line-height: 1.2;
+}}
+.ml-ai-badge {{
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.03em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--color-clinical-indigo);
+  background: color-mix(in srgb, var(--color-clinical-cyan) 16%, transparent);
+}}
+.ml-ai-subtitle {{
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  line-height: 1.35;
+}}
+.ml-ai-safety-note {{
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  background: var(--color-background-subtle);
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.35;
+  align-self: flex-start;
+}}
+.ml-ai-safety-note svg {{
+  color: var(--color-clinical-indigo);
+  flex-shrink: 0;
+}}
+.ml-ai-canvas {{
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}}
+.ml-ai-welcome {{
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 18px 8px 8px;
 }}
 .ml-ai-orb {{
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
+  width: 52px;
+  height: 52px;
+  border-radius: 17px;
   background: linear-gradient(135deg, #23338E 0%, #14BEF0 100%);
   color: #FFFFFF;
   display: grid;
   place-items: center;
-  flex-shrink: 0;
+  box-shadow: 0 12px 26px rgba(35, 51, 142, 0.22), 0 0 0 6px color-mix(in srgb, var(--color-clinical-cyan) 14%, transparent);
+  margin-bottom: 4px;
 }}
-.ml-ai-disclaimer {{
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--color-background-muted);
-  border: 1px solid var(--color-border);
-  font-size: 11.5px;
+.ml-ai-welcome-title {{
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
+  max-width: 280px;
+  line-height: 1.25;
+}}
+.ml-ai-welcome-sub {{
+  margin: 0;
+  font-size: 13.5px;
   color: var(--color-text-secondary);
+  max-width: 295px;
   line-height: 1.45;
 }}
-.ml-ai-chips {{
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.ml-ai-starters {{
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-top: 10px;
 }}
-.ml-ai-chip {{
-  padding: 7px 11px;
-  border-radius: var(--radius-full);
+.ml-ai-starter {{
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px;
+  border-radius: 15px;
   border: 1px solid var(--color-border);
   background: var(--color-background-surface);
-  color: var(--color-clinical-indigo);
-  font-size: 12px;
-  font-weight: 700;
+  color: var(--color-text-primary);
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  text-align: left;
   cursor: pointer;
+  box-shadow: 0 1px 4px rgba(16, 30, 90, 0.04);
+  transition: border-color 140ms ease, background 140ms ease;
+}}
+.ml-ai-starter:active {{
+  border-color: var(--color-clinical-indigo);
+  background: color-mix(in srgb, var(--color-clinical-indigo) 5%, var(--color-background-surface));
+}}
+.ml-ai-starter-icon {{
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 8%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+  flex-shrink: 0;
 }}
 .ml-ai-thread {{
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  padding-bottom: 6px;
 }}
 .ml-ai-msg-user {{
   align-self: flex-end;
-  max-width: 85%;
-  padding: 10px 13px;
-  border-radius: 16px 16px 4px 16px;
-  background: var(--color-clinical-indigo);
+  max-width: 84%;
+  padding: 10px 14px;
+  border-radius: 18px 18px 5px 18px;
+  background: linear-gradient(135deg, #23338E 0%, #1D4ED8 100%);
   color: #FFFFFF;
-  font-size: 13.5px;
+  font-size: 13.8px;
   line-height: 1.45;
+  box-shadow: 0 6px 16px rgba(35, 51, 142, 0.16);
 }}
 .ml-ai-msg-bot {{
   align-self: flex-start;
   width: 100%;
-  padding: 13px 14px;
-  border-radius: 16px 16px 16px 4px;
+  padding: 14px 15px;
+  border-radius: 18px 18px 18px 6px;
   background: var(--color-background-surface);
   border: 1px solid var(--color-border);
-  box-shadow: var(--shadow-low);
+  box-shadow: 0 4px 14px rgba(16, 30, 90, 0.05);
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
+}}
+.ml-ai-bot-head {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}}
+.ml-ai-bot-brand {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--color-clinical-indigo);
+}}
+.ml-ai-bot-dot {{
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #23338E 0%, #14BEF0 100%);
+  color: #FFFFFF;
+  display: grid;
+  place-items: center;
+}}
+.ml-ai-bot-body {{
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.56;
+  color: var(--color-text-primary);
 }}
 .ml-ai-spec-row {{
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--color-border);
+}}
+.ml-ai-spec-cta {{
+  border-radius: 999px !important;
+  padding: 7px 13px !important;
+  font-size: 12.5px !important;
+}}
+.ml-ai-spec-qa {{
+  background: transparent;
+  border: 0;
+  padding: 6px 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--color-clinical-indigo);
+  cursor: pointer;
+  margin-left: auto;
+}}
+.ml-ai-composer-dock {{
+  position: sticky;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  z-index: 20;
+  padding-top: 6px;
+  background: linear-gradient(180deg, transparent 0%, var(--color-background-body) 28%);
+}}
+.ml-ai-composer-form {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 24px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 8px 24px rgba(16, 30, 90, 0.08);
+}}
+.ml-ai-composer-form:focus-within {{
+  border-color: var(--color-clinical-indigo);
+}}
+.ml-ai-composer-input {{
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-family: inherit;
+  padding: 8px 0;
+  outline: none;
+}}
+.ml-ai-composer-input::placeholder {{
+  color: var(--color-text-tertiary);
+}}
+.ml-ai-send-btn {{
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 0;
+  background: linear-gradient(135deg, #23338E 0%, #14BEF0 100%);
+  color: #FFFFFF;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 140ms ease, transform 120ms ease;
+}}
+.ml-ai-send-btn:disabled {{
+  opacity: 0.42;
+  cursor: default;
+}}
+.ml-ai-send-btn:not(:disabled):active {{
+  transform: scale(0.95);
+}}
+[data-theme="dark"] .ml-ai-badge,
+[data-theme="dark"] .ml-ai-bot-brand,
+[data-theme="dark"] .ml-ai-spec-qa {{
+  color: #7DD3FC;
+}}
+[data-theme="dark"] .ml-ai-starter-icon {{
+  background: #1E293B;
+  color: #7DD3FC;
+}}
+[data-theme="dark"] .ml-ai-composer-form {{
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
 }}
 
 /* Account / Profile Experience */
@@ -1934,6 +2141,58 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 .ml-info-card p {{ margin: 6px 0 0; font-size: 14px; color: var(--color-text-secondary); line-height: 1.5; }}
 .ml-info-footer {{ margin: 4px 0 0; font-size: 12px; color: var(--color-text-tertiary); text-align: center; }}
 .ml-contact-form {{ display: flex; flex-direction: column; gap: 10px; }}
+.ml-support-email-card {{
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  text-decoration: none;
+  border: 1px solid color-mix(in srgb, var(--color-clinical-indigo) 24%, var(--color-border));
+  background: color-mix(in srgb, var(--color-clinical-indigo) 5%, var(--color-background-surface));
+  color: var(--color-text-primary);
+  margin-bottom: 2px;
+}}
+.ml-support-email-icon {{
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 12%, transparent);
+  color: var(--color-clinical-indigo);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+.ml-support-email-copy {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.ml-support-email-label {{
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}}
+.ml-support-email-addr {{
+  font-size: 14.5px;
+  font-weight: 750;
+  color: var(--color-clinical-indigo);
+  letter-spacing: -0.01em;
+}}
+.ml-support-email-arrow {{
+  color: var(--color-text-tertiary);
+  display: inline-flex;
+  flex-shrink: 0;
+}}
+[data-theme="dark"] .ml-support-email-icon {{
+  background: #1E293B;
+  color: #7DD3FC;
+}}
+[data-theme="dark"] .ml-support-email-addr {{
+  color: #7DD3FC;
+}}
 .ml-profile-detail, .ml-profile-row {{
   display: flex;
   align-items: center;

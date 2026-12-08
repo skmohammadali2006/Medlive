@@ -4341,7 +4341,7 @@ fn App() -> Element {
         UserTab::Health => rsx! {
             section { class: "ml-main is-subtab", key: "{113}",
                 div { class: "ml-page-top",
-                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Your health records.")} }
+                    h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Your health records")} }
                 }
                 div { class: "ml-grid ml-grid--2",
                     button {
@@ -5298,8 +5298,8 @@ fn App() -> Element {
                             }
                         }
                     } else if carecore_open() {
-                        section { class: "ml-main is-subtab", key: "{121}",
-                            div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
+                        section { class: "ml-main is-subtab ml-ai-shell", key: "{121}",
+                            div { class: "ml-ai-header",
                                 button {
                                     r#type: "button",
                                     class: "ml-auth-back",
@@ -5307,189 +5307,187 @@ fn App() -> Element {
                                     onclick: move |_| carecore_open.set(false),
                                     SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                                 }
-                                StatusPill { label: "CareCore AI".to_string(), tone: Some("info".to_string()) }
+                                div { class: "ml-ai-header-copy",
+                                    div { class: "ml-ai-header-title-row",
+                                        h1 { class: "ml-ai-title", {crate::i18n::tr(&language(), "CareCore AI")} }
+                                        span { class: "ml-ai-badge", {crate::i18n::tr(&language(), "AI Guide")} }
+                                    }
+                                    p { class: "ml-ai-subtitle", {crate::i18n::tr(&language(), "Symptom guide & specialist match")} }
+                                }
                             }
-                            div { class: "ml-ai-shell",
-                                div { class: "ml-ai-hero",
-                                    div { class: "ml-ai-orb",
-                                        SvgIcon { icon: ClinicalIcon::Sparkles, size: 22 }
-                                    }
-                                    div {
-                                        h1 { class: "ml-section-title", {crate::i18n::tr(&language(), "CareCore AI Health Guide")} }
-                                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Instant symptom triage & smart specialty matching")} }
-                                    }
+                            div { class: "ml-ai-safety-note",
+                                SvgIcon { icon: ClinicalIcon::Info, size: 14 }
+                                span { {crate::i18n::tr(&language(), "General guidance only · For emergencies call 112")} }
+                            }
+                            if let Some(message) = error() {
+                                div { class: "ml-alert ml-alert--error", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                                    span { "{message}" }
+                                    button { class: "ml-section-link", onclick: move |_| error.set(None), "×" }
                                 }
-                                div { class: "ml-ai-disclaimer",
-                                    {crate::i18n::tr(&language(), "CareCore AI gives general educational guidance — not a medical diagnosis. In an emergency, call 112 immediately.")}
-                                }
-                                div { class: "ml-ai-chips",
-                                    for quick_chip in [
-                                        "Fever & body ache",
-                                        "Sore throat & cough",
-                                        "BP or heart racing",
-                                        "Skin rash & itching",
-                                        "Acidity & stomach pain",
-                                        "Stress or trouble sleeping",
-                                    ] {
-                                        button {
-                                            key: "{quick_chip}",
-                                            class: "ml-ai-chip",
-                                            disabled: carecore_busy(),
-                                            onclick: move |_| {
-                                                let prompt = quick_chip.to_string();
-                                                if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
-                                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
-                                                    let lang_now = language();
-                                                    let hist_now = carecore_logs();
-                                                    carecore_busy.set(true);
-                                                    error.set(None);
-                                                    spawn(async move {
-                                                        match c.ask_carecore_ai(&s, &doctor_url, &doctor_key, &prompt, &lang_now, &hist_now).await {
-                                                            Ok((next_s, log, _logged)) => {
-                                                                session.set(Some(next_s));
-                                                                let mut rows = carecore_logs();
-                                                                rows.insert(0, log);
-                                                                carecore_logs.set(rows);
-                                                            }
-                                                            Err(err) => error.set(Some(err.to_string())),
-                                                        }
-                                                        carecore_busy.set(false);
-                                                    });
+                            }
+                            div { class: "ml-ai-canvas",
+                                if carecore_logs().is_empty() && !carecore_busy() {
+                                    div { class: "ml-ai-welcome",
+                                        div { class: "ml-ai-orb",
+                                            SvgIcon { icon: ClinicalIcon::Sparkles, size: 24 }
+                                        }
+                                        h2 { class: "ml-ai-welcome-title", {crate::i18n::tr(&language(), "What symptom can I help clarify?")} }
+                                        p { class: "ml-ai-welcome-sub", {crate::i18n::tr(&language(), "Describe how you feel and get the right specialist recommendation.")} }
+                                        div { class: "ml-ai-starters",
+                                            for (quick_chip, chip_icon) in [
+                                                ("Fever & body ache", ClinicalIcon::Fever),
+                                                ("Sore throat & cough", ClinicalIcon::Cough),
+                                                ("Acidity & stomach pain", ClinicalIcon::Stomach),
+                                                ("Skin rash & itching", ClinicalIcon::Skin),
+                                            ] {
+                                                button {
+                                                    key: "{quick_chip}",
+                                                    r#type: "button",
+                                                    class: "ml-ai-starter",
+                                                    disabled: carecore_busy(),
+                                                    onclick: move |_| {
+                                                        submit_carecore_prompt(
+                                                            api.read().as_ref().ok().cloned(),
+                                                            session(),
+                                                            language(),
+                                                            quick_chip.to_string(),
+                                                            false,
+                                                            session,
+                                                            carecore_logs,
+                                                            carecore_input,
+                                                            carecore_busy,
+                                                            error,
+                                                        );
+                                                    },
+                                                    span { class: "ml-ai-starter-icon",
+                                                        SvgIcon { icon: chip_icon, size: 16 }
+                                                    }
+                                                    span { {crate::i18n::tr(&language(), quick_chip)} }
                                                 }
-                                            },
-                                            {crate::i18n::tr(&language(), quick_chip)}
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    div { class: "ml-ai-thread",
+                                        for item in carecore_logs().into_iter().rev() {
+                                            {
+                                                let spec = item.detected_specialty.clone().unwrap_or_else(|| "General Medicine".to_string());
+                                                let prompt_copy = item.user_prompt.clone();
+                                                let urgency_tone = match item.urgency_level.as_str() {
+                                                    "urgent" => "danger",
+                                                    "soon" => "warning",
+                                                    _ => "info",
+                                                };
+                                                rsx! {
+                                                    div { key: "{item.id}", style: "display:flex;flex-direction:column;gap:10px;",
+                                                        div { class: "ml-ai-msg-user", "{item.user_prompt}" }
+                                                        div { class: "ml-ai-msg-bot",
+                                                            div { class: "ml-ai-bot-head",
+                                                                span { class: "ml-ai-bot-brand",
+                                                                    span { class: "ml-ai-bot-dot",
+                                                                        SvgIcon { icon: ClinicalIcon::Sparkles, size: 12 }
+                                                                    }
+                                                                    span { {crate::i18n::tr(&language(), "CareCore AI")} }
+                                                                }
+                                                                StatusPill { label: crate::i18n::tr(&language(), spec.as_str()).to_string(), tone: Some(urgency_tone.to_string()) }
+                                                            }
+                                                            p { class: "ml-ai-bot-body", "{item.ai_response}" }
+                                                            div { class: "ml-ai-spec-row",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "ml-button ml-button--primary ml-ai-spec-cta",
+                                                                    onclick: move |_| {
+                                                                        let sp = Some(spec.clone());
+                                                                        let sym = Some(prompt_copy.clone());
+                                                                        carecore_open.set(false);
+                                                                        request_direct_doctor_call(
+                                                                            api.read().as_ref().ok().cloned(), session(), language(),
+                                                                            sp, sym,
+                                                                            session, selected, consultations, consultation_request_busy,
+                                                                            live_call_request_id, live_call_stage, matched_doctor_preview,
+                                                                            request_notice, error, consultation_error,
+                                                                            patient_wallet, wallet_open, wallet_error, wallet_notice,
+                                                                            active_audio_call, audio_call_loading, audio_call_status,
+                                                                            audio_call_error, audio_call_muted, audio_call_diag,
+                                                                        );
+                                                                    },
+                                                                    {format!("{} {}", crate::i18n::tr(&language(), "Consult"), crate::i18n::tr(&language(), spec.as_str()))}
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "ml-ai-spec-qa",
+                                                                    onclick: move |_| {
+                                                                        carecore_open.set(false);
+                                                                        qa_open.set(true);
+                                                                    },
+                                                                    {crate::i18n::tr(&language(), "Ask Free Doctor Q&A")}
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if carecore_busy() {
+                                            div { class: "ml-ai-msg-bot",
+                                                div { class: "ml-ai-bot-head",
+                                                    span { class: "ml-ai-bot-brand",
+                                                        span { class: "ml-ai-bot-dot",
+                                                            SvgIcon { icon: ClinicalIcon::Sparkles, size: 12 }
+                                                        }
+                                                        span { {crate::i18n::tr(&language(), "CareCore AI")} }
+                                                    }
+                                                }
+                                                p { class: "ml-ai-bot-body ml-muted", {crate::i18n::tr(&language(), "Thinking…")} }
+                                            }
                                         }
                                     }
                                 }
-                                if let Some(message) = error() {
-                                    div { class: "ml-alert ml-alert--error", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
-                                        span { "{message}" }
-                                        button { class: "ml-section-link", onclick: move |_| error.set(None), "×" }
-                                    }
-                                }
-                                div { class: "ml-chat-composer",
+                            }
+                            div { class: "ml-ai-composer-dock",
+                                div { class: "ml-ai-composer-form",
                                     input {
-                                        class: "ml-input",
+                                        class: "ml-ai-composer-input",
                                         value: "{carecore_input}",
-                                        placeholder: {crate::i18n::tr(&language(), "Describe symptoms or ask any health question…")},
+                                        placeholder: {crate::i18n::tr(&language(), "Describe symptoms or health question…")},
                                         oninput: move |e| carecore_input.set(e.value()),
                                         onkeydown: move |evt| {
-                                            if evt.key() == Key::Enter && !carecore_busy() {
-                                                let prompt = carecore_input().trim().to_string();
-                                                if prompt.is_empty() { return; }
-                                                if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
-                                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
-                                                    let lang_now = language();
-                                                    let hist_now = carecore_logs();
-                                                    carecore_busy.set(true);
-                                                    error.set(None);
-                                                    spawn(async move {
-                                                        match c.ask_carecore_ai(&s, &doctor_url, &doctor_key, &prompt, &lang_now, &hist_now).await {
-                                                            Ok((next_s, log, _)) => {
-                                                                session.set(Some(next_s));
-                                                                let mut rows = carecore_logs();
-                                                                rows.insert(0, log);
-                                                                carecore_logs.set(rows);
-                                                                carecore_input.set(String::new());
-                                                            }
-                                                            Err(err) => error.set(Some(err.to_string())),
-                                                        }
-                                                        carecore_busy.set(false);
-                                                    });
-                                                }
+                                            if evt.key() == Key::Enter {
+                                                submit_carecore_prompt(
+                                                    api.read().as_ref().ok().cloned(),
+                                                    session(),
+                                                    language(),
+                                                    carecore_input(),
+                                                    true,
+                                                    session,
+                                                    carecore_logs,
+                                                    carecore_input,
+                                                    carecore_busy,
+                                                    error,
+                                                );
                                             }
                                         },
                                     }
                                     button {
-                                        class: "ml-button ml-button--primary",
+                                        r#type: "button",
+                                        class: "ml-ai-send-btn",
+                                        aria_label: crate::i18n::tr(&language(), "Send"),
                                         disabled: carecore_busy() || carecore_input().trim().is_empty(),
                                         onclick: move |_| {
-                                            let prompt = carecore_input().trim().to_string();
-                                            if prompt.is_empty() { return; }
-                                            if let (Some(c), Some(s)) = (api.read().as_ref().ok().cloned(), session()) {
-                                                let (doctor_url, doctor_key) = doctor_endpoint_config();
-                                                let lang_now = language();
-                                                let hist_now = carecore_logs();
-                                                carecore_busy.set(true);
-                                                error.set(None);
-                                                spawn(async move {
-                                                    match c.ask_carecore_ai(&s, &doctor_url, &doctor_key, &prompt, &lang_now, &hist_now).await {
-                                                        Ok((next_s, log, _)) => {
-                                                            session.set(Some(next_s));
-                                                            let mut rows = carecore_logs();
-                                                            rows.insert(0, log);
-                                                            carecore_logs.set(rows);
-                                                            carecore_input.set(String::new());
-                                                        }
-                                                        Err(err) => error.set(Some(err.to_string())),
-                                                    }
-                                                    carecore_busy.set(false);
-                                                });
-                                            }
+                                            submit_carecore_prompt(
+                                                api.read().as_ref().ok().cloned(),
+                                                session(),
+                                                language(),
+                                                carecore_input(),
+                                                true,
+                                                session,
+                                                carecore_logs,
+                                                carecore_input,
+                                                carecore_busy,
+                                                error,
+                                            );
                                         },
-                                        if carecore_busy() {
-                                            {crate::i18n::tr(&language(), "Thinking…")}
-                                        } else {
-                                            {crate::i18n::tr(&language(), "Ask")}
-                                        }
-                                    }
-                                }
-                                div { class: "ml-ai-thread",
-                                    for item in carecore_logs() {
-                                        {
-                                            let spec = item.detected_specialty.clone().unwrap_or_else(|| "General Medicine".to_string());
-                                            let prompt_copy = item.user_prompt.clone();
-                                            let urgency_tone = match item.urgency_level.as_str() {
-                                                "urgent" => "danger",
-                                                "soon" => "warning",
-                                                _ => "info",
-                                            };
-                                            rsx! {
-                                                div { key: "{item.id}", style: "display:flex;flex-direction:column;gap:8px;",
-                                                    div { class: "ml-ai-msg-user", "{item.user_prompt}" }
-                                                    div { class: "ml-ai-msg-bot",
-                                                        div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
-                                                            span { style: "display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:800;color:var(--color-clinical-indigo);",
-                                                                SvgIcon { icon: ClinicalIcon::Sparkles, size: 14 }
-                                                                span { "CareCore AI" }
-                                                            }
-                                                            StatusPill { label: crate::i18n::tr(&language(), spec.as_str()).to_string(), tone: Some(urgency_tone.to_string()) }
-                                                        }
-                                                        p { class: "ml-small", style: "line-height:1.5;margin:0;", "{item.ai_response}" }
-                                                        div { class: "ml-ai-spec-row",
-                                                            button {
-                                                                class: "ml-button ml-button--primary",
-                                                                style: "min-height:36px;padding:0 12px;font-size:12.5px;",
-                                                                onclick: move |_| {
-                                                                    let sp = Some(spec.clone());
-                                                                    let sym = Some(prompt_copy.clone());
-                                                                    carecore_open.set(false);
-                                                                    request_direct_doctor_call(
-                                                                        api.read().as_ref().ok().cloned(), session(), language(),
-                                                                        sp, sym,
-                                                                        session, selected, consultations, consultation_request_busy,
-                                                                        live_call_request_id, live_call_stage, matched_doctor_preview,
-                                                                        request_notice, error, consultation_error,
-                                                                        patient_wallet, wallet_open, wallet_error, wallet_notice,
-                                                                        active_audio_call, audio_call_loading, audio_call_status,
-                                                                        audio_call_error, audio_call_muted, audio_call_diag,
-                                                                    );
-                                                                },
-                                                                {format!("{} {}", crate::i18n::tr(&language(), "Consult"), crate::i18n::tr(&language(), spec.as_str()))}
-                                                            }
-                                                            button {
-                                                                class: "ml-section-link",
-                                                                onclick: move |_| {
-                                                                    carecore_open.set(false);
-                                                                    qa_open.set(true);
-                                                                },
-                                                                {crate::i18n::tr(&language(), "Ask Free Doctor Q&A")}
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        SvgIcon { icon: ClinicalIcon::Send, size: 18 }
                                     }
                                 }
                             }
@@ -6621,6 +6619,49 @@ fn App() -> Element {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
+fn submit_carecore_prompt(
+    client: Option<SupabaseClient>,
+    active_session: Option<AuthSession>,
+    language_code: String,
+    prompt: String,
+    clear_input: bool,
+    mut session_signal: Signal<Option<AuthSession>>,
+    mut logs_signal: Signal<Vec<CareCoreAiLog>>,
+    mut input_signal: Signal<String>,
+    mut busy_signal: Signal<bool>,
+    mut error_signal: Signal<Option<String>>,
+) {
+    let trimmed = prompt.trim().to_string();
+    if trimmed.is_empty() || *busy_signal.peek() {
+        return;
+    }
+    if let (Some(c), Some(s)) = (client, active_session) {
+        let (doctor_url, doctor_key) = doctor_endpoint_config();
+        let hist_now = logs_signal();
+        busy_signal.set(true);
+        error_signal.set(None);
+        spawn(async move {
+            match c
+                .ask_carecore_ai(&s, &doctor_url, &doctor_key, &trimmed, &language_code, &hist_now)
+                .await
+            {
+                Ok((next_s, log, _logged)) => {
+                    session_signal.set(Some(next_s));
+                    let mut rows = logs_signal();
+                    rows.insert(0, log);
+                    logs_signal.set(rows);
+                    if clear_input {
+                        input_signal.set(String::new());
+                    }
+                }
+                Err(err) => error_signal.set(Some(err.to_string())),
+            }
+            busy_signal.set(false);
+        });
+    }
+}
+
 fn request_direct_doctor_call(
     patient_client: Option<SupabaseClient>,
     active_session: Option<AuthSession>,

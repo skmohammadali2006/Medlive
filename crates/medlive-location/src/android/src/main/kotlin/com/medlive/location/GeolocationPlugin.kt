@@ -413,6 +413,34 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
+  fun openEmail(emailAddress: String?): Int {
+    val address = emailAddress?.trim().orEmpty()
+    if (address.isEmpty() || !address.contains("@")) return 0
+    return try {
+      activity.runOnUiThread {
+        val mailtoUri = android.net.Uri.parse("mailto:$address")
+        val sendTo = android.content.Intent(android.content.Intent.ACTION_SENDTO, mailtoUri).apply {
+          putExtra(android.content.Intent.EXTRA_EMAIL, arrayOf(address))
+          addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+          activity.startActivity(sendTo)
+        } catch (_: Exception) {
+          try {
+            val viewIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, mailtoUri).apply {
+              addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(viewIntent)
+          } catch (_: Exception) {
+          }
+        }
+      }
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
   fun moveTaskToBack(): Int {
     return try {
       activity.runOnUiThread {

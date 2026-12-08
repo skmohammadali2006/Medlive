@@ -148,6 +148,10 @@ fn lookup_pair(source: &str) -> Option<(&'static str, &'static str)> {
             "यदि कोई चिकित्सा आपातकाल हो तो क्या करें?",
             "জরুরি চিকিৎসা অবস্থায় কী করব?",
         ),
+        "Email support directly" => (
+            "सीधे सहायता टीम को ईमेल करें",
+            "সরাসরি সাপোর্ট টিমকে ইমেইল করুন",
+        ),
         "Medlive is not an ambulance or physical emergency room. For chest pain, breathing trouble, severe bleeding or unconsciousness, immediately call 112 in India or visit the nearest hospital." => (
             "Medlive एम्बुलेंस सेवा नहीं है। सीने में दर्द, सांस लेने में कठिनाई या गंभीर स्थिति में तुरंत 112 पर कॉल करें।",
             "Medlive অ্যাম্বুলেন্স পরিষেবা নয়। বুকে ব্যথা, শ্বাসকষ্ট বা গুরুতর অবস্থায় এখনই ১১২ নম্বরে কল করুন।",
