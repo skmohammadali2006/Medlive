@@ -41,8 +41,56 @@ consultationRoutes.get("/", async (c) => {
     query.or = `(symptoms_summary.ilike.*${clean}*,specialty.ilike.*${clean}*)`;
   }
 
-  const rows = await ctx.clients.doctor.select("consultation_requests", query).catch(() => []);
-  return c.json({ consultations: rows });
+  const [rows, summaryRows, segMetaRows] = await Promise.all([
+    ctx.clients.doctor.select<Record<string, unknown>>("consultation_requests", query).catch(() => []),
+    ctx.clients.doctor
+      .select<{ consultation_id?: string; segment_count?: number; languages_used?: string[] }>(
+        "consultation_transcript_summaries",
+        { select: "consultation_id,segment_count,languages_used", limit: "200" },
+      )
+      .catch(() => []),
+    ctx.clients.doctor
+      .select<{ consultation_id?: string; detected_language?: string }>(
+        "consultation_transcript_segments",
+        { select: "consultation_id,detected_language", order: "created_at.desc", limit: "500" },
+      )
+      .catch(() => []),
+  ]);
+
+  const countByCid = new Map<string, number>();
+  const langsByCid = new Map<string, Set<string>>();
+  for (const seg of segMetaRows) {
+    const cid = String(seg.consultation_id ?? "");
+    if (!cid) continue;
+    countByCid.set(cid, (countByCid.get(cid) ?? 0) + 1);
+    if (seg.detected_language) {
+      if (!langsByCid.has(cid)) langsByCid.set(cid, new Set());
+      langsByCid.get(cid)!.add(String(seg.detected_language).toUpperCase());
+    }
+  }
+  for (const sum of summaryRows) {
+    const cid = String(sum.consultation_id ?? "");
+    if (!cid) continue;
+    const sc = Number(sum.segment_count ?? 0);
+    if (sc > (countByCid.get(cid) ?? 0)) countByCid.set(cid, sc);
+    if (Array.isArray(sum.languages_used)) {
+      if (!langsByCid.has(cid)) langsByCid.set(cid, new Set());
+      for (const l of sum.languages_used) {
+        if (l) langsByCid.get(cid)!.add(String(l).toUpperCase());
+      }
+    }
+  }
+
+  const enriched = rows.map((r) => {
+    const cid = String(r.id ?? "");
+    return {
+      ...r,
+      transcript_segment_count: countByCid.get(cid) ?? 0,
+      transcript_languages: Array.from(langsByCid.get(cid) ?? []),
+    };
+  });
+
+  return c.json({ consultations: enriched });
 });
 
 consultationRoutes.get("/:id", async (c) => {

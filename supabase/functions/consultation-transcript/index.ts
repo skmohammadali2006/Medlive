@@ -81,6 +81,28 @@ function normalizeLanguageCode(val: unknown): "en" | "bn" | "hi" {
   return "en";
 }
 
+function isLikelySilenceHallucination(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return true;
+  if (/^[\s.,!?;:\-–—'"()[\]…]*$/.test(clean)) return true;
+  if (/^\[?(silence|noise|inaudible|music|background\s*noise|static|no\s*speech|empty|blank)[\].!]?$/i.test(clean)) {
+    return true;
+  }
+  const normalized = clean.toLowerCase().replace(/[.!?,]+$/g, "").trim();
+  return [
+    "thank you",
+    "thank you.",
+    "thanks",
+    "thanks for watching",
+    "thank you for watching",
+    "please subscribe",
+    "you",
+    "bye",
+    "bye-bye",
+    "subtitles by",
+  ].includes(normalized);
+}
+
 async function transcribeWithGemini(
   audioBase64: string,
   mimeType: string,
@@ -100,18 +122,20 @@ async function transcribeWithGemini(
 
   const modeInstruction =
     languageMode === "bn"
-      ? "Output spoken_text in natural Bengali script (বাংলা) and also give a concise English translation in english_translation."
+      ? "Output spoken_text in natural Bengali script (বাংলা). If spoken in Hindi or English, translate into Bengali for spoken_text. Always provide a concise English translation in english_translation."
       : languageMode === "hi"
-        ? "Output spoken_text in natural Hindi Devanagari script (हिन्दी) and also give a concise English translation in english_translation."
+        ? "Output spoken_text in natural Hindi Devanagari script (हिन्दी). If spoken in Bengali or English, translate into Hindi for spoken_text. Always provide a concise English translation in english_translation."
         : languageMode === "en"
           ? "Output spoken_text in clear medical English (translate neatly to English if spoken in Bengali or Hindi). Set english_translation to null."
           : "Detect whether the speaker used English ('en'), Bengali ('bn'), or Hindi ('hi'). Transcribe spoken_text faithfully in its native script (English / বাংলা / हिन्दी). If 'bn' or 'hi', also provide a concise English translation in english_translation; if 'en', set english_translation to null.";
 
   const prompt = [
-    `You are transcribing a short real-time speech clip from a telehealth ${speakerRole} in India.`,
+    `You are transcribing and translating a short real-time speech clip from a telehealth ${speakerRole} in India.`,
     modeInstruction,
-    "Rules:",
-    "- Ignore silence, background noise, coughs, or static without inventing words. If there is no clear speech, return {\"spoken_text\":\"\",\"detected_language\":\"en\",\"english_translation\":null}.",
+    "Strict accuracy rules:",
+    "- ONLY transcribe clearly audible, intelligible human speech.",
+    "- If the clip is silent, quiet room noise, static, breathing, clicks, coughs, or unclear/cutoff noise, you MUST return {\"spoken_text\":\"\",\"detected_language\":\"en\",\"english_translation\":null}.",
+    "- NEVER guess or invent words (never output filler like 'Thank you', 'Hello', or 'Okay' when nobody clearly spoke those exact words).",
     "- Preserve medical terms, symptoms, dosages, and numbers accurately.",
     "- Return strict JSON matching: {\"spoken_text\": string, \"detected_language\": \"en\"|\"bn\"|\"hi\", \"english_translation\": string|null}.",
   ].join("\n");
@@ -129,19 +153,31 @@ async function transcribeWithGemini(
     ),
   );
 
-  const callGeminiModel = async (modelName: string, includeThinkingBudget: boolean) => {
+  const callGeminiModel = async (
+    modelName: string,
+    mode: "json_with_thinking" | "json_only" | "defaults",
+  ) => {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
-    const generationConfig: Record<string, unknown> = {
-      temperature: 0.1,
-      responseMimeType: "application/json",
+    const requestBody: Record<string, unknown> = {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType, data: audioBase64 } },
+          ],
+        },
+      ],
     };
-    // Keep the first attempt in JSON mode. Some provider/model combinations reject
-    // optional generation settings for audio inputs, so retry once with provider defaults.
-    if (includeJsonMode) {
-      requestBody.generationConfig = {
-        temperature: 0.1,
+    if (mode !== "defaults") {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.0,
         responseMimeType: "application/json",
       };
+      if (mode === "json_with_thinking") {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+      requestBody.generationConfig = generationConfig;
     }
     return await fetch(endpoint, {
       method: "POST",
@@ -155,15 +191,23 @@ async function transcribeWithGemini(
   let lastStatus = 0;
   let lastDetail = "";
   for (const modelName of candidateModels) {
-    let attempt = await callGeminiModel(modelName, modelName.includes("2.5") || modelName.includes("3."));
+    const preferThinking = modelName.includes("2.5") || modelName.includes("3.");
+    let attempt = await callGeminiModel(modelName, preferThinking ? "json_with_thinking" : "json_only");
     if (attempt.status === 400) {
       const firstErr = await attempt.text().catch(() => "");
       lastStatus = 400;
       lastDetail = firstErr;
       if (/thinking/i.test(firstErr)) {
-        attempt = await callGeminiModel(modelName, false);
-      } else {
-        console.error(`Gemini transcribe ${modelName} error:`, 400, firstErr.slice(0, 240));
+        attempt = await callGeminiModel(modelName, "json_only");
+      }
+      if (attempt.status === 400) {
+        const secondErr = await attempt.text().catch(() => "");
+        lastDetail = secondErr || lastDetail;
+        attempt = await callGeminiModel(modelName, "defaults");
+      }
+      if (attempt.status === 400) {
+        const thirdErr = await attempt.text().catch(() => "");
+        console.error(`Gemini transcribe ${modelName} error:`, 400, (thirdErr || lastDetail).slice(0, 240));
         continue;
       }
     }
@@ -221,7 +265,7 @@ async function transcribeWithGemini(
       english_translation?: string | null;
     };
     const spoken = String(parsed.spoken_text ?? "").trim();
-    if (!spoken || /^\[(silence|noise|inaudible|music).*\]$/i.test(spoken)) {
+    if (isLikelySilenceHallucination(spoken)) {
       return { configured: true, spokenText: "", detectedLanguage: "en", englishTranslation: null };
     }
     const lang = normalizeLanguageCode(parsed.detected_language ?? (languageMode === "auto" ? "en" : languageMode));
@@ -230,16 +274,19 @@ async function transcribeWithGemini(
       configured: true,
       spokenText: spoken.slice(0, 3900),
       detectedLanguage: lang,
-      englishTranslation: lang === "en" ? null : (trans && trans !== spoken ? trans.slice(0, 3900) : null),
+      englishTranslation:
+        lang === "en" && languageMode !== "bn" && languageMode !== "hi"
+          ? null
+          : (trans && trans !== spoken ? trans.slice(0, 3900) : null),
     };
   } catch {
-    if (/^\[(silence|noise|inaudible|music).*\]$/i.test(stripped)) {
-      return { configured: true, spokenText: "", detectedLanguage: "en", englishTranslation: null };
-    }
     const textFieldMatch = stripped.match(/"spoken_text"\s*:\s*"((?:[^"\\]|\\.)*)"/);
     const extracted = textFieldMatch
       ? textFieldMatch[1].replace(/\\"/g, "\"").replace(/\\n/g, " ").trim()
       : (stripped.startsWith("{") ? "" : stripped);
+    if (isLikelySilenceHallucination(extracted)) {
+      return { configured: true, spokenText: "", detectedLanguage: "en", englishTranslation: null };
+    }
     return {
       configured: true,
       spokenText: extracted.slice(0, 3900),
@@ -607,8 +654,8 @@ Deno.serve(async (req: Request) => {
   }
 
   const audioBase64 = typeof input.audio_base64 === "string" ? input.audio_base64.trim() : "";
-  if (audioBase64.length < 100 || audioBase64.length > 2_500_000) {
-    return reply(400, { error: "A valid audio chunk is required." });
+  if (audioBase64.length < 1600 || audioBase64.length > 2_500_000) {
+    return reply(200, { configured: true, skipped: true, segment: null });
   }
 
   let quotaAllowed = true;

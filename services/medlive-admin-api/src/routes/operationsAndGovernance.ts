@@ -203,7 +203,7 @@ recordsRoutes.get("/", async (c) => {
   });
 
   const unlockReason = (c.req.query("reason") ?? "").trim();
-  const [vaultDocs, prescriptions, notes] = await Promise.all([
+  const [vaultDocs, prescriptions, notes, transcriptSegments, transcriptSummaries] = await Promise.all([
     ctx.clients.patient.select("patient_health_records", {
       select: "id,patient_id,title,record_type,file_name,mime_type,storage_path,created_at",
       order: "created_at.desc",
@@ -217,6 +217,16 @@ recordsRoutes.get("/", async (c) => {
     ctx.clients.doctor.select("clinical_notes", {
       select: "id,consultation_id,doctor_id,diagnosis,created_at",
       order: "created_at.desc",
+      limit: "60",
+    }).catch(() => []),
+    ctx.clients.doctor.select("consultation_transcript_segments", {
+      select: "id,consultation_id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
+      order: "created_at.desc",
+      limit: "120",
+    }).catch(() => []),
+    ctx.clients.doctor.select("consultation_transcript_summaries", {
+      select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at",
+      order: "updated_at.desc",
       limit: "60",
     }).catch(() => []),
   ]);
@@ -237,6 +247,8 @@ recordsRoutes.get("/", async (c) => {
     vault_documents: vaultDocs,
     prescriptions,
     clinical_notes: notes,
+    transcript_segments: transcriptSegments,
+    transcript_summaries: transcriptSummaries,
     r2_binding_configured: Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID),
   });
 });

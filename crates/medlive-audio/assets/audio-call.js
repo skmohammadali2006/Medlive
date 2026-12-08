@@ -64,6 +64,10 @@ let txUploads = 0;
 let txSaved = 0;
 let txLastOutcome = "idle";
 let txUsingRecorder = false;
+let txPcmFramesSeen = 0;
+let txPcmNonZeroFrames = 0;
+let txRecorderPeakRms = 0;
+let txRecorderVoicedHits = 0;
 let txCallConnected = cfg.role === "answerer" || call.status === "connected";
 let unlockHandler = null;
 
@@ -353,8 +357,8 @@ function flushSpeechBuffer(force = false) {
 
   let samples = 0;
   for (const c of chunks) samples += c.length;
-  if (!force && samples < Math.floor(inputRate * 0.45)) return;
-  if (force && samples < Math.floor(inputRate * 0.3)) return;
+  if (!force && samples < Math.floor(inputRate * 0.6)) return;
+  if (force && samples < Math.floor(inputRate * 0.4)) return;
 
   const wavBlob = encodeWav16k(chunks, inputRate);
   if (wavBlob) {
@@ -430,6 +434,8 @@ function startFallbackRecorderCycle(rawStream) {
   const mime = pickSupportedRecorderMime();
   try {
     txFallbackChunks = [];
+    txRecorderPeakRms = 0;
+    txRecorderVoicedHits = 0;
     const startedMs = Date.now();
     let rec;
     try {
@@ -443,12 +449,20 @@ function startFallbackRecorderCycle(rawStream) {
     };
     rec.onstop = () => {
       const chunks = txFallbackChunks;
+      const peakRms = txRecorderPeakRms;
+      const voicedHits = txRecorderVoicedHits;
       txFallbackChunks = [];
       txFallbackRecorder = null;
       if (!isMuted && chunks.length > 0) {
         const blob = new Blob(chunks, { type: effectiveMime });
-        if (blob.size >= 350) {
+        // Only upload fallback clips when real speech or substantial audio occurred (prevents Gemini silence hallucinations).
+        const ctxHealthy = txContext && txContext.state === "running" && txPcmNonZeroFrames > 0;
+        const hasSpeech = ctxHealthy ? (peakRms >= 0.0045 && voicedHits >= 2) : blob.size >= 4500;
+        if (blob.size >= 1400 && hasSpeech) {
           uploadSpeechBlob(blob, effectiveMime, startedMs);
+        } else if (txSaved === 0) {
+          txLastOutcome = "silence";
+          emit("tx-status", { message: "Listening — speak clearly to transcribe." });
         }
       }
       if (!stopped && transcriptEnabled && localStream && txUsingRecorder) {
@@ -491,6 +505,8 @@ function startTranscriptMonitor(rawStream) {
   }
   stopTranscriptMonitor();
   txVoicedFrames = 0;
+  txPcmFramesSeen = 0;
+  txPcmNonZeroFrames = 0;
   txSilentSinceMs = Date.now();
   try {
     txStream = typeof rawStream?.clone === "function" ? rawStream.clone() : rawStream;
@@ -527,23 +543,32 @@ function startTranscriptMonitor(rawStream) {
     txZeroGain.gain.value = 0;
 
     txProcessor.onaudioprocess = (ev) => {
-      if (stopped || !transcriptEnabled || isMuted || txUsingRecorder) {
+      if (stopped || !transcriptEnabled || isMuted) {
         if (txSpeechActive) flushSpeechBuffer(true);
         return;
       }
       const input = ev.inputBuffer.getChannelData(0);
       if (!input || input.length === 0) return;
 
+      txPcmFramesSeen += 1;
+      let sumSq = 0;
+      for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+      const rms = Math.sqrt(sumSq / input.length);
+      txLatestRms = rms;
+      if (rms > 0.0001) {
+        txPcmNonZeroFrames += 1;
+      }
+      if (txUsingRecorder) {
+        if (rms > txRecorderPeakRms) txRecorderPeakRms = rms;
+        if (rms > 0.0038) txRecorderVoicedHits += 1;
+        return;
+      }
+
       const copy = new Float32Array(input.length);
       copy.set(input);
-
-      let sumSq = 0;
-      for (let i = 0; i < copy.length; i++) sumSq += copy[i] * copy[i];
-      const rms = Math.sqrt(sumSq / copy.length);
-      txLatestRms = rms;
       const now = Date.now();
 
-      if (rms > 0.0018) {
+      if (rms > 0.0032) {
         txVoicedFrames += 1;
         txSilentSinceMs = now;
         if (!txSpeechActive) {
@@ -552,18 +577,13 @@ function startTranscriptMonitor(rawStream) {
           txSpeechChunks = [...txPreRoll];
         }
         txLastSpeechMs = now;
-      } else if (!txUsingRecorder && now - txSilentSinceMs > 6000 && txUploads === 0) {
-        // Android hardware VoIP routing can silence ScriptProcessor PCM after call starts; switch cleanly to MediaRecorder.
-        disconnectAudioContextTap();
-        startFallbackRecorderCycle(localStream);
-        return;
       }
 
       if (txSpeechActive) {
         txSpeechChunks.push(copy);
         const elapsed = now - txWindowStartMs;
         const quietMs = now - txLastSpeechMs;
-        if ((elapsed >= 1400 && quietMs >= 750) || elapsed >= 4000) {
+        if ((elapsed >= 1400 && quietMs >= 750) || elapsed >= 4200) {
           flushSpeechBuffer(false);
         }
       } else {
@@ -578,11 +598,12 @@ function startTranscriptMonitor(rawStream) {
     txLastOutcome = txContext.state === "running" ? "listening" : "ctx-wait";
     emit("tx-status", { message: "Listening — speak clearly to transcribe." });
 
-    // On Android WebView, suspended AudioContext or hardware AEC can starve ScriptProcessor.
-    // Give WAV16k AudioContext 3500ms after connect before switching cleanly to MediaRecorder.
+    // Only switch to MediaRecorder fallback if ScriptProcessor itself is suspended/starved by Android hardware AEC.
+    // Never abandon working AudioContext VAD just because the caller paused before speaking.
     txWatchdogTimer = setTimeout(() => {
-      if (!stopped && transcriptEnabled && localStream && txVoicedFrames < 3 && !txFallbackRecorder) {
-        disconnectAudioContextTap();
+      const pcmDead = !txContext || txContext.state !== "running" || (txPcmFramesSeen > 12 && txPcmNonZeroFrames === 0);
+      if (!stopped && transcriptEnabled && localStream && pcmDead && !txFallbackRecorder) {
+        if (txPcmNonZeroFrames === 0) disconnectAudioContextTap();
         startFallbackRecorderCycle(localStream);
       }
     }, 3500);

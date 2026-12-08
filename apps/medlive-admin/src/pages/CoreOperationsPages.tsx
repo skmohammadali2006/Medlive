@@ -592,7 +592,7 @@ export function DoctorsPage({ onOpenDoctor }: { onOpenDoctor: (id: string) => vo
 /* ============================================================================
  * 4) Consultations & Calls Page (Section D)
  * ========================================================================== */
-export function ConsultationsPage({ onOpenConsultation }: { onOpenConsultation: (id: string) => void }) {
+export function ConsultationsPage({ onOpenConsultation }: { onOpenConsultation: (id: string, initialTab?: "Request" | "Transcript & Summary") => void }) {
   const [status, setStatus] = useState("all");
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
@@ -641,20 +641,34 @@ export function ConsultationsPage({ onOpenConsultation }: { onOpenConsultation: 
       <div className="card table-wrap">
         <table>
           <thead>
-            <tr><th>Consultation</th><th>Specialty / Type</th><th>Status</th><th>Payment</th><th>Price</th><th>Created</th><th>Action</th></tr>
+            <tr><th>Consultation</th><th>Specialty / Type</th><th>Status</th><th>Transcript &amp; Translation</th><th>Payment</th><th>Price</th><th>Created</th><th>Action</th></tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
-              <tr key={String(r.id)}>
-                <td className="mono">{shortId(String(r.id))}</td>
-                <td>{String(r.specialty || "General")} <span className="badge neutral">{String(r.request_type || "standard")}</span></td>
-                <td><span className={`badge ${badgeTone(String(r.status))}`}>{String(r.status)}</span></td>
-                <td><span className={`badge ${badgeTone(String(r.payment_status))}`}>{String(r.payment_status || "—")}</span></td>
-                <td className="num">{formatInr(Number(r.patient_price_paise ?? 0))}</td>
-                <td className="num">{formatDateTime(String(r.created_at))}</td>
-                <td><button type="button" className="btn btn-sm" onClick={() => onOpenConsultation(String(r.id))}>11-Tab Dossier</button></td>
-              </tr>
-            ))}
+            {rows.map((r) => {
+              const txCount = Number(r.transcript_segment_count ?? 0);
+              const txLangs = Array.isArray(r.transcript_languages) ? (r.transcript_languages as string[]) : [];
+              return (
+                <tr key={String(r.id)}>
+                  <td className="mono">{shortId(String(r.id))}</td>
+                  <td>{String(r.specialty || "General")} <span className="badge neutral">{String(r.request_type || "standard")}</span></td>
+                  <td><span className={`badge ${badgeTone(String(r.status))}`}>{String(r.status)}</span></td>
+                  <td>
+                    {txCount > 0 ? (
+                      <span className="badge success">{txCount} turns{txLangs.length ? ` · ${txLangs.join("/")}` : ""}</span>
+                    ) : (
+                      <span className="kpi-meta">—</span>
+                    )}
+                  </td>
+                  <td><span className={`badge ${badgeTone(String(r.payment_status))}`}>{String(r.payment_status || "—")}</span></td>
+                  <td className="num">{formatInr(Number(r.patient_price_paise ?? 0))}</td>
+                  <td className="num">{formatDateTime(String(r.created_at))}</td>
+                  <td style={{ display: "flex", gap: 6 }}>
+                    <button type="button" className="btn btn-sm" onClick={() => onOpenConsultation(String(r.id), "Request")}>Dossier</button>
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => onOpenConsultation(String(r.id), "Transcript & Summary")}>Transcript</button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
