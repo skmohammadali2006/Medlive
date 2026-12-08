@@ -2265,14 +2265,14 @@ fn App() -> Element {
         rsx! {
             div { class: "ml-call-panel ml-call-panel--ringing", role: "alert",
                 div { class: "ml-call-top",
-                    span { class: "ml-small ml-muted", style: "font-weight:700;", "Incoming patient call" }
-                    span { class: "ml-small ml-muted", style: "font-weight:700;",
+                    span { class: "ml-call-top-label", "Incoming patient call" }
+                    span { class: "ml-call-fee-label",
                         if offer.request_type == "emergency" { "Emergency" } else { "₹190" }
                     }
                 }
                 div { class: "ml-call-hero-row",
                     div { class: "ml-call-icon-orb",
-                        SvgIcon { icon: ClinicalIcon::User, size: 22 }
+                        SvgIcon { icon: ClinicalIcon::User, size: 24 }
                     }
                     div { style: "min-width:0;flex:1;",
                         h2 { class: "ml-section-title", "{patient_label}" }
@@ -2368,11 +2368,11 @@ fn App() -> Element {
                 rsx! {
                     div { class: "ml-call-panel ml-call-panel--ringing", role: "alert",
                         div { class: "ml-call-top",
-                            span { class: "ml-small ml-muted", style: "font-weight:700;", "Incoming audio call" }
+                            span { class: "ml-call-top-label", "Incoming audio call" }
                         }
                         div { class: "ml-call-hero-row",
                             div { class: "ml-call-icon-orb",
-                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 22 }
+                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 24 }
                             }
                             div { style: "min-width:0;flex:1;",
                                 h2 { class: "ml-section-title", "{caller_name}" }
@@ -4531,7 +4531,9 @@ fn App() -> Element {
                     let withdrawal_amount_display = format!("₹{:.2}", item.amount_paise as f64 / 100.0);
                     let withdrawal_status_display = item.status.replace('_', " ").to_uppercase();
                     let withdrawal_method_display = item.method.replace('_', " ");
-                    let withdrawal_requested_at = item.requested_at.clone().unwrap_or_default();
+                    let withdrawal_requested_at = medlive_design_system::format_short_datetime(
+                        item.requested_at.as_deref().unwrap_or(""),
+                    );
                     rsx! {
                     div { class: "ml-request-card",
                         div { class: "ml-request-head", strong { "{withdrawal_amount_display}" } strong { "{withdrawal_status_display}" } }
@@ -4550,12 +4552,19 @@ fn App() -> Element {
                         entry.entry_type.replace('_', " ").to_uppercase()
                     };
                     let entry_amount = format!("₹{:.2}", entry.amount_paise as f64 / 100.0);
-                    let entry_description = entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string());
-                    let entry_created_at = entry.created_at.clone().unwrap_or_default();
+                    let entry_description = entry.description.clone().unwrap_or_default();
+                    let hide_description = entry.entry_type == "consultation_credit"
+                        || entry_description.eq_ignore_ascii_case("direct credit from patient medlive wallet")
+                        || entry_description.trim().is_empty();
+                    let entry_created_at = medlive_design_system::format_short_datetime(
+                        entry.created_at.as_deref().unwrap_or(""),
+                    );
                     rsx! {
                     div { class: "ml-request-card",
                         div { class: "ml-request-head", strong { "{entry_label}" } strong { "{entry_amount}" } }
-                        p { class: "ml-small ml-muted", "{entry_description}" }
+                        if !hide_description {
+                            p { class: "ml-small ml-muted", "{entry_description}" }
+                        }
                         p { class: "ml-small ml-muted", "{entry_created_at}" }
                     }
                     }

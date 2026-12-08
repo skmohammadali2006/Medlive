@@ -699,7 +699,6 @@ pub fn InformationPage(
                     p { "Accounts involved in fraud, impersonation, abusive conduct or automated coin abuse may be suspended. Reach out via Help & Support for account or billing assistance." }
                 }
             }
-            p { class: "ml-info-footer", {crate::i18n::ui_tr(&language, "Document version 1.0 · December 2026. Reach out via Help & Support for questions or corrections.")} }
         }
     }
 }
@@ -1001,36 +1000,6 @@ pub fn ContactPage(
             }
             div { class: "ml-info-card ml-contact-form",
                 h2 { {crate::i18n::ui_tr(&language, "Contact support")} }
-                a {
-                    class: "ml-support-email-card",
-                    href: "mailto:support@medlive.tech",
-                    onclick: move |evt| {
-                        if medlive_location::open_email("support@medlive.tech") {
-                            evt.prevent_default();
-                        }
-                    },
-                    span { class: "ml-support-email-icon",
-                        svg {
-                            width: "18",
-                            height: "18",
-                            view_box: "0 0 24 24",
-                            fill: "none",
-                            stroke: "currentColor",
-                            stroke_width: "2",
-                            stroke_linecap: "round",
-                            stroke_linejoin: "round",
-                            rect { x: "2", y: "4", width: "20", height: "16", rx: "3" }
-                            path { d: "m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" }
-                        }
-                    }
-                    div { class: "ml-support-email-copy",
-                        span { class: "ml-support-email-label", {crate::i18n::ui_tr(&language, "Email support directly")} }
-                        strong { class: "ml-support-email-addr", "support@medlive.tech" }
-                    }
-                    span { class: "ml-support-email-arrow",
-                        SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
-                    }
-                }
                 label { class: "ml-field-label", {crate::i18n::ui_tr(&language, "What do you need help with?")} }
                 select {
                     value: "{category}",
@@ -1081,6 +1050,36 @@ pub fn ContactPage(
                         {crate::i18n::ui_tr(&language, "Sending request…")}
                     } else {
                         {crate::i18n::ui_tr(&language, "Send support request")}
+                    }
+                }
+                a {
+                    class: "ml-support-email-card",
+                    href: "mailto:support@medlive.tech",
+                    onclick: move |evt| {
+                        if medlive_location::open_email("support@medlive.tech") {
+                            evt.prevent_default();
+                        }
+                    },
+                    span { class: "ml-support-email-icon",
+                        svg {
+                            width: "18",
+                            height: "18",
+                            view_box: "0 0 24 24",
+                            fill: "none",
+                            stroke: "currentColor",
+                            stroke_width: "2",
+                            stroke_linecap: "round",
+                            stroke_linejoin: "round",
+                            rect { x: "2", y: "4", width: "20", height: "16", rx: "3" }
+                            path { d: "m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" }
+                        }
+                    }
+                    div { class: "ml-support-email-copy",
+                        span { class: "ml-support-email-label", {crate::i18n::ui_tr(&language, "Email support directly")} }
+                        strong { class: "ml-support-email-addr", "support@medlive.tech" }
+                    }
+                    span { class: "ml-support-email-arrow",
+                        SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 }
                     }
                 }
             }

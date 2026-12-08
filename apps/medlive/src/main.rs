@@ -2464,11 +2464,11 @@ fn App() -> Element {
         rsx! {
             div { class: "ml-call-panel ml-call-panel--ringing", role: "status",
                 div { class: "ml-call-top",
-                    span { class: "ml-small ml-muted", style: "font-weight:700;", {crate::i18n::tr(&language(), "Connecting doctor…")} }
+                    span { class: "ml-call-top-label", {crate::i18n::tr(&language(), "Connecting doctor…")} }
                 }
                 div { class: "ml-call-hero-row",
                     div { class: "ml-call-icon-orb",
-                        SvgIcon { icon: ClinicalIcon::Stethoscope, size: 22 }
+                        SvgIcon { icon: ClinicalIcon::Stethoscope, size: 24 }
                     }
                     div { style: "min-width:0;flex:1;",
                         h2 { class: "ml-section-title",
@@ -2477,19 +2477,25 @@ fn App() -> Element {
                         if let Some(status_text) = stage {
                             p { class: "ml-small ml-muted", "{status_text}" }
                         } else {
-                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Verified online doctors are being notified")} }
+                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Finding the nearest available doctor...")} }
                         }
                     }
                 }
                 if let Some(doc) = matched {
-                    div { class: "ml-call-meta-chip",
-                        SvgIcon { icon: ClinicalIcon::Location, size: 14 }
-                        span {
-                            if let Some(km) = doc.distance_km {
-                                {format!("{km:.1} {}", crate::i18n::tr(&language(), "km away · Paid via MedLive Wallet"))}
-                            } else {
-                                {crate::i18n::tr(&language(), "Nearby verified doctor · Paid via MedLive Wallet")}
+                    div { class: "ml-call-split-strip",
+                        div { class: "ml-call-split-cell",
+                            SvgIcon { icon: ClinicalIcon::Location, size: 15 }
+                            span {
+                                if let Some(km) = doc.distance_km {
+                                    {format!("{km:.1} {}", crate::i18n::tr(&language(), "km away"))}
+                                } else {
+                                    {crate::i18n::tr(&language(), "Nearby verified doctor")}
+                                }
                             }
+                        }
+                        div { class: "ml-call-split-cell is-wallet",
+                            SvgIcon { icon: ClinicalIcon::Wallet, size: 15 }
+                            span { {crate::i18n::tr(&language(), "Paid via MedLive Wallet")} }
                         }
                     }
                 }
@@ -5278,7 +5284,9 @@ fn App() -> Element {
                                                     };
                                                     let label = crate::i18n::tr(&language(), label_key);
                                                     let desc = tx.description.unwrap_or_else(|| label.to_string());
-                                                    let created = tx.created_at.unwrap_or_default();
+                                                    let created = medlive_design_system::format_short_datetime(
+                                                        tx.created_at.as_deref().unwrap_or(""),
+                                                    );
                                                     let bal_after = format!("{}: ₹{:.2}", crate::i18n::tr(&language(), "Balance"), tx.balance_after_paise as f64 / 100.0);
                                                     rsx! {
                                                         div { key: "{tx.id}", class: "ml-request-card",
@@ -5318,6 +5326,53 @@ fn App() -> Element {
                             div { class: "ml-ai-safety-note",
                                 SvgIcon { icon: ClinicalIcon::Info, size: 14 }
                                 span { {crate::i18n::tr(&language(), "General guidance only · For emergencies call 112")} }
+                            }
+                            div { class: "ml-ai-composer-dock",
+                                div { class: "ml-ai-composer-form",
+                                    input {
+                                        class: "ml-ai-composer-input",
+                                        value: "{carecore_input}",
+                                        placeholder: {crate::i18n::tr(&language(), "Describe symptoms or health question…")},
+                                        oninput: move |e| carecore_input.set(e.value()),
+                                        onkeydown: move |evt| {
+                                            if evt.key() == Key::Enter {
+                                                submit_carecore_prompt(
+                                                    api.read().as_ref().ok().cloned(),
+                                                    session(),
+                                                    language(),
+                                                    carecore_input(),
+                                                    true,
+                                                    session,
+                                                    carecore_logs,
+                                                    carecore_input,
+                                                    carecore_busy,
+                                                    error,
+                                                );
+                                            }
+                                        },
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "ml-ai-send-btn",
+                                        aria_label: crate::i18n::tr(&language(), "Send"),
+                                        disabled: carecore_busy() || carecore_input().trim().is_empty(),
+                                        onclick: move |_| {
+                                            submit_carecore_prompt(
+                                                api.read().as_ref().ok().cloned(),
+                                                session(),
+                                                language(),
+                                                carecore_input(),
+                                                true,
+                                                session,
+                                                carecore_logs,
+                                                carecore_input,
+                                                carecore_busy,
+                                                error,
+                                            );
+                                        },
+                                        SvgIcon { icon: ClinicalIcon::Send, size: 18 }
+                                    }
+                                }
                             }
                             if let Some(message) = error() {
                                 div { class: "ml-alert ml-alert--error", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
@@ -5369,7 +5424,20 @@ fn App() -> Element {
                                     }
                                 } else {
                                     div { class: "ml-ai-thread",
-                                        for item in carecore_logs().into_iter().rev() {
+                                        if carecore_busy() {
+                                            div { class: "ml-ai-msg-bot",
+                                                div { class: "ml-ai-bot-head",
+                                                    span { class: "ml-ai-bot-brand",
+                                                        span { class: "ml-ai-bot-dot",
+                                                            SvgIcon { icon: ClinicalIcon::Sparkles, size: 12 }
+                                                        }
+                                                        span { {crate::i18n::tr(&language(), "CareCore AI")} }
+                                                    }
+                                                }
+                                                p { class: "ml-ai-bot-body ml-muted", {crate::i18n::tr(&language(), "Thinking…")} }
+                                            }
+                                        }
+                                        for item in carecore_logs() {
                                             {
                                                 let spec = item.detected_specialty.clone().unwrap_or_else(|| "General Medicine".to_string());
                                                 let prompt_copy = item.user_prompt.clone();
@@ -5428,66 +5496,6 @@ fn App() -> Element {
                                                 }
                                             }
                                         }
-                                        if carecore_busy() {
-                                            div { class: "ml-ai-msg-bot",
-                                                div { class: "ml-ai-bot-head",
-                                                    span { class: "ml-ai-bot-brand",
-                                                        span { class: "ml-ai-bot-dot",
-                                                            SvgIcon { icon: ClinicalIcon::Sparkles, size: 12 }
-                                                        }
-                                                        span { {crate::i18n::tr(&language(), "CareCore AI")} }
-                                                    }
-                                                }
-                                                p { class: "ml-ai-bot-body ml-muted", {crate::i18n::tr(&language(), "Thinking…")} }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            div { class: "ml-ai-composer-dock",
-                                div { class: "ml-ai-composer-form",
-                                    input {
-                                        class: "ml-ai-composer-input",
-                                        value: "{carecore_input}",
-                                        placeholder: {crate::i18n::tr(&language(), "Describe symptoms or health question…")},
-                                        oninput: move |e| carecore_input.set(e.value()),
-                                        onkeydown: move |evt| {
-                                            if evt.key() == Key::Enter {
-                                                submit_carecore_prompt(
-                                                    api.read().as_ref().ok().cloned(),
-                                                    session(),
-                                                    language(),
-                                                    carecore_input(),
-                                                    true,
-                                                    session,
-                                                    carecore_logs,
-                                                    carecore_input,
-                                                    carecore_busy,
-                                                    error,
-                                                );
-                                            }
-                                        },
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        class: "ml-ai-send-btn",
-                                        aria_label: crate::i18n::tr(&language(), "Send"),
-                                        disabled: carecore_busy() || carecore_input().trim().is_empty(),
-                                        onclick: move |_| {
-                                            submit_carecore_prompt(
-                                                api.read().as_ref().ok().cloned(),
-                                                session(),
-                                                language(),
-                                                carecore_input(),
-                                                true,
-                                                session,
-                                                carecore_logs,
-                                                carecore_input,
-                                                carecore_busy,
-                                                error,
-                                            );
-                                        },
-                                        SvgIcon { icon: ClinicalIcon::Send, size: 18 }
                                     }
                                 }
                             }

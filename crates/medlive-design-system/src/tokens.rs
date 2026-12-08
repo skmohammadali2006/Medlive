@@ -1279,8 +1279,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 .ml-ai-shell {{
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  min-height: calc(100dvh - 40px);
+  gap: 12px;
 }}
 .ml-ai-header {{
   display: flex;
@@ -1503,10 +1502,10 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 }}
 .ml-ai-composer-dock {{
   position: sticky;
-  bottom: max(10px, env(safe-area-inset-bottom));
+  top: 4px;
   z-index: 20;
-  padding-top: 6px;
-  background: linear-gradient(180deg, transparent 0%, var(--color-background-body) 28%);
+  padding: 2px 0 4px;
+  background: var(--color-background-body);
 }}
 .ml-ai-composer-form {{
   display: flex;
@@ -2151,7 +2150,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   border: 1px solid color-mix(in srgb, var(--color-clinical-indigo) 24%, var(--color-border));
   background: color-mix(in srgb, var(--color-clinical-indigo) 5%, var(--color-background-surface));
   color: var(--color-text-primary);
-  margin-bottom: 2px;
+  margin-top: 4px;
 }}
 .ml-support-email-icon {{
   width: 38px;
@@ -2357,29 +2356,38 @@ input[type="file"] {{
 /* Clean Native Consultation Call Card & Audio Room Dock */
 .ml-call-panel, .ml-audio-dock {{
   position: relative;
-  border-radius: 20px;
-  padding: 16px;
+  border-radius: 18px;
+  padding: 18px;
   background: var(--color-background-surface);
   border: 1px solid var(--color-border);
-  border-top: 3px solid var(--color-clinical-indigo);
   color: var(--color-text-primary);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }}
 .ml-call-panel .ml-eyebrow, .ml-audio-dock .ml-eyebrow {{ color: var(--color-accent); letter-spacing: 0.06em; }}
-.ml-call-panel .ml-section-title, .ml-audio-dock .ml-section-title {{ color: var(--color-text-primary); font-size: 17px; font-weight: 800; }}
+.ml-call-panel .ml-section-title, .ml-audio-dock .ml-section-title {{ color: var(--color-text-primary); font-size: 18px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.25; }}
 .ml-call-panel .ml-muted, .ml-audio-dock .ml-muted {{ color: var(--color-text-secondary); }}
 .ml-call-panel--ringing {{
-  border-top-color: var(--color-success);
-  border-color: color-mix(in srgb, var(--color-success) 32%, var(--color-border));
+  border: 1px solid var(--color-border);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
 }}
 .ml-call-top {{
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}}
+.ml-call-top-label {{
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}}
+.ml-call-fee-label {{
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--color-text-primary);
 }}
 .ml-call-pill-live {{
   display: inline-flex;
@@ -2396,18 +2404,23 @@ input[type="file"] {{
 .ml-call-hero-row {{
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
 }}
 .ml-call-icon-orb {{
-  width: 46px;
-  height: 46px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
-  background: var(--color-info-muted);
-  border: 1px solid color-mix(in srgb, var(--color-accent) 22%, transparent);
+  background: color-mix(in srgb, var(--color-clinical-indigo) 7%, #F8FAFF);
+  border: 1px solid color-mix(in srgb, var(--color-clinical-indigo) 12%, transparent);
   color: var(--color-clinical-indigo);
   display: grid;
   place-items: center;
   flex-shrink: 0;
+}}
+[data-theme="dark"] .ml-call-icon-orb {{
+  background: #1E293B;
+  border-color: #334155;
+  color: #93C5FD;
 }}
 .ml-call-meta-chip {{
   display: inline-flex;
@@ -2420,6 +2433,37 @@ input[type="file"] {{
   font-size: 12.5px;
   color: var(--color-text-secondary);
 }}
+.ml-call-split-strip {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-background-muted) 88%, transparent);
+  border: 1px solid var(--color-border);
+}}
+.ml-call-split-cell {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  min-width: 0;
+}}
+.ml-call-split-cell svg {{
+  color: var(--color-text-secondary);
+  flex-shrink: 0;
+}}
+.ml-call-split-cell.is-wallet svg {{
+  color: #0B7A47;
+}}
+[data-theme="dark"] .ml-call-split-cell.is-wallet svg {{
+  color: #34D399;
+}}
+.ml-call-split-cell + .ml-call-split-cell {{
+  border-left: 1px solid var(--color-border);
+}}
 .ml-call-controls {{
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2429,10 +2473,10 @@ input[type="file"] {{
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
   min-height: 44px;
   padding: 10px 14px;
-  border-radius: var(--radius-full);
+  border-radius: 10px;
   border: 1px solid var(--color-border-emphasized);
   background: var(--color-background-muted);
   color: var(--color-text-primary);
@@ -2446,14 +2490,18 @@ input[type="file"] {{
   color: #FFFFFF;
 }}
 .ml-call-control--accept {{
-  background: var(--color-success);
-  border-color: var(--color-success);
+  background: #0B7A47;
+  border-color: #0B7A47;
   color: #FFFFFF;
 }}
 .ml-call-control--soft-danger {{
-  background: var(--color-error-muted);
-  border-color: color-mix(in srgb, var(--color-error) 28%, transparent);
-  color: var(--color-error);
+  background: var(--color-background-surface);
+  border: 1px solid color-mix(in srgb, var(--color-error) 28%, var(--color-border));
+  color: #C8403A;
+}}
+[data-theme="dark"] .ml-call-control--soft-danger {{
+  background: color-mix(in srgb, var(--color-error) 12%, var(--color-background-surface));
+  color: #FCA5A5;
 }}
 .ml-call-control--danger {{
   background: var(--color-error);

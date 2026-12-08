@@ -281,7 +281,11 @@ fn translate_pair(source: &str) -> Option<(&'static str, &'static str)> {
         // Live Call Matching & Call Doctor Tab
         "Connecting doctor…" => ("डॉक्टर से जोड़ा जा रहा है…", "ডাক্তারের সঙ্গে সংযোগ হচ্ছে…"),
         "Finding an available doctor" => ("उपलब्ध डॉक्टर खोजा जा रहा है", "উপলব্ধ ডাক্তার খোঁজা হচ্ছে"),
+        "Finding the nearest available doctor..." => ("नज़दीकी उपलब्ध डॉक्टर खोजा जा रहा है...", "নিকটতম উপলব্ধ ডাক্তার খোঁজা হচ্ছে..."),
         "Verified online doctors are being notified" => ("ऑनलाइन सत्यापित डॉक्टरों को सूचित किया जा रहा है", "অনলাইন যাচাইকৃত ডাক্তারদের জানানো হচ্ছে"),
+        "km away" => ("किमी दूर", "কিমি দূরে"),
+        "Nearby verified doctor" => ("नज़दीकी सत्यापित डॉक्टर", "নিকটতম যাচাইকৃত ডাক্তার"),
+        "Paid via MedLive Wallet" => ("MedLive वॉलेट से भुगतान", "MedLive ওয়ালেট থেকে পেমেন্ট"),
         "km away · Paid via MedLive Wallet" => ("किमी दूर · MedLive वॉलेट से भुगतान", "কিমি দূরে · MedLive ওয়ালেট থেকে পেমেন্ট"),
         "Nearby verified doctor · Paid via MedLive Wallet" => ("नज़दीकी सत्यापित डॉक्टर · MedLive वॉलेट से भुगतान", "নিকটতম যাচাইকৃত ডাক্তার · MedLive ওয়ালেট থেকে পেমেন্ট"),
         "Cancel request" => ("अनुरोध रद्द करें", "অনুরোধ বাতিল করুন"),
