@@ -567,7 +567,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   const patientName = clean(patientProfile?.full_name || consultation.patient_display_name || "Patient").slice(0, 48);
   const patientDob = typeof patientProfile?.date_of_birth === "string" ? patientProfile.date_of_birth : "";
   const patientAge = (() => {
-    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(patientDob)) return "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(patientDob)) return "";
     const birth = new Date(`${patientDob}T00:00:00.000Z`);
     const today = new Date(`${issuedDate}T00:00:00.000Z`);
     if (!Number.isFinite(birth.getTime()) || birth.getTime() > today.getTime()) return "";
@@ -846,8 +846,9 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     y -= 48;
   }
 
-  // Doctor's saved signature occupies the lower-right position in the Canva layout.
-  if (y < 150) addPage();
+  // Keep the signature in the lower-right template position on the final page.
+  // Add a continuation page if clinical content gets too close to this reserved area.
+  if (y < 200) addPage();
   const signatureLeft = pageWidth - margin - 218;
   const signatureRight = pageWidth - margin - 8;
   if (signatureImage) {
@@ -855,26 +856,26 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     const sigWidth = signatureImage.width * sigScale;
     const sigHeight = signatureImage.height * sigScale;
     page.drawImage(signatureImage, {
-      x: signatureLeft + 34,
-      y: y - 39,
+      x: signatureLeft + 40,
+      y: 116,
       width: sigWidth,
       height: sigHeight,
     });
   }
   page.drawLine({
-    start: { x: signatureLeft, y: y - 43 },
-    end: { x: signatureRight, y: y - 43 },
+    start: { x: signatureLeft, y: 111 },
+    end: { x: signatureRight, y: 111 },
     thickness: 0.8,
     color: indigo100,
   });
   drawUnicodeText(page, "Signature", {
-    x: signatureLeft + 65, y: y - 59, size: 8.5, font: bold, color: crimson,
+    x: signatureLeft + 86, y: 95, size: 8.5, font: bold, color: crimson,
   });
   drawUnicodeText(page, docDisplay, {
-    x: signatureLeft + 34, y: y - 75, size: 8.2, font: bold, color: slate900,
+    x: signatureLeft + 40, y: 79, size: 8.2, font: bold, color: slate900,
   });
   drawUnicodeText(page, `Reg. No: ${clean(doctor.registration_number || "Not provided")}`, {
-    x: signatureLeft + 34, y: y - 87, size: 7, font, color: muted,
+    x: signatureLeft + 40, y: 66, size: 7, font, color: muted,
   });
 
   const pages = pdf.getPages();
