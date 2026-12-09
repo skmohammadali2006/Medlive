@@ -482,7 +482,7 @@ begin
       'consultation_credit',
       new.doctor_entitlement_paise,
       'INR',
-      'Direct credit from patient MedLive Wallet'
+      NULL
     )
     on conflict (consultation_id, doctor_id)
       where consultation_id is not null and entry_type = 'consultation_credit'

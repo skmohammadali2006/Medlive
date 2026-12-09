@@ -242,9 +242,91 @@ pub fn scroll_carousel_to_js(index: usize, force: bool) -> String {
     )
 }
 
+/// Formats an ISO-8601 timestamp into a concise IST date & time string (e.g. `08 Dec 2026 · 12:10 PM`).
+pub fn format_short_datetime(iso: &str) -> String {
+    let trimmed = iso.trim();
+    if trimmed.len() < 16 {
+        return trimmed.to_string();
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(b'T' | b' '))
+        || bytes.get(13) != Some(&b':')
+    {
+        return trimmed.to_string();
+    }
+    let Ok(mut year) = trimmed[0..4].parse::<i32>() else {
+        return trimmed.to_string();
+    };
+    let Ok(mut month) = trimmed[5..7].parse::<u32>() else {
+        return trimmed.to_string();
+    };
+    let Ok(mut day) = trimmed[8..10].parse::<u32>() else {
+        return trimmed.to_string();
+    };
+    let Ok(hour) = trimmed[11..13].parse::<u32>() else {
+        return trimmed.to_string();
+    };
+    let Ok(minute) = trimmed[14..16].parse::<u32>() else {
+        return trimmed.to_string();
+    };
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return trimmed.to_string();
+    }
+
+    let is_utc = trimmed.ends_with('Z') || trimmed.ends_with("+00:00") || trimmed.ends_with("+0000");
+    let mut total_mins = (hour * 60 + minute) + if is_utc { 330 } else { 0 };
+    if total_mins >= 1440 {
+        total_mins -= 1440;
+        let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+        let max_days = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => if is_leap { 29 } else { 28 },
+            _ => 30,
+        };
+        day += 1;
+        if day > max_days {
+            day = 1;
+            month += 1;
+            if month > 12 {
+                month = 1;
+                year += 1;
+            }
+        }
+    }
+
+    let out_hour24 = total_mins / 60;
+    let out_min = total_mins % 60;
+    let (meridiem, out_hour12) = match out_hour24 {
+        0 => ("AM", 12),
+        1..=11 => ("AM", out_hour24),
+        12 => ("PM", 12),
+        _ => ("PM", out_hour24 - 12),
+    };
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mon = MONTHS[(month - 1) as usize];
+    format!("{day:02} {mon} {year} · {out_hour12:02}:{out_min:02} {meridiem}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_datetime_formats_utc_to_ist_cleanly() {
+        assert_eq!(
+            format_short_datetime("2026-12-08T06:40:12.345678+00:00"),
+            "08 Dec 2026 · 12:10 PM"
+        );
+        assert_eq!(
+            format_short_datetime("2026-12-31T20:00:00Z"),
+            "01 Jan 2027 · 01:30 AM"
+        );
+    }
 
     #[test]
     fn stylesheet_includes_medlive_clinical_tokens_and_ptr() {

@@ -45,7 +45,7 @@ export default function App() {
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
   const [selectedDoctorId, setSelectedDoctorId] = useState<string | null>(null);
   const [selectedConsultationId, setSelectedConsultationId] = useState<string | null>(null);
-  const [selectedConsultationTab, setSelectedConsultationTab] = useState<"Request" | "Transcript & Summary">("Request");
+  const [selectedConsultationTab, setSelectedConsultationTab] = useState<"Request" | "Live Location" | "Transcript & Summary">("Request");
   const [refreshTick, setRefreshTick] = useState(0);
 
   const loadIdentity = async () => {
@@ -224,7 +224,7 @@ export default function App() {
         <ConsultationsPage
           key={refreshTick}
           onOpenConsultation={(id, tabName) => {
-            setSelectedConsultationTab(tabName === "Transcript & Summary" ? "Transcript & Summary" : "Request");
+            setSelectedConsultationTab(tabName ?? "Request");
             setSelectedConsultationId(id);
           }}
         />

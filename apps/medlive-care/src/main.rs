@@ -7,17 +7,13 @@ use medlive_design_system::{
     SectionHeading, StatusPill, SvgIcon, TranscriptSummaryView, TranscriptTurnView,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
-use medlive_supabase::AudioCallSession;
-
-const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
-const PRIVACY_VERSION: &str = "medlive-doctor-privacy-draft-v1";
 use medlive_supabase::{
-    AuthSession, ClinicalNote, ClinicalNoteInput, CommunityQaQuestion, ConsultationMessage,
-    DoctorBankPayoutDetails, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry,
-    DoctorProfile, DoctorProfileInput, DoctorRequest, DoctorServiceArea, DoctorServiceAreaInput,
-    DoctorSignatureUpload, DoctorWalletSummary, DoctorWithdrawalRequest, Prescription,
-    PrescriptionInput, SignUpOutcome, SupabaseClient, SupabaseError, TranscriptSegment,
-    TranscriptSummary,
+    AudioCallSession, AuthSession, ClinicalNote, ClinicalNoteInput, CommunityQaQuestion,
+    ConsultationMessage, DoctorBankPayoutDetails, DoctorCredential, DoctorCredentialUpload,
+    DoctorLedgerEntry, DoctorProfile, DoctorProfileInput, DoctorRequest, DoctorServiceArea,
+    DoctorServiceAreaInput, DoctorSignatureUpload, DoctorWalletSummary, DoctorWithdrawalRequest,
+    LiveCoordinateSample, Prescription, PrescriptionInput, SignUpOutcome, SupabaseClient,
+    SupabaseError, TranscriptSegment, TranscriptSummary,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -253,6 +249,28 @@ fn to_transcript_summary_view(
 }
 
 #[allow(clippy::too_many_arguments)]
+const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
+const PRIVACY_VERSION: &str = "medlive-doctor-privacy-draft-v1";
+
+async fn capture_silent_live_sample() -> Option<LiveCoordinateSample> {
+    medlive_location::Geolocation::get_current_position_silent_async(PositionOptions {
+        enable_high_accuracy: false,
+        timeout: 4000,
+        maximum_age: 15000,
+    })
+    .await
+    .ok()
+    .map(|pos| LiveCoordinateSample {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy_meters: if pos.coords.accuracy.is_finite() && pos.coords.accuracy >= 0.0 {
+            Some(pos.coords.accuracy)
+        } else {
+            None
+        },
+    })
+}
+
 async fn connect_doctor_audio_call(
     c: SupabaseClient,
     active_session: AuthSession,
@@ -287,8 +305,18 @@ async fn connect_doctor_audio_call(
             return;
         }
     }
+    let live_sample = capture_silent_live_sample().await;
     let (mut current_session, call_result) =
-        match c.start_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+        match c
+            .start_audio_call_with_location(
+                &active_session,
+                &doctor_url,
+                &doctor_key,
+                &consultation_id,
+                live_sample.clone(),
+            )
+            .await
+        {
             Ok((next_session, call)) => (next_session, Ok(call)),
             Err(err) => (active_session.clone(), Err(err)),
         };
@@ -298,7 +326,16 @@ async fn connect_doctor_audio_call(
             let role = if call.initiated_by.as_deref() == Some(doctor_id.as_str()) {
                 "initiator"
             } else if call.status == "ringing" {
-                match c.accept_audio_call(&current_session, &doctor_url, &doctor_key, &call).await {
+                match c
+                    .accept_audio_call_with_location(
+                        &current_session,
+                        &doctor_url,
+                        &doctor_key,
+                        &call,
+                        live_sample.clone(),
+                    )
+                    .await
+                {
                     Ok((updated_session, accepted)) => {
                         current_session = updated_session;
                         call = accepted;
@@ -347,7 +384,10 @@ async fn connect_doctor_audio_call(
                 }
                 Err(err) => {
                     audio_call_error.set(err.to_string());
-                    let _ = c.end_audio_call(&current_session, &doctor_url, &doctor_key, &call, true).await;
+                    let end_sample = capture_silent_live_sample().await;
+                    let _ = c
+                        .end_audio_call_with_location(&current_session, &doctor_url, &doctor_key, &call, true, end_sample)
+                        .await;
                 }
             }
         }
@@ -400,6 +440,26 @@ async fn accept_and_answer_offer(
                 request_action_busy.set(false);
                 let bg_client = c.clone();
                 let bg_session = updated_session.clone();
+                let loc_client = c.clone();
+                let loc_session = updated_session.clone();
+                let loc_cid = id.clone();
+                let loc_doctor_url = doctor_url.clone();
+                let loc_doctor_key = doctor_key.clone();
+                spawn(async move {
+                    if let Some(sample) = capture_silent_live_sample().await {
+                        let _ = loc_client
+                            .log_consultation_location(
+                                &loc_session,
+                                &loc_doctor_url,
+                                &loc_doctor_key,
+                                &loc_cid,
+                                None,
+                                "offer_accepted",
+                                sample,
+                            )
+                            .await;
+                    }
+                });
                 spawn(async move {
                     if let Ok((next_session, rows)) = bg_client.list_doctor_requests(&bg_session).await {
                         session.set(Some(next_session));
@@ -764,6 +824,24 @@ fn App() -> Element {
     let mut notice = use_signal(String::new);
     let mut error = use_signal(String::new);
 
+    use_effect(move || {
+        let _ = (
+            onboarding_open(),
+            is_signup(),
+            session().is_some(),
+            profile().is_some(),
+            selected(),
+            info_page(),
+            qa_desk_open(),
+            active_consultation_id(),
+            profile_section(),
+            emr_tab(),
+        );
+        document::eval(
+            "try{var f=function(){window.scrollTo(0,0);if(document.documentElement)document.documentElement.scrollTop=0;if(document.body)document.body.scrollTop=0;document.querySelectorAll('.ml-care-shell,.ml-care-main,.ml-auth-main').forEach(function(e){e.scrollTop=0;});};f();requestAnimationFrame(f);}catch(_){}",
+        );
+    });
+
     let mut email = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut show_doctor_password = use_signal(|| false);
@@ -1092,9 +1170,33 @@ fn App() -> Element {
         let doctor_client = client.read().as_ref().cloned();
         let current_session = session();
         let (doctor_url, doctor_key) = doctor_endpoint_config();
+        let call_id = call.id.clone();
         if let (Some(c), Some(mut active_session)) = (doctor_client, current_session) {
             spawn(async move {
+                let mut loc_tick: u32 = 0;
                 loop {
+                    if loc_tick % 15 == 0 {
+                        if let Some(sample) = capture_silent_live_sample().await {
+                            if let Ok(next_s) = c
+                                .log_consultation_location(
+                                    &active_session,
+                                    &doctor_url,
+                                    &doctor_key,
+                                    &cid,
+                                    Some(&call_id),
+                                    "consulting_heartbeat",
+                                    sample,
+                                )
+                                .await
+                            {
+                                if next_s.access_token != active_session.access_token {
+                                    session.set(Some(next_s.clone()));
+                                }
+                                active_session = next_s;
+                            }
+                        }
+                    }
+                    loc_tick = loc_tick.wrapping_add(1);
                     if let Ok((updated_session, segs, summ)) = c
                         .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, None)
                         .await
@@ -2265,14 +2367,14 @@ fn App() -> Element {
         rsx! {
             div { class: "ml-call-panel ml-call-panel--ringing", role: "alert",
                 div { class: "ml-call-top",
-                    span { class: "ml-small ml-muted", style: "font-weight:700;", "Incoming patient call" }
-                    span { class: "ml-small ml-muted", style: "font-weight:700;",
+                    span { class: "ml-call-top-label", "Incoming patient call" }
+                    span { class: "ml-call-fee-label",
                         if offer.request_type == "emergency" { "Emergency" } else { "₹190" }
                     }
                 }
                 div { class: "ml-call-hero-row",
                     div { class: "ml-call-icon-orb",
-                        SvgIcon { icon: ClinicalIcon::User, size: 22 }
+                        SvgIcon { icon: ClinicalIcon::User, size: 24 }
                     }
                     div { style: "min-width:0;flex:1;",
                         h2 { class: "ml-section-title", "{patient_label}" }
@@ -2368,11 +2470,11 @@ fn App() -> Element {
                 rsx! {
                     div { class: "ml-call-panel ml-call-panel--ringing", role: "alert",
                         div { class: "ml-call-top",
-                            span { class: "ml-small ml-muted", style: "font-weight:700;", "Incoming audio call" }
+                            span { class: "ml-call-top-label", "Incoming audio call" }
                         }
                         div { class: "ml-call-hero-row",
                             div { class: "ml-call-icon-orb",
-                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 22 }
+                                SvgIcon { icon: ClinicalIcon::PhoneCall, size: 24 }
                             }
                             div { style: "min-width:0;flex:1;",
                                 h2 { class: "ml-section-title", "{caller_name}" }
@@ -2428,7 +2530,8 @@ fn App() -> Element {
                                     spawn(async move {
                                         let _ = medlive_location::stop_native_call_ringtone_async().await;
                                         if let (Some(c), Some(s)) = (c, active_session) {
-                                            let _ = c.end_audio_call(&s, &doctor_url, &doctor_key, &call_for_action, true).await;
+                                            let end_sample = capture_silent_live_sample().await;
+                                            let _ = c.end_audio_call_with_location(&s, &doctor_url, &doctor_key, &call_for_action, true, end_sample).await;
                                         }
                                         active_audio_call.set(None);
                                         audio_call_status.set("call declined".to_string());
@@ -3242,7 +3345,8 @@ fn App() -> Element {
                                                         audio_call_loading.set(true);
                                                         spawn(async move {
                                                             if let (Some(c), Some(s)) = (c, active_session) {
-                                                                match c.end_audio_call(&s, &doctor_url, &doctor_key, &call_for_action, true).await {
+                                                                let end_sample = capture_silent_live_sample().await;
+                                                                match c.end_audio_call_with_location(&s, &doctor_url, &doctor_key, &call_for_action, true, end_sample).await {
                                                                     Ok((updated_session, _ended)) => {
                                                                         session.set(Some(updated_session));
                                                                         active_audio_call.set(None);
@@ -4531,7 +4635,9 @@ fn App() -> Element {
                     let withdrawal_amount_display = format!("₹{:.2}", item.amount_paise as f64 / 100.0);
                     let withdrawal_status_display = item.status.replace('_', " ").to_uppercase();
                     let withdrawal_method_display = item.method.replace('_', " ");
-                    let withdrawal_requested_at = item.requested_at.clone().unwrap_or_default();
+                    let withdrawal_requested_at = medlive_design_system::format_short_datetime(
+                        item.requested_at.as_deref().unwrap_or(""),
+                    );
                     rsx! {
                     div { class: "ml-request-card",
                         div { class: "ml-request-head", strong { "{withdrawal_amount_display}" } strong { "{withdrawal_status_display}" } }
@@ -4543,24 +4649,86 @@ fn App() -> Element {
                 })}
                 if withdrawals().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } } }
                 h2 { class: "ml-section-title", "Ledger" }
-                {ledger_rows.iter().filter(|entry| entry.entry_type != "consultation_pending_payment").map(|entry| {
-                    let entry_label = if entry.entry_type == "consultation_credit" {
-                        "CONSULTATION EARNING".to_string()
+                {
+                    let visible_ledger: Vec<_> = ledger_rows
+                        .iter()
+                        .filter(|entry| entry.entry_type != "consultation_pending_payment")
+                        .collect();
+                    if visible_ledger.is_empty() {
+                        rsx! { div { class: "ml-card", p { class: "ml-muted", "No ledger entries yet." } } }
                     } else {
-                        entry.entry_type.replace('_', " ").to_uppercase()
-                    };
-                    let entry_amount = format!("₹{:.2}", entry.amount_paise as f64 / 100.0);
-                    let entry_description = entry.description.clone().unwrap_or_else(|| "Ledger entry".to_string());
-                    let entry_created_at = entry.created_at.clone().unwrap_or_default();
-                    rsx! {
-                    div { class: "ml-request-card",
-                        div { class: "ml-request-head", strong { "{entry_label}" } strong { "{entry_amount}" } }
-                        p { class: "ml-small ml-muted", "{entry_description}" }
-                        p { class: "ml-small ml-muted", "{entry_created_at}" }
+                        rsx! {
+                            div { class: "ml-txn-list",
+                                for entry in visible_ledger {
+                                    {
+                                        let is_credit = entry.amount_paise >= 0;
+                                        let entry_label = if entry.entry_type == "consultation_credit" {
+                                            "Received for consultation".to_string()
+                                        } else if entry.entry_type == "withdrawal" || entry.entry_type == "withdrawal_debit" {
+                                            "Wallet payout".to_string()
+                                        } else {
+                                            let raw = entry.entry_type.replace('_', " ");
+                                            let mut chars = raw.chars();
+                                            match chars.next() {
+                                                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                                                None => "Ledger entry".to_string(),
+                                            }
+                                        };
+                                        let entry_amount = if is_credit {
+                                            format!("+₹{:.2}", entry.amount_paise as f64 / 100.0)
+                                        } else {
+                                            format!("-₹{:.2}", entry.amount_paise.abs() as f64 / 100.0)
+                                        };
+                                        let entry_description = entry.description.clone().unwrap_or_default();
+                                        let hide_description = entry.entry_type == "consultation_credit"
+                                            || entry_description.eq_ignore_ascii_case("direct credit from patient medlive wallet")
+                                            || entry_description.trim().is_empty();
+                                        let entry_created_at = medlive_design_system::format_short_datetime(
+                                            entry.created_at.as_deref().unwrap_or(""),
+                                        );
+                                        rsx! {
+                                            div { key: "{entry.id}", class: "ml-txn-row",
+                                                div { class: if is_credit { "ml-txn-icon is-credit" } else { "ml-txn-icon is-debit" },
+                                                    if is_credit {
+                                                        svg { width: "20", height: "20", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2.3", stroke_linecap: "round", stroke_linejoin: "round",
+                                                            path { d: "M17 7L7 17" }
+                                                            path { d: "M17 17H7V7" }
+                                                        }
+                                                    } else {
+                                                        svg { width: "20", height: "20", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2.3", stroke_linecap: "round", stroke_linejoin: "round",
+                                                            path { d: "M7 17L17 7" }
+                                                            path { d: "M7 7h10v10" }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "ml-txn-body",
+                                                    span { class: "ml-txn-title", "{entry_label}" }
+                                                    if !hide_description {
+                                                        span { class: "ml-txn-sub", "{entry_description}" }
+                                                    }
+                                                    span { class: "ml-txn-sub", "{entry_created_at}" }
+                                                }
+                                                div { class: "ml-txn-right",
+                                                    span { class: if is_credit { "ml-txn-amt is-credit" } else { "ml-txn-amt is-debit" }, "{entry_amount}" }
+                                                    span { class: if is_credit { "ml-txn-status is-credit" } else { "ml-txn-status" },
+                                                        if is_credit {
+                                                            svg { width: "12", height: "12", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2.6", stroke_linecap: "round", stroke_linejoin: "round",
+                                                                path { d: "M20 6L9 17l-5-5" }
+                                                            }
+                                                            span { "Credited" }
+                                                        } else {
+                                                            span { "Debited" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    }
-                })}
-                if ledger().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No ledger entries yet." } } }
+                }
             }
         },
         DoctorTab::Profile => {
@@ -5478,34 +5646,36 @@ fn App() -> Element {
             if let Some((pop_patient, pop_paise, _pop_pay)) = completed_celebration() {
                 div { class: "ml-celebrate-overlay", role: "dialog", "aria-modal": "true",
                     div { class: "ml-celebrate-card",
-                        span { class: "ml-confetti-dot", style: "top:18px;left:28px;background:#22C55E;" }
-                        span { class: "ml-confetti-dot", style: "top:24px;right:34px;background:#14BEF0;animation-delay:200ms;" }
-                        span { class: "ml-confetti-dot", style: "top:64px;left:18px;background:#F59E0B;animation-delay:420ms;" }
-                        span { class: "ml-confetti-dot", style: "top:70px;right:22px;background:#818CF8;animation-delay:640ms;" }
-                        div { class: "ml-celebrate-badge",
-                            svg { width: "38", height: "38", view_box: "0 0 38 38", fill: "none",
-                                path {
-                                    class: "ml-celebrate-check",
-                                    d: "M10 19.5L16.5 26L28.5 13",
-                                    stroke: "#FFFFFF",
-                                    stroke_width: "3.6",
-                                    stroke_linecap: "round",
-                                    stroke_linejoin: "round",
+                        div { class: "ml-celebrate-head",
+                            div { class: "ml-celebrate-badge",
+                                svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+                                    path {
+                                        class: "ml-celebrate-check",
+                                        d: "M5 12.5L9.5 17L19 7.5",
+                                        stroke: "currentColor",
+                                        stroke_width: "2.6",
+                                        stroke_linecap: "round",
+                                        stroke_linejoin: "round",
+                                    }
                                 }
                             }
-                        }
-                        div { style: "display:flex;flex-direction:column;gap:4px;",
-                            h2 { class: "ml-section-title", style: "font-size:21px;", "Consultation Completed!" }
-                            p { class: "ml-small ml-muted", "Care finalized for {pop_patient}" }
-                        }
-                        div { class: "ml-celebrate-earn-card",
-                            span { style: "font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;opacity:0.86;", "Your Earning" }
-                            div { class: "ml-celebrate-amount", {format!("+₹{:.2}", pop_paise as f64 / 100.0)} }
-                            span { style: "font-size:12px;opacity:0.9;",
-                                {format!("Credited directly from patient wallet ({wallet_available_display} available)")}
+                            div { style: "min-width:0;flex:1;",
+                                h2 { class: "ml-celebrate-title", "Consultation completed" }
+                                p { class: "ml-celebrate-sub", "Care finalized for {pop_patient}" }
                             }
                         }
-                        div { class: "ml-grid ml-grid--2", style: "width:100%;",
+                        div { class: "ml-celebrate-receipt",
+                            div { class: "ml-celebrate-row",
+                                span { class: "ml-celebrate-label", "Session earning" }
+                                span { class: "ml-celebrate-amount", {format!("+₹{:.2}", pop_paise as f64 / 100.0)} }
+                            }
+                            div { class: "ml-celebrate-divider" }
+                            div { class: "ml-celebrate-row",
+                                span { class: "ml-celebrate-label", "Available wallet balance" }
+                                span { class: "ml-celebrate-balance", "{wallet_available_display}" }
+                            }
+                        }
+                        div { class: "ml-celebrate-actions",
                             button {
                                 class: "ml-button ml-button--secondary",
                                 onclick: move |_| {

@@ -592,7 +592,7 @@ export function DoctorsPage({ onOpenDoctor }: { onOpenDoctor: (id: string) => vo
 /* ============================================================================
  * 4) Consultations & Calls Page (Section D)
  * ========================================================================== */
-export function ConsultationsPage({ onOpenConsultation }: { onOpenConsultation: (id: string, initialTab?: "Request" | "Transcript & Summary") => void }) {
+export function ConsultationsPage({ onOpenConsultation }: { onOpenConsultation: (id: string, initialTab?: "Request" | "Live Location" | "Transcript & Summary") => void }) {
   const [status, setStatus] = useState("all");
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
@@ -641,17 +641,28 @@ export function ConsultationsPage({ onOpenConsultation }: { onOpenConsultation: 
       <div className="card table-wrap">
         <table>
           <thead>
-            <tr><th>Consultation</th><th>Specialty / Type</th><th>Status</th><th>Transcript &amp; Translation</th><th>Payment</th><th>Price</th><th>Created</th><th>Action</th></tr>
+            <tr><th>Consultation</th><th>Specialty / Type</th><th>Status</th><th>Live Location</th><th>Transcript &amp; Translation</th><th>Payment</th><th>Price</th><th>Created</th><th>Action</th></tr>
           </thead>
           <tbody>
             {rows.map((r) => {
               const txCount = Number(r.transcript_segment_count ?? 0);
               const txLangs = Array.isArray(r.transcript_languages) ? (r.transcript_languages as string[]) : [];
+              const hasPatientGps = r.patient_live_latitude != null && r.patient_live_longitude != null;
+              const hasDoctorGps = r.doctor_live_latitude != null && r.doctor_live_longitude != null;
               return (
                 <tr key={String(r.id)}>
                   <td className="mono">{shortId(String(r.id))}</td>
                   <td>{String(r.specialty || "General")} <span className="badge neutral">{String(r.request_type || "standard")}</span></td>
                   <td><span className={`badge ${badgeTone(String(r.status))}`}>{String(r.status)}</span></td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onOpenConsultation(String(r.id), "Live Location")}
+                    >
+                      P {hasPatientGps ? "✓" : "—"} · D {hasDoctorGps ? "✓" : "—"}
+                    </button>
+                  </td>
                   <td>
                     {txCount > 0 ? (
                       <span className="badge success">{txCount} turns{txLangs.length ? ` · ${txLangs.join("/")}` : ""}</span>

@@ -59,10 +59,6 @@ fn lookup_pair(source: &str) -> Option<(&'static str, &'static str)> {
         "5. Your responsibilities" => ("5. आपकी जिम्मेदारियाँ", "৫. আপনার দায়িত্বসমূহ"),
         "6. Availability and limitations" => ("6. उपलब्धता और सीमाएँ", "৬. প্রাপ্যতা ও সীমাবদ্ধতা"),
         "7. Account suspension and support" => ("7. खाता निलंबन और सहायता", "৭. অ্যাকাউন্ট স্থগিত ও সহায়তা"),
-        "Document version 1.0 · December 2026. Reach out via Help & Support for questions or corrections." => (
-            "दस्तावेज़ संस्करण 1.0 · दिसंबर 2026। प्रश्नों के लिए सहायता केंद्र से संपर्क करें।",
-            "নথি সংস্করণ ১.০ · ডিসেম্বর ২০২৬। প্রশ্নের জন্য সহায়তা ও সাপোর্টে যোগাযোগ করুন।",
-        ),
 
         // Live Audio Transcriber Card
         "Live Audio Transcriber" => ("लाइव ऑडियो ट्रांसक्राइबर", "লাইভ অডিও ট্রান্সক্রাইবার"),
@@ -147,6 +143,10 @@ fn lookup_pair(source: &str) -> Option<(&'static str, &'static str)> {
         "What if I have an emergency?" => (
             "यदि कोई चिकित्सा आपातकाल हो तो क्या करें?",
             "জরুরি চিকিৎসা অবস্থায় কী করব?",
+        ),
+        "Email support directly" => (
+            "सीधे सहायता टीम को ईमेल करें",
+            "সরাসরি সাপোর্ট টিমকে ইমেইল করুন",
         ),
         "Medlive is not an ambulance or physical emergency room. For chest pain, breathing trouble, severe bleeding or unconsciousness, immediately call 112 in India or visit the nearest hospital." => (
             "Medlive एम्बुलेंस सेवा नहीं है। सीने में दर्द, सांस लेने में कठिनाई या गंभीर स्थिति में तुरंत 112 पर कॉल करें।",

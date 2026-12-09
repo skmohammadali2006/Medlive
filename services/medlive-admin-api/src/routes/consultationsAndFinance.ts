@@ -18,6 +18,22 @@ const ALLOWED_INTERVENTION_TRANSITIONS: Record<string, string[]> = {
   escalate: ["pending", "offered", "accepted", "in_progress", "searching", "ringing", "in_call", "matched", "awaiting_payment", "requested"],
 };
 
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const r = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return Number((2 * r * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
+}
+
+function asCoord(v: unknown): number | null {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : Number.NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
 consultationRoutes.get("/", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "consultations.view", {
@@ -28,8 +44,7 @@ consultationRoutes.get("/", async (c) => {
   const status = (c.req.query("status") ?? "").trim();
   const q = (c.req.query("q") ?? "").trim();
   const query: Record<string, string> = {
-    select:
-      "id,patient_id,doctor_id,status,request_type,specialty,symptoms_summary,patient_price_paise,platform_fee_paise,payment_status,created_at,updated_at",
+    select: "*",
     order: "created_at.desc",
     limit: "120",
   };
@@ -168,6 +183,8 @@ consultationRoutes.get("/:id", async (c) => {
     callSessions,
     callSignals,
     messages,
+    locationLogs,
+    doctorAreas,
     auditTrail,
   ] = await Promise.all([
     request.patient_id
@@ -186,11 +203,50 @@ consultationRoutes.get("/:id", async (c) => {
     doctor.select<Record<string, unknown>>("audio_call_sessions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "10" }).catch(() => []),
     doctor.select("audio_call_signals", { consultation_id: cidEq, select: "id,sender_role,signal_type,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
     doctor.select("consultation_messages", { consultation_id: cidEq, select: "id,sender_role,message_type,body,attachment_path,created_at", order: "created_at.asc", limit: "100" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("consultation_location_logs", { consultation_id: cidEq, select: "*", order: "captured_at.desc", limit: "120" }).catch(() => []),
+    request.doctor_id
+      ? doctor.select<Record<string, unknown>>("doctor_service_areas", { doctor_id: `eq.${request.doctor_id}`, select: "id,locality,city,state,radius_km,latitude,longitude,created_at", limit: "5" }).catch(() => [])
+      : Promise.resolve([]),
     admin.select("admin_audit_logs", { target_id: cidEq, select: "id,admin_email,admin_role,action,reason,result,created_at", order: "created_at.desc", limit: "30" }).catch(() => []),
   ]);
 
+  const latestPatientLog = locationLogs.find((l) => l.participant_role === "patient") ?? null;
+  const latestDoctorLog = locationLogs.find((l) => l.participant_role === "doctor") ?? null;
+  const pLat = asCoord(request.patient_live_latitude) ?? asCoord(latestPatientLog?.latitude);
+  const pLng = asCoord(request.patient_live_longitude) ?? asCoord(latestPatientLog?.longitude);
+  const dLat = asCoord(request.doctor_live_latitude) ?? asCoord(latestDoctorLog?.latitude);
+  const dLng = asCoord(request.doctor_live_longitude) ?? asCoord(latestDoctorLog?.longitude);
+  const liveDistanceKm =
+    pLat !== null && pLng !== null && dLat !== null && dLng !== null
+      ? haversineKm(pLat, pLng, dLat, dLng)
+      : null;
+  const patientProfileObj = (patientRows[0] as Record<string, unknown> | undefined) ?? null;
+  const locationTelemetry = {
+    patient_live: {
+      latitude: pLat,
+      longitude: pLng,
+      accuracy_meters: asCoord(request.patient_live_accuracy_m) ?? asCoord(latestPatientLog?.accuracy_meters),
+      locality: (request.patient_locality as string | null | undefined) ?? (patientProfileObj?.locality as string | null | undefined) ?? null,
+      updated_at: (request.patient_location_updated_at as string | null | undefined) ?? (latestPatientLog?.captured_at as string | null | undefined) ?? null,
+    },
+    doctor_live: {
+      latitude: dLat,
+      longitude: dLng,
+      accuracy_meters: asCoord(request.doctor_live_accuracy_m) ?? asCoord(latestDoctorLog?.accuracy_meters),
+      updated_at: (request.doctor_location_updated_at as string | null | undefined) ?? (latestDoctorLog?.captured_at as string | null | undefined) ?? null,
+    },
+    doctor_clinic_area: doctorAreas[0] ?? null,
+    distance_km: liveDistanceKm,
+    logs: locationLogs,
+  };
+
   const timeline = [
     { label: "Consultation Requested", timestamp: request.created_at ?? null, detail: `Status: ${request.status}` },
+    ...locationLogs.slice(0, 12).map((loc) => ({
+      label: `Live GPS · ${String(loc.participant_role ?? "").toUpperCase()} (${String(loc.event_stage ?? "checkpoint")})`,
+      timestamp: loc.captured_at ?? null,
+      detail: `${Number(loc.latitude).toFixed(5)}, ${Number(loc.longitude).toFixed(5)}${loc.accuracy_meters != null ? ` (±${Math.round(Number(loc.accuracy_meters))}m)` : ""}`,
+    })),
     ...callSessions.map((s: Record<string, unknown>) => ({
       label: "Audio Call Session",
       timestamp: s.started_at ?? s.created_at ?? null,
@@ -220,6 +276,7 @@ consultationRoutes.get("/:id", async (c) => {
       matching_offers: offers,
       payment: { wallet_transactions: walletTx, doctor_ledger_entries: ledgerEntries },
       call_session: { sessions: callSessions, signals: callSignals },
+      location_telemetry: locationTelemetry,
       messages,
       clinical_notes: clinicalNotes,
       prescriptions,

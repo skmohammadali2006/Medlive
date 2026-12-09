@@ -1281,84 +1281,290 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   flex-direction: column;
   gap: 12px;
 }}
-.ml-ai-hero {{
-  border-radius: 20px;
-  padding: 16px;
-  background: linear-gradient(135deg, #EEF6FF 0%, #F4F1FF 100%);
-  border: 1px solid color-mix(in srgb, var(--color-clinical-cyan) 30%, var(--color-border));
+.ml-ai-header {{
   display: flex;
   align-items: center;
   gap: 12px;
+  padding-top: 2px;
+}}
+.ml-ai-header-copy {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.ml-ai-header-title-row {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}}
+.ml-ai-title {{
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
+  line-height: 1.2;
+}}
+.ml-ai-badge {{
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.03em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--color-clinical-indigo);
+  background: color-mix(in srgb, var(--color-clinical-cyan) 16%, transparent);
+}}
+.ml-ai-subtitle {{
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  line-height: 1.35;
+}}
+.ml-ai-safety-note {{
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  background: var(--color-background-subtle);
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.35;
+  align-self: flex-start;
+}}
+.ml-ai-safety-note svg {{
+  color: var(--color-clinical-indigo);
+  flex-shrink: 0;
+}}
+.ml-ai-canvas {{
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}}
+.ml-ai-welcome {{
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 18px 8px 8px;
 }}
 .ml-ai-orb {{
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
+  width: 52px;
+  height: 52px;
+  border-radius: 17px;
   background: linear-gradient(135deg, #23338E 0%, #14BEF0 100%);
   color: #FFFFFF;
   display: grid;
   place-items: center;
-  flex-shrink: 0;
+  box-shadow: 0 12px 26px rgba(35, 51, 142, 0.22), 0 0 0 6px color-mix(in srgb, var(--color-clinical-cyan) 14%, transparent);
+  margin-bottom: 4px;
 }}
-.ml-ai-disclaimer {{
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--color-background-muted);
-  border: 1px solid var(--color-border);
-  font-size: 11.5px;
+.ml-ai-welcome-title {{
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
+  max-width: 280px;
+  line-height: 1.25;
+}}
+.ml-ai-welcome-sub {{
+  margin: 0;
+  font-size: 13.5px;
   color: var(--color-text-secondary);
+  max-width: 295px;
   line-height: 1.45;
 }}
-.ml-ai-chips {{
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.ml-ai-starters {{
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-top: 10px;
 }}
-.ml-ai-chip {{
-  padding: 7px 11px;
-  border-radius: var(--radius-full);
+.ml-ai-starter {{
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px;
+  border-radius: 15px;
   border: 1px solid var(--color-border);
   background: var(--color-background-surface);
-  color: var(--color-clinical-indigo);
-  font-size: 12px;
-  font-weight: 700;
+  color: var(--color-text-primary);
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  text-align: left;
   cursor: pointer;
+  box-shadow: 0 1px 4px rgba(16, 30, 90, 0.04);
+  transition: border-color 140ms ease, background 140ms ease;
+}}
+.ml-ai-starter:active {{
+  border-color: var(--color-clinical-indigo);
+  background: color-mix(in srgb, var(--color-clinical-indigo) 5%, var(--color-background-surface));
+}}
+.ml-ai-starter-icon {{
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 8%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+  flex-shrink: 0;
 }}
 .ml-ai-thread {{
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  padding-bottom: 6px;
 }}
 .ml-ai-msg-user {{
   align-self: flex-end;
-  max-width: 85%;
-  padding: 10px 13px;
-  border-radius: 16px 16px 4px 16px;
-  background: var(--color-clinical-indigo);
+  max-width: 84%;
+  padding: 10px 14px;
+  border-radius: 18px 18px 5px 18px;
+  background: linear-gradient(135deg, #23338E 0%, #1D4ED8 100%);
   color: #FFFFFF;
-  font-size: 13.5px;
+  font-size: 13.8px;
   line-height: 1.45;
+  box-shadow: 0 6px 16px rgba(35, 51, 142, 0.16);
 }}
 .ml-ai-msg-bot {{
   align-self: flex-start;
   width: 100%;
-  padding: 13px 14px;
-  border-radius: 16px 16px 16px 4px;
+  padding: 14px 15px;
+  border-radius: 18px 18px 18px 6px;
   background: var(--color-background-surface);
   border: 1px solid var(--color-border);
-  box-shadow: var(--shadow-low);
+  box-shadow: 0 4px 14px rgba(16, 30, 90, 0.05);
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
+}}
+.ml-ai-bot-head {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}}
+.ml-ai-bot-brand {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--color-clinical-indigo);
+}}
+.ml-ai-bot-dot {{
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #23338E 0%, #14BEF0 100%);
+  color: #FFFFFF;
+  display: grid;
+  place-items: center;
+}}
+.ml-ai-bot-body {{
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.56;
+  color: var(--color-text-primary);
 }}
 .ml-ai-spec-row {{
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--color-border);
+}}
+.ml-ai-spec-cta {{
+  border-radius: 999px !important;
+  padding: 7px 13px !important;
+  font-size: 12.5px !important;
+}}
+.ml-ai-spec-qa {{
+  background: transparent;
+  border: 0;
+  padding: 6px 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--color-clinical-indigo);
+  cursor: pointer;
+  margin-left: auto;
+}}
+.ml-ai-composer-dock {{
+  position: sticky;
+  top: 4px;
+  z-index: 20;
+  padding: 2px 0 4px;
+  background: var(--color-background-body);
+}}
+.ml-ai-composer-form {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 24px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 8px 24px rgba(16, 30, 90, 0.08);
+}}
+.ml-ai-composer-form:focus-within {{
+  border-color: var(--color-clinical-indigo);
+}}
+.ml-ai-composer-input {{
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-family: inherit;
+  padding: 8px 0;
+  outline: none;
+}}
+.ml-ai-composer-input::placeholder {{
+  color: var(--color-text-tertiary);
+}}
+.ml-ai-send-btn {{
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 0;
+  background: linear-gradient(135deg, #23338E 0%, #14BEF0 100%);
+  color: #FFFFFF;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 140ms ease, transform 120ms ease;
+}}
+.ml-ai-send-btn:disabled {{
+  opacity: 0.42;
+  cursor: default;
+}}
+.ml-ai-send-btn:not(:disabled):active {{
+  transform: scale(0.95);
+}}
+[data-theme="dark"] .ml-ai-badge,
+[data-theme="dark"] .ml-ai-bot-brand,
+[data-theme="dark"] .ml-ai-spec-qa {{
+  color: #7DD3FC;
+}}
+[data-theme="dark"] .ml-ai-starter-icon {{
+  background: #1E293B;
+  color: #7DD3FC;
+}}
+[data-theme="dark"] .ml-ai-composer-form {{
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
 }}
 
 /* Account / Profile Experience */
@@ -1934,6 +2140,58 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 .ml-info-card p {{ margin: 6px 0 0; font-size: 14px; color: var(--color-text-secondary); line-height: 1.5; }}
 .ml-info-footer {{ margin: 4px 0 0; font-size: 12px; color: var(--color-text-tertiary); text-align: center; }}
 .ml-contact-form {{ display: flex; flex-direction: column; gap: 10px; }}
+.ml-support-email-card {{
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  text-decoration: none;
+  border: 1px solid color-mix(in srgb, var(--color-clinical-indigo) 24%, var(--color-border));
+  background: color-mix(in srgb, var(--color-clinical-indigo) 5%, var(--color-background-surface));
+  color: var(--color-text-primary);
+  margin-top: 4px;
+}}
+.ml-support-email-icon {{
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 12%, transparent);
+  color: var(--color-clinical-indigo);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+.ml-support-email-copy {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.ml-support-email-label {{
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}}
+.ml-support-email-addr {{
+  font-size: 14.5px;
+  font-weight: 750;
+  color: var(--color-clinical-indigo);
+  letter-spacing: -0.01em;
+}}
+.ml-support-email-arrow {{
+  color: var(--color-text-tertiary);
+  display: inline-flex;
+  flex-shrink: 0;
+}}
+[data-theme="dark"] .ml-support-email-icon {{
+  background: #1E293B;
+  color: #7DD3FC;
+}}
+[data-theme="dark"] .ml-support-email-addr {{
+  color: #7DD3FC;
+}}
 .ml-profile-detail, .ml-profile-row {{
   display: flex;
   align-items: center;
@@ -2098,29 +2356,38 @@ input[type="file"] {{
 /* Clean Native Consultation Call Card & Audio Room Dock */
 .ml-call-panel, .ml-audio-dock {{
   position: relative;
-  border-radius: 20px;
-  padding: 16px;
+  border-radius: 18px;
+  padding: 18px;
   background: var(--color-background-surface);
   border: 1px solid var(--color-border);
-  border-top: 3px solid var(--color-clinical-indigo);
   color: var(--color-text-primary);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }}
 .ml-call-panel .ml-eyebrow, .ml-audio-dock .ml-eyebrow {{ color: var(--color-accent); letter-spacing: 0.06em; }}
-.ml-call-panel .ml-section-title, .ml-audio-dock .ml-section-title {{ color: var(--color-text-primary); font-size: 17px; font-weight: 800; }}
+.ml-call-panel .ml-section-title, .ml-audio-dock .ml-section-title {{ color: var(--color-text-primary); font-size: 18px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.25; }}
 .ml-call-panel .ml-muted, .ml-audio-dock .ml-muted {{ color: var(--color-text-secondary); }}
 .ml-call-panel--ringing {{
-  border-top-color: var(--color-success);
-  border-color: color-mix(in srgb, var(--color-success) 32%, var(--color-border));
+  border: 1px solid var(--color-border);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
 }}
 .ml-call-top {{
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}}
+.ml-call-top-label {{
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}}
+.ml-call-fee-label {{
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--color-text-primary);
 }}
 .ml-call-pill-live {{
   display: inline-flex;
@@ -2137,18 +2404,23 @@ input[type="file"] {{
 .ml-call-hero-row {{
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
 }}
 .ml-call-icon-orb {{
-  width: 46px;
-  height: 46px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
-  background: var(--color-info-muted);
-  border: 1px solid color-mix(in srgb, var(--color-accent) 22%, transparent);
+  background: color-mix(in srgb, var(--color-clinical-indigo) 7%, #F8FAFF);
+  border: 1px solid color-mix(in srgb, var(--color-clinical-indigo) 12%, transparent);
   color: var(--color-clinical-indigo);
   display: grid;
   place-items: center;
   flex-shrink: 0;
+}}
+[data-theme="dark"] .ml-call-icon-orb {{
+  background: #1E293B;
+  border-color: #334155;
+  color: #93C5FD;
 }}
 .ml-call-meta-chip {{
   display: inline-flex;
@@ -2161,6 +2433,37 @@ input[type="file"] {{
   font-size: 12.5px;
   color: var(--color-text-secondary);
 }}
+.ml-call-split-strip {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-background-muted) 88%, transparent);
+  border: 1px solid var(--color-border);
+}}
+.ml-call-split-cell {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  min-width: 0;
+}}
+.ml-call-split-cell svg {{
+  color: var(--color-text-secondary);
+  flex-shrink: 0;
+}}
+.ml-call-split-cell.is-wallet svg {{
+  color: #0B7A47;
+}}
+[data-theme="dark"] .ml-call-split-cell.is-wallet svg {{
+  color: #34D399;
+}}
+.ml-call-split-cell + .ml-call-split-cell {{
+  border-left: 1px solid var(--color-border);
+}}
 .ml-call-controls {{
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2170,10 +2473,10 @@ input[type="file"] {{
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
   min-height: 44px;
   padding: 10px 14px;
-  border-radius: var(--radius-full);
+  border-radius: 10px;
   border: 1px solid var(--color-border-emphasized);
   background: var(--color-background-muted);
   color: var(--color-text-primary);
@@ -2187,14 +2490,18 @@ input[type="file"] {{
   color: #FFFFFF;
 }}
 .ml-call-control--accept {{
-  background: var(--color-success);
-  border-color: var(--color-success);
+  background: #0B7A47;
+  border-color: #0B7A47;
   color: #FFFFFF;
 }}
 .ml-call-control--soft-danger {{
-  background: var(--color-error-muted);
-  border-color: color-mix(in srgb, var(--color-error) 28%, transparent);
-  color: var(--color-error);
+  background: var(--color-background-surface);
+  border: 1px solid color-mix(in srgb, var(--color-error) 28%, var(--color-border));
+  color: #C8403A;
+}}
+[data-theme="dark"] .ml-call-control--soft-danger {{
+  background: color-mix(in srgb, var(--color-error) 12%, var(--color-background-surface));
+  color: #FCA5A5;
 }}
 .ml-call-control--danger {{
   background: var(--color-error);
@@ -2317,7 +2624,7 @@ input[type="file"] {{
   flex-shrink: 0;
 }}
 
-/* Animated Consultation Completed & Earnings Popup */
+/* Clean Consultation Completed & Earnings Settlement Modal */
 .ml-celebrate-overlay {{
   position: fixed;
   inset: 0;
@@ -2327,7 +2634,7 @@ input[type="file"] {{
   display: grid;
   place-items: center;
   padding: 20px;
-  animation: mlFadeOverlay 220ms ease both;
+  animation: mlFadeOverlay 180ms ease both;
 }}
 @keyframes mlFadeOverlay {{
   from {{ opacity: 0; }}
@@ -2335,73 +2642,228 @@ input[type="file"] {{
 }}
 .ml-celebrate-card {{
   position: relative;
-  overflow: hidden;
   width: 100%;
   max-width: 390px;
-  border-radius: 26px;
-  padding: 26px 20px 22px;
+  border-radius: 24px;
+  padding: 24px 20px 20px;
   background: var(--color-background-surface);
   border: 1px solid var(--color-border);
-  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.34);
+  box-shadow: 0 24px 56px rgba(15, 23, 42, 0.28);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 14px;
-  animation: mlCelebratePop 420ms cubic-bezier(.16, 1.15, .3, 1) both;
+  align-items: stretch;
+  text-align: left;
+  gap: 18px;
+  animation: mlCelebratePop 260ms cubic-bezier(.16, 1, .3, 1) both;
 }}
 @keyframes mlCelebratePop {{
-  0% {{ opacity: 0; transform: scale(0.84) translateY(18px); }}
+  0% {{ opacity: 0; transform: scale(0.95) translateY(10px); }}
   100% {{ opacity: 1; transform: scale(1) translateY(0); }}
 }}
+.ml-celebrate-head {{
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}}
 .ml-celebrate-badge {{
-  position: relative;
-  width: 78px;
-  height: 78px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #16A34A 0%, #0F8A4B 100%);
-  color: #FFFFFF;
+  width: 48px;
+  height: 48px;
+  border-radius: 15px;
+  background: #ECFDF5;
+  border: 1px solid color-mix(in srgb, #10B981 30%, transparent);
+  color: #059669;
   display: grid;
   place-items: center;
-  box-shadow: 0 12px 28px rgba(15, 138, 75, 0.32);
-  animation: mlRingPulse 1.6s ease-in-out infinite;
+  flex-shrink: 0;
+}}
+[data-theme="dark"] .ml-celebrate-badge {{
+  background: rgba(16, 185, 129, 0.14);
+  color: #34D399;
 }}
 .ml-celebrate-check {{
   stroke-dasharray: 48;
   stroke-dashoffset: 48;
-  animation: mlCheckDraw 520ms 180ms cubic-bezier(.2, .8, .2, 1) forwards;
+  animation: mlCheckDraw 420ms 100ms cubic-bezier(.2, .8, .2, 1) forwards;
 }}
 @keyframes mlCheckDraw {{
   to {{ stroke-dashoffset: 0; }}
 }}
-.ml-confetti-dot {{
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  animation: mlConfettiFloat 2.4s ease-in-out infinite alternate;
+.ml-celebrate-eyebrow {{
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #059669;
 }}
-@keyframes mlConfettiFloat {{
-  from {{ transform: translateY(0) scale(1); opacity: 0.85; }}
-  to {{ transform: translateY(-9px) scale(1.2); opacity: 0.4; }}
+[data-theme="dark"] .ml-celebrate-eyebrow {{
+  color: #34D399;
 }}
-.ml-celebrate-earn-card {{
+.ml-celebrate-title {{
+  margin: 2px 0 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--color-text-primary);
+}}
+.ml-celebrate-sub {{
+  margin: 3px 0 0;
+  font-size: 13.5px;
+  color: var(--color-text-secondary);
+}}
+.ml-celebrate-receipt {{
   width: 100%;
-  border-radius: 18px;
+  border-radius: 16px;
   padding: 14px 16px;
-  background: linear-gradient(135deg, #23338E 0%, #1976D2 100%);
-  color: #FFFFFF;
+  background: var(--color-background-subtle);
+  border: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  box-shadow: 0 10px 24px rgba(35, 51, 142, 0.22);
+  gap: 12px;
+}}
+.ml-celebrate-row {{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}}
+.ml-celebrate-label {{
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
 }}
 .ml-celebrate-amount {{
-  font-size: 30px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
+  font-size: 23px;
+  font-weight: 850;
+  letter-spacing: -0.025em;
   line-height: 1.1;
-  color: #FFFFFF;
+  font-variant-numeric: tabular-nums;
+  color: #059669;
+}}
+[data-theme="dark"] .ml-celebrate-amount {{
+  color: #34D399;
+}}
+.ml-celebrate-balance {{
+  font-size: 14.5px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}}
+.ml-celebrate-divider {{
+  height: 1px;
+  background: var(--color-border);
+}}
+.ml-celebrate-actions {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}}
+.ml-celebrate-actions .ml-button {{
+  border-radius: 12px;
+  min-height: 46px;
+}}
+
+/* PhonePe-Style Wallet & Earning Ledger List */
+.ml-txn-list {{
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+}}
+.ml-txn-row {{
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 15px;
+}}
+.ml-txn-row + .ml-txn-row {{
+  border-top: 1px solid var(--color-border);
+}}
+.ml-txn-icon {{
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+.ml-txn-icon.is-credit {{
+  background: #ECFDF5;
+  color: #059669;
+  border: 1px solid color-mix(in srgb, #10B981 24%, transparent);
+}}
+.ml-txn-icon.is-debit {{
+  background: color-mix(in srgb, var(--color-clinical-indigo) 8%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+  border: 1px solid var(--color-border);
+}}
+[data-theme="dark"] .ml-txn-icon.is-credit {{
+  background: rgba(16, 185, 129, 0.14);
+  color: #34D399;
+}}
+[data-theme="dark"] .ml-txn-icon.is-debit {{
+  background: #1E293B;
+  color: #93C5FD;
+}}
+.ml-txn-body {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.ml-txn-title {{
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}}
+.ml-txn-sub {{
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.35;
+}}
+.ml-txn-right {{
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex-shrink: 0;
+  text-align: right;
+}}
+.ml-txn-amt {{
+  font-size: 15.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}}
+.ml-txn-amt.is-credit {{
+  color: #059669;
+}}
+.ml-txn-amt.is-debit {{
+  color: var(--color-text-primary);
+}}
+[data-theme="dark"] .ml-txn-amt.is-credit {{
+  color: #34D399;
+}}
+.ml-txn-status {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--color-text-secondary);
+}}
+.ml-txn-status.is-credit {{
+  color: #059669;
+}}
+[data-theme="dark"] .ml-txn-status.is-credit {{
+  color: #34D399;
 }}
 
 /* Chat */

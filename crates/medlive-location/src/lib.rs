@@ -189,6 +189,23 @@ impl Geolocation {
         }
         Ok(position)
     }
+
+    /// Reads current GPS position without triggering a system permission popup if permission isn't granted yet.
+    pub async fn get_current_position_silent_async(options: PositionOptions) -> Result<Position> {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("medlive-silent-location".to_string())
+            .spawn(move || {
+                let mut geolocation = Geolocation::new();
+                let result = geolocation.get_current_position(options);
+                let _ = sender.send(result);
+            })
+            .map_err(|error| LocationError::Bridge(format!("Unable to start location worker: {error}")))?;
+
+        receiver
+            .await
+            .map_err(|_| LocationError::Bridge("The location worker stopped unexpectedly.".to_string()))?
+    }
 }
 
 
@@ -557,6 +574,14 @@ mod android_bridge {
     }
 
     #[allow(non_snake_case)]
+    pub(super) fn openEmail(
+        plugin: &GeolocationPlugin,
+        email_address: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "openEmail", Some(&email_address))
+    }
+
+    #[allow(non_snake_case)]
     pub(super) fn installBackHandler(
         plugin: &GeolocationPlugin,
     ) -> std::result::Result<i32, String> {
@@ -913,6 +938,22 @@ pub fn open_dialer(phone: &str) -> bool {
     #[cfg(not(target_os = "android"))]
     {
         let _ = phone;
+        false
+    }
+}
+
+/// Open the device's default email app addressed to `email`. Returns `true` when launched natively.
+pub fn open_email(email: &str) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(android_bridge::openEmail(&plugin, email.to_string()), Ok(1));
+        }
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = email;
         false
     }
 }

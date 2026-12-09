@@ -152,14 +152,14 @@ patientRoutes.get("/:id", async (c) => {
           patient_id: pidEq,
           select: "id,title,record_type,file_name,mime_type,storage_path,created_at",
           order: "created_at.desc",
-          limit: "50",
+          limit: "150",
         })
         .catch(() => []),
       doctor
         .select("prescriptions", {
           patient_id: pidEq,
           order: "created_at.desc",
-          limit: "30",
+          limit: "150",
         })
         .catch(() => []),
     ]);
@@ -176,6 +176,7 @@ patientRoutes.get("/:id", async (c) => {
   }
 
   const [
+    authUser,
     profiles,
     consultations,
     walletRows,
@@ -187,25 +188,29 @@ patientRoutes.get("/:id", async (c) => {
     supportTickets,
     consents,
     favorites,
+    locationLogs,
     restrictions,
     auditLogs,
   ] = await Promise.all([
+    patient.getAuthUser(patientId).catch(() => null),
     patient.select("patient_profiles", { id: pidEq, limit: "1" }),
-    doctor.select("consultation_requests", { patient_id: pidEq, order: "created_at.desc", limit: "30" }).catch(() => []),
+    doctor.select("consultation_requests", { patient_id: pidEq, order: "created_at.desc", limit: "200" }).catch(() => []),
     doctor.select("patient_wallets", { patient_id: pidEq, limit: "1" }).catch(() => []),
-    doctor.select("patient_wallet_transactions", { patient_id: pidEq, order: "created_at.desc", limit: "40" }).catch(() => []),
+    doctor.select("patient_wallet_transactions", { patient_id: pidEq, order: "created_at.desc", limit: "200" }).catch(() => []),
     patient.select("patient_walk_balances", { patient_id: pidEq, limit: "1" }).catch(() => []),
-    patient.select("patient_walk_daily_logs", { patient_id: pidEq, order: "activity_date.desc", limit: "30" }).catch(() => []),
-    patient.select("patient_walk_withdrawals", { patient_id: pidEq, order: "created_at.desc", limit: "20" }).catch(() => []),
-    patient.select("carecore_ai_logs", { patient_id: pidEq, order: "created_at.desc", limit: "25" }).catch(() => []),
-    patient.select("support_requests", { user_id: pidEq, order: "created_at.desc", limit: "20" }).catch(() => []),
-    patient.select("patient_consent_events", { patient_id: pidEq, order: "created_at.desc", limit: "20" }).catch(() => []),
-    patient.select("patient_favorite_doctors", { patient_id: pidEq, limit: "20" }).catch(() => []),
+    patient.select("patient_walk_daily_logs", { patient_id: pidEq, order: "activity_date.desc", limit: "120" }).catch(() => []),
+    patient.select("patient_walk_withdrawals", { patient_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
+    patient.select("carecore_ai_logs", { patient_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
+    patient.select("support_requests", { user_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
+    patient.select("patient_consent_events", { patient_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
+    patient.select("patient_favorite_doctors", { patient_id: pidEq, limit: "50" }).catch(() => []),
+    doctor.select("consultation_location_logs", { participant_id: pidEq, order: "captured_at.desc", limit: "100" }).catch(() => []),
     admin.select("admin_account_restrictions", { target_project: "eq.patient", user_id: pidEq, limit: "1" }).catch(() => []),
-    admin.select("admin_audit_logs", { target_id: pidEq, order: "created_at.desc", limit: "30" }).catch(() => []),
+    admin.select("admin_audit_logs", { target_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
   ]);
 
   return c.json({
+    authUser,
     profile: profiles[0] ?? null,
     restriction: restrictions[0] ?? { status: "active", reason: null },
     consultations,
@@ -221,6 +226,7 @@ patientRoutes.get("/:id", async (c) => {
     supportTickets,
     consents,
     favorites,
+    locationLogs,
     auditLogs,
     records,
     recordsLocked: !includeRecords,
@@ -406,8 +412,8 @@ doctorRoutes.get("/:id", async (c) => {
       return c.json({ error: "A documented clinical reason (>= 5 chars) is required to unlock clinical notes and prescriptions." }, 400);
     }
     [clinicalNotes, prescriptions] = await Promise.all([
-      doctor.select("clinical_notes", { doctor_id: didEq, order: "created_at.desc", limit: "25" }).catch(() => []),
-      doctor.select("prescriptions", { doctor_id: didEq, order: "created_at.desc", limit: "25" }).catch(() => []),
+      doctor.select("clinical_notes", { doctor_id: didEq, order: "created_at.desc", limit: "150" }).catch(() => []),
+      doctor.select("prescriptions", { doctor_id: didEq, order: "created_at.desc", limit: "150" }).catch(() => []),
     ]);
     await recordAuditLog(ctx.clients, {
       admin: ctx.identity.admin,
@@ -422,6 +428,7 @@ doctorRoutes.get("/:id", async (c) => {
   }
 
   const [
+    authUser,
     profiles,
     specialties,
     serviceAreas,
@@ -430,43 +437,77 @@ doctorRoutes.get("/:id", async (c) => {
     consultations,
     ledger,
     withdrawals,
+    bankDetails,
     supportTickets,
+    locationLogs,
     moderationReports,
     restrictions,
     auditLogs,
   ] = await Promise.all([
+    doctor.getAuthUser(doctorId).catch(() => null),
     doctor.select("doctor_profiles", { id: didEq, limit: "1" }),
     doctor.select("doctor_specialties", { doctor_id: didEq }),
     doctor.select("doctor_service_areas", { doctor_id: didEq }),
-    doctor.select("doctor_availability", { doctor_id: didEq, limit: "1" }).catch(() => []),
+    doctor.select("doctor_availability", { doctor_id: didEq, order: "weekday.asc", limit: "21" }).catch(() => []),
     doctor.select("doctor_credentials", { doctor_id: didEq, order: "created_at.desc" }).catch(() => []),
-    doctor.select<{ id: string; status: string }>("consultation_requests", { doctor_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
-    doctor.select("doctor_ledger_entries", { doctor_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
-    doctor.select("doctor_withdrawal_requests", { doctor_id: didEq, order: "requested_at.desc", limit: "25" }).catch(() => []),
-    doctor.select("support_requests", { user_id: didEq, order: "created_at.desc", limit: "20" }).catch(() => []),
-    admin.select("admin_moderation_reports", { target_user_id: didEq, order: "created_at.desc", limit: "20" }).catch(() => []),
+    doctor.select<{ id: string; status: string }>("consultation_requests", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("doctor_ledger_entries", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("doctor_withdrawal_requests", { doctor_id: didEq, order: "requested_at.desc", limit: "100" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("doctor_bank_payout_details", { doctor_id: didEq, limit: "1" }).catch(() => []),
+    doctor.select("support_requests", { user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
+    doctor.select("consultation_location_logs", { participant_id: didEq, order: "captured_at.desc", limit: "100" }).catch(() => []),
+    admin.select("admin_moderation_reports", { target_user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
     admin.select("admin_account_restrictions", { target_project: "eq.doctor", user_id: didEq, limit: "1" }).catch(() => []),
-    admin.select("admin_audit_logs", { target_id: didEq, order: "created_at.desc", limit: "30" }).catch(() => []),
+    admin.select("admin_audit_logs", { target_id: didEq, order: "created_at.desc", limit: "100" }).catch(() => []),
   ]);
+
+  const rawBank = bankDetails[0] ?? null;
+  const maskedBank = rawBank
+    ? {
+        beneficiary_name: rawBank.beneficiary_name ?? null,
+        bank_name: rawBank.bank_name ?? null,
+        ifsc_code: rawBank.ifsc_code ?? null,
+        upi_id: rawBank.upi_id ?? null,
+        account_number_masked: rawBank.account_number
+          ? `****${String(rawBank.account_number).slice(-4)}`
+          : null,
+        updated_at: rawBank.updated_at ?? null,
+      }
+    : null;
+  const totalEarnedPaise = ledger
+    .filter((l) => l.entry_type === "consultation_credit")
+    .reduce((sum, l) => sum + Number(l.amount_paise ?? 0), 0);
+  const totalWithdrawnOrPendingPaise = withdrawals
+    .filter((w) => ["pending", "approved", "paid", "processing"].includes(String(w.status ?? "")))
+    .reduce((sum, w) => sum + Number(w.amount_paise ?? 0), 0);
 
   const completed = consultations.filter((x) => x.status === "completed").length;
   const declinedOrExpired = consultations.filter((x) => x.status === "declined" || x.status === "expired").length;
   const totalOffered = completed + declinedOrExpired + consultations.filter((x) => x.status === "in_progress").length;
 
   return c.json({
+    authUser,
     profile: profiles[0] ?? null,
     restriction: restrictions[0] ?? { status: "active", reason: null },
     recordsLocked: !includeRecords,
     specialties,
     serviceAreas,
     availability: availability[0] ?? null,
+    availabilitySlots: availability,
     credentials,
     consultations,
     clinicalNotes,
     prescriptions,
     ledger,
     withdrawals,
+    payoutBankDetails: maskedBank,
+    walletSummary: {
+      total_earned_paise: totalEarnedPaise,
+      withdrawn_or_pending_paise: totalWithdrawnOrPendingPaise,
+      available_estimated_paise: Math.max(0, totalEarnedPaise - totalWithdrawnOrPendingPaise),
+    },
     supportTickets,
+    locationLogs,
     moderationReports,
     auditLogs,
     performance: {
