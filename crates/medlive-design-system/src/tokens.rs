@@ -2764,6 +2764,108 @@ input[type="file"] {{
   min-height: 46px;
 }}
 
+/* PhonePe-Style Wallet & Earning Ledger List */
+.ml-txn-list {{
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+}}
+.ml-txn-row {{
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 15px;
+}}
+.ml-txn-row + .ml-txn-row {{
+  border-top: 1px solid var(--color-border);
+}}
+.ml-txn-icon {{
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}}
+.ml-txn-icon.is-credit {{
+  background: #ECFDF5;
+  color: #059669;
+  border: 1px solid color-mix(in srgb, #10B981 24%, transparent);
+}}
+.ml-txn-icon.is-debit {{
+  background: color-mix(in srgb, var(--color-clinical-indigo) 8%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+  border: 1px solid var(--color-border);
+}}
+[data-theme="dark"] .ml-txn-icon.is-credit {{
+  background: rgba(16, 185, 129, 0.14);
+  color: #34D399;
+}}
+[data-theme="dark"] .ml-txn-icon.is-debit {{
+  background: #1E293B;
+  color: #93C5FD;
+}}
+.ml-txn-body {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.ml-txn-title {{
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}}
+.ml-txn-sub {{
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.35;
+}}
+.ml-txn-right {{
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex-shrink: 0;
+  text-align: right;
+}}
+.ml-txn-amt {{
+  font-size: 15.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}}
+.ml-txn-amt.is-credit {{
+  color: #059669;
+}}
+.ml-txn-amt.is-debit {{
+  color: var(--color-text-primary);
+}}
+[data-theme="dark"] .ml-txn-amt.is-credit {{
+  color: #34D399;
+}}
+.ml-txn-status {{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--color-text-secondary);
+}}
+.ml-txn-status.is-credit {{
+  color: #059669;
+}}
+[data-theme="dark"] .ml-txn-status.is-credit {{
+  color: #34D399;
+}}
+
 /* Chat */
 .ml-chat-message {{
   max-width: 84%;

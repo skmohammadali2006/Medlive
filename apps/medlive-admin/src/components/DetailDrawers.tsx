@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import type { AdminIdentity } from "@medlive/admin-shared";
 import { Download, Lock, RefreshCw, ShieldAlert, UserCog, X } from "lucide-react";
 import { apiRequest, badgeTone, formatDateTime, formatInr, shortId } from "../api/client";
+import { downloadDoctorDossierPdf, downloadPatientDossierPdf } from "../utils/dossierPdf";
 import { DataTable, KeyValueCard, ReasonActionModal, TimelineList } from "./UiPrimitives";
 
 /* ============================================================================
@@ -110,9 +111,20 @@ export function PatientDetailDrawer({
               ID: {patientId} • {String(profile.phone || "No phone")} • {String(profile.locality || "No locality")}
             </div>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose}>
-            <X size={17} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!data}
+              onClick={() => data && downloadPatientDossierPdf(patientId, data)}
+              title={data?.recordsLocked ? "Downloads loaded patient report (unlock Prescriptions/Medical Records first to include restricted clinical docs)" : "Download complete patient dossier PDF"}
+            >
+              <Download size={14} /> Download PDF
+            </button>
+            <button type="button" className="icon-btn" onClick={onClose}>
+              <X size={17} />
+            </button>
+          </div>
         </div>
 
         <div className="drawer-body">
@@ -475,9 +487,20 @@ export function DoctorDetailDrawer({
               Reg: <span className="mono">{String(profile.registration_number || "N/A")}</span> ({String(profile.registration_council || "—")})
             </div>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose}>
-            <X size={17} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!data}
+              onClick={() => data && downloadDoctorDossierPdf(doctorId, data)}
+              title={data?.recordsLocked ? "Downloads loaded doctor report (unlock Clinical Notes/Prescriptions first to include restricted docs)" : "Download complete doctor dossier PDF"}
+            >
+              <Download size={14} /> Download PDF
+            </button>
+            <button type="button" className="icon-btn" onClick={onClose}>
+              <X size={17} />
+            </button>
+          </div>
         </div>
 
         <div className="drawer-body">

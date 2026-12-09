@@ -714,6 +714,25 @@ fn App() -> Element {
     let mut terms_accepted = use_signal(|| false);
 
     use_effect(move || {
+        let _ = (
+            screen(),
+            onboarding_open(),
+            selected(),
+            info_page(),
+            carecore_open(),
+            qa_open(),
+            wallet_open(),
+            walk_open(),
+            selected_detail_id(),
+            selected_chat_id(),
+            health_section(),
+        );
+        document::eval(
+            "try{var f=function(){window.scrollTo(0,0);if(document.documentElement)document.documentElement.scrollTop=0;if(document.body)document.body.scrollTop=0;document.querySelectorAll('.ml-app-shell,.ml-main,.ml-auth-main').forEach(function(e){e.scrollTop=0;});};f();requestAnimationFrame(f);}catch(_){}",
+        );
+    });
+
+    use_effect(move || {
         let client = api.read().as_ref().ok().cloned();
         spawn(async move {
             let stored = SecureSessionStore::load_async().await.ok().flatten();
@@ -5333,7 +5352,7 @@ fn App() -> Element {
                                     }
                                 } else {
                                     rsx! {
-                                        div { class: "ml-list",
+                                        div { class: "ml-txn-list",
                                             for tx in txs {
                                                 {
                                                     let is_credit = tx.amount_paise >= 0;
@@ -5355,13 +5374,28 @@ fn App() -> Element {
                                                     );
                                                     let bal_after = format!("{}: ₹{:.2}", crate::i18n::tr(&language(), "Balance"), tx.balance_after_paise as f64 / 100.0);
                                                     rsx! {
-                                                        div { key: "{tx.id}", class: "ml-request-card",
-                                                            div { class: "ml-request-head",
-                                                                strong { class: "ml-small", "{label}" }
-                                                                span { class: if is_credit { "ml-wallet-tx-credit" } else { "ml-wallet-tx-debit" }, "{amt_str}" }
+                                                        div { key: "{tx.id}", class: "ml-txn-row",
+                                                            div { class: if is_credit { "ml-txn-icon is-credit" } else { "ml-txn-icon is-debit" },
+                                                                if is_credit {
+                                                                    svg { width: "20", height: "20", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2.3", stroke_linecap: "round", stroke_linejoin: "round",
+                                                                        path { d: "M17 7L7 17" }
+                                                                        path { d: "M17 17H7V7" }
+                                                                    }
+                                                                } else {
+                                                                    svg { width: "20", height: "20", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2.3", stroke_linecap: "round", stroke_linejoin: "round",
+                                                                        path { d: "M7 17L17 7" }
+                                                                        path { d: "M7 7h10v10" }
+                                                                    }
+                                                                }
                                                             }
-                                                            p { class: "ml-small", "{desc}" }
-                                                            p { class: "ml-small ml-muted", "{bal_after} · {created}" }
+                                                            div { class: "ml-txn-body",
+                                                                span { class: "ml-txn-title", "{desc}" }
+                                                                span { class: "ml-txn-sub", "{created}" }
+                                                            }
+                                                            div { class: "ml-txn-right",
+                                                                span { class: if is_credit { "ml-txn-amt is-credit" } else { "ml-txn-amt is-debit" }, "{amt_str}" }
+                                                                span { class: if is_credit { "ml-txn-status is-credit" } else { "ml-txn-status" }, "{bal_after}" }
+                                                            }
                                                         }
                                                     }
                                                 }

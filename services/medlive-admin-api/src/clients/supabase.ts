@@ -180,6 +180,39 @@ export class SupabaseProjectClient {
       return { configured: true, healthy: false, latencyMs: Date.now() - start, detail: "Auth API unreachable" };
     }
   }
+  async getAuthUser(userId: string): Promise<{
+    id: string;
+    email: string | null;
+    phone: string | null;
+    created_at: string | null;
+    email_confirmed_at: string | null;
+    phone_confirmed_at: string | null;
+    last_sign_in_at: string | null;
+    banned_until: string | null;
+  } | null> {
+    if (!this.url || !this.key) return null;
+    try {
+      const res = await fetch(`${this.url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+        method: "GET",
+        headers: this.headers(),
+      });
+      if (!res.ok) return null;
+      const u = (await res.json()) as Record<string, unknown>;
+      return {
+        id: String(u.id ?? userId),
+        email: u.email ? String(u.email) : null,
+        phone: u.phone ? String(u.phone) : null,
+        created_at: u.created_at ? String(u.created_at) : null,
+        email_confirmed_at: u.email_confirmed_at ? String(u.email_confirmed_at) : null,
+        phone_confirmed_at: u.phone_confirmed_at ? String(u.phone_confirmed_at) : null,
+        last_sign_in_at: u.last_sign_in_at ? String(u.last_sign_in_at) : null,
+        banned_until: u.banned_until ? String(u.banned_until) : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async setAuthUserBan(userId: string, banDuration: "876000h" | "none"): Promise<void> {
     if (!this.url || !this.key) {
       throw new Error(`${this.name} Supabase is not configured.`);

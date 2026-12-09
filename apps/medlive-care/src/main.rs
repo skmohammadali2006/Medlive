@@ -824,6 +824,24 @@ fn App() -> Element {
     let mut notice = use_signal(String::new);
     let mut error = use_signal(String::new);
 
+    use_effect(move || {
+        let _ = (
+            onboarding_open(),
+            is_signup(),
+            session().is_some(),
+            profile().is_some(),
+            selected(),
+            info_page(),
+            qa_desk_open(),
+            active_consultation_id(),
+            profile_section(),
+            emr_tab(),
+        );
+        document::eval(
+            "try{var f=function(){window.scrollTo(0,0);if(document.documentElement)document.documentElement.scrollTop=0;if(document.body)document.body.scrollTop=0;document.querySelectorAll('.ml-care-shell,.ml-care-main,.ml-auth-main').forEach(function(e){e.scrollTop=0;});};f();requestAnimationFrame(f);}catch(_){}",
+        );
+    });
+
     let mut email = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut show_doctor_password = use_signal(|| false);
@@ -4631,31 +4649,86 @@ fn App() -> Element {
                 })}
                 if withdrawals().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } } }
                 h2 { class: "ml-section-title", "Ledger" }
-                {ledger_rows.iter().filter(|entry| entry.entry_type != "consultation_pending_payment").map(|entry| {
-                    let entry_label = if entry.entry_type == "consultation_credit" {
-                        "CONSULTATION EARNING".to_string()
+                {
+                    let visible_ledger: Vec<_> = ledger_rows
+                        .iter()
+                        .filter(|entry| entry.entry_type != "consultation_pending_payment")
+                        .collect();
+                    if visible_ledger.is_empty() {
+                        rsx! { div { class: "ml-card", p { class: "ml-muted", "No ledger entries yet." } } }
                     } else {
-                        entry.entry_type.replace('_', " ").to_uppercase()
-                    };
-                    let entry_amount = format!("₹{:.2}", entry.amount_paise as f64 / 100.0);
-                    let entry_description = entry.description.clone().unwrap_or_default();
-                    let hide_description = entry.entry_type == "consultation_credit"
-                        || entry_description.eq_ignore_ascii_case("direct credit from patient medlive wallet")
-                        || entry_description.trim().is_empty();
-                    let entry_created_at = medlive_design_system::format_short_datetime(
-                        entry.created_at.as_deref().unwrap_or(""),
-                    );
-                    rsx! {
-                    div { class: "ml-request-card",
-                        div { class: "ml-request-head", strong { "{entry_label}" } strong { "{entry_amount}" } }
-                        if !hide_description {
-                            p { class: "ml-small ml-muted", "{entry_description}" }
+                        rsx! {
+                            div { class: "ml-txn-list",
+                                for entry in visible_ledger {
+                                    {
+                                        let is_credit = entry.amount_paise >= 0;
+                                        let entry_label = if entry.entry_type == "consultation_credit" {
+                                            "Received for consultation".to_string()
+                                        } else if entry.entry_type == "withdrawal" || entry.entry_type == "withdrawal_debit" {
+                                            "Wallet payout".to_string()
+                                        } else {
+                                            let raw = entry.entry_type.replace('_', " ");
+                                            let mut chars = raw.chars();
+                                            match chars.next() {
+                                                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                                                None => "Ledger entry".to_string(),
+                                            }
+                                        };
+                                        let entry_amount = if is_credit {
+                                            format!("+₹{:.2}", entry.amount_paise as f64 / 100.0)
+                                        } else {
+                                            format!("-₹{:.2}", entry.amount_paise.abs() as f64 / 100.0)
+                                        };
+                                        let entry_description = entry.description.clone().unwrap_or_default();
+                                        let hide_description = entry.entry_type == "consultation_credit"
+                                            || entry_description.eq_ignore_ascii_case("direct credit from patient medlive wallet")
+                                            || entry_description.trim().is_empty();
+                                        let entry_created_at = medlive_design_system::format_short_datetime(
+                                            entry.created_at.as_deref().unwrap_or(""),
+                                        );
+                                        rsx! {
+                                            div { key: "{entry.id}", class: "ml-txn-row",
+                                                div { class: if is_credit { "ml-txn-icon is-credit" } else { "ml-txn-icon is-debit" },
+                                                    if is_credit {
+                                                        svg { width: "20", height: "20", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2.3", stroke_linecap: "round", stroke_linejoin: "round",
+                                                            path { d: "M17 7L7 17" }
+                                                            path { d: "M17 17H7V7" }
+                                                        }
+                                                    } else {
+                                                        svg { width: "20", height: "20", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2.3", stroke_linecap: "round", stroke_linejoin: "round",
+                                                            path { d: "M7 17L17 7" }
+                                                            path { d: "M7 7h10v10" }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "ml-txn-body",
+                                                    span { class: "ml-txn-title", "{entry_label}" }
+                                                    if !hide_description {
+                                                        span { class: "ml-txn-sub", "{entry_description}" }
+                                                    }
+                                                    span { class: "ml-txn-sub", "{entry_created_at}" }
+                                                }
+                                                div { class: "ml-txn-right",
+                                                    span { class: if is_credit { "ml-txn-amt is-credit" } else { "ml-txn-amt is-debit" }, "{entry_amount}" }
+                                                    span { class: if is_credit { "ml-txn-status is-credit" } else { "ml-txn-status" },
+                                                        if is_credit {
+                                                            svg { width: "12", height: "12", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2.6", stroke_linecap: "round", stroke_linejoin: "round",
+                                                                path { d: "M20 6L9 17l-5-5" }
+                                                            }
+                                                            span { "Credited" }
+                                                        } else {
+                                                            span { "Debited" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        p { class: "ml-small ml-muted", "{entry_created_at}" }
                     }
-                    }
-                })}
-                if ledger().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No ledger entries yet." } } }
+                }
             }
         },
         DoctorTab::Profile => {
@@ -5587,7 +5660,6 @@ fn App() -> Element {
                                 }
                             }
                             div { style: "min-width:0;flex:1;",
-                                span { class: "ml-celebrate-eyebrow", "Consultation settled" }
                                 h2 { class: "ml-celebrate-title", "Consultation completed" }
                                 p { class: "ml-celebrate-sub", "Care finalized for {pop_patient}" }
                             }
