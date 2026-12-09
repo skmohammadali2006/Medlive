@@ -392,7 +392,6 @@ Deno.serve(async (req: Request) => {
       if (!call?.id) throw new Error("The audio call could not be created.");
       await recordParticipantLocation(consultationId, String(call.id), participant, "call_started", locationSample);
       const calleeIsDoctor = participant.role === "patient";
-      await recordParticipantLocation(call.consultation_id, sessionId, participant, "call_ended", locationSample);
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
       if (serviceKey) {
         await sendPushNotification(doctorUrl, serviceKey, {
