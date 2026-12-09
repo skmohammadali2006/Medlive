@@ -567,7 +567,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     : "Verified Clinician";
   const patientName = clean(patientProfile?.full_name || consultation.patient_display_name || "Patient").slice(0, 48);
   const patientDob = typeof patientProfile?.date_of_birth === "string" ? patientProfile.date_of_birth : "";
-  const patientDobLabel = /^\\d{4}-\\d{2}-\\d{2}$/.test(patientDob)
+  const patientDobLabel = /^\d{4}-\d{2}-\d{2}$/.test(patientDob)
     ? new Date(`${patientDob}T00:00:00.000Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" })
     : "";
   const patientAge = (() => {
