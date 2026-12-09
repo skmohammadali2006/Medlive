@@ -2624,7 +2624,7 @@ input[type="file"] {{
   flex-shrink: 0;
 }}
 
-/* Animated Consultation Completed & Earnings Popup */
+/* Clean Consultation Completed & Earnings Settlement Modal */
 .ml-celebrate-overlay {{
   position: fixed;
   inset: 0;
@@ -2634,7 +2634,7 @@ input[type="file"] {{
   display: grid;
   place-items: center;
   padding: 20px;
-  animation: mlFadeOverlay 220ms ease both;
+  animation: mlFadeOverlay 180ms ease both;
 }}
 @keyframes mlFadeOverlay {{
   from {{ opacity: 0; }}
@@ -2642,73 +2642,126 @@ input[type="file"] {{
 }}
 .ml-celebrate-card {{
   position: relative;
-  overflow: hidden;
   width: 100%;
   max-width: 390px;
-  border-radius: 26px;
-  padding: 26px 20px 22px;
+  border-radius: 24px;
+  padding: 24px 20px 20px;
   background: var(--color-background-surface);
   border: 1px solid var(--color-border);
-  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.34);
+  box-shadow: 0 24px 56px rgba(15, 23, 42, 0.28);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 14px;
-  animation: mlCelebratePop 420ms cubic-bezier(.16, 1.15, .3, 1) both;
+  align-items: stretch;
+  text-align: left;
+  gap: 18px;
+  animation: mlCelebratePop 260ms cubic-bezier(.16, 1, .3, 1) both;
 }}
 @keyframes mlCelebratePop {{
-  0% {{ opacity: 0; transform: scale(0.84) translateY(18px); }}
+  0% {{ opacity: 0; transform: scale(0.95) translateY(10px); }}
   100% {{ opacity: 1; transform: scale(1) translateY(0); }}
 }}
+.ml-celebrate-head {{
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}}
 .ml-celebrate-badge {{
-  position: relative;
-  width: 78px;
-  height: 78px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #16A34A 0%, #0F8A4B 100%);
-  color: #FFFFFF;
+  width: 48px;
+  height: 48px;
+  border-radius: 15px;
+  background: #ECFDF5;
+  border: 1px solid color-mix(in srgb, #10B981 30%, transparent);
+  color: #059669;
   display: grid;
   place-items: center;
-  box-shadow: 0 12px 28px rgba(15, 138, 75, 0.32);
-  animation: mlRingPulse 1.6s ease-in-out infinite;
+  flex-shrink: 0;
+}}
+[data-theme="dark"] .ml-celebrate-badge {{
+  background: rgba(16, 185, 129, 0.14);
+  color: #34D399;
 }}
 .ml-celebrate-check {{
   stroke-dasharray: 48;
   stroke-dashoffset: 48;
-  animation: mlCheckDraw 520ms 180ms cubic-bezier(.2, .8, .2, 1) forwards;
+  animation: mlCheckDraw 420ms 100ms cubic-bezier(.2, .8, .2, 1) forwards;
 }}
 @keyframes mlCheckDraw {{
   to {{ stroke-dashoffset: 0; }}
 }}
-.ml-confetti-dot {{
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  animation: mlConfettiFloat 2.4s ease-in-out infinite alternate;
+.ml-celebrate-eyebrow {{
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #059669;
 }}
-@keyframes mlConfettiFloat {{
-  from {{ transform: translateY(0) scale(1); opacity: 0.85; }}
-  to {{ transform: translateY(-9px) scale(1.2); opacity: 0.4; }}
+[data-theme="dark"] .ml-celebrate-eyebrow {{
+  color: #34D399;
 }}
-.ml-celebrate-earn-card {{
+.ml-celebrate-title {{
+  margin: 2px 0 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--color-text-primary);
+}}
+.ml-celebrate-sub {{
+  margin: 3px 0 0;
+  font-size: 13.5px;
+  color: var(--color-text-secondary);
+}}
+.ml-celebrate-receipt {{
   width: 100%;
-  border-radius: 18px;
+  border-radius: 16px;
   padding: 14px 16px;
-  background: linear-gradient(135deg, #23338E 0%, #1976D2 100%);
-  color: #FFFFFF;
+  background: var(--color-background-subtle);
+  border: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  box-shadow: 0 10px 24px rgba(35, 51, 142, 0.22);
+  gap: 12px;
+}}
+.ml-celebrate-row {{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}}
+.ml-celebrate-label {{
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
 }}
 .ml-celebrate-amount {{
-  font-size: 30px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
+  font-size: 23px;
+  font-weight: 850;
+  letter-spacing: -0.025em;
   line-height: 1.1;
-  color: #FFFFFF;
+  font-variant-numeric: tabular-nums;
+  color: #059669;
+}}
+[data-theme="dark"] .ml-celebrate-amount {{
+  color: #34D399;
+}}
+.ml-celebrate-balance {{
+  font-size: 14.5px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}}
+.ml-celebrate-divider {{
+  height: 1px;
+  background: var(--color-border);
+}}
+.ml-celebrate-actions {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}}
+.ml-celebrate-actions .ml-button {{
+  border-radius: 12px;
+  min-height: 46px;
 }}
 
 /* Chat */

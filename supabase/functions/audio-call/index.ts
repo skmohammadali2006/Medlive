@@ -12,6 +12,90 @@ const CORS = {
 };
 
 type Participant = { id: string; role: "patient" | "doctor" };
+type LocationSample = { latitude: number; longitude: number; accuracy_meters: number | null };
+
+const ALLOWED_LOCATION_STAGES = new Set([
+  "offer_accepted",
+  "call_started",
+  "call_accepted",
+  "consulting_heartbeat",
+  "call_ended",
+]);
+
+function parseLocationSample(raw: unknown): LocationSample | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const lat = Number(obj.latitude);
+  const lng = Number(obj.longitude);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+    return null;
+  }
+  const accRaw = obj.accuracy_meters ?? obj.accuracy;
+  const acc = accRaw == null ? null : Number(accRaw);
+  const accuracy_meters = acc !== null && Number.isFinite(acc) && acc >= 0 ? acc : null;
+  return { latitude: lat, longitude: lng, accuracy_meters };
+}
+
+async function recordParticipantLocation(
+  consultationId: string,
+  sessionId: string | null,
+  participant: Participant,
+  eventStage: string,
+  location: LocationSample | null,
+) {
+  if (!location || !ALLOWED_LOCATION_STAGES.has(eventStage)) return;
+  const nowIso = new Date().toISOString();
+  const patchBody = participant.role === "doctor"
+    ? {
+        doctor_live_latitude: location.latitude,
+        doctor_live_longitude: location.longitude,
+        doctor_live_accuracy_m: location.accuracy_meters,
+        doctor_location_updated_at: nowIso,
+      }
+    : {
+        patient_live_latitude: location.latitude,
+        patient_live_longitude: location.longitude,
+        patient_live_accuracy_m: location.accuracy_meters,
+        patient_location_updated_at: nowIso,
+      };
+  const base = Deno.env.get("SUPABASE_URL");
+  if (!base) return;
+  const ops: Promise<unknown>[] = [
+    fetch(`${base}/rest/v1/consultation_requests?id=eq.${encodeURIComponent(consultationId)}`, {
+      method: "PATCH",
+      headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify(patchBody),
+    }).catch(() => undefined),
+    fetch(`${base}/rest/v1/consultation_location_logs`, {
+      method: "POST",
+      headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({
+        consultation_id: consultationId,
+        audio_call_session_id: sessionId,
+        participant_id: participant.id,
+        participant_role: participant.role,
+        event_stage: eventStage,
+        latitude: location.latitude,
+        longitude: location.longitude,
+        accuracy_meters: location.accuracy_meters,
+        captured_at: nowIso,
+      }),
+    }).catch(() => undefined),
+  ];
+  if (sessionId && (eventStage === "call_started" || eventStage === "call_accepted")) {
+    const callPatch = participant.role === "doctor"
+      ? { doctor_start_latitude: location.latitude, doctor_start_longitude: location.longitude }
+      : { patient_start_latitude: location.latitude, patient_start_longitude: location.longitude };
+    ops.push(
+      fetch(`${base}/rest/v1/audio_call_sessions?id=eq.${encodeURIComponent(sessionId)}`, {
+        method: "PATCH",
+        headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
+        body: JSON.stringify(callPatch),
+      }).catch(() => undefined),
+    );
+  }
+  await Promise.all(ops);
+}
 
 function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: CORS });
@@ -98,7 +182,11 @@ async function deleteSignals(sessionId: string) {
   });
 }
 
-async function requireConsultation(consultationId: string, participant: Participant) {
+async function requireConsultation(
+  consultationId: string,
+  participant: Participant,
+  allowAccepted = false,
+) {
   if (!/^[0-9a-f-]{36}$/i.test(consultationId)) throw new Error("A valid consultation ID is required.");
   const rows = await getRows("consultation_requests", {
     select: "id,patient_id,doctor_id,status",
@@ -110,7 +198,8 @@ async function requireConsultation(consultationId: string, participant: Particip
   const isPatient = participant.role === "patient" && consultation.patient_id === participant.id;
   const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
   if (!isPatient && !isDoctor) throw new Error("You are not a participant in this consultation.");
-  if (consultation.status !== "in_progress") {
+  const validStatuses = allowAccepted ? ["accepted", "in_progress"] : ["in_progress"];
+  if (!validStatuses.includes(String(consultation.status))) {
     throw new Error("Audio calling is available only while the consultation is in progress.");
   }
   return consultation;
@@ -221,6 +310,23 @@ Deno.serve(async (req: Request) => {
     if (!participant) return reply(401, { error: "Your session is invalid or expired." });
     const action = typeof input.action === "string" ? input.action : "";
     const consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
+    const locationSample = parseLocationSample(input.location ?? input);
+
+    if (action === "log-location") {
+      await requireConsultation(consultationId, participant, true);
+      if (!locationSample) {
+        return reply(400, { error: "Valid latitude and longitude coordinates are required." });
+      }
+      const eventStage = typeof input.event_stage === "string" ? input.event_stage : "consulting_heartbeat";
+      if (!ALLOWED_LOCATION_STAGES.has(eventStage)) {
+        return reply(400, { error: "Unsupported location event stage." });
+      }
+      const optionalSessionId = typeof input.session_id === "string" && /^[0-9a-f-]{36}$/i.test(input.session_id)
+        ? input.session_id
+        : null;
+      await recordParticipantLocation(consultationId, optionalSessionId, participant, eventStage, locationSample);
+      return reply(200, { logged: true, role: participant.role, event_stage: eventStage });
+    }
 
     if (action === "start") {
       const consultation = await requireConsultation(consultationId, participant);
@@ -233,6 +339,7 @@ Deno.serve(async (req: Request) => {
       const staleRinging = current?.status === "ringing" && elapsedSince(current.last_activity_at) > 120_000;
       const staleConnected = current?.status === "connected" && elapsedSince(current.last_activity_at) > 7_200_000;
       if (current && ["ringing", "connected"].includes(current.status) && !staleRinging && !staleConnected) {
+        await recordParticipantLocation(consultationId, String(current.id), participant, "call_started", locationSample);
         const iceServers = await generateIceServers().catch(() => null);
         return reply(200, { call: current, already_active: true, ...(iceServers ? { ice_servers: iceServers } : {}) });
       }
@@ -283,7 +390,9 @@ Deno.serve(async (req: Request) => {
         }
       }
       if (!call?.id) throw new Error("The audio call could not be created.");
+      await recordParticipantLocation(consultationId, String(call.id), participant, "call_started", locationSample);
       const calleeIsDoctor = participant.role === "patient";
+      await recordParticipantLocation(call.consultation_id, sessionId, participant, "call_ended", locationSample);
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
       if (serviceKey) {
         await sendPushNotification(doctorUrl, serviceKey, {
@@ -352,6 +461,7 @@ Deno.serve(async (req: Request) => {
         last_activity_at: now,
       });
       if (!rows?.[0]) return reply(409, { error: "The call was already accepted or ended." });
+      await recordParticipantLocation(call.consultation_id, sessionId, participant, "call_accepted", locationSample);
       const iceServers = await generateIceServers().catch(() => null);
       return reply(200, { call: rows[0], ...(iceServers ? { ice_servers: iceServers } : {}) });
     }
@@ -449,6 +559,7 @@ Deno.serve(async (req: Request) => {
         duration_seconds: duration,
         last_activity_at: endedAt.toISOString(),
       });
+      await recordParticipantLocation(call.consultation_id, sessionId, participant, "call_ended", locationSample);
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
       if (serviceKey) {
         const peerIsDoctor = participant.role === "patient";

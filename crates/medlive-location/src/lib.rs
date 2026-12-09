@@ -189,6 +189,23 @@ impl Geolocation {
         }
         Ok(position)
     }
+
+    /// Reads current GPS position without triggering a system permission popup if permission isn't granted yet.
+    pub async fn get_current_position_silent_async(options: PositionOptions) -> Result<Position> {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("medlive-silent-location".to_string())
+            .spawn(move || {
+                let mut geolocation = Geolocation::new();
+                let result = geolocation.get_current_position(options);
+                let _ = sender.send(result);
+            })
+            .map_err(|error| LocationError::Bridge(format!("Unable to start location worker: {error}")))?;
+
+        receiver
+            .await
+            .map_err(|_| LocationError::Bridge("The location worker stopped unexpectedly.".to_string()))?
+    }
 }
 
 

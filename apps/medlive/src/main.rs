@@ -13,9 +13,10 @@ use medlive_design_system::{
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
     AudioCallSession, AuthSession, CareCoreAiLog, CommunityQaQuestion, ConsultationMessage,
-    ConsultationRequestInput, MatchedDoctorSummary, PatientConsultation, PatientHealthRecord,
-    PatientHealthRecordUpload, PatientProfile, PatientProfileInput, SignUpOutcome, SupabaseClient,
-    SupabaseError, TranscriptSegment, TranscriptSummary, VerifiedDoctor,
+    ConsultationRequestInput, LiveCoordinateSample, MatchedDoctorSummary, PatientConsultation,
+    PatientHealthRecord, PatientHealthRecordUpload, PatientProfile, PatientProfileInput,
+    SignUpOutcome, SupabaseClient, SupabaseError, TranscriptSegment, TranscriptSummary,
+    VerifiedDoctor,
 };
 use crate::validation::{
     normalize_email, normalize_phone, validate_full_name, validate_locality, validate_password,
@@ -401,6 +402,25 @@ fn to_transcript_summary_view(
     })
 }
 
+async fn capture_silent_live_sample() -> Option<LiveCoordinateSample> {
+    medlive_location::Geolocation::get_current_position_silent_async(PositionOptions {
+        enable_high_accuracy: false,
+        timeout: 4000,
+        maximum_age: 15000,
+    })
+    .await
+    .ok()
+    .map(|pos| LiveCoordinateSample {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy_meters: if pos.coords.accuracy.is_finite() && pos.coords.accuracy >= 0.0 {
+            Some(pos.coords.accuracy)
+        } else {
+            None
+        },
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn connect_consultation_audio_call(
     client: SupabaseClient,
@@ -437,8 +457,18 @@ async fn connect_consultation_audio_call(
             return;
         }
     }
+    let live_sample = capture_silent_live_sample().await;
     let (mut current_session, call_result) =
-        match client.start_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+        match client
+            .start_audio_call_with_location(
+                &active_session,
+                &doctor_url,
+                &doctor_key,
+                &consultation_id,
+                live_sample.clone(),
+            )
+            .await
+        {
             Ok((next_session, call)) => (next_session, Ok(call)),
             Err(err) => (active_session.clone(), Err(err)),
         };
@@ -448,7 +478,16 @@ async fn connect_consultation_audio_call(
             let role = if call.initiated_by.as_deref() == Some(patient_id.as_str()) {
                 "initiator"
             } else if call.status == "ringing" {
-                match client.accept_audio_call(&current_session, &doctor_url, &doctor_key, &call).await {
+                match client
+                    .accept_audio_call_with_location(
+                        &current_session,
+                        &doctor_url,
+                        &doctor_key,
+                        &call,
+                        live_sample.clone(),
+                    )
+                    .await
+                {
                     Ok((updated_session, accepted)) => {
                         current_session = updated_session;
                         call = accepted;
@@ -498,7 +537,10 @@ async fn connect_consultation_audio_call(
                 }
                 Err(err) => {
                     audio_call_error.set(err.to_string());
-                    let _ = client.end_audio_call(&current_session, &doctor_url, &doctor_key, &call, true).await;
+                    let end_sample = capture_silent_live_sample().await;
+                    let _ = client
+                        .end_audio_call_with_location(&current_session, &doctor_url, &doctor_key, &call, true, end_sample)
+                        .await;
                     live_call_stage.set(None);
                 }
             }
@@ -1139,9 +1181,33 @@ fn App() -> Element {
         let patient_client = api.read().as_ref().ok().cloned();
         let current_session = session();
         let (doctor_url, doctor_key) = doctor_endpoint_config();
+        let call_id = call.id.clone();
         if let (Some(client), Some(mut active_session)) = (patient_client, current_session) {
             spawn(async move {
+                let mut loc_tick: u32 = 0;
                 loop {
+                    if loc_tick % 15 == 0 {
+                        if let Some(sample) = capture_silent_live_sample().await {
+                            if let Ok(next_s) = client
+                                .log_consultation_location(
+                                    &active_session,
+                                    &doctor_url,
+                                    &doctor_key,
+                                    &cid,
+                                    Some(&call_id),
+                                    "consulting_heartbeat",
+                                    sample,
+                                )
+                                .await
+                            {
+                                if next_s.access_token != active_session.access_token {
+                                    session.set(Some(next_s.clone()));
+                                }
+                                active_session = next_s;
+                            }
+                        }
+                    }
+                    loc_tick = loc_tick.wrapping_add(1);
                     if let Ok((updated_session, segs, summ)) = client
                         .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, None)
                         .await

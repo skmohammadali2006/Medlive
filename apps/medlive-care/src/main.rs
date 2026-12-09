@@ -7,17 +7,13 @@ use medlive_design_system::{
     SectionHeading, StatusPill, SvgIcon, TranscriptSummaryView, TranscriptTurnView,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
-use medlive_supabase::AudioCallSession;
-
-const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
-const PRIVACY_VERSION: &str = "medlive-doctor-privacy-draft-v1";
 use medlive_supabase::{
-    AuthSession, ClinicalNote, ClinicalNoteInput, CommunityQaQuestion, ConsultationMessage,
-    DoctorBankPayoutDetails, DoctorCredential, DoctorCredentialUpload, DoctorLedgerEntry,
-    DoctorProfile, DoctorProfileInput, DoctorRequest, DoctorServiceArea, DoctorServiceAreaInput,
-    DoctorSignatureUpload, DoctorWalletSummary, DoctorWithdrawalRequest, Prescription,
-    PrescriptionInput, SignUpOutcome, SupabaseClient, SupabaseError, TranscriptSegment,
-    TranscriptSummary,
+    AudioCallSession, AuthSession, ClinicalNote, ClinicalNoteInput, CommunityQaQuestion,
+    ConsultationMessage, DoctorBankPayoutDetails, DoctorCredential, DoctorCredentialUpload,
+    DoctorLedgerEntry, DoctorProfile, DoctorProfileInput, DoctorRequest, DoctorServiceArea,
+    DoctorServiceAreaInput, DoctorSignatureUpload, DoctorWalletSummary, DoctorWithdrawalRequest,
+    LiveCoordinateSample, Prescription, PrescriptionInput, SignUpOutcome, SupabaseClient,
+    SupabaseError, TranscriptSegment, TranscriptSummary,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -253,6 +249,28 @@ fn to_transcript_summary_view(
 }
 
 #[allow(clippy::too_many_arguments)]
+const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
+const PRIVACY_VERSION: &str = "medlive-doctor-privacy-draft-v1";
+
+async fn capture_silent_live_sample() -> Option<LiveCoordinateSample> {
+    medlive_location::Geolocation::get_current_position_silent_async(PositionOptions {
+        enable_high_accuracy: false,
+        timeout: 4000,
+        maximum_age: 15000,
+    })
+    .await
+    .ok()
+    .map(|pos| LiveCoordinateSample {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy_meters: if pos.coords.accuracy.is_finite() && pos.coords.accuracy >= 0.0 {
+            Some(pos.coords.accuracy)
+        } else {
+            None
+        },
+    })
+}
+
 async fn connect_doctor_audio_call(
     c: SupabaseClient,
     active_session: AuthSession,
@@ -287,8 +305,18 @@ async fn connect_doctor_audio_call(
             return;
         }
     }
+    let live_sample = capture_silent_live_sample().await;
     let (mut current_session, call_result) =
-        match c.start_audio_call(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+        match c
+            .start_audio_call_with_location(
+                &active_session,
+                &doctor_url,
+                &doctor_key,
+                &consultation_id,
+                live_sample.clone(),
+            )
+            .await
+        {
             Ok((next_session, call)) => (next_session, Ok(call)),
             Err(err) => (active_session.clone(), Err(err)),
         };
@@ -298,7 +326,16 @@ async fn connect_doctor_audio_call(
             let role = if call.initiated_by.as_deref() == Some(doctor_id.as_str()) {
                 "initiator"
             } else if call.status == "ringing" {
-                match c.accept_audio_call(&current_session, &doctor_url, &doctor_key, &call).await {
+                match c
+                    .accept_audio_call_with_location(
+                        &current_session,
+                        &doctor_url,
+                        &doctor_key,
+                        &call,
+                        live_sample.clone(),
+                    )
+                    .await
+                {
                     Ok((updated_session, accepted)) => {
                         current_session = updated_session;
                         call = accepted;
@@ -347,7 +384,10 @@ async fn connect_doctor_audio_call(
                 }
                 Err(err) => {
                     audio_call_error.set(err.to_string());
-                    let _ = c.end_audio_call(&current_session, &doctor_url, &doctor_key, &call, true).await;
+                    let end_sample = capture_silent_live_sample().await;
+                    let _ = c
+                        .end_audio_call_with_location(&current_session, &doctor_url, &doctor_key, &call, true, end_sample)
+                        .await;
                 }
             }
         }
@@ -400,6 +440,26 @@ async fn accept_and_answer_offer(
                 request_action_busy.set(false);
                 let bg_client = c.clone();
                 let bg_session = updated_session.clone();
+                let loc_client = c.clone();
+                let loc_session = updated_session.clone();
+                let loc_cid = id.clone();
+                let loc_doctor_url = doctor_url.clone();
+                let loc_doctor_key = doctor_key.clone();
+                spawn(async move {
+                    if let Some(sample) = capture_silent_live_sample().await {
+                        let _ = loc_client
+                            .log_consultation_location(
+                                &loc_session,
+                                &loc_doctor_url,
+                                &loc_doctor_key,
+                                &loc_cid,
+                                None,
+                                "offer_accepted",
+                                sample,
+                            )
+                            .await;
+                    }
+                });
                 spawn(async move {
                     if let Ok((next_session, rows)) = bg_client.list_doctor_requests(&bg_session).await {
                         session.set(Some(next_session));
@@ -1092,9 +1152,33 @@ fn App() -> Element {
         let doctor_client = client.read().as_ref().cloned();
         let current_session = session();
         let (doctor_url, doctor_key) = doctor_endpoint_config();
+        let call_id = call.id.clone();
         if let (Some(c), Some(mut active_session)) = (doctor_client, current_session) {
             spawn(async move {
+                let mut loc_tick: u32 = 0;
                 loop {
+                    if loc_tick % 15 == 0 {
+                        if let Some(sample) = capture_silent_live_sample().await {
+                            if let Ok(next_s) = c
+                                .log_consultation_location(
+                                    &active_session,
+                                    &doctor_url,
+                                    &doctor_key,
+                                    &cid,
+                                    Some(&call_id),
+                                    "consulting_heartbeat",
+                                    sample,
+                                )
+                                .await
+                            {
+                                if next_s.access_token != active_session.access_token {
+                                    session.set(Some(next_s.clone()));
+                                }
+                                active_session = next_s;
+                            }
+                        }
+                    }
+                    loc_tick = loc_tick.wrapping_add(1);
                     if let Ok((updated_session, segs, summ)) = c
                         .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, None)
                         .await
@@ -2428,7 +2512,8 @@ fn App() -> Element {
                                     spawn(async move {
                                         let _ = medlive_location::stop_native_call_ringtone_async().await;
                                         if let (Some(c), Some(s)) = (c, active_session) {
-                                            let _ = c.end_audio_call(&s, &doctor_url, &doctor_key, &call_for_action, true).await;
+                                            let end_sample = capture_silent_live_sample().await;
+                                            let _ = c.end_audio_call_with_location(&s, &doctor_url, &doctor_key, &call_for_action, true, end_sample).await;
                                         }
                                         active_audio_call.set(None);
                                         audio_call_status.set("call declined".to_string());
@@ -3242,7 +3327,8 @@ fn App() -> Element {
                                                         audio_call_loading.set(true);
                                                         spawn(async move {
                                                             if let (Some(c), Some(s)) = (c, active_session) {
-                                                                match c.end_audio_call(&s, &doctor_url, &doctor_key, &call_for_action, true).await {
+                                                                let end_sample = capture_silent_live_sample().await;
+                                                                match c.end_audio_call_with_location(&s, &doctor_url, &doctor_key, &call_for_action, true, end_sample).await {
                                                                     Ok((updated_session, _ended)) => {
                                                                         session.set(Some(updated_session));
                                                                         active_audio_call.set(None);
@@ -5487,34 +5573,37 @@ fn App() -> Element {
             if let Some((pop_patient, pop_paise, _pop_pay)) = completed_celebration() {
                 div { class: "ml-celebrate-overlay", role: "dialog", "aria-modal": "true",
                     div { class: "ml-celebrate-card",
-                        span { class: "ml-confetti-dot", style: "top:18px;left:28px;background:#22C55E;" }
-                        span { class: "ml-confetti-dot", style: "top:24px;right:34px;background:#14BEF0;animation-delay:200ms;" }
-                        span { class: "ml-confetti-dot", style: "top:64px;left:18px;background:#F59E0B;animation-delay:420ms;" }
-                        span { class: "ml-confetti-dot", style: "top:70px;right:22px;background:#818CF8;animation-delay:640ms;" }
-                        div { class: "ml-celebrate-badge",
-                            svg { width: "38", height: "38", view_box: "0 0 38 38", fill: "none",
-                                path {
-                                    class: "ml-celebrate-check",
-                                    d: "M10 19.5L16.5 26L28.5 13",
-                                    stroke: "#FFFFFF",
-                                    stroke_width: "3.6",
-                                    stroke_linecap: "round",
-                                    stroke_linejoin: "round",
+                        div { class: "ml-celebrate-head",
+                            div { class: "ml-celebrate-badge",
+                                svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+                                    path {
+                                        class: "ml-celebrate-check",
+                                        d: "M5 12.5L9.5 17L19 7.5",
+                                        stroke: "currentColor",
+                                        stroke_width: "2.6",
+                                        stroke_linecap: "round",
+                                        stroke_linejoin: "round",
+                                    }
                                 }
                             }
-                        }
-                        div { style: "display:flex;flex-direction:column;gap:4px;",
-                            h2 { class: "ml-section-title", style: "font-size:21px;", "Consultation Completed!" }
-                            p { class: "ml-small ml-muted", "Care finalized for {pop_patient}" }
-                        }
-                        div { class: "ml-celebrate-earn-card",
-                            span { style: "font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;opacity:0.86;", "Your Earning" }
-                            div { class: "ml-celebrate-amount", {format!("+₹{:.2}", pop_paise as f64 / 100.0)} }
-                            span { style: "font-size:12px;opacity:0.9;",
-                                {format!("Credited directly from patient wallet ({wallet_available_display} available)")}
+                            div { style: "min-width:0;flex:1;",
+                                span { class: "ml-celebrate-eyebrow", "Consultation settled" }
+                                h2 { class: "ml-celebrate-title", "Consultation completed" }
+                                p { class: "ml-celebrate-sub", "Care finalized for {pop_patient}" }
                             }
                         }
-                        div { class: "ml-grid ml-grid--2", style: "width:100%;",
+                        div { class: "ml-celebrate-receipt",
+                            div { class: "ml-celebrate-row",
+                                span { class: "ml-celebrate-label", "Session earning" }
+                                span { class: "ml-celebrate-amount", {format!("+₹{:.2}", pop_paise as f64 / 100.0)} }
+                            }
+                            div { class: "ml-celebrate-divider" }
+                            div { class: "ml-celebrate-row",
+                                span { class: "ml-celebrate-label", "Available wallet balance" }
+                                span { class: "ml-celebrate-balance", "{wallet_available_display}" }
+                            }
+                        }
+                        div { class: "ml-celebrate-actions",
                             button {
                                 class: "ml-button ml-button--secondary",
                                 onclick: move |_| {

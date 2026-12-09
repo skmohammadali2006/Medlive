@@ -674,6 +674,7 @@ export function DoctorDetailDrawer({
  * ========================================================================== */
 const CONSULT_TABS = [
   "Request",
+  "Live Location",
   "Patient",
   "Doctor",
   "Matching History",
@@ -802,6 +803,14 @@ export function ConsultationDetailDrawer({
   const transcriptSummary = (tabs.transcript_summary as Record<string, unknown> | null | undefined) ?? null;
   const clinicalNotesList = (tabs.clinical_notes as Array<Record<string, unknown>> | undefined) ?? [];
   const prescriptionsList = (tabs.prescriptions as Array<Record<string, unknown>> | undefined) ?? [];
+  const locationTelemetry = (tabs.location_telemetry as {
+    patient_live?: { latitude?: number | null; longitude?: number | null; accuracy_meters?: number | null; locality?: string | null; updated_at?: string | null };
+    doctor_live?: { latitude?: number | null; longitude?: number | null; accuracy_meters?: number | null; updated_at?: string | null };
+    doctor_clinic_area?: Record<string, unknown> | null;
+    distance_km?: number | null;
+    logs?: Array<Record<string, unknown>>;
+  } | undefined) ?? {};
+  const locationLogs = locationTelemetry.logs ?? [];
   const canUnlockRestricted = identity.effectivePermissions.includes("records.view_restricted");
 
   const downloadConsultationDossier = () => {
@@ -815,6 +824,13 @@ export function ConsultationDetailDrawer({
       `Created At: ${formatDateTime(String(cReq.created_at ?? ""))}`,
       `Patient: ${String(patientObj.full_name ?? "—")} (${String(patientObj.locality ?? "—")})`,
       `Doctor: ${String(doctorObj.full_name ?? "—")} (Reg: ${String(doctorObj.registration_number ?? "—")})`,
+      ...(locationTelemetry.patient_live?.latitude != null && locationTelemetry.patient_live?.longitude != null
+        ? [`Patient Live GPS: ${locationTelemetry.patient_live.latitude.toFixed(6)}, ${locationTelemetry.patient_live.longitude.toFixed(6)}`]
+        : []),
+      ...(locationTelemetry.doctor_live?.latitude != null && locationTelemetry.doctor_live?.longitude != null
+        ? [`Doctor Live GPS: ${locationTelemetry.doctor_live.latitude.toFixed(6)}, ${locationTelemetry.doctor_live.longitude.toFixed(6)}`]
+        : []),
+      ...(locationTelemetry.distance_km != null ? [`Live Distance Apart: ${locationTelemetry.distance_km} km`] : []),
       "",
       "=== CONVERSATION SUMMARY ===",
     ];
@@ -926,6 +942,93 @@ export function ConsultationDetailDrawer({
           ) : (
             <>
               {tab === "Request" && <KeyValueCard title="Consultation Request" data={tabs.request as Record<string, unknown>} />}
+              {tab === "Live Location" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 12 }}>
+                    <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <div className="kpi-label">Patient Live Location</div>
+                        {locationTelemetry.patient_live?.latitude != null && locationTelemetry.patient_live?.longitude != null ? (
+                          <a
+                            className="btn btn-sm"
+                            href={`https://maps.google.com/?q=${locationTelemetry.patient_live.latitude},${locationTelemetry.patient_live.longitude}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Open Map
+                          </a>
+                        ) : null}
+                      </div>
+                      {locationTelemetry.patient_live?.latitude != null && locationTelemetry.patient_live?.longitude != null ? (
+                        <>
+                          <div className="mono" style={{ fontSize: 13 }}>
+                            {locationTelemetry.patient_live.latitude.toFixed(6)}, {locationTelemetry.patient_live.longitude.toFixed(6)}
+                          </div>
+                          <div className="kpi-meta">
+                            Locality: {locationTelemetry.patient_live.locality || "—"}
+                            {locationTelemetry.patient_live.accuracy_meters != null ? ` • Accuracy ±${Math.round(locationTelemetry.patient_live.accuracy_meters)}m` : ""}
+                          </div>
+                          <div className="kpi-meta">
+                            Updated: {locationTelemetry.patient_live.updated_at ? formatDateTime(locationTelemetry.patient_live.updated_at) : "—"}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="kpi-meta">No live GPS coordinates captured yet for patient. Locality: {locationTelemetry.patient_live?.locality || "—"}</div>
+                      )}
+                    </div>
+
+                    <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <div className="kpi-label">Doctor Live Location</div>
+                        {locationTelemetry.doctor_live?.latitude != null && locationTelemetry.doctor_live?.longitude != null ? (
+                          <a
+                            className="btn btn-sm"
+                            href={`https://maps.google.com/?q=${locationTelemetry.doctor_live.latitude},${locationTelemetry.doctor_live.longitude}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Open Map
+                          </a>
+                        ) : null}
+                      </div>
+                      {locationTelemetry.doctor_live?.latitude != null && locationTelemetry.doctor_live?.longitude != null ? (
+                        <>
+                          <div className="mono" style={{ fontSize: 13 }}>
+                            {locationTelemetry.doctor_live.latitude.toFixed(6)}, {locationTelemetry.doctor_live.longitude.toFixed(6)}
+                          </div>
+                          <div className="kpi-meta">
+                            {locationTelemetry.doctor_live.accuracy_meters != null ? `Accuracy ±${Math.round(locationTelemetry.doctor_live.accuracy_meters)}m • ` : ""}
+                            Updated: {locationTelemetry.doctor_live.updated_at ? formatDateTime(locationTelemetry.doctor_live.updated_at) : "—"}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="kpi-meta">
+                          No live GPS checkpoint yet during call/consulting.
+                          {locationTelemetry.doctor_clinic_area ? ` Saved clinic: ${String(locationTelemetry.doctor_clinic_area.locality ?? "")} (${String(locationTelemetry.doctor_clinic_area.city ?? "")})` : ""}
+                        </div>
+                      )}
+                      {locationTelemetry.distance_km != null ? (
+                        <div><span className="badge info">Live Distance: {locationTelemetry.distance_km} km apart</span></div>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="card">
+                    <div className="kpi-label" style={{ marginBottom: 8 }}>Call &amp; Consulting GPS Checkpoint Log ({locationLogs.length})</div>
+                    <DataTable
+                      rows={locationLogs.map((row) => ({
+                        Role: String(row.participant_role ?? "—").toUpperCase(),
+                        Stage: String(row.event_stage ?? "—"),
+                        Coordinates: `${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}`,
+                        Accuracy: row.accuracy_meters != null ? `±${Math.round(Number(row.accuracy_meters))}m` : "—",
+                        Map: `https://maps.google.com/?q=${Number(row.latitude)},${Number(row.longitude)}`,
+                        Captured: row.captured_at ? formatDateTime(String(row.captured_at)) : "—",
+                      }))}
+                      empty="No live location checkpoints logged for this consultation yet."
+                    />
+                  </div>
+                </div>
+              )}
               {tab === "Patient" && <KeyValueCard title="Patient Context" data={tabs.patient as Record<string, unknown>} emptyMessage="Patient profile not loaded." />}
               {tab === "Doctor" && <KeyValueCard title="Assigned Doctor" data={tabs.doctor as Record<string, unknown>} emptyMessage="No doctor assigned yet." />}
               {tab === "Matching History" && (

@@ -709,6 +709,13 @@ pub struct MatchedDoctorSummary {
     pub years_experience: Option<i16>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LiveCoordinateSample {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy_meters: Option<f64>,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct ConsultationRequestInput {
     pub request_type: String,
@@ -1962,9 +1969,31 @@ impl SupabaseClient {
         doctor_publishable_key: &str,
         consultation_id: &str,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        self.start_audio_call_with_location(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            consultation_id,
+            None,
+        )
+        .await
+    }
+
+    pub async fn start_audio_call_with_location(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+        location: Option<LiveCoordinateSample>,
+    ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        let mut payload = json!({"action":"start","consultation_id":consultation_id});
+        if let Some(loc) = location {
+            payload["location"] = json!(loc);
+        }
         let (valid_session, mut envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
             session, doctor_project_url, doctor_publishable_key,
-            json!({"action":"start","consultation_id":consultation_id}),
+            payload,
         ).await?;
         envelope.call.ice_servers = envelope.ice_servers;
         Ok((valid_session, envelope.call))
@@ -1991,10 +2020,32 @@ impl SupabaseClient {
         doctor_publishable_key: &str,
         call: &AudioCallSession,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        self.accept_audio_call_with_location(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            call,
+            None,
+        )
+        .await
+    }
+
+    pub async fn accept_audio_call_with_location(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+        location: Option<LiveCoordinateSample>,
+    ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
         let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let mut payload = json!({"action":"accept","session_id":call.id,"room_id":room_id});
+        if let Some(loc) = location {
+            payload["location"] = json!(loc);
+        }
         let (valid_session, mut envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
             session, doctor_project_url, doctor_publishable_key,
-            json!({"action":"accept","session_id":call.id,"room_id":room_id}),
+            payload,
         ).await?;
         envelope.call.ice_servers = envelope.ice_servers;
         Ok((valid_session, envelope.call))
@@ -2105,16 +2156,68 @@ impl SupabaseClient {
         call: &AudioCallSession,
         failed: bool,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        self.end_audio_call_with_location(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            call,
+            failed,
+            None,
+        )
+        .await
+    }
+
+    pub async fn end_audio_call_with_location(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        call: &AudioCallSession,
+        failed: bool,
+        location: Option<LiveCoordinateSample>,
+    ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
         let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let mut payload = json!({
+            "action": if failed { "fail" } else { "end" },
+            "session_id": call.id,
+            "room_id": room_id,
+        });
+        if let Some(loc) = location {
+            payload["location"] = json!(loc);
+        }
         let (valid_session, envelope): (AuthSession, AudioCallEnvelope) = self.call_audio_broker(
             session, doctor_project_url, doctor_publishable_key,
-            json!({
-                "action": if failed { "fail" } else { "end" },
-                "session_id":call.id,
-                "room_id":room_id,
-            }),
+            payload,
         ).await?;
         Ok((valid_session, envelope.call))
+    }
+
+    pub async fn log_consultation_location(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+        audio_session_id: Option<&str>,
+        event_stage: &str,
+        location: LiveCoordinateSample,
+    ) -> Result<AuthSession, SupabaseError> {
+        let mut payload = json!({
+            "action": "log-location",
+            "consultation_id": consultation_id,
+            "event_stage": event_stage,
+            "location": location,
+        });
+        if let Some(sid) = audio_session_id {
+            payload["session_id"] = json!(sid);
+        }
+        let (valid_session, _): (AuthSession, Value) = self.call_audio_broker(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            payload,
+        ).await?;
+        Ok(valid_session)
     }
 
     pub async fn list_consultation_messages(
