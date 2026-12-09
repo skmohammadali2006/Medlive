@@ -124,17 +124,15 @@ async function patientAdminRows(path: string) {
 
 async function getPatientPrescriptionProfile(patientId: string) {
   const key = Deno.env.get("PATIENT_SUPABASE_SERVICE_ROLE_KEY");
-  if (!key) {
-    throw new Error("Patient profile lookup is not configured. Add PATIENT_SUPABASE_SERVICE_ROLE_KEY to the Doctor project Edge Function secrets.");
-  }
+  if (!key) return null;
   const url = new URL(`${PATIENT_URL}/rest/v1/patient_profiles`);
   url.searchParams.set("id", `eq.${patientId}`);
   url.searchParams.set("select", "id,full_name,phone,date_of_birth,locality");
   url.searchParams.set("limit", "1");
   const result = await fetch(url, {
     headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: "application/json" },
-  });
-  if (!result.ok) throw new Error("Patient details could not be loaded for this prescription.");
+  }).catch(() => null);
+  if (!result?.ok) return null;
   const rows = await result.json().catch(() => []);
   return Array.isArray(rows) ? rows[0] ?? null : null;
 }
@@ -556,6 +554,9 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   const istMs = nowUtc.getTime() + 330 * 60 * 1000;
   const istIso = new Date(istMs).toISOString();
   const issuedDate = istIso.slice(0, 10);
+  const issuedDateLabel = new Date(`${issuedDate}T00:00:00.000Z`).toLocaleDateString("en-IN", {
+    day: "2-digit", month: "short", year: "numeric", timeZone: "UTC",
+  });
   const issuedTime = `${istIso.slice(11, 16)} IST`;
   const rxShortId = String(prescription.id ?? "").slice(0, 8).toUpperCase();
   const docDisplay = /^dr\.?\s/i.test(clean(doctor.full_name))
@@ -566,6 +567,9 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     : "Verified Clinician";
   const patientName = clean(patientProfile?.full_name || consultation.patient_display_name || "Patient").slice(0, 48);
   const patientDob = typeof patientProfile?.date_of_birth === "string" ? patientProfile.date_of_birth : "";
+  const patientDobLabel = /^\\d{4}-\\d{2}-\\d{2}$/.test(patientDob)
+    ? new Date(`${patientDob}T00:00:00.000Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" })
+    : "";
   const patientAge = (() => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(patientDob)) return "";
     const birth = new Date(`${patientDob}T00:00:00.000Z`);
@@ -581,8 +585,8 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     clean(patientProfile?.phone || "").trim() ? `Phone: ${clean(patientProfile.phone).trim()}` : "",
   ].filter(Boolean).join(" | ") || "Not provided";
   const patientAgeText = patientAge
-    ? `${patientAge} years | DOB: ${patientDob}`
-    : patientDob ? `DOB: ${patientDob}` : "Not on file";
+    ? `${patientAge} years | DOB: ${patientDobLabel}`
+    : patientDobLabel ? `DOB: ${patientDobLabel}` : "Not on file";
 
   let page = pdf.addPage([pageWidth, pageHeight]);
   let y = pageHeight - 156;
@@ -650,7 +654,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     drawUnicodeText(target, "Date:", {
       x: 415, y: pageHeight - 229, size: 11.5, font: bold, color: crimson,
     });
-    drawUnicodeText(target, issuedDate, {
+    drawUnicodeText(target, issuedDateLabel, {
       x: 463, y: pageHeight - 229, size: 9.3, font: bold, color: slate900,
     });
     target.drawLine({
