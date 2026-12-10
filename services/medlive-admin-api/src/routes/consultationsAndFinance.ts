@@ -775,7 +775,7 @@ financeRoutes.post("/payouts/:id/decision", async (c) => {
     moduleKey: "finance",
     targetProject: payoutSource === "walk_withdrawal" ? "patient" : "doctor",
     targetId: payoutId,
-    summary: `${decision === "approve" ? "Approve" : "Reject"} ${payoutSource} (${payoutId.slice(0, 8)})`,
+    summary: `${decision === "approve" ? "Approve" : decision === "paid" ? "Mark Paid" : "Reject"} ${payoutSource} (${payoutId.slice(0, 8)})`,
     reason,
     payload: {
       payout_source: payoutSource,
