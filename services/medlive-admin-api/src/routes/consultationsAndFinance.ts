@@ -538,7 +538,7 @@ financeRoutes.get("/summary", async (c) => {
   });
 
   const { doctor, patient } = ctx.clients;
-  const [wallets, walletTransactions, doctorLedger, doctorWithdrawals, walkWithdrawals] = await Promise.all([
+  const [wallets, walletTransactions, doctorLedger, doctorWithdrawals, walkWithdrawals, doctorFinanceRows, walkFinanceRows] = await Promise.all([
     doctor.select<{ patient_id: string; balance_paise: number; updated_at?: string }>("patient_wallets", {
       select: "patient_id,balance_paise,updated_at",
       order: "updated_at.desc",
@@ -568,29 +568,38 @@ financeRoutes.get("/summary", async (c) => {
         limit: "100",
       },
     ).catch(() => []),
-    patient.select<{ id: string; patient_id: string; coins_spent: number; amount_paise: number; channel: string; destination_label?: string | null; status: string; created_at: string }>(
+    patient.select<{ id: string; patient_id: string; coins_spent: number; amount_paise: number; channel: string; destination_label?: string | null; status: string; transfer_reference?: string | null; created_at: string }>(
       "patient_walk_withdrawals",
       {
-        select: "id,patient_id,coins_spent,amount_paise,channel,destination_label,status,created_at",
+        select: "id,patient_id,coins_spent,amount_paise,channel,destination_label,status,transfer_reference,created_at",
         order: "created_at.desc",
         limit: "100",
       },
     ).catch(() => []),
+    doctor.rpc<Array<{
+      total_patient_wallet_liability_paise: number;
+      recent_topups_paise: number;
+      recent_consult_debits_paise: number;
+      pending_doctor_payout_paise: number;
+      doctor_wallet_count: number;
+      doctor_withdrawal_count: number;
+    }>>("admin_get_finance_summary", {}),
+    patient.rpc<Array<{
+      pending_walk_payout_paise: number;
+      pending_walk_payout_count: number;
+    }>>("admin_get_walk_payout_summary", {}),
   ]);
 
-  const totalPatientLiabilityPaise = wallets.reduce((acc, w) => acc + Number(w.balance_paise ?? 0), 0);
-  const totalWalletTopupsPaise = walletTransactions
-    .filter((tx) => tx.entry_type === "topup" || tx.entry_type === "credit")
-    .reduce((acc, tx) => acc + Math.abs(Number(tx.amount_paise ?? 0)), 0);
-  const totalConsultDebitsPaise = walletTransactions
-    .filter((tx) => tx.entry_type === "consultation_debit" || tx.entry_type === "debit")
-    .reduce((acc, tx) => acc + Math.abs(Number(tx.amount_paise ?? 0)), 0);
-  const pendingDoctorPayoutPaise = doctorWithdrawals
-    .filter((w) => w.status === "pending" || w.status === "requested" || w.status === "under_review")
-    .reduce((acc, w) => acc + Number(w.amount_paise ?? 0), 0);
-  const pendingWalkPayoutPaise = walkWithdrawals
-    .filter((w) => w.status === "pending" || w.status === "pending_review")
-    .reduce((acc, w) => acc + Number(w.amount_paise ?? 0), 0);
+  const doctorFinance = doctorFinanceRows[0];
+  const walkFinance = walkFinanceRows[0];
+  if (!doctorFinance || !walkFinance) {
+    throw new Error("Finance aggregate RPC returned no result. Refusing to report incomplete reconciliation totals.");
+  }
+  const totalPatientLiabilityPaise = Number(doctorFinance.total_patient_wallet_liability_paise);
+  const totalWalletTopupsPaise = Number(doctorFinance.recent_topups_paise);
+  const totalConsultDebitsPaise = Number(doctorFinance.recent_consult_debits_paise);
+  const pendingDoctorPayoutPaise = Number(doctorFinance.pending_doctor_payout_paise);
+  const pendingWalkPayoutPaise = Number(walkFinance.pending_walk_payout_paise);
 
   // Detect potential duplicate consultation debits or duplicate Walk&Earn withdrawals cleanly
   const debitCounts = new Map<string, number>();
@@ -619,6 +628,10 @@ financeRoutes.get("/summary", async (c) => {
       recent_consult_debits_paise: totalConsultDebitsPaise,
       pending_doctor_payout_paise: pendingDoctorPayoutPaise,
       pending_walk_payout_paise: pendingWalkPayoutPaise,
+      doctor_wallet_count: Number(doctorFinance.doctor_wallet_count),
+      doctor_withdrawal_count: Number(doctorFinance.doctor_withdrawal_count),
+      pending_walk_payout_count: Number(walkFinance.pending_walk_payout_count),
+      list_sample_limit: 100,
     },
     duplicate_alerts: duplicateAlerts,
     patient_wallets: wallets,
