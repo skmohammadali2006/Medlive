@@ -1295,9 +1295,25 @@ export function AnalyticsPage({ identity }: { identity: AdminIdentity }) {
     daily_series: Array<{ date: string; consultations: number; completed: number; revenue_paise: number }>;
     by_specialty: Record<string, number>;
   } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await apiRequest<NonNullable<typeof data>>("/api/analytics");
+      setData(response);
+    } catch (err) {
+      setData(null);
+      setError(err instanceof Error ? err.message : "Analytics could not be loaded.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    apiRequest<typeof data>("/api/analytics").then(setData).catch(() => setData(null));
+    void load();
   }, []);
 
   const exportReport = async (format: "csv" | "json") => {
@@ -1312,12 +1328,22 @@ export function AnalyticsPage({ identity }: { identity: AdminIdentity }) {
     URL.revokeObjectURL(url);
   };
 
-  if (!data) return <div className="card">Loading cross-platform analytics...</div>;
+  if (loading) return <div className="card">Loading cross-platform analytics...</div>;
+  if (!data) {
+    return (
+      <div className="card" role="alert">
+        <strong>Analytics could not be loaded.</strong>
+        <p className="kpi-meta">{error ?? "The API returned no analytics data."}</p>
+        <button type="button" className="btn btn-primary" onClick={() => void load()}>Retry</button>
+      </div>
+    );
+  }
   const canExport = identity.effectivePermissions.includes("analytics.export");
   const maxConsults = Math.max(1, ...data.daily_series.map((d) => d.consultations));
 
   return (
     <>
+      {error ? <div className="banner warning" role="status">Some analytics data could not be refreshed: {error}</div> : null}
       <div className="page-header">
         <div>
           <h1 className="page-title">Analytics &amp; Reports</h1>
