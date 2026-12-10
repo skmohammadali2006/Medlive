@@ -7,11 +7,21 @@ const emit = (type, detail = {}) => {
   try { dioxus.send(JSON.stringify({ type, ...detail })); } catch (_) {}
 };
 const endpoint = cfg.endpoint;
+let accessToken = typeof cfg.accessToken === "string" ? cfg.accessToken : "";
 const headers = {
   "apikey": cfg.publishableKey,
-  "Authorization": `Bearer ${cfg.accessToken}`,
+  "Authorization": `Bearer ${accessToken}`,
   "Content-Type": "application/json",
 };
+
+function updateAccessToken(nextToken) {
+  const token = typeof nextToken === "string" ? nextToken.trim() : "";
+  if (token.length < 20 || token.length > 8192) return false;
+  accessToken = token;
+  headers.Authorization = `Bearer ${accessToken}`;
+  emit("auth-updated", {});
+  return true;
+}
 const call = cfg.call;
 const sessionId = call.id;
 const roomId = call.room_id;
@@ -68,6 +78,12 @@ let txPcmFramesSeen = 0;
 let txPcmNonZeroFrames = 0;
 let txRecorderPeakRms = 0;
 let txRecorderVoicedHits = 0;
+const pendingTranscriptUploads = new Set();
+function trackTranscriptUpload(uploadPromise) {
+  const tracked = Promise.resolve(uploadPromise).finally(() => pendingTranscriptUploads.delete(tracked));
+  pendingTranscriptUploads.add(tracked);
+  return tracked;
+}
 let txCallConnected = cfg.role === "answerer" || call.status === "connected";
 let unlockHandler = null;
 
@@ -305,6 +321,7 @@ async function uploadSpeechBlob(blob, mimeType, startedAtMs) {
         language_mode: transcriptLanguage,
         started_at_ms: startedAtMs,
       }),
+      signal: AbortSignal.timeout(12000),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -362,7 +379,7 @@ function flushSpeechBuffer(force = false) {
 
   const wavBlob = encodeWav16k(chunks, inputRate);
   if (wavBlob) {
-    uploadSpeechBlob(wavBlob, "audio/wav", startedAtMs);
+    trackTranscriptUpload(uploadSpeechBlob(wavBlob, "audio/wav", startedAtMs));
   }
 }
 
@@ -400,17 +417,20 @@ function stopFallbackRecorder() {
     clearTimeout(txFallbackStopTimer);
     txFallbackStopTimer = null;
   }
-  try {
-    if (txFallbackRecorder && txFallbackRecorder.state !== "inactive") {
-      txFallbackRecorder.stop();
-    }
-  } catch (_) {}
+  let stopPromise = Promise.resolve();
+  const recorder = txFallbackRecorder;
+  if (recorder && recorder.state !== "inactive") {
+    stopPromise = new Promise((resolve) => {
+      recorder.addEventListener("stop", resolve, { once: true });
+      try { recorder.stop(); } catch (_) { resolve(); }
+    });
+  }
   txFallbackRecorder = null;
-  txFallbackChunks = [];
   for (const t of txRecorderStream?.getTracks?.() || []) {
     try { t.stop(); } catch (_) {}
   }
   txRecorderStream = null;
+  return stopPromise;
 }
 
 function startFallbackRecorderCycle(rawStream) {
@@ -459,7 +479,7 @@ function startFallbackRecorderCycle(rawStream) {
         const ctxHealthy = txContext && txContext.state === "running" && txPcmNonZeroFrames > 0;
         const hasSpeech = ctxHealthy ? (peakRms >= 0.0045 && voicedHits >= 2) : blob.size >= 4500;
         if (blob.size >= 1400 && hasSpeech) {
-          uploadSpeechBlob(blob, effectiveMime, startedMs);
+          trackTranscriptUpload(uploadSpeechBlob(blob, effectiveMime, startedMs));
         } else if (txSaved === 0) {
           txLastOutcome = "silence";
           emit("tx-status", { message: "Listening — speak clearly to transcribe." });
@@ -493,9 +513,10 @@ function stopTranscriptMonitor() {
     clearTimeout(txWatchdogTimer);
     txWatchdogTimer = null;
   }
-  stopFallbackRecorder();
+  const recorderStopped = stopFallbackRecorder();
   flushSpeechBuffer(true);
   disconnectAudioContextTap();
+  return recorderStopped;
 }
 
 function startTranscriptMonitor(rawStream) {
@@ -675,7 +696,10 @@ async function cleanup(finalState, notifyPeer = true) {
     } catch (_) {}
     unlockHandler = null;
   }
-  stopTranscriptMonitor();
+  await stopTranscriptMonitor();
+  if (pendingTranscriptUploads.size > 0) {
+    await Promise.allSettled(Array.from(pendingTranscriptUploads));
+  }
   try {
     if (reconnectTimer) clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -827,7 +851,11 @@ async function start() {
         let command;
         try { command = await dioxus.recv(); } catch (_) { break; }
         if (!command || typeof command !== "object") continue;
-        if (command.type === "mute") {
+        if (command.type === "access-token") {
+          if (!updateAccessToken(command.token)) {
+            emit("warning", { message: "The refreshed session token could not be applied to this audio call." });
+          }
+        } else if (command.type === "mute") {
           isMuted = !!command.value;
           for (const track of localStream?.getAudioTracks?.() || []) track.enabled = !isMuted;
           emit("muted", { value: isMuted });
@@ -858,6 +886,7 @@ window.medliveAudio = {
     ensureRemotePlayback().catch(() => {});
     emit("muted", { value: isMuted });
   },
+  updateAccessToken(token) { return updateAccessToken(token); },
   async hangup() { await cleanup("ended", true); },
   async speaker(value) {
     isSpeaker = !!value;
