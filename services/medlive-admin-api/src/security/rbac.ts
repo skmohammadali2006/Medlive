@@ -107,6 +107,7 @@ export async function authenticateAdminRequest(
   const bearer = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
 
   let claims: VerifiedAccessClaims;
+  let verifiedCloudflareEmail: string | null = null;
   let authUserLastSignInAt: string | null = null;
   if (!bearer && !isProd && env.ALLOW_DEV_ACCESS_BYPASS === "true") {
     const devEmail = req.headers.get("X-Medlive-Dev-Admin-Email")?.trim().toLowerCase() ?? "";
@@ -133,6 +134,7 @@ export async function authenticateAdminRequest(
     if (isProd || accessAssertion) {
       try {
         accessClaims = await verifyCloudflareAccessAssertion(req, env);
+      verifiedCloudflareEmail = accessClaims.email.trim().toLowerCase();
       } catch {
         throw new AuthorizationError(401, "Cloudflare Access authentication or MFA verification failed. Sign in again.");
       }
@@ -307,7 +309,7 @@ export async function authenticateAdminRequest(
       const explicitlyPinnedOwner =
         admin.role_key === "owner_root" &&
         Boolean(configuredAccessEmail && configuredAdminEmail && configuredAccessSubject) &&
-        accessClaims?.email === configuredAccessEmail &&
+        verifiedCloudflareEmail === configuredAccessEmail &&
         admin.email.toLowerCase() === configuredAdminEmail &&
         claims.accessSub === configuredAccessSubject;
       if (!explicitlyPinnedOwner) {
