@@ -34,3 +34,8 @@ verify_jwt = false
 
 [functions.carecore-ai]
 verify_jwt = false
+
+# This function runs in the Doctor project but accepts a Patient-project JWT.
+# The handler validates the token against Patient Auth before using Doctor service-role access.
+[functions.community-qa]
+verify_jwt = false
