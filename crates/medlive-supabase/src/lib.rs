@@ -344,7 +344,8 @@ pub struct Prescription {
     pub signed_at: Option<String>,
     pub created_at: Option<String>,
     #[serde(default)]
-    pub pdf_storage_path: Option<String>,
+    #[serde(default)]
+    pub has_pdf: bool,
     #[serde(default)]
     pub pdf_sha256: Option<String>,
 }
