@@ -1198,8 +1198,7 @@ configRoutes.post("/update", async (c) => {
   const active = existing.find((r) => r.is_active) ?? existing[0];
   const touchesPricing =
     Boolean(body.includes_pricing_change) ||
-    JSON.stringify(active?.config?.consultation_fee_paise) !== JSON.stringify(body.config.consultation_fee_paise) ||
-    JSON.stringify(active?.config?.doctor_payout_pct) !== JSON.stringify(body.config.doctor_payout_pct);
+    appConfigChangesPricing(active?.config, body.config);
 
   if (touchesPricing) {
     await enforcePermission(ctx, "config.pricing_change", {
@@ -1257,33 +1256,102 @@ configRoutes.post("/update", async (c) => {
   return c.json({ ok: true, version: inserted[0] ?? null });
 });
 
+const PRICING_CONFIG_KEYS = [
+  "consultation_fee_inr",
+  "consultation_fee_paise",
+  "doctor_payout_inr",
+  "doctor_payout_pct",
+  "platform_fee_inr",
+  "platform_fee_paise",
+] as const;
+
+function appConfigChangesPricing(
+  previous: Record<string, unknown> | null | undefined,
+  next: Record<string, unknown> | null | undefined,
+): boolean {
+  return PRICING_CONFIG_KEYS.some((key) =>
+    JSON.stringify(previous?.[key] ?? null) !== JSON.stringify(next?.[key] ?? null)
+  );
+}
+
 configRoutes.post("/rollback", async (c) => {
   const ctx = c.get("adminCtx");
-  await enforcePermission(ctx, "config.update", { action: "config.rollback", moduleKey: "app_config", targetProject: "admin" });
-
-  const body = (await c.req.json().catch(() => ({}))) as { app_target?: "medlive_patient" | "medlive_doctor"; version_num?: number; reason?: string };
-  if (!body.app_target || !body.version_num || (body.reason ?? "").trim().length < 4) {
-    return c.json({ error: "app_target, version_num and reason are required." }, 400);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    app_target?: "medlive_patient" | "medlive_doctor";
+    version_num?: number;
+    reason?: string;
+  };
+  const reason = (body.reason ?? "").trim();
+  if (!body.app_target || !Number.isInteger(body.version_num) || Number(body.version_num) <= 0 || reason.length < 5) {
+    return c.json({ error: "app_target, valid version_num and a reason of at least 5 characters are required." }, 400);
   }
 
-  await ctx.clients.admin.update("admin_app_configs", { app_target: `eq.${body.app_target}` }, { is_active: false });
+  const versions = await ctx.clients.admin.select<{
+    version_num: number;
+    is_active: boolean;
+    config: Record<string, unknown>;
+  }>("admin_app_configs", {
+    app_target: `eq.${body.app_target}`,
+    order: "version_num.desc",
+    limit: "100",
+  });
+  const target = versions.find((version) => version.version_num === Number(body.version_num));
+  const active = versions.find((version) => version.is_active);
+  if (!target || !target.config || typeof target.config !== "object") {
+    return c.json({ error: "The requested configuration version was not found." }, 404);
+  }
+
+  if (appConfigChangesPricing(active?.config, target.config)) {
+    await enforcePermission(ctx, "config.pricing_change", {
+      action: "config.pricing_rollback_request",
+      moduleKey: "app_config",
+      targetProject: "admin",
+      targetId: body.app_target,
+    });
+    const approval = await createApprovalRequest(ctx, {
+      actionKey: "config.pricing_change",
+      moduleKey: "app_config",
+      targetProject: "admin",
+      targetId: body.app_target,
+      summary: `Rollback ${body.app_target} configuration to v${target.version_num}, including pricing changes`,
+      reason,
+      previousState: active?.config ?? null,
+      payload: {
+        app_target: body.app_target,
+        rollback_version_num: target.version_num,
+        change_summary: reason,
+      },
+    });
+    return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
+  }
+
+  await enforcePermission(ctx, "config.update", {
+    action: "config.rollback",
+    moduleKey: "app_config",
+    targetProject: "admin",
+    targetId: body.app_target,
+  });
   const updated = await ctx.clients.admin.update<{ config?: Record<string, unknown> }>(
     "admin_app_configs",
-    { app_target: `eq.${body.app_target}`, version_num: `eq.${body.version_num}` },
+    { app_target: `eq.${body.app_target}`, version_num: `eq.${target.version_num}` },
     { is_active: true },
   );
-
-  if (updated[0]?.config && typeof updated[0].config === "object") {
-    await syncAppConfigToDoctor(ctx, body.app_target, updated[0].config);
-  }
+  await ctx.clients.admin.update(
+    "admin_app_configs",
+    { app_target: `eq.${body.app_target}`, version_num: `neq.${target.version_num}`, is_active: "eq.true" },
+    { is_active: false },
+  );
+  if (updated[0]?.config) await syncAppConfigToDoctor(ctx, body.app_target, updated[0].config);
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
     action: "config.rollback_executed",
     moduleKey: "app_config",
     targetProject: "admin",
-    targetId: `${body.app_target}@v${body.version_num}`,
-    reason: body.reason ?? null,
+    targetId: `${body.app_target}@v${target.version_num}`,
+    previousValue: active?.config ?? null,
+    newValue: updated[0]?.config ?? null,
+    reason,
     ipAddress: ctx.ipAddress,
     result: "success",
   });
@@ -1938,6 +2006,35 @@ async function executeApprovedAction(
 
     case "config.pricing_change": {
       const appTarget = String(p.app_target);
+      if (appTarget !== "medlive_patient" && appTarget !== "medlive_doctor") {
+        throw new AuthorizationError(400, "Unsupported app target for pricing approval.");
+      }
+      let config = p.config && typeof p.config === "object"
+        ? p.config as Record<string, unknown>
+        : null;
+      let changeSummary = String(p.change_summary ?? approval.reason);
+      if (p.rollback_version_num !== undefined && p.rollback_version_num !== null) {
+        const rollbackVersion = Number(p.rollback_version_num);
+        if (!Number.isInteger(rollbackVersion) || rollbackVersion <= 0) {
+          throw new AuthorizationError(400, "Invalid approved configuration rollback version.");
+        }
+        const sourceRows = await ctx.clients.admin.select<{
+          version_num: number;
+          config: Record<string, unknown>;
+        }>("admin_app_configs", {
+          app_target: `eq.${appTarget}`,
+          version_num: `eq.${rollbackVersion}`,
+          select: "version_num,config",
+          limit: "1",
+        });
+        if (!sourceRows[0]?.config) {
+          throw new AuthorizationError(404, "The approved rollback configuration version no longer exists.");
+        }
+        config = sourceRows[0].config;
+        changeSummary = `Approved pricing rollback to v${rollbackVersion}: ${approval.reason}`;
+      }
+      if (!config) throw new AuthorizationError(400, "Approved pricing configuration is missing.");
+
       const latest = await ctx.clients.admin.select<{ version_num: number }>("admin_app_configs", {
         app_target: `eq.${appTarget}`,
         select: "version_num",
@@ -1949,14 +2046,14 @@ async function executeApprovedAction(
       await ctx.clients.admin.insert("admin_app_configs", {
         app_target: appTarget,
         version_num: nextVer,
-        config: p.config ?? {},
+        config,
         is_active: true,
-        change_summary: String(p.change_summary ?? approval.reason),
+        change_summary: changeSummary,
         approval_id: approval.id,
         created_by: approval.requested_by,
       });
-      await syncAppConfigToDoctor(ctx, appTarget, (p.config ?? {}) as Record<string, unknown>);
-      return { app_target: appTarget, version_num: nextVer };
+      await syncAppConfigToDoctor(ctx, appTarget, config);
+      return { app_target: appTarget, version_num: nextVer, rolled_back_from_version: p.rollback_version_num ?? null };
     }
 
     case "security.team_manage": {
