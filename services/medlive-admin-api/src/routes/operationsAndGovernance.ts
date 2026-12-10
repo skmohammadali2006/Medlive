@@ -1076,6 +1076,13 @@ analyticsRoutes.get("/", async (c) => {
   });
 });
 
+function safeCsvCell(value: unknown): string {
+  let text = value == null ? "" : String(value);
+  // Spreadsheet programs may execute formulas in cells beginning with these characters.
+  if (/^[\\s]*[=+\\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
 analyticsRoutes.get("/export", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "analytics.export", { action: "analytics.export_report", moduleKey: "analytics" });
@@ -1103,10 +1110,17 @@ analyticsRoutes.get("/export", async (c) => {
   });
 
   if (format === "csv") {
-    const header = "id,status,request_type,specialty,patient_price_paise,platform_fee_paise,created_at";
-    const lines = rows.map((r) =>
-      [r.id, r.status, r.request_type ?? "", (r.specialty ?? "").replace(/,/g, " "), r.patient_price_paise ?? 0, r.platform_fee_paise ?? 0, r.created_at].join(","),
-    );
+    const columns = ["id", "status", "request_type", "specialty", "patient_price_paise", "platform_fee_paise", "created_at"];
+    const header = columns.map(safeCsvCell).join(",");
+    const lines = rows.map((r) => [
+      r.id,
+      r.status,
+      r.request_type ?? "",
+      r.specialty ?? "",
+      r.patient_price_paise ?? 0,
+      r.platform_fee_paise ?? 0,
+      r.created_at,
+    ].map(safeCsvCell).join(","));
     return new Response([header, ...lines].join("\n"), {
       status: 200,
       headers: {
@@ -1145,8 +1159,15 @@ async function syncAppConfigToDoctor(
       .catch(() => []);
     preservedNotifications = existingRows[0]?.config?.recent_notifications;
   }
-  const mergedConfig = Array.isArray(preservedNotifications)
-    ? { recent_notifications: preservedNotifications, ...config }
+  const safePublicNotifications = Array.isArray(preservedNotifications)
+    ? (preservedNotifications as Array<Record<string, unknown>>).filter((item) =>
+        item &&
+        !["single_patient", "single_doctor"].includes(String(item.audience ?? "")) &&
+        !item.target_user_id
+      )
+    : [];
+  const mergedConfig = safePublicNotifications.length > 0
+    ? { recent_notifications: safePublicNotifications, ...config }
     : config;
   await ctx.clients.doctor
     .upsert(
@@ -2067,12 +2088,35 @@ async function executeApprovedAction(
       if (!ADMIN_ROLES.some((role) => role.key === nextRoleKey) || nextRoleKey === "owner_root") {
         throw new Error("Approved staff role is invalid. owner_root cannot be assigned through the staff role workflow.");
       }
+      const nextStatus = String(p.status ?? "active");
+      if (!["active", "suspended", "revoked"].includes(nextStatus)) {
+        throw new Error("Approved administrator status is invalid.");
+      }
+      const now = new Date().toISOString();
       await ctx.clients.admin.update("admin_users", { id: `eq.${targetAdminId}` }, {
         role_key: nextRoleKey,
-        status: String(p.status ?? "active"),
-        updated_at: new Date().toISOString(),
+        status: nextStatus,
+        ...(nextStatus === "active" ? {} : { session_revoked_at: now }),
+        updated_at: now,
       });
-      return { target_admin_id: targetAdminId, role_key: p.new_role_key };
+      if (nextStatus !== "active") {
+        await ctx.clients.admin.update(
+          "admin_sessions",
+          { admin_user_id: `eq.${targetAdminId}`, revoked_at: "is.null" },
+          { revoked_at: now },
+        );
+      }
+      await ctx.clients.admin.setAuthUserBan(
+        targetAdminId,
+        nextStatus === "active" ? "none" : "876000h",
+      );
+      return {
+        target_admin_id: targetAdminId,
+        role_key: nextRoleKey,
+        status: nextStatus,
+        sessions_revoked: nextStatus !== "active",
+        auth_banned: nextStatus !== "active",
+      };
     }
 
     case "security.override_manage": {
@@ -2123,6 +2167,19 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
   const approval = rows[0];
   if (!approval) {
     return c.json({ error: "Approval request not found." }, 404);
+  }
+
+  if (approval.status !== "pending") {
+    return c.json({ error: `This approval is no longer pending (status: ${approval.status}).` }, 409);
+  }
+  const expiryMs = new Date(approval.expires_at).getTime();
+  if (!Number.isFinite(expiryMs) || expiryMs <= Date.now()) {
+    await ctx.clients.admin.update(
+      "admin_approval_requests",
+      { id: `eq.${approvalId}`, status: "eq.pending" },
+      { status: "expired" },
+    );
+    return c.json({ error: "This approval request has expired. Submit a new request." }, 410);
   }
 
   assertCanDecideApproval(approval, ctx.identity.admin.id);
