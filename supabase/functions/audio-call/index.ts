@@ -343,35 +343,28 @@ Deno.serve(async (req: Request) => {
         return reply(503, { error: "Secure call networking is temporarily unavailable. The call was not started." });
       }
       const existing = await getRows("audio_call_sessions", {
-        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by,last_activity_at",
+        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by,last_activity_at,created_at",
         consultation_id: `eq.${consultationId}`,
+        status: "in.(ringing,connected)",
+        order: "created_at.desc",
         limit: "1",
       });
-      const current = existing?.[0];
+      let current = existing?.[0] ?? null;
       const staleRinging = current?.status === "ringing" && elapsedSince(current.last_activity_at) > 120_000;
       const staleConnected = current?.status === "connected" && elapsedSince(current.last_activity_at) > 7_200_000;
-      if (current && ["ringing", "connected"].includes(current.status) && !staleRinging && !staleConnected) {
+      if (current && !staleRinging && !staleConnected) {
         await recordParticipantLocation(consultationId, String(current.id), participant, "call_started", locationSample);
         return reply(200, { call: current, already_active: true, ice_servers: startIceServers });
       }
 
-      const roomId = crypto.randomUUID();
-      let call: Record<string, unknown>;
       if (current) {
-        await deleteSignals(String(current.id));
-        const updated = await patchRows("audio_call_sessions", { id: `eq.${current.id}` }, {
-          status: "ringing",
-          room_id: roomId,
-          started_at: null,
-          ended_at: null,
-          duration_seconds: null,
-          patient_joined_at: participant.role === "patient" ? new Date().toISOString() : null,
-          doctor_joined_at: participant.role === "doctor" ? new Date().toISOString() : null,
-          initiated_by: participant.id,
-          last_activity_at: new Date().toISOString(),
-        });
-        call = updated?.[0];
-      } else {
+        await expireCall(current);
+        current = null;
+      }
+
+      const roomId = crypto.randomUUID();
+      let call: Record<string, unknown>; 
+      {
         try {
           const created = await postRows("audio_call_sessions", {
             consultation_id: consultationId,
