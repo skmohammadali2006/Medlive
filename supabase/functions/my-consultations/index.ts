@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const MEDLIVE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
 const MEDLIVE_PUBLISHABLE_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
+const DOCTOR_PUBLISHABLE_KEY = "sb_publishable_1ziIYspoY0SIm44ka4MkEw_7XcrRh-J";
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
@@ -74,8 +75,13 @@ Deno.serve(async (req: Request) => {
         { headers },
       ).catch(() => null),
       fetch(
-        `${doctorUrl}/rest/v1/consultation_messages?consultation_id=eq.${cid}&select=id,consultation_id,sender_id,message_type,body,created_at&order=created_at.asc&limit=100`,
-        { headers },
+        `${doctorUrl}/functions/v1/consultation-chat?consultation_id=${cid}`,
+        {
+          headers: {
+            apikey: DOCTOR_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${accessToken}`,
+          },
+        },
       ).catch(() => null),
       fetch(
         `${doctorUrl}/rest/v1/consultation_transcript_segments?consultation_id=eq.${cid}&select=id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at&order=started_at_ms.asc,seq.asc&limit=500`,
@@ -90,7 +96,8 @@ Deno.serve(async (req: Request) => {
     const docRows = docRes && docRes.ok ? await docRes.json() : [];
     const noteRows = noteRes && noteRes.ok ? await noteRes.json() : [];
     const prescriptions = rxRes && rxRes.ok ? await rxRes.json() : [];
-    const messages = msgRes && msgRes.ok ? await msgRes.json() : [];
+    const chatPayload = msgRes && msgRes.ok ? await msgRes.json().catch(() => null) : null;
+    const messages = Array.isArray(chatPayload?.messages) ? chatPayload.messages : [];
     const transcriptSegments = txRes && txRes.ok ? await txRes.json() : [];
     const txSummaryRows = txSumRes && txSumRes.ok ? await txSumRes.json() : [];
 
