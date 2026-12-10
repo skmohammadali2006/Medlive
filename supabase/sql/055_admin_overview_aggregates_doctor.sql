@@ -152,7 +152,7 @@ returns table(
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 begin
   if coalesce(nullif(current_setting('role', true), ''), current_setting('request.jwt.claim.role', true), '') <> 'service_role' then
     raise exception 'Service role required for Admin overview distributions';
@@ -171,7 +171,7 @@ begin
   from public.consultation_requests c
   group by c.payment_status;
 end;
-$;
+$$;
 
 revoke all on function public.admin_get_overview_distributions() from public, anon, authenticated;
 grant execute on function public.admin_get_overview_distributions() to service_role;
