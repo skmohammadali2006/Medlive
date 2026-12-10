@@ -186,12 +186,6 @@ pub struct PatientHealthRecordUpload {
     pub recorded_on: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct SignedStorageUrl {
-    #[serde(rename = "signedURL")]
-    signed_url: String,
-}
-
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorCredential {
     pub id: String,
@@ -970,7 +964,7 @@ struct DoctorProfileInsert<'a> {
 
 
 fn safe_storage_filename(file_name: &str) -> String {
-    let name = file_name.rsplit(|character| character == '/' || character == '\\').next().unwrap_or("upload");
+    let name = file_name.rsplit(['/', '\\']).next().unwrap_or("upload");
     let cleaned: String = name
         .chars()
         .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
@@ -992,20 +986,11 @@ fn file_signature_matches(mime_type: &str, bytes: &[u8]) -> bool {
     }
 }
 
-fn unique_storage_suffix() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default()
-}
-
-
 #[derive(Deserialize)]
 struct R2UploadTicket {
     upload_url: String,
     object_key: String,
     content_type: String,
-    expires_in: u32,
     max_bytes: u64,
 }
 
@@ -2192,6 +2177,7 @@ impl SupabaseClient {
         Ok((valid_session, envelope.call))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn log_consultation_location(
         &self,
         session: &AuthSession,
@@ -2272,6 +2258,7 @@ impl SupabaseClient {
     }
 
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_consultation_attachment(
         &self,
         session: &AuthSession,
@@ -3291,7 +3278,7 @@ impl SupabaseClient {
         session: &AuthSession,
         online: bool,
     ) -> Result<AuthSession, SupabaseError> {
-        let (mut valid_session, profile) = self.get_doctor_profile(session).await?;
+        let (valid_session, profile) = self.get_doctor_profile(session).await?;
         let profile = profile.ok_or_else(|| SupabaseError::Api("Complete your doctor profile first.".into()))?;
         if online && profile.verification_status != "verified" {
             return Err(SupabaseError::Api("Your professional profile must be verified before you can accept requests.".into()));
@@ -3710,9 +3697,7 @@ impl SupabaseClient {
         }
         let valid_session = self.refresh_if_expiring(session).await?;
 
-        let (_, mut specialty, mut urgency) = build_carecore_ai_triage(cleaned);
-        let ai_response: String;
-        let mut model_name = default_ai_model();
+        let (_, specialty, _) = build_carecore_ai_triage(cleaned);
 
         let ai_url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "carecore-ai")
             .ok()
@@ -3755,31 +3740,6 @@ impl SupabaseClient {
             return Err(SupabaseError::Api(msg.to_string()));
         }
 
-        if let Some(reply) = ext_json.get("response").or_else(|| ext_json.get("answer")).and_then(Value::as_str) {
-            if !reply.trim().is_empty() {
-                ai_response = reply.trim().to_string();
-            } else {
-                return Err(SupabaseError::Api("CareCore AI received an empty answer from Gemini.".into()));
-            }
-        } else {
-            return Err(SupabaseError::Api("CareCore AI did not return a Gemini response.".into()));
-        }
-        if let Some(spec) = ext_json.get("specialty").and_then(Value::as_str) {
-            specialty = spec.to_string();
-        }
-        if let Some(urg) = ext_json.get("urgency").and_then(Value::as_str) {
-            if matches!(urg, "routine" | "soon" | "urgent") {
-                urgency = match urg {
-                    "urgent" => "urgent",
-                    "soon" => "soon",
-                    _ => "routine",
-                };
-            }
-        }
-        if let Some(m) = ext_json.get("model").or_else(|| ext_json.get("model_name")).and_then(Value::as_str) {
-            model_name = m.to_string();
-        }
-
         // CareCore writes its own Patient log after verifying the Patient JWT.
         // The mobile client must never create authoritative AI usage history.
         let row = ext_json
@@ -3787,7 +3747,10 @@ impl SupabaseClient {
             .cloned()
             .ok_or_else(|| SupabaseError::Api("CareCore response was not saved to your history.".into()))?;
         let saved: CareCoreAiLog = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
-        if saved.patient_id != valid_session.user.id || saved.id.starts_with("local-") {
+        if saved.patient_id != valid_session.user.id
+            || saved.id.starts_with("local-")
+            || saved.ai_response.trim().is_empty()
+        {
             return Err(SupabaseError::Api("CareCore history ownership could not be verified.".into()));
         }
         Ok((valid_session, saved, true))
