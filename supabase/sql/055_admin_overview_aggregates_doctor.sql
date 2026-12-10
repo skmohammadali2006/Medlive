@@ -19,6 +19,8 @@ returns table(
   daily_active_estimate bigint,
   patient_wallet_liability_paise bigint,
   doctor_available_earnings_paise bigint,
+  total_platform_revenue_paise bigint,
+  gross_transaction_volume_paise bigint,
   pending_doctor_withdrawals_count bigint
 )
 language plpgsql
@@ -54,6 +56,8 @@ begin
       - abs(coalesce(sum(amount_paise) filter (where amount_paise < 0),0)),
       0
     )::bigint from public.doctor_ledger_entries),
+    (select coalesce(sum(platform_fee_paise),0)::bigint from public.consultation_requests where status = 'completed'),
+    (select coalesce(sum(patient_price_paise),0)::bigint from public.consultation_requests where status = 'completed'),
     (select count(*)::bigint from public.doctor_withdrawal_requests where status in ('requested','processing'));
 end;
 $$;
@@ -85,20 +89,77 @@ begin
   end if;
 
   return query
+  with days as (
+    select generate_series(
+      date_trunc('day', p_from at time zone 'UTC'),
+      date_trunc('day', (p_to - interval '1 microsecond') at time zone 'UTC'),
+      interval '1 day'
+    )::date as day
+  ),
+  requested as (
+    select date_trunc('day', r.created_at at time zone 'UTC')::date as day, count(*)::bigint as total
+    from public.consultation_requests r
+    where r.created_at >= p_from and r.created_at < p_to
+    group by 1
+  ),
+  completed as (
+    select
+      date_trunc('day', r.completed_at at time zone 'UTC')::date as day,
+      count(*)::bigint as total,
+      coalesce(sum(r.platform_fee_paise),0)::bigint as revenue,
+      coalesce(sum(r.patient_price_paise),0)::bigint as gtv
+    from public.consultation_requests r
+    where r.status = 'completed'
+      and r.completed_at >= p_from and r.completed_at < p_to
+    group by 1
+  )
   select
-    date_trunc('day', r.created_at at time zone 'UTC')::date,
-    count(*)::bigint,
-    count(*) filter (where r.status = 'completed')::bigint,
-    coalesce(sum(r.platform_fee_paise) filter (where r.status = 'completed'),0)::bigint,
-    coalesce(sum(r.patient_price_paise) filter (where r.status = 'completed'),0)::bigint
-  from public.consultation_requests r
-  where r.created_at >= p_from and r.created_at < p_to
-  group by 1
-  order by 1;
+    days.day,
+    coalesce(requested.total,0),
+    coalesce(completed.total,0),
+    coalesce(completed.revenue,0),
+    coalesce(completed.gtv,0)
+  from days
+  left join requested using (day)
+  left join completed using (day)
+  order by days.day;
 end;
 $$;
 
 revoke all on function public.admin_get_overview_daily_consultations(timestamptz,timestamptz) from public, anon, authenticated;
 grant execute on function public.admin_get_overview_daily_consultations(timestamptz,timestamptz) to service_role;
+
+create or replace function public.admin_get_overview_distributions()
+returns table(
+  dimension text,
+  label text,
+  value bigint
+)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+begin
+  if coalesce(nullif(current_setting('role', true), ''), current_setting('request.jwt.claim.role', true), '') <> 'service_role' then
+    raise exception 'Service role required for Admin overview distributions';
+  end if;
+
+  return query
+  select 'doctor_verification'::text, coalesce(d.verification_status, 'unknown'), count(*)::bigint
+  from public.doctor_profiles d
+  group by d.verification_status
+  union all
+  select 'consultation_status'::text, coalesce(c.status, 'unknown'), count(*)::bigint
+  from public.consultation_requests c
+  group by c.status
+  union all
+  select 'payment_status'::text, coalesce(c.payment_status, 'unknown'), count(*)::bigint
+  from public.consultation_requests c
+  group by c.payment_status;
+end;
+$;
+
+revoke all on function public.admin_get_overview_distributions() from public, anon, authenticated;
+grant execute on function public.admin_get_overview_distributions() to service_role;
 
 notify pgrst, 'reload schema';
