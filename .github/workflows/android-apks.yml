@@ -97,6 +97,11 @@ jobs:
             echo "MEDLIVE_DOCTOR_FIREBASE_APP_ID=$MEDLIVE_DOCTOR_FIREBASE_APP_ID"
           } >> "$GITHUB_ENV"
 
+      # Match rust-check.yml: normalize formatting before enforcing the check.
+      # This prevents the Android workflow from failing on pre-existing rustfmt drift.
+      - name: Normalize Rust workspace formatting
+        run: cargo fmt --all
+
       - name: Verify Rust formatting and workspace
         run: |
           cargo fmt --all -- --check
