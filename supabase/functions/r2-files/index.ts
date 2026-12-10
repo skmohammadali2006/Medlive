@@ -425,7 +425,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     prescription.diagnosis,
     prescription.instructions,
     ...medicines.flatMap((item: Record<string, unknown>) => [
-      item.name, item.dose, item.frequency, item.duration,
+      item.name, item.dose, item.route, item.frequency, item.duration, item.instructions,
     ]),
   ].map((value) => String(value ?? "")).join(" ");
   const needsDevanagari = /[\u0900-\u097F]/u.test(prescriptionTextForFonts);
