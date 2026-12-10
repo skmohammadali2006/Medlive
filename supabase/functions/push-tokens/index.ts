@@ -188,6 +188,7 @@ interface PushDispatchInput {
   channel?: "medlive_calls" | "medlive_updates";
   ttlSeconds?: number;
   data?: Record<string, string>;
+  offset?: number;
 }
 
 async function dispatchFcmMessages(
@@ -214,16 +215,32 @@ async function dispatchFcmMessages(
     }
     query.searchParams.set("user_id", `in.(${cleanIds.join(",")})`);
   }
-  query.searchParams.set("limit", "1000");
+  const pageLimit = 700;
+  const pageOffset = Number.isSafeInteger(input.offset) && Number(input.offset) >= 0
+    ? Math.min(Number(input.offset), 10_000_000)
+    : 0;
+  query.searchParams.set("limit", String(pageLimit));
+  query.searchParams.set("offset", String(pageOffset));
 
   const tokensRes = await fetch(query, { headers: adminHeaders(serviceRoleKey) });
   if (!tokensRes.ok) {
     throw new Error("Could not query registered device push tokens.");
   }
   const rows = (await tokensRes.json()) as Array<{ fcm_token: string }>;
+  const probeUrl = new URL(query);
+  probeUrl.searchParams.set("limit", "1");
+  probeUrl.searchParams.set("offset", String(pageOffset + rows.length));
+  const probeRes = rows.length === pageLimit
+    ? await fetch(probeUrl, { headers: adminHeaders(serviceRoleKey) })
+    : null;
+  if (probeRes && !probeRes.ok) throw new Error("Could not determine whether more push recipients remain.");
+  const moreRecipients = Boolean(probeRes && ((await probeRes.json()) as unknown[]).length > 0);
   const tokens = Array.from(new Set(rows.map((r) => r.fcm_token).filter(Boolean)));
   if (tokens.length === 0) {
-    return { configured: true, targets: 0, sent: 0, failed: 0 };
+    return {
+      configured: true, targets: 0, sent: 0, failed: 0,
+      truncated: moreRecipients, next_offset: moreRecipients ? pageOffset + rows.length : null,
+    };
   }
 
   const accessToken = await getFcmAccessToken(sa);
@@ -293,7 +310,14 @@ async function dispatchFcmMessages(
     );
   }
 
-  return { configured: true, targets: tokens.length, sent, failed };
+  return {
+    configured: true,
+    targets: tokens.length,
+    sent,
+    failed,
+    truncated: moreRecipients,
+    next_offset: moreRecipients ? pageOffset + rows.length : null,
+  };
 }
 
 Deno.serve(async (req: Request) => {
@@ -340,6 +364,7 @@ Deno.serve(async (req: Request) => {
             ? input.channel
             : undefined,
         ttlSeconds: typeof input.ttl_seconds === "number" ? input.ttl_seconds : undefined,
+        offset: typeof input.page_offset === "number" ? input.page_offset : 0,
         data:
           input.data && typeof input.data === "object"
             ? Object.fromEntries(Object.entries(input.data as Record<string, unknown>).map(([k, v]) => [k, String(v ?? "")]))
