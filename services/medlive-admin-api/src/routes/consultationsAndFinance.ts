@@ -120,6 +120,7 @@ consultationRoutes.get("/:id", async (c) => {
   });
 
   const { doctor, patient, admin } = ctx.clients;
+  const canViewAudit = ctx.identity.effectivePermissions.includes("audit.view");
   const cidEq = `eq.${consultationId}`;
   const includeClinicalRecords = c.req.query("unlock_records") === "true";
   const reason = (c.req.query("reason") ?? "").trim();
@@ -208,7 +209,9 @@ consultationRoutes.get("/:id", async (c) => {
     request.doctor_id
       ? doctor.select<Record<string, unknown>>("doctor_service_areas", { doctor_id: `eq.${request.doctor_id}`, select: "id,locality,city,state,radius_km,latitude,longitude,created_at", limit: "5" }).catch(() => [])
       : Promise.resolve([]),
-    admin.select("admin_audit_logs", { target_id: cidEq, select: "id,admin_email,admin_role,action,reason,result,created_at", order: "created_at.desc", limit: "30" }).catch(() => []),
+    canViewAudit
+      ? admin.select("admin_audit_logs", { target_id: cidEq, select: "id,admin_email,admin_role,action,reason,result,created_at", order: "created_at.desc", limit: "30" })
+      : Promise.resolve([]),
   ]);
 
   const latestPatientLog = locationLogs.find((l) => l.participant_role === "patient") ?? null;
@@ -284,7 +287,7 @@ consultationRoutes.get("/:id", async (c) => {
       transcript_segments: transcriptSegments,
       transcript_summary: transcriptSummary,
       timeline,
-      audit_trail: auditTrail,
+      audit_trail: canViewAudit ? auditTrail : [],
     },
   });
 });
