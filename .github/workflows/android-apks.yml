@@ -65,7 +65,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
-          components: rustfmt
+          components: rustfmt, clippy
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
@@ -97,9 +97,10 @@ jobs:
             echo "MEDLIVE_DOCTOR_FIREBASE_APP_ID=$MEDLIVE_DOCTOR_FIREBASE_APP_ID"
           } >> "$GITHUB_ENV"
 
-      - name: Format and check Rust workspace
+      - name: Validate Rust workspace
         run: |
-          cargo fmt --all
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
           cargo check --workspace --all-targets
           cargo test --workspace --all-targets
 
@@ -121,17 +122,11 @@ jobs:
           test -n "$apk"
           apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
-          if "$apksigner" verify "$apk" >/dev/null 2>&1; then
-            cp "$apk" artifacts/Medlive-patient.apk
-          else
-            mkdir -p "$HOME/.android"
-            if [ ! -f "$HOME/.android/debug.keystore" ]; then
-              keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            fi
-            "$zipalign" -p -f 4 "$apk" artifacts/Medlive-patient-aligned.apk
-            "$apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out artifacts/Medlive-patient.apk artifacts/Medlive-patient-aligned.apk
-            rm -f artifacts/Medlive-patient-aligned.apk
+          if ! "$apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo "Patient release APK is unsigned. Configure the production signing credentials. Refusing to publish a debug-signed release." >&2
+            exit 1
           fi
+          cp "$apk" artifacts/Medlive-patient.apk
           "$apksigner" verify artifacts/Medlive-patient.apk
 
       - name: Clear patient bundle output before doctor build
@@ -154,17 +149,11 @@ jobs:
           test -n "$apk"
           apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
-          if "$apksigner" verify "$apk" >/dev/null 2>&1; then
-            cp "$apk" artifacts/Medlive-care.apk
-          else
-            mkdir -p "$HOME/.android"
-            if [ ! -f "$HOME/.android/debug.keystore" ]; then
-              keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            fi
-            "$zipalign" -p -f 4 "$apk" artifacts/Medlive-care-aligned.apk
-            "$apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out artifacts/Medlive-care.apk artifacts/Medlive-care-aligned.apk
-            rm -f artifacts/Medlive-care-aligned.apk
+          if ! "$apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo "Doctor release APK is unsigned. Configure the production signing credentials. Refusing to publish a debug-signed release." >&2
+            exit 1
           fi
+          cp "$apk" artifacts/Medlive-care.apk
           "$apksigner" verify artifacts/Medlive-care.apk
 
       - name: Verify APK outputs
