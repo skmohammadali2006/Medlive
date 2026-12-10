@@ -203,6 +203,9 @@ recordsRoutes.get("/", async (c) => {
   });
 
   const unlockReason = (c.req.query("reason") ?? "").trim();
+  if (unlockReason.length < 5) {
+    return c.json({ error: "A documented compliance or clinical reason (>= 5 characters) is required to access patient medical records." }, 400);
+  }
   const [vaultDocs, prescriptions, notes, transcriptSegments, transcriptSummaries] = await Promise.all([
     ctx.clients.patient.select("patient_health_records", {
       select: "id,patient_id,title,record_type,file_name,mime_type,storage_path,created_at",
@@ -215,7 +218,7 @@ recordsRoutes.get("/", async (c) => {
       limit: "60",
     }).catch(() => []),
     ctx.clients.doctor.select("clinical_notes", {
-      select: "id,consultation_id,doctor_id,diagnosis,created_at",
+      select: "id,consultation_id,doctor_id,assessment,created_at",
       order: "created_at.desc",
       limit: "60",
     }).catch(() => []),
@@ -231,17 +234,15 @@ recordsRoutes.get("/", async (c) => {
     }).catch(() => []),
   ]);
 
-  if (unlockReason.length >= 5) {
-    await recordAuditLog(ctx.clients, {
-      admin: ctx.identity.admin,
-      action: "records.restricted_audit_access",
-      moduleKey: "medical_records",
-      targetProject: "patient",
-      reason: unlockReason,
-      ipAddress: ctx.ipAddress,
-      result: "success",
-    });
-  }
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "records.restricted_audit_access",
+    moduleKey: "medical_records",
+    targetProject: "patient",
+    reason: unlockReason,
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
 
   return c.json({
     vault_documents: vaultDocs,
@@ -425,9 +426,18 @@ async function appendRemoteNotificationsToDoctor(
       const prevList = Array.isArray(prevConfig.recent_notifications)
         ? (prevConfig.recent_notifications as Array<Record<string, unknown>>)
         : [];
+      const isPrivateAudience = ["single_patient", "single_doctor"].includes(entry.audience);
+      const isTargeted = Boolean(entry.target_user_id);
+      const publicEntry = !isPrivateAudience && !isTargeted;
+      const publicHistory = prevList.filter((item) =>
+        item &&
+        !["single_patient", "single_doctor"].includes(String(item.audience ?? "")) &&
+        !item.target_user_id &&
+        String(item.id ?? "") !== entry.id
+      );
       const mergedList = [
-        entry,
-        ...prevList.filter((item) => item && String(item.id ?? "") !== entry.id),
+        ...(publicEntry ? [entry] : []),
+        ...publicHistory,
       ].slice(0, 15);
       await ctx.clients.doctor.upsert(
         "app_remote_configs",
@@ -1812,57 +1822,59 @@ async function executeApprovedAction(
       const source = String(p.payout_source ?? "doctor_withdrawal");
       const payoutId = String(p.payout_id ?? approval.target_id);
       const decision = String(p.decision);
-      const nextStatus = decision === "approve" ? "approved" : "rejected";
-      const nowIso = new Date().toISOString();
+      if (decision !== "approve" && decision !== "reject") {
+        throw new AuthorizationError(400, "Payout decision must be approve or reject.");
+      }
+      const nextStatus = decision === "approve" ? "processing" : "rejected";
 
       if (source === "walk_withdrawal") {
-        const updatedWalk = await ctx.clients.patient.update<{
-          user_id?: string;
-          patient_id?: string;
-          amount_paise?: number;
-          rupee_amount?: number;
-        }>("patient_walk_withdrawals", { id: `eq.${payoutId}` }, {
-          status: nextStatus,
-        });
-        const targetPatientId = updatedWalk[0]?.user_id ?? updatedWalk[0]?.patient_id;
+        const updatedWalk = await ctx.clients.patient.rpc<Record<string, unknown>>(
+          "admin_review_patient_walk_withdrawal",
+          {
+            p_withdrawal_id: payoutId,
+            p_decision: nextStatus,
+            p_admin_note: approval.reason,
+          },
+        );
+        const targetPatientId = String(updatedWalk.patient_id ?? "");
         if (targetPatientId) {
           await sendAdminFcmPush(ctx.env, ctx.clients, {
             appTarget: "medlive_patient",
-            userIds: [String(targetPatientId)],
+            userIds: [targetPatientId],
             notificationType: "withdrawal_update",
-            title: decision === "approve" ? "Walk & Earn Payout Approved" : "Walk & Earn Payout Update",
+            title: decision === "approve" ? "Walk & Earn Payout Processing" : "Walk & Earn Payout Rejected",
             body: decision === "approve"
-              ? "Your Walk & Earn withdrawal request has been approved for settlement."
-              : `Your Walk & Earn withdrawal request was declined: ${approval.reason}`,
+              ? "Your Walk & Earn payout has entered processing."
+              : `Your Walk & Earn withdrawal was rejected. ${Number(updatedWalk.coins_spent ?? 0)} coins have been returned to your Walk&Earn balance.`,
             data: { withdrawal_id: payoutId, status: nextStatus },
           }).catch(() => undefined);
         }
-      } else {
-        const updatedDoc = await ctx.clients.doctor.update<{
-          doctor_id?: string;
-          amount_paise?: number;
-        }>("doctor_withdrawal_requests", { id: `eq.${payoutId}` }, {
-          status: nextStatus,
-          reviewed_at: nowIso,
-          processed_at: decision === "approve" ? nowIso : null,
-          admin_note: approval.reason,
-          transfer_reference: p.transfer_reference ?? null,
-        });
-        if (updatedDoc[0]?.doctor_id) {
-          const amountText = updatedDoc[0].amount_paise
-            ? `₹${(Number(updatedDoc[0].amount_paise) / 100).toFixed(2)} `
-            : "";
-          await sendAdminFcmPush(ctx.env, ctx.clients, {
-            appTarget: "medlive_doctor",
-            userIds: [String(updatedDoc[0].doctor_id)],
-            notificationType: "withdrawal_update",
-            title: decision === "approve" ? "Doctor Payout Approved" : "Withdrawal Request Declined",
-            body: decision === "approve"
-              ? `Your ${amountText}doctor payout was approved${p.transfer_reference ? ` (Ref: ${String(p.transfer_reference)})` : ""}.`
-              : `Your ${amountText}withdrawal request was declined: ${approval.reason}`,
-            data: { withdrawal_id: payoutId, status: nextStatus },
-          }).catch(() => undefined);
-        }
+        return { payout_id: payoutId, status: nextStatus, coins_refunded: decision === "reject" };
+      }
+
+      const updatedDoc = await ctx.clients.doctor.rpc<Record<string, unknown>>(
+        "admin_review_doctor_withdrawal",
+        {
+          p_withdrawal_id: payoutId,
+          p_decision: nextStatus,
+          p_admin_note: approval.reason,
+          p_transfer_reference: null,
+        },
+      );
+      if (updatedDoc.doctor_id) {
+        const amountText = updatedDoc.amount_paise
+          ? `₹${(Number(updatedDoc.amount_paise) / 100).toFixed(2)} `
+          : "";
+        await sendAdminFcmPush(ctx.env, ctx.clients, {
+          appTarget: "medlive_doctor",
+          userIds: [String(updatedDoc.doctor_id)],
+          notificationType: "withdrawal_update",
+          title: decision === "approve" ? "Doctor Payout Processing" : "Withdrawal Request Declined",
+          body: decision === "approve"
+            ? `Your ${amountText}doctor payout has entered processing.`
+            : `Your ${amountText}withdrawal request was declined: ${approval.reason}`,
+          data: { withdrawal_id: payoutId, status: nextStatus },
+        }).catch(() => undefined);
       }
       return { payout_id: payoutId, status: nextStatus };
     }
