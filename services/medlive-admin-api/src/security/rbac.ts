@@ -307,7 +307,7 @@ export async function authenticateAdminRequest(
       const explicitlyPinnedOwner =
         admin.role_key === "owner_root" &&
         Boolean(configuredAccessEmail && configuredAdminEmail && configuredAccessSubject) &&
-        claims.email === configuredAccessEmail &&
+        accessClaims?.email === configuredAccessEmail &&
         admin.email.toLowerCase() === configuredAdminEmail &&
         claims.accessSub === configuredAccessSubject;
       if (!explicitlyPinnedOwner) {
@@ -386,11 +386,15 @@ export async function authenticateAdminRequest(
     }),
   ]);
 
+  const databaseRoleGrants = rolePermissionRows.map((row) => row.permission_key);
+  const baseRoleGrants = databaseRoleGrants.length > 0
+    ? databaseRoleGrants
+    : (!isProd ? (ROLE_PERMISSION_MATRIX[admin.role_key] ?? []) : []);
   const effectivePermissions = resolveEffectivePermissions(
     admin.role_key,
     overrides,
     nowMs,
-    rolePermissionRows.map((row) => row.permission_key),
+    baseRoleGrants,
   );
   return {
     env, clients, claims, ipAddress,
