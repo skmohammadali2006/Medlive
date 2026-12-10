@@ -147,4 +147,30 @@ begin
 end;
 $migration$;
 
+-- The anonymous directory view must enforce the same lifecycle rule as the
+-- table policies and search RPC. A verified but deactivated doctor is not public.
+create or replace view public.verified_doctor_directory
+with (security_invoker = true)
+as
+select
+  p.id,
+  p.full_name,
+  p.avatar_path,
+  p.bio,
+  p.years_experience,
+  s.specialty,
+  a.locality,
+  a.city,
+  a.state,
+  a.country_code
+from public.doctor_profiles p
+join public.doctor_specialties s on s.doctor_id = p.id
+left join public.doctor_service_areas a on a.doctor_id = p.id
+where p.verification_status = 'verified'
+  and p.account_status = 'active'
+  and p.is_accepting_requests = true;
+
+revoke all on public.verified_doctor_directory from public;
+grant select on public.verified_doctor_directory to anon, authenticated;
+
 notify pgrst, 'reload schema';
