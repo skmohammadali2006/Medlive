@@ -171,8 +171,7 @@ export async function sendAdminFcmPush(
   if (tokens.length === 0) {
     return {
       configured: true, targets: 0, sent: 0, failed: 0,
-      truncated: moreRecipients,
-      nextOffset: moreRecipients ? pageOffset + rows.length : null,
+      ...(moreRecipients ? { truncated: true, nextOffset: pageOffset + rows.length } : {}),
     };
   }
 
@@ -246,7 +245,6 @@ export async function sendAdminFcmPush(
     targets: tokens.length,
     sent,
     failed,
-    truncated: moreRecipients,
-    nextOffset: moreRecipients ? pageOffset + rows.length : null,
+    ...(moreRecipients ? { truncated: true, nextOffset: pageOffset + rows.length } : {}),
   };
 }
