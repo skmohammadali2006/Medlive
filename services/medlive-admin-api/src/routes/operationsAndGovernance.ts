@@ -1159,16 +1159,28 @@ async function syncAppConfigToDoctor(
       .catch(() => []);
     preservedNotifications = existingRows[0]?.config?.recent_notifications;
   }
-  const safePublicNotifications = Array.isArray(preservedNotifications)
-    ? (preservedNotifications as Array<Record<string, unknown>>).filter((item) =>
-        item &&
-        !["single_patient", "single_doctor"].includes(String(item.audience ?? "")) &&
-        !item.target_user_id
-      )
+  const safeNotification = (item: unknown): item is Record<string, unknown> =>
+    Boolean(
+      item &&
+      typeof item === "object" &&
+      !["single_patient", "single_doctor"].includes(String((item as Record<string, unknown>).audience ?? "")) &&
+      !(item as Record<string, unknown>).target_user_id
+    );
+  const previousPublic = Array.isArray(preservedNotifications)
+    ? preservedNotifications.filter(safeNotification)
     : [];
-  const mergedConfig = safePublicNotifications.length > 0
-    ? { recent_notifications: safePublicNotifications, ...config }
-    : config;
+  const incomingPublic = Array.isArray(config.recent_notifications)
+    ? config.recent_notifications.filter(safeNotification)
+    : [];
+  const notificationById = new Map<string, Record<string, unknown>>();
+  for (const item of [...incomingPublic, ...previousPublic]) {
+    const id = String(item.id ?? "");
+    if (id && !notificationById.has(id)) notificationById.set(id, item);
+  }
+  const mergedConfig = {
+    ...config,
+    recent_notifications: Array.from(notificationById.values()).slice(0, 15),
+  };
   await ctx.clients.doctor
     .upsert(
       "app_remote_configs",
