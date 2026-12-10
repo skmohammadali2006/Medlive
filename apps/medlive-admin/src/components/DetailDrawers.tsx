@@ -37,6 +37,7 @@ export function PatientDetailDrawer({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [unlockReason, setUnlockReason] = useState("");
+  const [exportApprovalId, setExportApprovalId] = useState<string | null>(null);
   const [pendingModal, setPendingModal] = useState<
     "suspend" | "restrict" | "reactivate" | "delete_request" | "privacy_export" | null
   >(null);
@@ -65,7 +66,8 @@ export function PatientDetailDrawer({
         method: "POST",
         body: JSON.stringify({ reason }),
       });
-      setNotice(`Privacy/clinical data export queued for two-person co-approval (${shortId(res.approval_id)}).`);
+      setExportApprovalId(res.approval_id);
+      setNotice(`PDF export approval queued (${shortId(res.approval_id)}). After a second administrator executes it, select Download PDF again.`);
       return;
     }
 
@@ -83,6 +85,26 @@ export function PatientDetailDrawer({
     );
     await load(false);
     onUpdated?.();
+  };
+
+  const downloadPatientDossier = async () => {
+    if (!data || !canExportSensitive) return;
+    if (!exportApprovalId) {
+      setPendingModal("privacy_export");
+      return;
+    }
+    setError(null);
+    try {
+      const authorization = await apiRequest<{ authorized: boolean }>(`/api/patients/${patientId}/dossier-export`, {
+        method: "POST",
+        body: JSON.stringify({ approval_id: exportApprovalId }),
+      });
+      if (!authorization.authorized) throw new Error("The export authorization could not be confirmed.");
+      downloadPatientDossierPdf(patientId, data);
+      setNotice("Patient PDF dossier downloaded and export recorded in the audit trail.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Patient dossier export was not authorized.");
+    }
   };
 
   const profile = (data?.profile ?? {}) as Record<string, unknown>;
@@ -115,9 +137,9 @@ export function PatientDetailDrawer({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={!data}
-              onClick={() => data && downloadPatientDossierPdf(patientId, data)}
-              title={data?.recordsLocked ? "Downloads loaded patient report (unlock Prescriptions/Medical Records first to include restricted clinical docs)" : "Download complete patient dossier PDF"}
+              disabled={!data || !canExportSensitive}
+              onClick={() => void downloadPatientDossier()}
+              title={!canExportSensitive ? "Requires records.export_sensitive permission" : exportApprovalId ? "Download after the two-person approval has executed" : "Request two-person approval before downloading this dossier"}
             >
               <Download size={14} /> Download PDF
             </button>
@@ -398,6 +420,8 @@ export function DoctorDetailDrawer({
   const [notice, setNotice] = useState<string | null>(null);
   const [verifyModal, setVerifyModal] = useState<"verified" | "rejected" | "under_review" | "suspended" | null>(null);
   const [unlockReason, setUnlockReason] = useState("");
+  const [exportApprovalId, setExportApprovalId] = useState<string | null>(null);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
 
   // Edit operations state
   const [editName, setEditName] = useState("");
@@ -461,6 +485,27 @@ export function DoctorDetailDrawer({
     }
   };
 
+  const canExportSensitive = identity.effectivePermissions.includes("records.export_sensitive");
+  const downloadDoctorDossier = async () => {
+    if (!data || !canExportSensitive) return;
+    if (!exportApprovalId) {
+      setExportModalOpen(true);
+      return;
+    }
+    setError(null);
+    try {
+      const authorization = await apiRequest<{ authorized: boolean }>(`/api/doctors/${doctorId}/dossier-export`, {
+        method: "POST",
+        body: JSON.stringify({ approval_id: exportApprovalId }),
+      });
+      if (!authorization.authorized) throw new Error("The export authorization could not be confirmed.");
+      downloadDoctorDossierPdf(doctorId, data);
+      setNotice("Doctor PDF dossier downloaded and export recorded in the audit trail.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Doctor dossier export was not authorized.");
+    }
+  };
+
   const profile = (data?.profile ?? {}) as Record<string, unknown>;
   const restriction = (data?.restriction ?? { status: "active" }) as { status: string; reason?: string | null };
   const perf = (data?.performance ?? {}) as Record<string, unknown>;
@@ -487,9 +532,9 @@ export function DoctorDetailDrawer({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={!data}
-              onClick={() => data && downloadDoctorDossierPdf(doctorId, data)}
-              title={data?.recordsLocked ? "Downloads loaded doctor report (unlock Clinical Notes/Prescriptions first to include restricted docs)" : "Download complete doctor dossier PDF"}
+              disabled={!data || !canExportSensitive}
+              onClick={() => void downloadDoctorDossier()}
+              title={!canExportSensitive ? "Requires records.export_sensitive permission" : exportApprovalId ? "Download after the two-person approval has executed" : "Request two-person approval before downloading this dossier"}
             >
               <Download size={14} /> Download PDF
             </button>
@@ -670,6 +715,23 @@ export function DoctorDetailDrawer({
         </div>
       </div>
 
+      {exportModalOpen ? (
+        <ReasonActionModal
+          title="Request Doctor Dossier Export"
+          description="A second authorized administrator must execute this request before the PDF can be downloaded."
+          confirmLabel="Queue Export Approval"
+          minReasonLength={6}
+          onClose={() => setExportModalOpen(false)}
+          onConfirm={async (reason) => {
+            const res = await apiRequest<{ approval_id: string }>(`/api/doctors/${doctorId}/dossier-export`, {
+              method: "POST",
+              body: JSON.stringify({ reason }),
+            });
+            setExportApprovalId(res.approval_id);
+            setNotice(`Doctor PDF export approval queued (${shortId(res.approval_id)}). After a second administrator executes it, select Download PDF again.`);
+          }}
+        />
+      ) : null}
       {verifyModal ? (
         <ReasonActionModal
           title={`Set Doctor Status: ${verifyModal}`}
