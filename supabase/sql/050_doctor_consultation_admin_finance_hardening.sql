@@ -16,7 +16,8 @@ declare
   );
   v_internal text := coalesce(current_setting('medlive.internal_dispatch', true), '');
 begin
-  if new.status is not distinct from old.status then
+  if new.status is not distinct from old.status
+     and new.payment_status is not distinct from old.payment_status then
     return new;
   end if;
 
