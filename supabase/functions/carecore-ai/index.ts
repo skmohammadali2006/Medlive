@@ -53,20 +53,46 @@ function normalizeUrgency(raw: unknown): "routine" | "soon" | "urgent" {
   return "routine";
 }
 
+const DOCTOR_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const DOCTOR_SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const DEFAULT_MODEL = "gemini-2.5-flash";
+const DEFAULT_SYSTEM_PROMPT =
+  "Provide safe, concise, evidence-based health education and triage guidance. Never diagnose definitively, never prescribe restricted medicines, and direct emergency red flags to India emergency number 112.";
+
+function serviceHeaders() {
+  return {
+    apikey: DOCTOR_SERVICE_ROLE,
+    Authorization: `Bearer ${DOCTOR_SERVICE_ROLE}`,
+    "Content-Type": "application/json",
+  };
+}
+
+function extractJson(raw: string) {
+  const stripped = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const start = stripped.indexOf("{");
+  const end = stripped.lastIndexOf("}");
+  return start >= 0 && end > start ? stripped.slice(start, end + 1) : stripped;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return reply(405, { error: "Method not allowed." });
 
   const authorization = req.headers.get("Authorization") ?? "";
-  const token = authorization.replace(/^Bearer\s+/i, "").trim();
-  if (!token) return reply(401, { error: "Patient session required." });
+  const patientToken = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (!patientToken || patientToken === authorization) {
+    return reply(401, { error: "Patient session required." });
+  }
 
   const authRes = await fetch(`${PATIENT_URL}/auth/v1/user`, {
-    headers: { apikey: PATIENT_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` },
-  });
-  if (!authRes.ok) return reply(401, { error: "Invalid or expired patient session." });
-  const user = await authRes.json();
-  if (!user?.id) return reply(401, { error: "Unable to verify patient account." });
+    headers: { apikey: PATIENT_PUBLISHABLE_KEY, Authorization: `Bearer ${patientToken}` },
+  }).catch(() => null);
+  if (!authRes?.ok) return reply(401, { error: "Invalid or expired patient session." });
+  const user = await authRes.json().catch(() => null);
+  const patientId = typeof user?.id === "string" ? user.id : "";
+  if (!/^[0-9a-f-]{36}$/i.test(patientId)) {
+    return reply(401, { error: "Unable to verify patient account." });
+  }
 
   let input: Record<string, unknown>;
   try {
@@ -79,154 +105,204 @@ Deno.serve(async (req: Request) => {
   if (!prompt || prompt.length > 2000) {
     return reply(400, { error: "Enter a health question up to 2000 characters." });
   }
-  const appLanguage = typeof input.language === "string" ? input.language.trim() : "en";
+  const appLanguage = typeof input.language === "string" ? input.language.trim().slice(0, 12) : "en";
   const history = Array.isArray(input.history) ? input.history.slice(0, 6) : [];
 
+  if (!DOCTOR_URL || !DOCTOR_SERVICE_ROLE) {
+    return reply(503, { configured: false, error: "CareCore quota service is not configured." });
+  }
+  const configUrl = new URL(`${DOCTOR_URL}/rest/v1/carecore_ai_runtime_config`);
+  configUrl.searchParams.set("singleton", "eq.true");
+  configUrl.searchParams.set("select", "version_num,model_name,system_prompt,rate_limit_per_hour,token_limit_per_hour,is_paused");
+  configUrl.searchParams.set("limit", "1");
+  const configRes = await fetch(configUrl, { headers: serviceHeaders() }).catch(() => null);
+  if (!configRes?.ok) {
+    console.error("CareCore runtime config query failed", configRes?.status ?? "network");
+    return reply(503, { configured: false, error: "CareCore governance settings could not be loaded." });
+  }
+  const configRows = await configRes.json().catch(() => []);
+  const runtime = Array.isArray(configRows) ? configRows[0] : null;
+  if (!runtime) return reply(503, { configured: false, error: "CareCore runtime configuration is missing." });
+  if (runtime.is_paused === true) {
+    return reply(503, { configured: false, paused: true, error: "CareCore AI is temporarily paused by Medlive administrators." });
+  }
+
+  const configuredModel = String(runtime.model_name ?? DEFAULT_MODEL).trim();
+  const model = configuredModel === "carecore-ai-triage-v1"
+    ? DEFAULT_MODEL
+    : (/^gemini-[a-z0-9][a-z0-9.-]{2,80}$/i.test(configuredModel) ? configuredModel : DEFAULT_MODEL);
   const apiKey = Deno.env.get("GEMINI_API_KEY")?.trim();
   if (!apiKey) {
     return reply(503, {
       configured: false,
-      error: "GEMINI_API_KEY secret is missing in Doctor Supabase Edge Function secrets.",
-      model: "gemini-unconfigured",
+      error: "CareCore AI is not configured. Contact the Medlive administrator.",
+      model,
     });
   }
 
-  const configuredModel =
-    Deno.env.get("GEMINI_AI_MODEL")?.trim() ||
-    Deno.env.get("GEMINI_TRANSCRIBE_MODEL")?.trim() ||
-    "";
-  const model = configuredModel && !configuredModel.startsWith("gemini-2.5")
-    ? configuredModel
-    : "gemini-3.5-flash-lite";
+  const customPrompt = typeof runtime.system_prompt === "string" ? runtime.system_prompt.trim().slice(0, 6000) : "";
+  const systemPrompt = [
+    customPrompt || DEFAULT_SYSTEM_PROMPT,
+    "Mandatory clinical safety rules:",
+    "- Provide education and triage support, not a definitive diagnosis.",
+    "- Never prescribe schedule-H, controlled or restricted medicines.",
+    "- Do not claim certainty when information is incomplete.",
+    "- Tell the patient to call 112 immediately for life-threatening symptoms such as chest pain, stroke signs or severe breathing difficulty.",
+    "- Respond in the same language the patient used (English, Bengali or Hindi). Language hint: " + appLanguage + ".",
+    `Choose the most appropriate specialty only from: ${VALID_SPECIALTIES.join(", ")}.`,
+    "Return strict JSON: {\"response\": string, \"specialty\": string, \"urgency\": \"routine\"|\"soon\"|\"urgent\"}.",
+    "Keep the answer focused, practical and understandable on a mobile screen.",
+  ].join("\n");
+
   const historyBlock = history
-    .map((h: unknown) => {
-      const item = (h ?? {}) as Record<string, unknown>;
-      const q = String(item.user_prompt ?? "").slice(0, 300);
-      const a = String(item.ai_response ?? "").slice(0, 400);
-      return q && a ? `Patient asked: ${q}\nCareCore answered: ${a}` : "";
+    .map((raw: unknown) => {
+      const item = (raw ?? {}) as Record<string, unknown>;
+      const question = String(item.user_prompt ?? "").trim().slice(0, 300);
+      const answer = String(item.ai_response ?? "").trim().slice(0, 500);
+      return question && answer ? `Patient asked: ${question}\nCareCore answered: ${answer}` : "";
     })
     .filter(Boolean)
     .join("\n---\n");
-
-  const systemPrompt = [
-    "You are CareCore AI, Medlive's warm, medically accurate clinical triage health assistant in India.",
-    "Guidelines:",
-    "- Answer the user's specific question directly, thoroughly, and clearly in patient-friendly language.",
-    "- Respond in the SAME language the user typed in (English, বাংলা / Bengali, or हिन्दी / Hindi); if unclear, use language code hint: " + appLanguage + ".",
-    "- Give practical safe home-care guidance, ask 1-2 helpful clarifying things to notice, and clearly list red-flag symptoms (calling 112 immediately if life-threatening like chest pain, stroke signs, or severe breathing difficulty).",
-    "- NEVER prescribe schedule-H/restricted prescription medicines or replace a doctor.",
-    `- Pick the best specialty strictly from: ${VALID_SPECIALTIES.join(", ")}.`,
-    "- Return strict JSON matching: {\"response\": string, \"specialty\": string, \"urgency\": \"routine\"|\"soon\"|\"urgent\"}.",
-    "- Keep response focused (3-6 sentences, easy to read on mobile).",
-  ].join("\n");
-
   const userContent = historyBlock
     ? `Recent conversation context:\n${historyBlock}\n\nNew patient question: ${prompt}`
     : `Patient question: ${prompt}`;
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-
-  const callGemini = async (includeThinkingBudget: boolean) => {
-    const generationConfig: Record<string, unknown> = {
-      temperature: 0.35,
-      responseMimeType: "application/json",
-    };
-    if (includeThinkingBudget) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  const estimatedInputTokens = Math.max(1, Math.ceil((systemPrompt.length + userContent.length) / 4));
+  const quotaRes = await fetch(`${DOCTOR_URL}/rest/v1/rpc/consume_carecore_ai_quota`, {
+    method: "POST",
+    headers: serviceHeaders(),
+    body: JSON.stringify({
+      p_patient_id: patientId,
+      p_request_tokens: estimatedInputTokens,
+      p_reserved_output_tokens: 900,
+      p_model_name: model,
+    }),
+  }).catch(() => null);
+  if (!quotaRes?.ok) {
+    console.error("CareCore quota RPC failed", quotaRes?.status ?? "network");
+    return reply(503, { configured: true, error: "CareCore usage limits could not be verified. Try again shortly.", model });
+  }
+  const quotaRows = await quotaRes.json().catch(() => []);
+  const quota = Array.isArray(quotaRows) ? quotaRows[0] : null;
+  if (!quota?.allowed || typeof quota.usage_event_id !== "string") {
+    if (quota?.reason === "paused") {
+      return reply(503, { configured: false, paused: true, error: "CareCore AI is temporarily paused by Medlive administrators.", model });
     }
-    return await fetch(endpoint, {
+    return reply(429, {
+      configured: true,
+      error: quota?.reason === "token_limit"
+        ? "Your CareCore hourly usage allowance has been reached. Try again later."
+        : "You have reached the CareCore hourly request limit. Try again later.",
+      model,
+      requests_remaining: quota?.requests_remaining ?? 0,
+      tokens_remaining: quota?.tokens_remaining ?? 0,
+    });
+  }
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  let geminiRes: Response;
+  try {
+    geminiRes = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userContent}` }] }],
-        generationConfig,
+        generationConfig: {
+          temperature: 0.35,
+          responseMimeType: "application/json",
+          maxOutputTokens: 900,
+        },
       }),
       signal: AbortSignal.timeout(25000),
     });
-  };
+  } catch {
+    return reply(502, { configured: true, error: "CareCore is temporarily unavailable. Please try again.", model });
+  }
 
-  try {
-    let res = await callGemini(true);
-    if (res.status === 400) {
-      const errPreview = await res.text().catch(() => "");
-      if (/thinking/i.test(errPreview)) {
-        res = await callGemini(false);
-      } else {
-        console.error("CareCore Gemini HTTP error:", res.status, errPreview.slice(0, 240));
-        return reply(502, {
-          configured: true,
-          error: `Gemini API rejected request (${res.status}).`,
-          model,
-        });
-      }
-    }
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      console.error("CareCore Gemini HTTP error:", res.status, detail.slice(0, 240));
-      return reply(502, {
-        configured: true,
-        error: "CareCore is temporarily unavailable. Please try again.",
-        model,
-      });
-    }
-
-    const payload = await res.json();
-    const parts = Array.isArray(payload?.candidates?.[0]?.content?.parts)
-      ? payload.candidates[0].content.parts
-      : [];
-    const raw = parts
-      .filter((p: Record<string, unknown>) => !p?.thought && typeof p?.text === "string")
-      .map((p: Record<string, unknown>) => String(p.text))
-      .join("\n")
-      .trim();
-
-    if (!raw) {
-      return reply(502, { configured: true, error: "Gemini returned an empty response.", model });
-    }
-
-    const stripped = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
-    const jsonStart = stripped.indexOf("{");
-    const jsonEnd = stripped.lastIndexOf("}");
-    const jsonSlice = jsonStart >= 0 && jsonEnd > jsonStart ? stripped.slice(jsonStart, jsonEnd + 1) : stripped;
-
-    let answer = "";
-    let specialtyRaw: unknown = input.specialty_hint ?? "General Medicine";
-    let urgencyRaw: unknown = "routine";
-    try {
-      const parsed = JSON.parse(jsonSlice) as {
-        response?: string;
-        answer?: string;
-        reply?: string;
-        specialty?: string;
-        urgency?: string;
-      };
-      answer = String(parsed.response ?? parsed.answer ?? parsed.reply ?? "").trim();
-      specialtyRaw = parsed.specialty ?? specialtyRaw;
-      urgencyRaw = parsed.urgency ?? urgencyRaw;
-    } catch {
-      const textMatch = stripped.match(/"response"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-      answer = textMatch
-        ? textMatch[1].replace(/\\"/g, "\"").replace(/\\n/g, "\n").trim()
-        : (stripped.startsWith("{") ? "" : stripped);
-    }
-
-    if (!answer) {
-      return reply(502, { configured: true, error: "Gemini response could not be read.", model });
-    }
-
-    return reply(200, {
-      configured: true,
-      response: answer.slice(0, 3500),
-      specialty: normalizeSpecialty(specialtyRaw),
-      urgency: normalizeUrgency(urgencyRaw),
-      model,
-    });
-  } catch (err) {
-    console.error("CareCore AI upstream failure:", err instanceof Error ? err.name : "UnknownError");
+  if (!geminiRes.ok) {
+    const detail = await geminiRes.text().catch(() => "");
+    console.error("CareCore Gemini HTTP error", geminiRes.status, detail.slice(0, 240));
     return reply(502, {
       configured: true,
-      error: "CareCore is temporarily unavailable. Please try again.",
+      error: geminiRes.status === 429
+        ? "CareCore is temporarily rate-limited by its AI provider. Try again shortly."
+        : "CareCore is temporarily unavailable. Please try again.",
       model,
     });
   }
+
+  const payload = await geminiRes.json().catch(() => null);
+  const parts = Array.isArray(payload?.candidates?.[0]?.content?.parts)
+    ? payload.candidates[0].content.parts
+    : [];
+  const raw = parts
+    .filter((part: Record<string, unknown>) => !part?.thought && typeof part?.text === "string")
+    .map((part: Record<string, unknown>) => String(part.text))
+    .join("\n")
+    .trim();
+  if (!raw) return reply(502, { configured: true, error: "Gemini returned an empty response.", model });
+
+  let parsed: { response?: string; answer?: string; reply?: string; specialty?: string; urgency?: string };
+  try {
+    parsed = JSON.parse(extractJson(raw));
+  } catch {
+    console.error("CareCore Gemini response was not valid JSON");
+    return reply(502, { configured: true, error: "CareCore returned an unreadable response. Please try again.", model });
+  }
+
+  const answer = String(parsed.response ?? parsed.answer ?? parsed.reply ?? "").trim();
+  if (!answer) return reply(502, { configured: true, error: "Gemini returned an empty answer.", model });
+  const specialty = normalizeSpecialty(parsed.specialty ?? input.specialty_hint);
+  const urgency = normalizeUrgency(parsed.urgency);
+  const usage = payload?.usageMetadata ?? {};
+  const actualOutputTokens = Number(usage.candidatesTokenCount ?? Math.ceil(answer.length / 4));
+  const finalizeRes = await fetch(`${DOCTOR_URL}/rest/v1/rpc/finalize_carecore_ai_usage`, {
+    method: "POST",
+    headers: serviceHeaders(),
+    body: JSON.stringify({
+      p_usage_event_id: quota.usage_event_id,
+      p_response_tokens: Number.isFinite(actualOutputTokens) ? actualOutputTokens : Math.ceil(answer.length / 4),
+    }),
+  }).catch(() => null);
+  if (!finalizeRes?.ok) {
+    console.error("CareCore usage finalization failed", finalizeRes?.status ?? "network");
+    return reply(503, { configured: true, error: "CareCore usage could not be reconciled safely. Please retry.", model });
+  }
+
+  const logRes = await fetch(`${PATIENT_URL}/functions/v1/carecore-ai-log`, {
+    method: "POST",
+    headers: {
+      apikey: PATIENT_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${patientToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      user_prompt: prompt,
+      ai_response: answer,
+      detected_specialty: specialty,
+      urgency_level: urgency,
+      model_name: model,
+    }),
+    signal: AbortSignal.timeout(12000),
+  }).catch(() => null);
+  if (!logRes?.ok) {
+    const detail = logRes ? await logRes.text().catch(() => "") : "";
+    console.error("CareCore Patient history write failed", detail.slice(0, 220));
+    return reply(502, { configured: true, error: "CareCore answered but the interaction could not be saved to your history. Please retry.", model });
+  }
+  const logPayload = await logRes.json().catch(() => null);
+  if (!logPayload?.log?.id || logPayload.log.patient_id !== patientId) {
+    return reply(502, { configured: true, error: "CareCore interaction could not be verified in your history.", model });
+  }
+
+  return reply(200, {
+    configured: true,
+    response: answer.slice(0, 3500),
+    specialty,
+    urgency,
+    model,
+    log: logPayload.log,
+    requests_remaining: quota.requests_remaining,
+    tokens_remaining: quota.tokens_remaining,
+  });
 });
