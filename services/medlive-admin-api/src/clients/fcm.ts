@@ -17,6 +17,7 @@ export interface AdminPushInput {
   body: string;
   channel?: "medlive_calls" | "medlive_updates";
   data?: Record<string, string>;
+  offset?: number;
 }
 
 export interface AdminPushResult {
@@ -24,6 +25,8 @@ export interface AdminPushResult {
   targets: number;
   sent: number;
   failed: number;
+  truncated?: boolean;
+  nextOffset?: number | null;
 }
 
 let cachedToken: { token: string; expiresAtMs: number; projectId: string } | null = null;
@@ -132,9 +135,14 @@ export async function sendAdminFcmPush(
     return { configured: Boolean(sa), targets: 0, sent: 0, failed: 0 };
   }
 
+  const pageLimit = 700;
+  const pageOffset = Number.isSafeInteger(input.offset) && Number(input.offset) >= 0
+    ? Math.min(Number(input.offset), 10_000_000)
+    : 0;
   const query: Record<string, string> = {
     select: "fcm_token",
-    limit: "1000",
+    limit: String(pageLimit),
+    offset: String(pageOffset),
   };
   if (input.appTarget !== "all") {
     query.app_target = `eq.${input.appTarget}`;
@@ -149,10 +157,23 @@ export async function sendAdminFcmPush(
     query.user_id = `in.(${cleanIds.join(",")})`;
   }
 
-  const rows = await clients.doctor.select<{ fcm_token: string }>("device_push_tokens", query).catch(() => []);
+  const rows = await clients.doctor.select<{ fcm_token: string }>("device_push_tokens", query);
+  let moreRecipients = false;
+  if (rows.length === pageLimit) {
+    const probe = await clients.doctor.select<{ fcm_token: string }>("device_push_tokens", {
+      ...query,
+      limit: "1",
+      offset: String(pageOffset + rows.length),
+    });
+    moreRecipients = probe.length > 0;
+  }
   const tokens = Array.from(new Set(rows.map((r) => r.fcm_token).filter(Boolean)));
   if (tokens.length === 0) {
-    return { configured: true, targets: 0, sent: 0, failed: 0 };
+    return {
+      configured: true, targets: 0, sent: 0, failed: 0,
+      truncated: moreRecipients,
+      nextOffset: moreRecipients ? pageOffset + rows.length : null,
+    };
   }
 
   const accessToken = await getOAuthAccessToken(sa);
@@ -210,6 +231,8 @@ export async function sendAdminFcmPush(
             errText.includes("registration-token-not-registered")
           ) {
             await clients.doctor.delete("device_push_tokens", { fcm_token: `eq.${fcmToken}` }).catch(() => undefined);
+          } else {
+            console.error("Admin FCM v1 send rejected", res.status, errText.slice(0, 220));
           }
         } catch {
           failed += 1;
@@ -218,5 +241,12 @@ export async function sendAdminFcmPush(
     );
   }
 
-  return { configured: true, targets: tokens.length, sent, failed };
+  return {
+    configured: true,
+    targets: tokens.length,
+    sent,
+    failed,
+    truncated: moreRecipients,
+    nextOffset: moreRecipients ? pageOffset + rows.length : null,
+  };
 }
