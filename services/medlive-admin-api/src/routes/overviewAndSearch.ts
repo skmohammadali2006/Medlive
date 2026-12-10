@@ -18,60 +18,102 @@ overviewRoutes.get("/overview", async (c) => {
   await enforcePermission(ctx, "overview.view", { action: "overview.view", moduleKey: "overview" });
 
   const { patient, doctor, admin } = ctx.clients;
-
-  const now = Date.now();
-  const dayMs = 24 * 60 * 60 * 1000;
-  const trendWindowStart = new Date(now);
-  trendWindowStart.setUTCHours(0, 0, 0, 0);
+  const now = new Date();
+  const todayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const trendWindowStart = new Date(todayStart);
   trendWindowStart.setUTCDate(trendWindowStart.getUTCDate() - 13);
+  const trendWindowEnd = new Date(todayStart);
+  trendWindowEnd.setUTCDate(trendWindowEnd.getUTCDate() + 1);
+  const trendFrom = trendWindowStart.toISOString();
+  const trendTo = trendWindowEnd.toISOString();
 
   const [
-    patientProfiles,
-    walkBalances,
-    aiLogs,
-    doctorProfiles,
-    consultations,
-    completedConsultationsInWindow,
+    patientMetricsRows,
+    patientRegistrationRows,
+    doctorMetricsRows,
+    doctorTrendRows,
+    distributionRows,
+    adminMetricsRows,
+    activeConsultations,
     activeCalls,
-    wallets,
-    doctorLedger,
-    doctorWithdrawals,
-    walkWithdrawals,
     incidents,
-    pendingApprovals,
   ] = await Promise.all([
-    patient.select<{ id: string; created_at: string }>("patient_profiles", { select: "id,created_at", order: "created_at.desc", limit: "1000" }),
-    patient.select<{ coin_balance: number; lifetime_coins_earned: number }>("patient_walk_balances", { select: "coin_balance,lifetime_coins_earned", limit: "1000" }).catch(() => []),
-    patient.select<{ id: string; created_at: string; urgency_level: string }>("carecore_ai_logs", { select: "id,created_at,urgency_level", limit: "500" }).catch(() => []),
-    doctor.select<{ id: string; verification_status: string; is_accepting_requests: boolean; is_online: boolean }>("doctor_profiles", { select: "id,verification_status,is_accepting_requests,is_online:is_accepting_requests", limit: "1000" }),
-    doctor.select<{ id: string; patient_id: string; status: string; payment_status: string; patient_price_paise: number; platform_fee_paise: number; request_type: string; specialty: string | null; created_at: string }>("consultation_requests", {
-      select: "id,patient_id,status,payment_status,patient_price_paise,platform_fee_paise,request_type,specialty,created_at",
+    patient.rpc<Array<{
+      total_patients: number;
+      walk_coins_issued: number;
+      walk_coins_balance: number;
+      carecore_ai_requests: number;
+      carecore_urgent_alerts: number;
+      pending_walk_withdrawals_count: number;
+    }>>("admin_get_overview_metrics", {}),
+    patient.rpc<Array<{ day: string; patient_registrations: number }>>(
+      "admin_get_overview_daily_registrations",
+      { p_from: trendFrom, p_to: trendTo },
+    ),
+    doctor.rpc<Array<{
+      total_doctors: number;
+      verified_doctors: number;
+      pending_doctors: number;
+      rejected_doctors: number;
+      online_doctors: number;
+      consultations_requested: number;
+      consultations_accepted: number;
+      consultations_completed: number;
+      consultations_cancelled: number;
+      consultations_expired: number;
+      active_audio_calls: number;
+      successful_payments: number;
+      failed_or_refunded_payments: number;
+      daily_active_estimate: number;
+      patient_wallet_liability_paise: number;
+      doctor_available_earnings_paise: number;
+      total_platform_revenue_paise: number;
+      gross_transaction_volume_paise: number;
+      pending_doctor_withdrawals_count: number;
+    }>>("admin_get_overview_metrics", {}),
+    doctor.rpc<Array<{
+      day: string;
+      consultation_requests: number;
+      completed_consultations: number;
+      revenue_paise: number;
+      gtv_paise: number;
+    }>>(
+      "admin_get_overview_daily_consultations",
+      { p_from: trendFrom, p_to: trendTo },
+    ),
+    doctor.rpc<Array<{ dimension: string; label: string; value: number }>>(
+      "admin_get_overview_distributions",
+      {},
+    ),
+    admin.rpc<Array<{
+      pending_approvals_count: number;
+      open_incidents_count: number;
+    }>>("admin_get_overview_metrics", {}),
+    doctor.select<Record<string, unknown>>("consultation_requests", {
+      status: "in.(pending,offered,accepted,in_progress)",
+      select: "id,patient_id,doctor_id,status,payment_status,request_type,specialty,created_at",
       order: "created_at.desc",
-      limit: "1000",
+      limit: "12",
     }),
-    doctor.select<{ id: string; completed_at: string; patient_price_paise: number; platform_fee_paise: number }>("consultation_requests", {
-      status: "eq.completed",
-      completed_at: `gte.${trendWindowStart.toISOString()}`,
-      select: "id,completed_at,patient_price_paise,platform_fee_paise",
-      order: "completed_at.desc",
-      limit: "1000",
-    }).catch(() => []),
     doctor.select<{ id: string; consultation_id: string; status: string; started_at: string | null }>("audio_call_sessions", {
+      status: "in.(ringing,connected)",
       select: "id,consultation_id,status,started_at",
       order: "created_at.desc",
-      limit: "100",
-    }).catch(() => []),
-    doctor.select<{ balance_paise: number }>("patient_wallets", { select: "balance_paise", limit: "1000" }).catch(() => []),
-    doctor.select<{ entry_type: string; amount_paise: number }>("doctor_ledger_entries", { select: "entry_type,amount_paise", limit: "1000" }).catch(() => []),
-    doctor.select<{ id: string; status: string; amount_paise: number }>("doctor_withdrawal_requests", { select: "id,status,amount_paise", limit: "200" }).catch(() => []),
-    patient.select<{ id: string; status: string; coins_spent: number }>("patient_walk_withdrawals", { select: "id,status,coins_spent", limit: "200" }).catch(() => []),
+      limit: "10",
+    }),
     admin.select<{ id: string; severity: string; component: string; title: string; status: string; created_at: string }>("admin_incidents", {
       status: "eq.open",
       order: "created_at.desc",
       limit: "20",
-    }).catch(() => []),
-    admin.select<{ id: string }>("admin_approval_requests", { status: "eq.pending", select: "id", limit: "100" }).catch(() => []),
+    }),
   ]);
+
+  const patientMetrics = patientMetricsRows[0];
+  const doctorMetrics = doctorMetricsRows[0];
+  const adminMetrics = adminMetricsRows[0];
+  if (!patientMetrics || !doctorMetrics || !adminMetrics) {
+    throw new Error("One or more overview aggregate RPCs returned no result. Refusing to show sampled or incomplete totals.");
+  }
 
   const trendByDate = new Map<string, {
     date: string;
@@ -81,10 +123,12 @@ overviewRoutes.get("/overview", async (c) => {
     revenuePaise: number;
     gtvPaise: number;
   }>();
-  for (let offset = 13; offset >= 0; offset -= 1) {
-    const date = new Date(now - offset * dayMs).toISOString().slice(0, 10);
-    trendByDate.set(date, {
-      date,
+  for (let offset = 0; offset < 14; offset += 1) {
+    const day = new Date(trendWindowStart);
+    day.setUTCDate(day.getUTCDate() + offset);
+    const key = day.toISOString().slice(0, 10);
+    trendByDate.set(key, {
+      date: key,
       patientRegistrations: 0,
       consultationRequests: 0,
       completedConsultations: 0,
@@ -93,72 +137,24 @@ overviewRoutes.get("/overview", async (c) => {
     });
   }
 
-  for (const patient of patientProfiles) {
-    const date = String(patient.created_at ?? "").slice(0, 10);
-    const point = trendByDate.get(date);
-    if (point) point.patientRegistrations += 1;
+  for (const row of patientRegistrationRows) {
+    const point = trendByDate.get(String(row.day).slice(0, 10));
+    if (point) point.patientRegistrations = Number(row.patient_registrations ?? 0);
   }
-  for (const consultation of consultations) {
-    const requestDate = String(consultation.created_at ?? "").slice(0, 10);
-    const requestPoint = trendByDate.get(requestDate);
-    if (requestPoint) requestPoint.consultationRequests += 1;
+  for (const row of doctorTrendRows) {
+    const point = trendByDate.get(String(row.day).slice(0, 10));
+    if (!point) continue;
+    point.consultationRequests = Number(row.consultation_requests ?? 0);
+    point.completedConsultations = Number(row.completed_consultations ?? 0);
+    point.revenuePaise = Number(row.revenue_paise ?? 0);
+    point.gtvPaise = Number(row.gtv_paise ?? 0);
   }
-  for (const consultation of completedConsultationsInWindow) {
-    const completedDate = String(consultation.completed_at ?? "").slice(0, 10);
-    const completedPoint = trendByDate.get(completedDate);
-    if (!completedPoint) continue;
-    completedPoint.completedConsultations += 1;
-    completedPoint.revenuePaise += Number(consultation.platform_fee_paise ?? 0);
-    completedPoint.gtvPaise += Number(consultation.patient_price_paise ?? 0);
-  }
-  const dailyTrends = Array.from(trendByDate.values());
 
-  const countDistribution = (values: string[], fallback = "unknown") => {
-    const counts = new Map<string, number>();
-    for (const raw of values) {
-      const label = String(raw ?? "").trim() || fallback;
-      counts.set(label, (counts.get(label) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .map(([label, value]) => ({ label, value }))
+  const distributionFor = (dimension: string) =>
+    distributionRows
+      .filter((row) => row.dimension === dimension)
+      .map((row) => ({ label: String(row.label ?? "unknown"), value: Number(row.value ?? 0) }))
       .sort((a, b) => b.value - a.value);
-  };
-
-  const doctorVerificationDistribution = countDistribution(
-    doctorProfiles.map((doctor) => doctor.verification_status),
-  );
-  const consultationStatusDistribution = countDistribution(
-    consultations.map((consultation) => consultation.status),
-  );
-  const paymentStatusDistribution = countDistribution(
-    consultations.map((consultation) => consultation.payment_status),
-  );
-
-  // This is a 24-hour active-consultation estimate, not a true app-session DAU metric.
-  const activeTodayPatients = new Set(
-    consultations
-      .filter((x) => {
-        const createdAt = new Date(x.created_at).getTime();
-        return Number.isFinite(createdAt) && now - createdAt <= dayMs;
-      })
-      .map((x) => x.patient_id)
-      .filter(Boolean),
-  ).size;
-
-  const onlineDoctorIds = new Set(doctorProfiles.filter((d) => d.is_online).map((d) => d.id));
-  const verifiedDoctors = doctorProfiles.filter((d) => d.verification_status === "verified").length;
-  const pendingDoctors = doctorProfiles.filter((d) => d.verification_status === "pending" || d.verification_status === "under_review").length;
-  const rejectedDoctors = doctorProfiles.filter((d) => d.verification_status === "rejected").length;
-
-  const totalPatientWalletPaise = wallets.reduce((acc, w) => acc + Number(w.balance_paise ?? 0), 0);
-  const completedConsults = consultations.filter((c) => c.status === "completed");
-  const totalRevenuePaise = completedConsults.reduce((acc, c) => acc + Number(c.platform_fee_paise ?? 0), 0);
-  const grossConsultationPaise = completedConsults.reduce((acc, c) => acc + Number(c.patient_price_paise ?? 0), 0);
-  const doctorEarnedPaise = doctorLedger.filter((l) => l.amount_paise > 0).reduce((a, b) => a + b.amount_paise, 0);
-  const doctorPaidOutPaise = doctorLedger.filter((l) => l.amount_paise < 0).reduce((a, b) => a + Math.abs(b.amount_paise), 0);
-
-  const coinsIssued = walkBalances.reduce((a, w) => a + Number(w.lifetime_coins_earned ?? 0), 0);
-  const coinsBalance = walkBalances.reduce((a, w) => a + Number(w.coin_balance ?? 0), 0);
 
   return c.json({
     dataSources: {
@@ -167,47 +163,48 @@ overviewRoutes.get("/overview", async (c) => {
       doctorConfigured: doctor.isConfigured,
     },
     stats: {
-      totalPatients: patientProfiles.length,
-      dailyActiveEstimate: activeTodayPatients,
-      totalDoctors: doctorProfiles.length,
-      verifiedDoctors,
-      pendingDoctors,
-      rejectedDoctors,
-      onlineDoctors: onlineDoctorIds.size,
-      offlineDoctors: Math.max(0, doctorProfiles.length - onlineDoctorIds.size),
-      consultationsRequested: consultations.length,
-      consultationsAccepted: consultations.filter((c) => c.status === "accepted" || c.status === "in_progress").length,
-      consultationsCompleted: completedConsults.length,
-      consultationsCancelled: consultations.filter((c) => c.status === "cancelled").length,
-      consultationsExpired: consultations.filter((c) => c.status === "expired").length,
-      activeAudioCalls: activeCalls.filter((call) => ["ringing", "connecting", "connected", "reconnecting"].includes(call.status)).length,
-      successfulPayments: consultations.filter((c) => c.payment_status === "paid").length,
-      failedOrRefundedPayments: consultations.filter((c) => c.payment_status === "refunded" || c.payment_status === "failed").length,
-      patientWalletLiabilityPaise: totalPatientWalletPaise,
-      doctorAvailableEarningsPaise: Math.max(0, doctorEarnedPaise - doctorPaidOutPaise),
-      pendingDoctorWithdrawalsCount: doctorWithdrawals.filter((w) => w.status === "requested" || w.status === "processing").length,
-      pendingWalkWithdrawalsCount: walkWithdrawals.filter((w) => w.status === "pending_review").length,
-      totalPlatformRevenuePaise: totalRevenuePaise,
-      grossTransactionVolumePaise: grossConsultationPaise,
-      walkCoinsIssued: coinsIssued,
-      walkCoinsRedeemed: Math.max(0, coinsIssued - coinsBalance),
-      carecoreAiRequests: aiLogs.length,
-      carecoreUrgentAlerts: aiLogs.filter((l) => l.urgency_level === "urgent").length,
-      pendingApprovalsCount: pendingApprovals.length,
+      totalPatients: Number(patientMetrics.total_patients),
+      dailyActiveEstimate: Number(doctorMetrics.daily_active_estimate),
+      totalDoctors: Number(doctorMetrics.total_doctors),
+      verifiedDoctors: Number(doctorMetrics.verified_doctors),
+      pendingDoctors: Number(doctorMetrics.pending_doctors),
+      rejectedDoctors: Number(doctorMetrics.rejected_doctors),
+      onlineDoctors: Number(doctorMetrics.online_doctors),
+      offlineDoctors: Math.max(0, Number(doctorMetrics.total_doctors) - Number(doctorMetrics.online_doctors)),
+      consultationsRequested: Number(doctorMetrics.consultations_requested),
+      consultationsAccepted: Number(doctorMetrics.consultations_accepted),
+      consultationsCompleted: Number(doctorMetrics.consultations_completed),
+      consultationsCancelled: Number(doctorMetrics.consultations_cancelled),
+      consultationsExpired: Number(doctorMetrics.consultations_expired),
+      activeAudioCalls: Number(doctorMetrics.active_audio_calls),
+      successfulPayments: Number(doctorMetrics.successful_payments),
+      failedOrRefundedPayments: Number(doctorMetrics.failed_or_refunded_payments),
+      patientWalletLiabilityPaise: Number(doctorMetrics.patient_wallet_liability_paise),
+      doctorAvailableEarningsPaise: Number(doctorMetrics.doctor_available_earnings_paise),
+      pendingDoctorWithdrawalsCount: Number(doctorMetrics.pending_doctor_withdrawals_count),
+      pendingWalkWithdrawalsCount: Number(patientMetrics.pending_walk_withdrawals_count),
+      totalPlatformRevenuePaise: Number(doctorMetrics.total_platform_revenue_paise),
+      grossTransactionVolumePaise: Number(doctorMetrics.gross_transaction_volume_paise),
+      walkCoinsIssued: Number(patientMetrics.walk_coins_issued),
+      walkCoinsRedeemed: Math.max(0, Number(patientMetrics.walk_coins_issued) - Number(patientMetrics.walk_coins_balance)),
+      carecoreAiRequests: Number(patientMetrics.carecore_ai_requests),
+      carecoreUrgentAlerts: Number(patientMetrics.carecore_urgent_alerts),
+      pendingApprovalsCount: Number(adminMetrics.pending_approvals_count),
+      openIncidentsCount: Number(adminMetrics.open_incidents_count),
     },
     trends: {
       windowDays: 14,
-      sourceSampleLimits: { patientProfiles: 1000, consultations: 1000, completedConsultations: 1000 },
-      daily: dailyTrends,
+      sourceSampleLimits: null,
+      daily: Array.from(trendByDate.values()),
     },
     distributions: {
-      doctorVerification: doctorVerificationDistribution,
-      consultationStatus: consultationStatusDistribution,
-      paymentStatus: paymentStatusDistribution,
+      doctorVerification: distributionFor("doctor_verification"),
+      consultationStatus: distributionFor("consultation_status"),
+      paymentStatus: distributionFor("payment_status"),
     },
     queues: {
-      activeConsultations: consultations.filter((c) => ["pending", "offered", "accepted", "in_progress"].includes(c.status)).slice(0, 12),
-      activeCalls: activeCalls.slice(0, 10),
+      activeConsultations,
+      activeCalls,
       openIncidents: incidents,
     },
   });
