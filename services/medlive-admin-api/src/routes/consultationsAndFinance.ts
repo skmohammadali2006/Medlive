@@ -427,8 +427,8 @@ consultationRoutes.post("/:id/action", async (c) => {
         data: {
           consultation_id: consultationId,
           status: retry.request_status,
-          offer_expires_at: retry.offer_expires_at,
-          attempt_number: retry.attempt_number,
+          offer_expires_at: retry.offer_expires_at ?? "",
+          attempt_number: String(retry.attempt_number),
         },
       }).catch(() => undefined);
       if (current.patient_id) {
@@ -516,14 +516,16 @@ consultationRoutes.post("/:id/action", async (c) => {
         offer_expires_at: assignment.offer_expires_at,
       },
     }).catch(() => undefined);
-    await sendAdminFcmPush(ctx.env, ctx.clients, {
-      appTarget: "medlive_patient",
-      userIds: [current.patient_id],
-      notificationType: "consultation_reassigned",
-      title: "Doctor reassigned",
-      body: `Your consultation has been reassigned to Dr. ${assignment.doctor_name}. The new doctor has been notified.`,
-      data: { consultation_id: consultationId, status: assignment.request_status },
-    }).catch(() => undefined);
+    if (current.patient_id) {
+      await sendAdminFcmPush(ctx.env, ctx.clients, {
+        appTarget: "medlive_patient",
+        userIds: [current.patient_id],
+        notificationType: "consultation_reassigned",
+        title: "Doctor reassigned",
+        body: `Your consultation has been reassigned to Dr. ${assignment.doctor_name}. The new doctor has been notified.`,
+        data: { consultation_id: consultationId, status: assignment.request_status },
+      }).catch(() => undefined);
+    }
 
     return c.json({
       ok: true,
