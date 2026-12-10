@@ -158,8 +158,8 @@ export async function authenticateAdminRequest(
     if (!authUser.id || !email) {
       throw new AuthorizationError(401, "The authenticated account does not have a verified email.");
     }
-    const cloudflareIdentityEmail = (env.CF_ACCESS_IDENTITY_EMAIL ?? "").trim().toLowerCase();
-    const medliveAdminIdentityEmail = (env.ADMIN_IDENTITY_EMAIL ?? "").trim().toLowerCase();
+    const cloudflareIdentityEmail = (env.CF_ACCESS_IDENTITY_EMAIL_SECRET ?? "").trim().toLowerCase();
+    const medliveAdminIdentityEmail = (env.ADMIN_IDENTITY_EMAIL_SECRET ?? "").trim().toLowerCase();
     const explicitlyMappedIdentity =
       Boolean(cloudflareIdentityEmail && medliveAdminIdentityEmail) &&
       accessClaims?.email === cloudflareIdentityEmail &&
@@ -301,9 +301,9 @@ export async function authenticateAdminRequest(
         throw new AuthorizationError(403, "This Cloudflare identity is not bound to the assigned Medlive staff account.");
       }
     } else {
-      const configuredAccessEmail = (env.CF_ACCESS_IDENTITY_EMAIL ?? "").trim().toLowerCase();
-      const configuredAdminEmail = (env.ADMIN_IDENTITY_EMAIL ?? "").trim().toLowerCase();
-      const configuredAccessSubject = (env.CF_ACCESS_IDENTITY_SUB ?? "").trim();
+      const configuredAccessEmail = (env.CF_ACCESS_IDENTITY_EMAIL_SECRET ?? "").trim().toLowerCase();
+      const configuredAdminEmail = (env.ADMIN_IDENTITY_EMAIL_SECRET ?? "").trim().toLowerCase();
+      const configuredAccessSubject = (env.CF_ACCESS_IDENTITY_SUB_SECRET ?? "").trim();
       const explicitlyPinnedOwner =
         admin.role_key === "owner_root" &&
         Boolean(configuredAccessEmail && configuredAdminEmail && configuredAccessSubject) &&
