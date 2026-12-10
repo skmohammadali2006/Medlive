@@ -250,6 +250,7 @@ export interface ApprovalRequestRecord {
   approved_by: string | null;
   status: "pending" | "approved" | "rejected" | "executed" | "failed" | "expired";
   decision_note: string | null;
+  expires_at: string;
   created_at: string;
   decided_at: string | null;
   executed_at: string | null;
