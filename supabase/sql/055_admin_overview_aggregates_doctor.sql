@@ -1,0 +1,104 @@
+-- 055: Exact Admin overview metrics and 14-day consultation trends.
+-- Apply only to the Medlive Doctor Supabase project.
+
+create or replace function public.admin_get_overview_metrics()
+returns table(
+  total_doctors bigint,
+  verified_doctors bigint,
+  pending_doctors bigint,
+  rejected_doctors bigint,
+  online_doctors bigint,
+  consultations_requested bigint,
+  consultations_accepted bigint,
+  consultations_completed bigint,
+  consultations_cancelled bigint,
+  consultations_expired bigint,
+  active_audio_calls bigint,
+  successful_payments bigint,
+  failed_or_refunded_payments bigint,
+  daily_active_estimate bigint,
+  patient_wallet_liability_paise bigint,
+  doctor_available_earnings_paise bigint,
+  pending_doctor_withdrawals_count bigint
+)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if coalesce(nullif(current_setting('role', true), ''), current_setting('request.jwt.claim.role', true), '') <> 'service_role' then
+    raise exception 'Service role required for Admin overview metrics';
+  end if;
+
+  return query
+  select
+    (select count(*)::bigint from public.doctor_profiles),
+    (select count(*)::bigint from public.doctor_profiles where verification_status = 'verified'),
+    (select count(*)::bigint from public.doctor_profiles where verification_status in ('pending','under_review')),
+    (select count(*)::bigint from public.doctor_profiles where verification_status = 'rejected'),
+    (select count(*)::bigint from public.doctor_profiles where is_accepting_requests = true and account_status = 'active'),
+    (select count(*)::bigint from public.consultation_requests),
+    (select count(*)::bigint from public.consultation_requests where status in ('accepted','in_progress')),
+    (select count(*)::bigint from public.consultation_requests where status = 'completed'),
+    (select count(*)::bigint from public.consultation_requests where status = 'cancelled'),
+    (select count(*)::bigint from public.consultation_requests where status = 'expired'),
+    (select count(*)::bigint from public.audio_call_sessions where status in ('ringing','connected')),
+    (select count(*)::bigint from public.consultation_requests where payment_status = 'paid'),
+    (select count(*)::bigint from public.consultation_requests where payment_status in ('refunded','failed')),
+    (select count(distinct patient_id)::bigint
+       from public.consultation_requests
+       where created_at >= now() - interval '24 hours'),
+    (select coalesce(sum(balance_paise),0)::bigint from public.patient_wallets),
+    (select greatest(
+      coalesce(sum(amount_paise) filter (where amount_paise > 0),0)
+      - abs(coalesce(sum(amount_paise) filter (where amount_paise < 0),0)),
+      0
+    )::bigint from public.doctor_ledger_entries),
+    (select count(*)::bigint from public.doctor_withdrawal_requests where status in ('requested','processing'));
+end;
+$$;
+
+revoke all on function public.admin_get_overview_metrics() from public, anon, authenticated;
+grant execute on function public.admin_get_overview_metrics() to service_role;
+
+create or replace function public.admin_get_overview_daily_consultations(
+  p_from timestamptz,
+  p_to timestamptz
+)
+returns table(
+  day date,
+  consultation_requests bigint,
+  completed_consultations bigint,
+  revenue_paise bigint,
+  gtv_paise bigint
+)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if coalesce(nullif(current_setting('role', true), ''), current_setting('request.jwt.claim.role', true), '') <> 'service_role' then
+    raise exception 'Service role required for Admin overview trends';
+  end if;
+  if p_from is null or p_to is null or p_to <= p_from or p_to - p_from > interval '31 days' then
+    raise exception 'Overview trend window must be between 0 and 31 days';
+  end if;
+
+  return query
+  select
+    date_trunc('day', r.created_at at time zone 'UTC')::date,
+    count(*)::bigint,
+    count(*) filter (where r.status = 'completed')::bigint,
+    coalesce(sum(r.platform_fee_paise) filter (where r.status = 'completed'),0)::bigint,
+    coalesce(sum(r.patient_price_paise) filter (where r.status = 'completed'),0)::bigint
+  from public.consultation_requests r
+  where r.created_at >= p_from and r.created_at < p_to
+  group by 1
+  order by 1;
+end;
+$$;
+
+revoke all on function public.admin_get_overview_daily_consultations(timestamptz,timestamptz) from public, anon, authenticated;
+grant execute on function public.admin_get_overview_daily_consultations(timestamptz,timestamptz) to service_role;
+
+notify pgrst, 'reload schema';
