@@ -65,7 +65,7 @@ function decodeJwtPart<T>(part: string): T {
 async function fetchCloudflareAccessJwks(teamDomain: string, forceRefresh = false): Promise<JsonWebKeyWithKid[]> {
   const now = Date.now();
   if (!forceRefresh && jwksCache && now - jwksCache.fetchedAt < JWKS_TTL_MS) return jwksCache.keys;
-  const cleanDomain = teamDomain.replace(/^https?:\\/\\//, "").replace(/\\/+$/, "");
+  const cleanDomain = teamDomain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
   const res = await fetch(`https://${cleanDomain}/cdn-cgi/access/certs`, {
     headers: { Accept: "application/json", ...(forceRefresh ? { "Cache-Control": "no-cache" } : {}) },
   });
