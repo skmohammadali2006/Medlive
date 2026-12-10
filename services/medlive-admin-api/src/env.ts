@@ -4,9 +4,9 @@ export interface Env {
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   CF_ACCESS_MFA_ENFORCED?: string;
-  CF_ACCESS_IDENTITY_EMAIL?: string;
-  ADMIN_IDENTITY_EMAIL?: string;
-  CF_ACCESS_IDENTITY_SUB?: string;
+  CF_ACCESS_IDENTITY_EMAIL_SECRET?: string;
+  ADMIN_IDENTITY_EMAIL_SECRET?: string;
+  CF_ACCESS_IDENTITY_SUB_SECRET?: string;
   ALLOWED_ADMIN_ORIGINS?: string;
 
   // Dedicated 3rd Supabase project: Medlive Admin Control Plane
