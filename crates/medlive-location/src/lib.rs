@@ -989,6 +989,7 @@ pub fn move_task_to_back() -> bool {
     }
 }
 
+#[cfg(target_os = "android")]
 fn parse_device_step_snapshot(raw: &str) -> Result<DeviceStepSnapshot> {
     Ok(serde_json::from_str::<DeviceStepSnapshot>(raw)?)
 }
@@ -1614,7 +1615,6 @@ pub struct GeolocationPlugin;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl GeolocationPlugin {
     fn new() -> Result<Self> { Err(LocationError::UnsupportedPlatform) }
-    fn check_permissions_json(&self) -> Result<String> { Err(LocationError::UnsupportedPlatform) }
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
