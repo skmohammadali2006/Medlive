@@ -49,7 +49,7 @@ jobs:
           node-version: "20"
 
       - name: Install Admin workspace dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Typecheck shared contract, Worker API & Admin Web UI
         run: |
@@ -92,26 +92,20 @@ jobs:
         working-directory: services/medlive-admin-api
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::warning::CLOUDFLARE_API_TOKEN is not configured in GitHub Actions. The Worker bundle was validated but production deployment was skipped."
-            exit 0
+            echo "::error::CLOUDFLARE_API_TOKEN is required for the production Admin API Worker deployment."
+            exit 1
           fi
           pnpm exec wrangler deploy
-      - name: Publish bundle on isolated worker-build branch
+      - name: Verify deployed Admin API health
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
-          GH_TOKEN: ${{ github.token }}
+          ADMIN_API_HEALTH_URL: ${{ secrets.ADMIN_API_HEALTH_URL }}
         run: |
-          BUNDLE="$(find worker-dist -maxdepth 1 -type f -name '*.js' ! -name '*.map' | head -n 1)"
-          test -n "$BUNDLE"
-          cp "$BUNDLE" /tmp/medlive-admin-api.js
-          git checkout --orphan worker-build
-          git rm -rf . || true
-          cp /tmp/medlive-admin-api.js index.js
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add index.js
-          git commit -m "Worker bundle for $GITHUB_SHA"
-          git push --force origin HEAD:refs/heads/worker-build
+          if [ -z "$ADMIN_API_HEALTH_URL" ]; then
+            echo "::error::ADMIN_API_HEALTH_URL is required for post-deployment verification."
+            exit 1
+          fi
+          curl --fail --silent --show-error --retry 8 --retry-all-errors --retry-delay 5 "$ADMIN_API_HEALTH_URL/health"
       - name: Upload Worker bundle
         uses: actions/upload-artifact@v4
         with:
