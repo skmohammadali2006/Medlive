@@ -391,9 +391,13 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
         return Response.json([{ id: "appr-1", status: "executed" }]);
       }
 
-      if (url.includes("/rest/v1/doctor_ledger_entries") && method === "POST") {
+      if (url.includes("/rest/v1/rpc/admin_adjust_doctor_ledger") && method === "POST") {
         doctorLedgerInsertCount += 1;
-        return Response.json([{ id: `led-${doctorLedgerInsertCount}` }]);
+        return Response.json([{
+          transaction_id: `led-${doctorLedgerInsertCount}`,
+          doctor_id: "11111111-1111-4111-8111-111111111111",
+          amount_paise: 15000,
+        }]);
       }
 
       return Response.json([]);
