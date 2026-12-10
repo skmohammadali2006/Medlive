@@ -12,7 +12,7 @@ export const consultationRoutes = new Hono<RouteContext>();
 export const financeRoutes = new Hono<RouteContext>();
 
 const ALLOWED_INTERVENTION_TRANSITIONS: Record<string, string[]> = {
-  cancel: ["payment_pending", "pending", "offered", "declined", "accepted", "in_progress"],
+  cancel: ["payment_pending", "pending", "offered", "declined"],
   retry_match: ["pending", "offered", "declined"],
   reassign: ["pending", "offered", "declined"],
   escalate: ["payment_pending", "pending", "offered", "declined", "accepted", "in_progress"],
@@ -337,7 +337,64 @@ consultationRoutes.post("/:id/action", async (c) => {
   let nextStatus = current.status;
   let nextDoctorId = current.doctor_id ?? null;
   if (action === "cancel") {
-    nextStatus = "cancelled";
+    const cancellationRows = await ctx.clients.doctor.rpc<Array<{
+      request_id: string;
+      patient_id: string;
+      doctor_id: string | null;
+      request_status: string;
+      payment_status: string;
+      refunded: boolean;
+    }>>("admin_cancel_consultation", { p_request_id: consultationId });
+    const cancellation = Array.isArray(cancellationRows) ? cancellationRows[0] : undefined;
+    if (!cancellation) return c.json({ error: "Cancellation service did not return a result." }, 502);
+
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "consultation.cancel",
+      moduleKey: "consultations",
+      targetProject: "doctor",
+      targetId: consultationId,
+      previousValue: { status: current.status },
+      newValue: {
+        status: cancellation.request_status,
+        payment_status: cancellation.payment_status,
+        refunded: cancellation.refunded,
+      },
+      reason,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+
+    await sendAdminFcmPush(ctx.env, ctx.clients, {
+      appTarget: "medlive_patient",
+      userIds: [cancellation.patient_id],
+      notificationType: "consultation_cancelled",
+      title: "Consultation cancelled",
+      body: cancellation.refunded
+        ? "Your consultation was cancelled and the wallet debit was refunded."
+        : "Your unaccepted consultation was cancelled. No wallet refund was required.",
+      data: { consultation_id: consultationId, status: "cancelled" },
+    }).catch(() => undefined);
+
+    if (cancellation.doctor_id) {
+      await sendAdminFcmPush(ctx.env, ctx.clients, {
+        appTarget: "medlive_doctor",
+        userIds: [cancellation.doctor_id],
+        notificationType: "consultation_cancelled",
+        title: "Consultation withdrawn",
+        body: "This consultation offer was cancelled by Medlive support.",
+        data: { consultation_id: consultationId, status: "cancelled" },
+      }).catch(() => undefined);
+    }
+
+    return c.json({
+      ok: true,
+      consultation_id: consultationId,
+      previous_status: current.status,
+      new_status: cancellation.request_status,
+      refunded: cancellation.refunded,
+      payment_status: cancellation.payment_status,
+    });
   } else if (action === "retry_match") {
     const retryRows = await ctx.clients.doctor.rpc<Array<{
       request_id: string;
@@ -374,30 +431,78 @@ consultationRoutes.post("/:id/action", async (c) => {
     });
   } else if (action === "reassign") {
     const candidateId = (body.target_doctor_id ?? "").trim();
-    if (!candidateId) {
-      return c.json({ error: "target_doctor_id is required to reassign a consultation." }, 400);
+    if (!/^[0-9a-f-]{36}$/i.test(candidateId)) {
+      return c.json({ error: "A valid target_doctor_id is required to reassign a consultation." }, 400);
     }
-    const docCheck = await ctx.clients.doctor
-      .select<{ id: string; verification_status: string }>("doctor_profiles", {
-        id: `eq.${candidateId}`,
-        select: "id,verification_status",
-        limit: "1",
-      })
-      .catch(() => []);
-    if (!docCheck[0] || docCheck[0].verification_status !== "verified") {
-      return c.json({ error: "Reassignment rejected: target doctor must exist and hold 'verified' status." }, 409);
-    }
-    nextDoctorId = candidateId;
-    nextStatus = "offered";
-  }
 
-  if (nextStatus !== current.status || nextDoctorId !== (current.doctor_id ?? null)) {
-    await ctx.clients.doctor.update(
-      "consultation_requests",
-      { id: `eq.${consultationId}` },
-      { status: nextStatus, doctor_id: nextDoctorId },
-    );
-  }
+    const assignmentRows = await ctx.clients.doctor.rpc<Array<{
+      request_id: string;
+      assigned_doctor_id: string;
+      request_status: string;
+      offer_expires_at: string;
+      attempt_number: number;
+      doctor_name: string;
+    }>>("admin_reassign_consultation", {
+      p_request_id: consultationId,
+      p_doctor_id: candidateId,
+      p_offer_seconds: 30,
+    });
+    const assignment = Array.isArray(assignmentRows) ? assignmentRows[0] : undefined;
+    if (!assignment) return c.json({ error: "Reassignment service did not return an offer." }, 502);
+
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "consultation.reassign",
+      moduleKey: "consultations",
+      targetProject: "doctor",
+      targetId: consultationId,
+      previousValue: { status: current.status, doctor_id: current.doctor_id ?? null },
+      newValue: {
+        status: assignment.request_status,
+        doctor_id: assignment.assigned_doctor_id,
+        attempt_number: assignment.attempt_number,
+        offer_expires_at: assignment.offer_expires_at,
+      },
+      reason,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+
+    await sendAdminFcmPush(ctx.env, ctx.clients, {
+      appTarget: "medlive_doctor",
+      userIds: [assignment.assigned_doctor_id],
+      notificationType: "consultation_offer",
+      title: "New consultation offer",
+      body: "A Medlive support reassignment has been sent to you. Open your Doctor app to respond.",
+      data: {
+        consultation_id: consultationId,
+        status: assignment.request_status,
+        offer_expires_at: assignment.offer_expires_at,
+      },
+    }).catch(() => undefined);
+    await sendAdminFcmPush(ctx.env, ctx.clients, {
+      appTarget: "medlive_patient",
+      userIds: [current.patient_id],
+      notificationType: "consultation_reassigned",
+      title: "Doctor reassigned",
+      body: `Your consultation has been reassigned to Dr. ${assignment.doctor_name}. The new doctor has been notified.`,
+      data: { consultation_id: consultationId, status: assignment.request_status },
+    }).catch(() => undefined);
+
+    return c.json({
+      ok: true,
+      consultation_id: consultationId,
+      previous_status: current.status,
+      new_status: assignment.request_status,
+      assigned_doctor_id: assignment.assigned_doctor_id,
+      doctor_name: assignment.doctor_name,
+      offer_expires_at: assignment.offer_expires_at,
+      attempt_number: assignment.attempt_number,
+    });
+
+
+  // Consultation state and doctor assignment changes are handled by dedicated
+  // service-role RPCs above. Never PATCH status directly from the Admin Worker.
 
   if (action === "escalate") {
     await ctx.clients.admin.insert("admin_incidents", {
