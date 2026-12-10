@@ -404,7 +404,6 @@ export function DoctorDetailDrawer({
   const [editExp, setEditExp] = useState("0");
   const [editMaxConc, setEditMaxConc] = useState("2");
   const [editAccepting, setEditAccepting] = useState(true);
-  const [editOnline, setEditOnline] = useState(false);
   const [editReason, setEditReason] = useState("");
 
   const load = async (unlock = false) => {
@@ -414,12 +413,10 @@ export function DoctorDetailDrawer({
       const res = await apiRequest<Record<string, unknown>>(`/api/doctors/${doctorId}${qs}`);
       setData(res);
       const p = (res.profile ?? {}) as Record<string, unknown>;
-      const avail = (res.availability ?? {}) as Record<string, unknown>;
       setEditName(String(p.full_name ?? ""));
       setEditExp(String(p.years_experience ?? 0));
       setEditMaxConc(String(p.max_concurrent_consultations ?? 2));
       setEditAccepting(Boolean(p.is_accepting_requests));
-      setEditOnline(Boolean(avail.is_online));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load doctor dossier");
     }
@@ -452,7 +449,6 @@ export function DoctorDetailDrawer({
           years_experience: Number(editExp),
           max_concurrent_consultations: Number(editMaxConc),
           is_accepting_requests: editAccepting,
-          is_online: editOnline,
           reason: editReason,
         }),
       });
@@ -567,10 +563,6 @@ export function DoctorDetailDrawer({
                       <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         <input type="checkbox" checked={editAccepting} onChange={(e) => setEditAccepting(e.target.checked)} />
                         Accepting Consultation Requests
-                      </label>
-                      <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <input type="checkbox" checked={editOnline} onChange={(e) => setEditOnline(e.target.checked)} />
-                        Live Online Dispatch Status
                       </label>
                     </div>
                     <input
