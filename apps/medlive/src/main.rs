@@ -353,6 +353,15 @@ fn open_patient_consultation_detail(
     });
 }
 
+fn open_patient_document_url(url: &str) {
+    if medlive_location::open_document(url) {
+        return;
+    }
+    if let Ok(url_literal) = serde_json::to_string(url) {
+        document::eval(&format!("window.location.assign({url_literal});"));
+    }
+}
+
 fn format_doctor_ringing_label(doctor: Option<&MatchedDoctorSummary>) -> String {
     match doctor {
         Some(doc) => match doc.distance_km {
@@ -684,6 +693,8 @@ fn App() -> Element {
     let mut consultation_detail_loading = use_signal(|| false);
     let mut consultation_detail_error = use_signal(|| None::<String>);
     let mut detail_pdf_url = use_signal(|| None::<String>);
+    let mut prescription_opening_id = use_signal(|| None::<String>);
+    let mut patient_completed_celebration = use_signal(|| None::<String>);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
     let mut chat_input = use_signal(String::new);
     let mut chat_loading = use_signal(|| false);
@@ -1385,6 +1396,9 @@ fn App() -> Element {
                             }
 
                             let cid = push.consultation_id.trim().to_string();
+                            if push.notification_type == "consultation_completed" && !cid.is_empty() {
+                                patient_completed_celebration.set(Some(cid.clone()));
+                            }
                             let active_chat = selected_chat_id.peek().clone();
                             let should_navigate = push.tapped || push.notification_type == "incoming_call";
                             if !cid.is_empty() {
@@ -3817,41 +3831,35 @@ fn App() -> Element {
                                                         if rx.pdf_storage_path.is_some() {
                                                             button {
                                                                 class: "ml-button ml-button--primary ml-button--block",
+                                                                disabled: prescription_opening_id() == Some(rx_id.clone()),
                                                                 onclick: move |_| {
                                                                     let client = api.read().as_ref().ok().cloned();
                                                                     let active_session = session();
                                                                     let (doctor_url, doctor_key) = doctor_endpoint_config();
                                                                     let pid = rx_id.clone();
                                                                     consultation_detail_error.set(None);
+                                                                    prescription_opening_id.set(Some(pid.clone()));
                                                                     spawn(async move {
                                                                         if let (Some(client), Some(active_session)) = (client, active_session) {
                                                                             match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &pid).await {
                                                                                 Ok((updated_session, url)) => {
                                                                                     session.set(Some(updated_session));
-                                                                                    detail_pdf_url.set(Some(url));
+                                                                                    open_patient_document_url(&url);
                                                                                 }
                                                                                 Err(err) => consultation_detail_error.set(Some(err.to_string())),
                                                                             }
                                                                         }
+                                                                        prescription_opening_id.set(None);
                                                                     });
                                                                 },
-                                                                {crate::i18n::tr(&language(), "Open Prescription PDF")}
+                                                                if prescription_opening_id() == Some(rx_id.clone()) {
+                                                                    {crate::i18n::tr(&language(), "Opening prescription…")}
+                                                                } else {
+                                                                    {crate::i18n::tr(&language(), "Open Prescription PDF")}
+                                                                }
                                                             }
                                                         }
                                                     }
-                                                }
-                                            }
-                                        }
-                                        if let Some(pdf_url) = detail_pdf_url() {
-                                            div { class: "ml-wallet-bar",
-                                                span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Signed prescription link ready (5 min)")} }
-                                                a {
-                                                    class: "ml-button ml-button--secondary",
-                                                    style: "width:auto;padding:0 14px;",
-                                                    href: "{pdf_url}",
-                                                    target: "_blank",
-                                                    rel: "noopener",
-                                                    {crate::i18n::tr(&language(), "Download / Open PDF")}
                                                 }
                                             }
                                         }
@@ -4731,24 +4739,32 @@ fn App() -> Element {
                                 }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: prescription_opening_id() == Some(prescription_id.clone()),
                                     onclick: move |_| {
                                         let client = api.read().as_ref().ok().cloned();
                                         let active_session = session();
-                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let (doctor_url, doctor_key) = doctor_endpoint_config();
                                         let id = prescription_id.clone();
+                                        health_error.set(None);
+                                        prescription_opening_id.set(Some(id.clone()));
                                         spawn(async move {
                                             if let (Some(client), Some(active_session)) = (client, active_session) {
                                                 match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &id).await {
                                                     Ok((updated_session, url)) => {
                                                         session.set(Some(updated_session));
-                                                        health_document_url.set(Some(url));
+                                                        open_patient_document_url(&url);
                                                     }
                                                     Err(err) => health_error.set(Some(err.to_string())),
                                                 }
                                             }
+                                            prescription_opening_id.set(None);
                                         });
-                                    }, {crate::i18n::tr(&language(), "Open prescription PDF")}
+                                    },
+                                    if prescription_opening_id() == Some(prescription_id.clone()) {
+                                        {crate::i18n::tr(&language(), "Opening prescription…")}
+                                    } else {
+                                        {crate::i18n::tr(&language(), "Open prescription PDF")}
+                                    }
                                 }
                             }
                             }
@@ -6609,6 +6625,90 @@ fn App() -> Element {
                 }
             } else {
                 {auth_page}
+            }
+            if let Some(completed_cid) = patient_completed_celebration() {
+                {
+                    let payment_summary = consultations()
+                        .into_iter()
+                        .find(|row| row.id == completed_cid)
+                        .map(|row| {
+                            if row.payment_status == "refunded" {
+                                format!("₹{:.2} refunded to your MedLive Wallet", f64::from(row.patient_price_paise) / 100.0)
+                            } else if row.payment_status == "paid" {
+                                format!("Consultation payment · ₹{:.2}", f64::from(row.patient_price_paise) / 100.0)
+                            } else {
+                                format!("Payment status · {}", row.payment_status.replace('_', " "))
+                            }
+                        })
+                        .unwrap_or_else(|| "Your consultation has been completed.".to_string());
+                    let target_cid = completed_cid.clone();
+                    rsx! {
+                        div {
+                            class: "ml-celebrate-overlay",
+                            role: "dialog",
+                            "aria-modal": "true",
+                            div { class: "ml-celebrate-card",
+                                div { class: "ml-celebrate-head",
+                                    div { class: "ml-celebrate-badge",
+                                        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+                                            path {
+                                                class: "ml-celebrate-check",
+                                                d: "M5 12.5L9.5 17L19 7.5",
+                                                stroke: "currentColor",
+                                                stroke_width: "2.6",
+                                                stroke_linecap: "round",
+                                                stroke_linejoin: "round",
+                                            }
+                                        }
+                                    }
+                                    div { style: "min-width:0;flex:1;",
+                                        h2 { class: "ml-celebrate-title", "Consultation completed" }
+                                        p { class: "ml-celebrate-sub", "Your doctor has completed your consultation." }
+                                    }
+                                }
+                                div { class: "ml-celebrate-receipt",
+                                    div { class: "ml-celebrate-row",
+                                        span { class: "ml-celebrate-label", "Consultation status" }
+                                        span { class: "ml-celebrate-balance", "Completed" }
+                                    }
+                                    div { class: "ml-celebrate-divider" }
+                                    div { class: "ml-celebrate-row",
+                                        span { class: "ml-celebrate-label", "Payment" }
+                                        span { class: "ml-celebrate-balance", "{payment_summary}" }
+                                    }
+                                    p { class: "ml-small ml-muted", "Your consultation summary, doctor's notes and any issued prescription are available in Consultant Activity." }
+                                }
+                                div { class: "ml-celebrate-actions",
+                                    button {
+                                        class: "ml-button ml-button--secondary",
+                                        onclick: move |_| patient_completed_celebration.set(None),
+                                        "Done"
+                                    }
+                                    button {
+                                        class: "ml-button ml-button--primary",
+                                        onclick: move |_| {
+                                            patient_completed_celebration.set(None);
+                                            open_patient_consultation_detail(
+                                                api.read().as_ref().ok().cloned(),
+                                                session(),
+                                                target_cid.clone(),
+                                                selected,
+                                                selected_chat_id,
+                                                selected_detail_id,
+                                                consultation_detail,
+                                                consultation_detail_loading,
+                                                consultation_detail_error,
+                                                detail_pdf_url,
+                                                session,
+                                            );
+                                        },
+                                        "View consultation"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if delete_modal_open() {
                 div {
