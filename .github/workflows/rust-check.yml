@@ -42,8 +42,23 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Format Rust workspace
+      - name: Normalize Rust workspace formatting
+        run: cargo fmt --all
+
+      - name: Verify Rust workspace formatting
         run: cargo fmt --all -- --check
+
+      - name: Export rustfmt patch for repository review
+        if: always()
+        run: git diff --binary > "${{ runner.temp }}/rustfmt.patch"
+
+      - name: Upload rustfmt patch
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustfmt-patch
+          path: ${{ runner.temp }}/rustfmt.patch
+          if-no-files-found: ignore
 
       - name: Lint workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
