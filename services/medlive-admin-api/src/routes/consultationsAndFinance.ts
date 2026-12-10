@@ -12,10 +12,10 @@ export const consultationRoutes = new Hono<RouteContext>();
 export const financeRoutes = new Hono<RouteContext>();
 
 const ALLOWED_INTERVENTION_TRANSITIONS: Record<string, string[]> = {
-  cancel: ["pending", "offered", "accepted", "searching", "awaiting_payment", "ringing", "requested", "matched"],
-  retry_match: ["pending", "offered", "searching", "unmatched", "timeout", "failed", "requested"],
-  reassign: ["pending", "offered", "searching", "unmatched", "accepted", "matched", "requested"],
-  escalate: ["pending", "offered", "accepted", "in_progress", "searching", "ringing", "in_call", "matched", "awaiting_payment", "requested"],
+  cancel: ["payment_pending", "pending", "offered", "declined", "accepted", "in_progress"],
+  retry_match: ["pending", "offered", "declined"],
+  reassign: ["pending", "offered", "declined"],
+  escalate: ["payment_pending", "pending", "offered", "declined", "accepted", "in_progress"],
 };
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -197,12 +197,12 @@ consultationRoutes.get("/:id", async (c) => {
           .select("doctor_profiles", { id: `eq.${request.doctor_id}`, select: "id,full_name,registration_number,verification_status,is_accepting_requests,created_at", limit: "1" })
           .catch(() => [])
       : Promise.resolve([]),
-    doctor.select("consultation_offers", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "30" }).catch(() => []),
+    doctor.select("doctor_offer_attempts", { consultation_id: cidEq, select: "id,consultation_id,doctor_id,attempt_number,state,offered_at,expires_at,responded_at,created_at", order: "attempt_number.desc", limit: "30" }).catch(() => []),
     doctor.select("doctor_ledger_entries", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
     doctor.select("patient_wallet_transactions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
     doctor.select<Record<string, unknown>>("audio_call_sessions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "10" }).catch(() => []),
-    doctor.select("audio_call_signals", { consultation_id: cidEq, select: "id,sender_role,signal_type,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
-    doctor.select("consultation_messages", { consultation_id: cidEq, select: "id,sender_role,message_type,body,attachment_path,created_at", order: "created_at.asc", limit: "100" }).catch(() => []),
+    doctor.select("audio_call_signals", { consultation_id: cidEq, select: "id,audio_call_session_id,room_id,consultation_id,sender_id,recipient_id,signal_type,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
+    doctor.select("consultation_messages", { consultation_id: cidEq, select: "id,consultation_id,sender_id,message_type,body,storage_path,created_at", order: "created_at.asc", limit: "100" }).catch(() => []),
     doctor.select<Record<string, unknown>>("consultation_location_logs", { consultation_id: cidEq, select: "*", order: "captured_at.desc", limit: "120" }).catch(() => []),
     request.doctor_id
       ? doctor.select<Record<string, unknown>>("doctor_service_areas", { doctor_id: `eq.${request.doctor_id}`, select: "id,locality,city,state,radius_km,latitude,longitude,created_at", limit: "5" }).catch(() => [])
@@ -339,7 +339,39 @@ consultationRoutes.post("/:id/action", async (c) => {
   if (action === "cancel") {
     nextStatus = "cancelled";
   } else if (action === "retry_match") {
-    nextStatus = "searching";
+    const retryRows = await ctx.clients.doctor.rpc<Array<{
+      request_id: string;
+      assigned_doctor_id: string | null;
+      request_status: string;
+      attempt_number: number;
+      offer_expires_at: string | null;
+    }>>("offer_next_doctor", {
+      p_request_id: consultationId,
+      p_offer_seconds: 10,
+    });
+    const retry = Array.isArray(retryRows) ? retryRows[0] : undefined;
+    if (!retry) return c.json({ error: "Matching service did not return a consultation offer." }, 502);
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "consultation.retry_match",
+      moduleKey: "consultations",
+      targetProject: "doctor",
+      targetId: consultationId,
+      previousValue: { status: current.status },
+      newValue: { status: retry.request_status, doctor_id: retry.assigned_doctor_id, attempt_number: retry.attempt_number },
+      reason,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+    return c.json({
+      ok: true,
+      consultation_id: consultationId,
+      previous_status: current.status,
+      new_status: retry.request_status,
+      assigned_doctor_id: retry.assigned_doctor_id,
+      offer_expires_at: retry.offer_expires_at,
+      attempt_number: retry.attempt_number,
+    });
   } else if (action === "reassign") {
     const candidateId = (body.target_doctor_id ?? "").trim();
     if (!candidateId) {
@@ -363,7 +395,7 @@ consultationRoutes.post("/:id/action", async (c) => {
     await ctx.clients.doctor.update(
       "consultation_requests",
       { id: `eq.${consultationId}` },
-      { status: nextStatus, doctor_id: nextDoctorId, updated_at: new Date().toISOString() },
+      { status: nextStatus, doctor_id: nextDoctorId },
     );
   }
 
