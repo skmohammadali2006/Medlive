@@ -1079,7 +1079,7 @@ analyticsRoutes.get("/", async (c) => {
 function safeCsvCell(value: unknown): string {
   let text = value == null ? "" : String(value);
   // Spreadsheet programs may execute formulas in cells beginning with these characters.
-  if (/^[\\s]*[=+\\-@]/.test(text)) text = `'${text}`;
+  if (/^\s*[=+@-]/.test(text)) text = \`'\${text}\`;
   return `"${text.replace(/"/g, '""')}"`;
 }
 
