@@ -3296,13 +3296,6 @@ impl SupabaseClient {
         if online && profile.verification_status != "verified" {
             return Err(SupabaseError::Api("Your professional profile must be verified before you can accept requests.".into()));
         }
-        if online {
-            let (updated_session, windows) = self.list_doctor_availability(&valid_session).await?;
-            if !windows.iter().any(|window| window.is_enabled) {
-                return Err(SupabaseError::Api("Add at least one enabled weekly availability window before going online.".into()));
-            }
-            valid_session = updated_session;
-        }
         let id_filter = format!("eq.{}", valid_session.user.id);
         let response = self.authenticated_headers(
             self.http.patch(self.rest_url("doctor_profiles"))
