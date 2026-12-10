@@ -1184,7 +1184,10 @@ Deno.serve(async (req: Request) => {
         const rows = await patientRows(token, "GET", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}&select=id,storage_path`);
         key = rows?.[0]?.storage_path ?? "";
         if (!key) return response(404, { error: "Medical record not found." });
-        if (!key.startsWith(`patients/${participant.id}/records/`)) {
+        if (!isPatientVaultObjectKey(key, participant.id)) {
+          if (key.startsWith("/") || key.includes("\\") || key.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
+            return response(400, { error: "The legacy medical record reference is invalid." });
+          }
           const downloadUrl = await signLegacyStorageObject(
             PATIENT_URL,
             PATIENT_KEY,
@@ -1200,7 +1203,13 @@ Deno.serve(async (req: Request) => {
         });
         key = rows?.[0]?.storage_path ?? "";
         if (!key) return response(404, { error: "Doctor credential not found." });
-        if (!key.startsWith(`doctors/${participant.id}/credentials/`)) {
+        if (!key.startsWith(`doctors/${participant.id}/credentials/`) ||
+            key.startsWith("/") ||
+            key.includes("\\") ||
+            key.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
+          if (key.startsWith("/") || key.includes("\\") || key.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
+            return response(400, { error: "The legacy doctor credential reference is invalid." });
+          }
           const downloadUrl = await signLegacyStorageObject(
             Deno.env.get("SUPABASE_URL")!,
             DOCTOR_KEY,
@@ -1217,7 +1226,28 @@ Deno.serve(async (req: Request) => {
         const message = rows?.[0];
         if (!message?.consultation_id) return response(404, { error: "Attachment not found." });
         await requireConsultation(message.consultation_id, participant, ["in_progress", "completed"]);
-        key = message.storage_path ?? "";
+        key = typeof message.storage_path === "string" ? message.storage_path : "";
+        const r2Prefix = `consultations/${message.consultation_id}/attachments/`;
+        if (key.startsWith(r2Prefix)) {
+          if (!key.slice(r2Prefix.length) || key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
+            return response(400, { error: "The consultation attachment storage path is invalid." });
+          }
+        } else {
+          if (!key.startsWith(`${message.consultation_id}/`) ||
+              key.startsWith("/") ||
+              key.includes("\\") ||
+              key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
+            return response(400, { error: "The consultation attachment storage path is invalid." });
+          }
+          const legacyUrl = await signLegacyStorageObject(
+            Deno.env.get("SUPABASE_URL")!,
+            DOCTOR_KEY,
+            token,
+            "consultation-attachments",
+            key,
+          );
+          return response(200, { download_url: legacyUrl, expires_in: 300, legacy: true });
+        }
       } else if (kind === "prescription") {
         const rows = await doctorRows("prescriptions", {
           id: `eq.${id}`, select: "id,consultation_id,patient_id,doctor_id,status,pdf_storage_path", limit: "1",
@@ -1237,17 +1267,26 @@ Deno.serve(async (req: Request) => {
 
     if (action === "delete-patient-record") {
       if (participant.role !== "patient") return response(403, { error: "Patient account required." });
-      const id = typeof input.id === "string" ? input.id : "";
-      const rows = await patientRows(token, "GET", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}&select=id,storage_path`);
-      const key = rows?.[0]?.storage_path;
+      const id = typeof input.id === "string" ? input.id.trim() : "";
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return response(400, { error: "A valid medical record ID is required." });
+
+      const rows = await patientRows(
+        token,
+        "GET",
+        `patient_health_records?id=eq.${encodeURIComponent(id)}&patient_id=eq.${encodeURIComponent(participant.id)}&select=id,storage_path`,
+      );
+      const key = typeof rows?.[0]?.storage_path === "string" ? rows[0].storage_path : "";
       if (!key) return response(404, { error: "Medical record not found." });
-      const r2Prefix = `patients/${participant.id}/records/`;
-      if (key.startsWith(r2Prefix) && !key.split("/").includes("..")) {
+
+      if (isPatientVaultObjectKey(key, participant.id)) {
         await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
       } else {
-        // The row was fetched by ID and authenticated patient_id. Legacy keys use the
-        // authenticated Storage API, never the R2 bucket.
-        if (key.startsWith("/") || key.includes("\\\\") || key.split("/").includes("..")) {
+        // Legacy object references must be relative, traversal-free Storage keys.
+        if (
+          key.startsWith("/") ||
+          key.includes("\\") ||
+          key.split("/").some((segment) => !segment || segment === "." || segment === "..")
+        ) {
           return response(400, { error: "The medical record storage reference is invalid." });
         }
         await deleteLegacyStorageObject(
@@ -1258,7 +1297,12 @@ Deno.serve(async (req: Request) => {
           key,
         );
       }
-      await patientRows(token, "DELETE", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}`);
+
+      await patientRows(
+        token,
+        "DELETE",
+        `patient_health_records?id=eq.${encodeURIComponent(id)}&patient_id=eq.${encodeURIComponent(participant.id)}`,
+      );
       await deletePatientVaultIndexRow(id, participant.id);
       return response(200, { deleted: true });
     }
@@ -1324,7 +1368,7 @@ Deno.serve(async (req: Request) => {
         const title = typeof r.title === "string" ? r.title.trim() : "";
         const recordType = typeof r.record_type === "string" ? r.record_type.trim() : "other";
         const storagePath = typeof r.storage_path === "string" ? r.storage_path.trim() : "";
-        if (!/^[0-9a-f-]{36}$/i.test(id) || !title || !storagePath) continue;
+        if (!/^[0-9a-f-]{36}$/i.test(id) || !title || !isPatientVaultObjectKey(storagePath, participant.id)) continue;
         await syncPatientVaultIndexRow({
           id,
           patient_id: participant.id,
@@ -1409,7 +1453,7 @@ Deno.serve(async (req: Request) => {
       const healthVault = await Promise.all(
         Array.from(vaultByPath.values()).map(async (item) => {
           const storagePath = String(item.storage_path ?? "");
-          const downloadUrl = storagePath.startsWith(`patients/${patientId}/records/`)
+          const downloadUrl = isPatientVaultObjectKey(storagePath, patientId)
             ? await signGet(r2, storagePath).catch(() => null)
             : null;
           return { ...item, download_url: downloadUrl };
@@ -1641,6 +1685,10 @@ Deno.serve(async (req: Request) => {
     console.error("r2-files request failed", {
       message,
     });
-    return response(400, { error: message });
+    const clientValidation =
+      /required|invalid|not found|not allowed|Only the assigned|Only a draft|must contain|must be|must have|does not belong|already|expired|not available|upload your own/i.test(message);
+    return response(clientValidation ? 400 : 500, {
+      error: clientValidation ? message : "Private file service is temporarily unavailable.",
+    });
   }
 });
