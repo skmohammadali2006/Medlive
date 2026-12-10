@@ -4,7 +4,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-check-${{ github.ref }}
+  group: rust-check-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 on:
