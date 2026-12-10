@@ -170,30 +170,7 @@ where p.verification_status = 'verified'
   and p.account_status = 'active'
   and p.is_accepting_requests = true;
 
-revoke all on public.verified_doctor_directory from public;
-grant select on public.verified_doctor_directory to anon, authenticated;
-
--- The mobile client also uses this compatibility view when the newer search RPC is unavailable.
-create or replace view public.verified_doctor_directory with (security_invoker = true) as
-select
-  p.id,
-  p.full_name,
-  p.avatar_path,
-  p.bio,
-  p.years_experience,
-  sp.specialty,
-  area.locality,
-  area.city,
-  area.state,
-  area.country_code
-from public.doctor_profiles p
-join public.doctor_specialties sp on sp.doctor_id = p.id
-left join public.doctor_service_areas area on area.doctor_id = p.id
-where p.verification_status = 'verified'
-  and p.account_status = 'active'
-  and p.is_accepting_requests = true;
-
-revoke all on public.verified_doctor_directory from anon, authenticated;
+revoke all on public.verified_doctor_directory from public, anon, authenticated;
 grant select on public.verified_doctor_directory to anon, authenticated;
 
 notify pgrst, 'reload schema';
