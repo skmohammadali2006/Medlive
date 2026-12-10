@@ -1909,13 +1909,24 @@ async function executeApprovedAction(
       if (ledgerType !== "doctor_ledger") {
         throw new AuthorizationError(400, "Unsupported ledger type.");
       }
-      await ctx.clients.doctor.insert("doctor_ledger_entries", {
-        doctor_id: targetId,
-        entry_type: "adjustment",
-        amount_paise: signedPaise,
-        description: `Admin adjustment (${approval.id.slice(0, 8)}): ${approval.reason}`,
+      const rows = await ctx.clients.doctor.rpc<Array<{
+        transaction_id: string;
+        doctor_id: string;
+        amount_paise: number;
+      }>>("admin_adjust_doctor_ledger", {
+        p_doctor_id: targetId,
+        p_adjustment_id: approval.id,
+        p_amount_paise: signedPaise,
+        p_description: `Admin adjustment (${approval.id.slice(0, 8)}): ${approval.reason}`,
       });
-      return { ledger_type: "doctor_ledger", doctor_id: targetId, amount_paise: signedPaise };
+      const result = Array.isArray(rows) ? rows[0] : undefined;
+      if (!result) throw new Error("Idempotent doctor ledger adjustment returned no result.");
+      return {
+        ledger_type: "doctor_ledger",
+        transaction_id: result.transaction_id,
+        doctor_id: result.doctor_id,
+        amount_paise: Number(result.amount_paise),
+      };
     }
 
     case "finance.payout_approve": {
