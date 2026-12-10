@@ -110,7 +110,15 @@ Deno.serve(async (req: Request) => {
   const isPatient = participant.role === "patient" && consultation.patient_id === participant.id;
   const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
   if (!isPatient && !isDoctor) return reply(403, { error: "You are not a participant in this consultation." });
-  if (consultation.status !== "in_progress") return reply(409, { error: "Consultation chat is available only while the consultation is in progress." });
+  const canReadHistory = req.method === "GET" && consultation.status === "completed";
+  const canSendMessage = req.method === "POST" && consultation.status === "in_progress";
+  if (!canReadHistory && !canSendMessage) {
+    return reply(409, {
+      error: req.method === "GET"
+        ? "Consultation chat history is available only for active or completed consultations."
+        : "New messages are available only while the consultation is in progress.",
+    });
+  }
 
   const messagesUrl = new URL(`${doctorUrl}/rest/v1/consultation_messages`);
   messagesUrl.searchParams.set("select", "id,consultation_id,sender_id,message_type,body,storage_path,created_at");
