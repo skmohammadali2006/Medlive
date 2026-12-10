@@ -3828,7 +3828,7 @@ fn App() -> Element {
                                                         if let Some(fu) = rx.follow_up_on.as_ref().filter(|s| !s.trim().is_empty()) {
                                                             p { class: "ml-small ml-muted", {format!("{}: {fu}", crate::i18n::tr(&language(), "Follow-up"))} }
                                                         }
-                                                        if rx.pdf_storage_path.is_some() {
+                                                        if rx.has_pdf {
                                                             button {
                                                                 class: "ml-button ml-button--primary ml-button--block",
                                                                 disabled: prescription_opening_id() == Some(rx_id.clone()),
