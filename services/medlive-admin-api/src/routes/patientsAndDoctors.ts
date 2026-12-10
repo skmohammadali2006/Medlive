@@ -18,7 +18,7 @@ patientRoutes.get("/", async (c) => {
   const statusFilter = (c.req.query("status") ?? "all").trim();
 
   const query: Record<string, string> = {
-    select: "id,full_name,phone,date_of_birth,locality,preferred_language,created_at,updated_at",
+    select: "id,full_name,phone,date_of_birth,locality,preferred_language,created_at",
     order: "created_at.desc",
     limit: "150",
   };
@@ -449,11 +449,16 @@ doctorRoutes.get("/:id", async (c) => {
     doctor.select("doctor_specialties", { doctor_id: didEq }),
     doctor.select("doctor_service_areas", { doctor_id: didEq }),
     doctor.select("doctor_availability", { doctor_id: didEq, order: "weekday.asc", limit: "21" }).catch(() => []),
-    doctor.select("doctor_credentials", { doctor_id: didEq, order: "created_at.desc" }).catch(() => []),
+    doctor.select("doctor_credentials", { doctor_id: didEq, order: "submitted_at.desc" }).catch(() => []),
     doctor.select<{ id: string; status: string }>("consultation_requests", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
     doctor.select<Record<string, unknown>>("doctor_ledger_entries", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
     doctor.select<Record<string, unknown>>("doctor_withdrawal_requests", { doctor_id: didEq, order: "requested_at.desc", limit: "100" }).catch(() => []),
-    doctor.select<Record<string, unknown>>("doctor_bank_payout_details", { doctor_id: didEq, limit: "1" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("doctor_withdrawal_requests", {
+      doctor_id: didEq,
+      select: "id,method,upi_id,bank_beneficiary_name,bank_name,bank_account_number,bank_ifsc_code,created_at,amount_paise,status",
+      order: "created_at.desc",
+      limit: "1",
+    }).catch(() => []),
     doctor.select("support_requests", { user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
     doctor.select("consultation_location_logs", { participant_id: didEq, order: "captured_at.desc", limit: "100" }).catch(() => []),
     admin.select("admin_moderation_reports", { target_user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
@@ -462,23 +467,25 @@ doctorRoutes.get("/:id", async (c) => {
   ]);
 
   const rawBank = bankDetails[0] ?? null;
+  const accountNumber = typeof rawBank?.bank_account_number === "string" ? rawBank.bank_account_number : "";
   const maskedBank = rawBank
     ? {
-        beneficiary_name: rawBank.beneficiary_name ?? null,
+        beneficiary_name: rawBank.bank_beneficiary_name ?? null,
         bank_name: rawBank.bank_name ?? null,
-        ifsc_code: rawBank.ifsc_code ?? null,
+        ifsc_code: rawBank.bank_ifsc_code ?? null,
         upi_id: rawBank.upi_id ?? null,
-        account_number_masked: rawBank.account_number
-          ? `****${String(rawBank.account_number).slice(-4)}`
+        method: rawBank.method ?? null,
+        account_number_masked: accountNumber.length >= 4
+          ? `****${accountNumber.slice(-4)}`
           : null,
-        updated_at: rawBank.updated_at ?? null,
+        updated_at: rawBank.created_at ?? null,
       }
     : null;
   const totalEarnedPaise = ledger
     .filter((l) => l.entry_type === "consultation_credit")
     .reduce((sum, l) => sum + Number(l.amount_paise ?? 0), 0);
   const totalWithdrawnOrPendingPaise = withdrawals
-    .filter((w) => ["pending", "approved", "paid", "processing"].includes(String(w.status ?? "")))
+    .filter((w) => ["requested", "processing", "paid"].includes(String(w.status ?? "")))
     .reduce((sum, w) => sum + Number(w.amount_paise ?? 0), 0);
 
   const completed = consultations.filter((x) => x.status === "completed").length;
