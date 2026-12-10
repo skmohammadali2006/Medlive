@@ -1610,7 +1610,7 @@ securityRoutes.post("/invite", async (c) => {
     inviteId = invite?.id ?? null;
     if (!inviteId) throw new Error("Could not create the one-time invitation record.");
 
-    const redirectTo = `https://admin.skmohammadali.in/?invite_token=${encodeURIComponent(rawToken)}`;
+    const redirectTo = `https://admin.medlive.tech/?invite_token=${encodeURIComponent(rawToken)}`;
     await ctx.clients.admin.inviteAuthUserByEmail(email, { full_name: fullName, role_key: roleKey }, redirectTo);
   } catch (error) {
     if (inviteId) await ctx.clients.admin.delete("admin_invitations", { id: `eq.${inviteId}` }).catch(() => undefined);
