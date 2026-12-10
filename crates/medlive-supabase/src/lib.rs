@@ -349,6 +349,21 @@ pub struct Prescription {
     pub pdf_sha256: Option<String>,
 }
 
+fn deserialize_pdf_availability<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(match value {
+        Value::Bool(available) => available,
+        // Older my-consultations responses returned the private object key.
+        // Treat a non-empty key as availability, but never retain or expose it.
+        Value::String(storage_path) => !storage_path.trim().is_empty(),
+        Value::Null => false,
+        _ => false,
+    })
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatientPrescription {
     pub id: String,
@@ -360,7 +375,11 @@ pub struct PatientPrescription {
     pub status: String,
     pub signed_at: Option<String>,
     pub created_at: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "pdf_storage_path",
+        deserialize_with = "deserialize_pdf_availability"
+    )]
     pub has_pdf: bool,
 }
 
@@ -4228,3 +4247,57 @@ mod tests {
     }
 }
 
+
+
+#[cfg(test)]
+mod patient_prescription_compat_tests {
+    use super::PatientPrescription;
+    use serde_json::json;
+
+    #[test]
+    fn patient_prescription_reads_legacy_storage_path_as_pdf_availability() {
+        let prescription: PatientPrescription = serde_json::from_value(json!({
+            "id": "rx-legacy",
+            "consultation_id": "consultation-1",
+            "diagnosis": null,
+            "medicines": [],
+            "instructions": null,
+            "follow_up_on": null,
+            "status": "signed",
+            "signed_at": null,
+            "created_at": null,
+            "pdf_storage_path": "prescriptions/patient/rx-legacy.pdf"
+        })).expect("legacy prescription payload should deserialize");
+        assert!(prescription.has_pdf);
+    }
+
+    #[test]
+    fn patient_prescription_reads_new_boolean_and_missing_pdf_as_expected() {
+        let with_pdf: PatientPrescription = serde_json::from_value(json!({
+            "id": "rx-current",
+            "consultation_id": "consultation-1",
+            "diagnosis": null,
+            "medicines": [],
+            "instructions": null,
+            "follow_up_on": null,
+            "status": "signed",
+            "signed_at": null,
+            "created_at": null,
+            "has_pdf": true
+        })).expect("current prescription payload should deserialize");
+        assert!(with_pdf.has_pdf);
+
+        let without_pdf: PatientPrescription = serde_json::from_value(json!({
+            "id": "rx-none",
+            "consultation_id": "consultation-1",
+            "diagnosis": null,
+            "medicines": [],
+            "instructions": null,
+            "follow_up_on": null,
+            "status": "signed",
+            "signed_at": null,
+            "created_at": null
+        })).expect("payload without a PDF should deserialize");
+        assert!(!without_pdf.has_pdf);
+    }
+}
