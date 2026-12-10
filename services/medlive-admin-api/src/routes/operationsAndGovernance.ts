@@ -2032,30 +2032,87 @@ async function executeApprovedAction(
     }
 
     case "ai.config_change": {
-      if (p.rollback_version_num) {
+      const publishCareCoreRuntime = async (config: {
+        version_num: number;
+        model_name: string;
+        system_prompt: string;
+        rate_limit_per_hour: number;
+        is_paused: boolean;
+        change_note: string;
+      }) => {
+        const requestedModel = config.model_name.trim();
+        const modelName = /^gemini-[a-z0-9][a-z0-9.-]{2,80}$/i.test(requestedModel)
+          ? requestedModel
+          : "gemini-2.5-flash";
+        await ctx.clients.doctor.upsert(
+          "carecore_ai_runtime_config",
+          {
+            singleton: true,
+            version_num: config.version_num,
+            model_name: modelName,
+            system_prompt: config.system_prompt,
+            rate_limit_per_hour: Math.max(1, Math.min(1000, Math.trunc(config.rate_limit_per_hour))),
+            token_limit_per_hour: 12000,
+            is_paused: config.is_paused,
+            change_note: config.change_note,
+            updated_at: new Date().toISOString(),
+          },
+          "singleton",
+        );
+        return modelName;
+      };
+
+      if (p.rollback_version_num !== undefined && p.rollback_version_num !== null) {
+        const rollbackVersion = Number(p.rollback_version_num);
+        if (!Number.isInteger(rollbackVersion) || rollbackVersion <= 0) {
+          throw new AuthorizationError(400, "Invalid CareCore rollback version.");
+        }
+        const rows = await ctx.clients.admin.select<{
+          version_num: number;
+          model_name: string;
+          system_prompt: string;
+          rate_limit_per_hour: number;
+          is_paused: boolean;
+          change_note: string;
+        }>("admin_ai_prompt_versions", {
+          version_num: `eq.${rollbackVersion}`,
+          select: "version_num,model_name,system_prompt,rate_limit_per_hour,is_paused,change_note",
+          limit: "1",
+        });
+        const config = rows[0];
+        if (!config) throw new AuthorizationError(404, "CareCore rollback version was not found.");
         await ctx.clients.admin.update("admin_ai_prompt_versions", { is_active: "eq.true" }, { is_active: false });
-        await ctx.clients.admin.update("admin_ai_prompt_versions", { version_num: `eq.${p.rollback_version_num}` }, { is_active: true });
-        return { rolled_back_to_version: p.rollback_version_num };
+        await ctx.clients.admin.update("admin_ai_prompt_versions", { version_num: `eq.${rollbackVersion}` }, { is_active: true });
+        const modelName = await publishCareCoreRuntime({
+          ...config,
+          change_note: `Approved rollback to version ${rollbackVersion}: ${approval.reason}`,
+        });
+        return { rolled_back_to_version: rollbackVersion, active_model: modelName, runtime_synced: true };
       }
+
       const latest = await ctx.clients.admin.select<{ version_num: number }>("admin_ai_prompt_versions", {
         select: "version_num",
         order: "version_num.desc",
         limit: "1",
       });
       const nextVer = (latest[0]?.version_num ?? 0) + 1;
-      await ctx.clients.admin.update("admin_ai_prompt_versions", { is_active: "eq.true" }, { is_active: false });
-      await ctx.clients.admin.insert("admin_ai_prompt_versions", {
+      const config = {
         version_num: nextVer,
         model_name: String(p.model_name ?? "gemini-2.5-flash"),
         system_prompt: String(p.system_prompt ?? ""),
         rate_limit_per_hour: Number(p.rate_limit_per_hour ?? 30),
         is_paused: Boolean(p.is_paused),
-        is_active: true,
         change_note: String(p.change_note ?? approval.reason),
+      };
+      await ctx.clients.admin.update("admin_ai_prompt_versions", { is_active: "eq.true" }, { is_active: false });
+      await ctx.clients.admin.insert("admin_ai_prompt_versions", {
+        ...config,
+        is_active: true,
         approval_id: approval.id,
         created_by: approval.requested_by,
       });
-      return { ai_prompt_version: nextVer };
+      const activeModel = await publishCareCoreRuntime(config);
+      return { ai_prompt_version: nextVer, active_model: activeModel, runtime_synced: true };
     }
 
     case "config.pricing_change": {
