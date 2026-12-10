@@ -968,8 +968,8 @@ pub fn ContactPage(
                     for (idx, (q, a)) in faqs.iter().enumerate() {
                         {
                             let is_open = open_faq() == Some(idx);
-                            let q_text = crate::i18n::ui_tr(&language, *q);
-                            let a_text = crate::i18n::ui_tr(&language, *a);
+                            let q_text = crate::i18n::ui_tr(&language, q);
+                            let a_text = crate::i18n::ui_tr(&language, a);
                             rsx! {
                                 div {
                                     key: "{idx}",
