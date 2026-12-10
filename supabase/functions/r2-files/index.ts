@@ -1037,6 +1037,7 @@ Deno.serve(async (req: Request) => {
       if (!key || !(mime in MIME_LIMITS)) return response(400, { error: "Invalid upload metadata." });
 
       let expectedPrefix = "";
+      let attachmentConsultation: Record<string, unknown> | null = null;
       if (kind === "patient_record" && participant.role === "patient") {
         expectedPrefix = `patients/${participant.id}/records/`;
       } else if (kind === "doctor_credential" && participant.role === "doctor") {
@@ -1046,7 +1047,7 @@ Deno.serve(async (req: Request) => {
         expectedPrefix = `doctors/${participant.id}/signatures/`;
       } else if (kind === "consultation_attachment") {
         const consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
-        await requireConsultation(consultationId, participant, ["in_progress"]);
+        attachmentConsultation = await requireConsultation(consultationId, participant, ["in_progress"]);
         expectedPrefix = `consultations/${consultationId}/attachments/`;
       } else {
         return response(403, { error: "You are not allowed to complete this upload." });
@@ -1168,6 +1169,46 @@ Deno.serve(async (req: Request) => {
         throw new Error("Attachment message metadata could not be saved.");
       }
       const message = (await insert.json())?.[0];
+      const doctorUrl = Deno.env.get("SUPABASE_URL");
+      const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+      const recipientId = participant.role === "patient"
+        ? String(attachmentConsultation?.doctor_id ?? "")
+        : String(attachmentConsultation?.patient_id ?? "");
+      if (doctorUrl && serviceRoleKey && recipientId) {
+        await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: serviceRoleKey,
+            Authorization: `Bearer ${serviceRoleKey}`,
+            "x-medlive-internal-key": serviceRoleKey,
+          },
+          body: JSON.stringify({
+            action: "dispatch",
+            app_target: participant.role === "patient" ? "medlive_doctor" : "medlive_patient",
+            user_ids: [recipientId],
+            notification_type: "chat_attachment",
+            channel: "medlive_updates",
+            title: participant.role === "patient" ? "New patient attachment" : "New doctor attachment",
+            body: `A ${messageType === "image" ? "photo" : "document"} was shared in your Medlive consultation.`,
+            data: {
+              consultation_id: consultationId,
+              message_id: String(message?.id ?? ""),
+              message_type: messageType,
+            },
+          }),
+          signal: AbortSignal.timeout(2500),
+        }).then(async (pushRes) => {
+          if (!pushRes.ok) {
+            console.error("Consultation attachment push failed", pushRes.status);
+          }
+        }).catch((err) => {
+          console.error("Consultation attachment push network error", err instanceof Error ? err.name : "UnknownError");
+        });
+      } else {
+        console.warn("Consultation attachment push skipped because Doctor push configuration is missing.");
+      }
+
       return response(201, {
         message: { ...message, attachment_url: await signGet(r2, key) },
         file_size_bytes: verified.size,
