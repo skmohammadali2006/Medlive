@@ -52,11 +52,25 @@ begin
        where created_at >= now() - interval '24 hours'),
     (select coalesce(sum(balance_paise),0)::bigint from public.patient_wallets),
     (select greatest(
-      coalesce(sum(amount_paise) filter (where amount_paise > 0),0)
-      - abs(coalesce(sum(amount_paise) filter (where amount_paise < 0),0)),
+      coalesce((
+        select sum(e.amount_paise)
+        from public.doctor_ledger_entries e
+        where e.amount_paise > 0
+          and e.entry_type <> 'consultation_pending_payment'
+      ),0)
+      - coalesce((
+        select sum(abs(e.amount_paise))
+        from public.doctor_ledger_entries e
+        where e.entry_type = 'payout'
+      ),0)
+      - coalesce((
+        select sum(w.amount_paise)
+        from public.doctor_withdrawal_requests w
+        where w.status in ('requested','processing')
+      ),0),
       0
-    )::bigint from public.doctor_ledger_entries),
-    (select coalesce(sum(platform_fee_paise),0)::bigint from public.consultation_requests where status = 'completed'),
+    )::bigint),
+    (select coalesce(sum(platform_fee_paise),0)::bigint from public.consultation_requests where status = 'completed' and payment_status = 'paid'),
     (select coalesce(sum(patient_price_paise),0)::bigint from public.consultation_requests where status = 'completed'),
     (select count(*)::bigint from public.doctor_withdrawal_requests where status in ('requested','processing'));
 end;
@@ -106,7 +120,7 @@ begin
     select
       date_trunc('day', r.completed_at at time zone 'UTC')::date as day,
       count(*)::bigint as total,
-      coalesce(sum(r.platform_fee_paise),0)::bigint as revenue,
+      coalesce(sum(r.platform_fee_paise) filter (where r.payment_status = 'paid'),0)::bigint as revenue,
       coalesce(sum(r.patient_price_paise),0)::bigint as gtv
     from public.consultation_requests r
     where r.status = 'completed'
