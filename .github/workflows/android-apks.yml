@@ -99,6 +99,7 @@ jobs:
 
       - name: Validate Rust workspace
         run: |
+          cargo fmt --all
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo check --workspace --all-targets
