@@ -1991,10 +1991,16 @@ async function executeApprovedAction(
           appTarget: "medlive_doctor",
           userIds: [String(updatedDoc.doctor_id)],
           notificationType: "withdrawal_update",
-          title: decision === "approve" ? "Doctor Payout Processing" : "Withdrawal Request Declined",
-          body: decision === "approve"
-            ? `Your ${amountText}doctor payout has entered processing.`
-            : `Your ${amountText}withdrawal request was declined: ${approval.reason}`,
+          title: decision === "paid"
+            ? "Doctor Payout Settled"
+            : decision === "approve"
+              ? "Doctor Payout Processing"
+              : "Withdrawal Request Declined",
+          body: decision === "paid"
+            ? `Your ${amountText}doctor payout has been marked paid.`
+            : decision === "approve"
+              ? `Your ${amountText}doctor payout has entered processing.`
+              : `Your ${amountText}withdrawal request was declined: ${approval.reason}`,
           data: { withdrawal_id: payoutId, status: nextStatus },
         }).catch(() => undefined);
       }
