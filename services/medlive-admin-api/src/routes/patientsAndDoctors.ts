@@ -130,6 +130,7 @@ patientRoutes.get("/:id", async (c) => {
   });
 
   const { patient, doctor, admin } = ctx.clients;
+  const canViewAudit = ctx.identity.effectivePermissions.includes("audit.view");
   const pidEq = `eq.${patientId}`;
   const includeRecords = c.req.query("unlock_records") === "true";
   const reason = (c.req.query("reason") ?? "").trim();
@@ -206,7 +207,9 @@ patientRoutes.get("/:id", async (c) => {
     patient.select("patient_favorite_doctors", { patient_id: pidEq, limit: "50" }).catch(() => []),
     doctor.select("consultation_location_logs", { participant_id: pidEq, order: "captured_at.desc", limit: "100" }).catch(() => []),
     admin.select("admin_account_restrictions", { target_project: "eq.patient", user_id: pidEq, limit: "1" }).catch(() => []),
-    admin.select("admin_audit_logs", { target_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
+    canViewAudit
+      ? admin.select("admin_audit_logs", { target_id: pidEq, order: "created_at.desc", limit: "100" })
+      : Promise.resolve([]),
   ]);
 
   return c.json({
@@ -227,7 +230,7 @@ patientRoutes.get("/:id", async (c) => {
     consents,
     favorites,
     locationLogs,
-    auditLogs,
+    auditLogs: canViewAudit ? auditLogs : [],
     records,
     recordsLocked: !includeRecords,
   });
@@ -515,6 +518,7 @@ doctorRoutes.get("/:id", async (c) => {
   });
 
   const { doctor, admin } = ctx.clients;
+  const canViewAudit = ctx.identity.effectivePermissions.includes("audit.view");
   const didEq = `eq.${doctorId}`;
   const includeRecords = c.req.query("unlock_records") === "true";
   const reason = (c.req.query("reason") ?? "").trim();
@@ -583,7 +587,9 @@ doctorRoutes.get("/:id", async (c) => {
     doctor.select("consultation_location_logs", { participant_id: didEq, order: "captured_at.desc", limit: "100" }).catch(() => []),
     admin.select("admin_moderation_reports", { target_user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
     admin.select("admin_account_restrictions", { target_project: "eq.doctor", user_id: didEq, limit: "1" }).catch(() => []),
-    admin.select("admin_audit_logs", { target_id: didEq, order: "created_at.desc", limit: "100" }).catch(() => []),
+    canViewAudit
+      ? admin.select("admin_audit_logs", { target_id: didEq, order: "created_at.desc", limit: "100" })
+      : Promise.resolve([]),
   ]);
 
   const rawBank = bankDetails[0] ?? null;
@@ -636,7 +642,7 @@ doctorRoutes.get("/:id", async (c) => {
     supportTickets,
     locationLogs,
     moderationReports,
-    auditLogs,
+    auditLogs: canViewAudit ? auditLogs : [],
     performance: {
       completedCount: completed,
       acceptanceRatePct: totalOffered > 0 ? Math.round(((totalOffered - declinedOrExpired) / totalOffered) * 100) : 100,
