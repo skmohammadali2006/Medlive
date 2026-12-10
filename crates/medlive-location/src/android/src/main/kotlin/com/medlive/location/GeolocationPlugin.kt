@@ -445,25 +445,56 @@ class GeolocationPlugin(private val activity: Activity) {
     val url = documentUrl?.trim().orEmpty()
     val uri = try { android.net.Uri.parse(url) } catch (_: Exception) { return 0 }
     if (uri.scheme != "https" || uri.host.isNullOrBlank()) return 0
+
+    fun launchDocumentIntent(): Boolean {
+      if (activity.isFinishing || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) {
+        return false
+      }
+      val pdfIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/pdf")
+        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      try {
+        activity.startActivity(pdfIntent)
+        return true
+      } catch (_: Exception) {
+        // Continue to the browser fallback only when no PDF handler can launch.
+      }
+
+      val browserIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      return try {
+        activity.startActivity(browserIntent)
+        true
+      } catch (_: Exception) {
+        false
+      }
+    }
+
+    // Starting an activity is synchronous when already on Android's UI thread.
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      return if (launchDocumentIntent()) 1 else 0
+    }
+
+    // The Rust bridge is synchronous and runs off the UI thread. Wait for the
+    // UI-thread launch result instead of reporting success when merely queued.
+    val launched = AtomicBoolean(false)
+    val latch = CountDownLatch(1)
     return try {
       activity.runOnUiThread {
-        val pdfIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-          setDataAndType(uri, "application/pdf")
-          addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
         try {
-          activity.startActivity(pdfIntent)
+          launched.set(launchDocumentIntent())
         } catch (_: Exception) {
-          try {
-            val browserIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
-              addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            activity.startActivity(browserIntent)
-          } catch (_: Exception) {
-          }
+          launched.set(false)
+        } finally {
+          latch.countDown()
         }
       }
-      1
+      if (latch.await(5L, TimeUnit.SECONDS) && launched.get()) 1 else 0
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      0
     } catch (_: Exception) {
       0
     }
