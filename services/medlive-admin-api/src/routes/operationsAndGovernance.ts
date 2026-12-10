@@ -2137,7 +2137,13 @@ async function executeApprovedAction(
     }
 
     case "records.export_sensitive": {
-      return { export_authorized_for_patient: String(p.patient_id ?? approval.target_id), authorized_at: new Date().toISOString() };
+      if (approval.target_project !== "patient" && approval.target_project !== "doctor") {
+        throw new AuthorizationError(400, "Sensitive export approval target is invalid.");
+      }
+      return {
+        export_authorized_for: { project: approval.target_project, id: approval.target_id },
+        authorized_at: new Date().toISOString(),
+      };
     }
 
     default:
