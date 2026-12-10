@@ -492,34 +492,39 @@ commsRoutes.get("/lookup-users", async (c) => {
   const audience = c.req.query("audience") ?? "single_patient";
   const q = (c.req.query("q") ?? "").trim().replace(/[,%()*]/g, " ");
   const isDoctor = audience === "single_doctor";
+  const client = isDoctor ? ctx.clients.doctor : ctx.clients.patient;
 
-  if (isDoctor) {
-    const query: Record<string, string> = {
-      select: "id,full_name,email,phone,verification_status",
-      order: "created_at.desc",
-      limit: "20",
-    };
-    if (q.length > 0) {
-      query.or = `(full_name.ilike.*${q}*,email.ilike.*${q}*,phone.ilike.*${q}*)`;
-    }
-    const rows = await ctx.clients.doctor
-      .select<{ id: string; full_name?: string; email?: string; phone?: string; verification_status?: string }>("doctor_profiles", query)
-      .catch(() => []);
-    return c.json({ users: rows });
-  }
-
+  // E-mail addresses belong to auth.users, not doctor_profiles or patient_profiles.
+  // Search profile fields that actually exist, then attach the Auth email by user ID.
   const query: Record<string, string> = {
-    select: "id,full_name,email,phone",
+    select: isDoctor
+      ? "id,full_name,phone,verification_status,created_at"
+      : "id,full_name,phone,created_at",
     order: "created_at.desc",
-    limit: "20",
+    limit: "100",
   };
-  if (q.length > 0) {
-    query.or = `(full_name.ilike.*${q}*,email.ilike.*${q}*,phone.ilike.*${q}*)`;
-  }
-  const rows = await ctx.clients.patient
-    .select<{ id: string; full_name?: string; email?: string; phone?: string }>("patient_profiles", query)
-    .catch(() => []);
-  return c.json({ users: rows });
+  if (q.length > 0) query.or = `(full_name.ilike.*${q}*,phone.ilike.*${q}*)`;
+  const profiles = await client.select<{
+    id: string;
+    full_name?: string;
+    phone?: string | null;
+    verification_status?: string;
+  }>(isDoctor ? "doctor_profiles" : "patient_profiles", query);
+
+  const candidates = await Promise.all(profiles.map(async (profile) => {
+    const auth = await client.getAuthUser(profile.id);
+    return {
+      id: profile.id,
+      full_name: profile.full_name ?? null,
+      email: auth?.email ?? null,
+      phone: profile.phone ?? auth?.phone ?? null,
+      ...(isDoctor ? { verification_status: profile.verification_status ?? null } : {}),
+    };
+  }));
+  const filtered = q.includes("@")
+    ? candidates.filter((user) => (user.email ?? "").toLowerCase().includes(q.toLowerCase()))
+    : candidates;
+  return c.json({ users: filtered.slice(0, 20) });
 });
 
 async function dispatchCampaignPayload(
