@@ -105,8 +105,6 @@ fn translate_pair(source: &str) -> Option<(&'static str, &'static str)> {
         "Verified digital prescriptions saved to your Health Vault." => ("सत्यापित डिजिटल प्रिस्क्रिप्शन आपके हेल्थ वॉल्ट में सुरक्षित।", "যাচাইকৃত ডিজিটাল প্রেসক্রিপশন সরাসরি হেলথ ভল্টে সংরক্ষিত।"),
         "Follow up with doctors\nany time" => ("डॉक्टरों से कभी भी\nफ़ॉलो-अप करें", "যেকোনো সময় ডাক্তারের\nফলো-আপ নিন"),
         "CareCore AI guidance, free Q&A & Walk&Earn rewards." => ("CareCore AI सहायता, निःशुल्क प्रश्नोत्तर और Walk&Earn रिवॉर्ड।", "CareCore AI সহায়তা, বিনামূল্যে প্রশ্নোত্তর ও Walk&Earn পুরস্কার।"),
-        "Continue" => ("जारी रखें", "চালিয়ে যান"),
-        "Skip" => ("छोड़ें", "এড়িয়ে যান"),
         "VERIFIED TELEMEDICINE" => ("सत्यापित टेलीमेडिसिन", "যাচাইকৃত টেলিমেডिसिन"),
         "PATIENT PORTAL" => ("रोगी पोर्टल", "রোগী পোর্টাল"),
         "Verified MDs" => ("सत्यापित डॉक्टर", "যাচাইকৃত ডাক্তার"),
