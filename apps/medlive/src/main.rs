@@ -693,7 +693,8 @@ fn App() -> Element {
     let mut consultation_detail_loading = use_signal(|| false);
     let mut consultation_detail_error = use_signal(|| None::<String>);
     let mut detail_pdf_url = use_signal(|| None::<String>);
-    let mut prescription_opening_id = use_signal(|| None::<String>);
+    let mut consultation_detail_prescription_opening_ids = use_signal(Vec::<String>::new);
+    let mut health_vault_prescription_opening_ids = use_signal(Vec::<String>::new);
     let mut patient_completed_celebration = use_signal(|| None::<String>);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
     let mut chat_input = use_signal(String::new);
@@ -3831,14 +3832,18 @@ fn App() -> Element {
                                                         if rx.has_pdf {
                                                             button {
                                                                 class: "ml-button ml-button--primary ml-button--block",
-                                                                disabled: prescription_opening_id() == Some(rx_id.clone()),
+                                                                disabled: consultation_detail_prescription_opening_ids().contains(&rx_id),
                                                                 onclick: move |_| {
                                                                     let client = api.read().as_ref().ok().cloned();
                                                                     let active_session = session();
                                                                     let (doctor_url, doctor_key) = doctor_endpoint_config();
                                                                     let pid = rx_id.clone();
                                                                     consultation_detail_error.set(None);
-                                                                    prescription_opening_id.set(Some(pid.clone()));
+                                                                    let mut opening_ids = consultation_detail_prescription_opening_ids();
+                                                                    if !opening_ids.contains(&pid) {
+                                                                        opening_ids.push(pid.clone());
+                                                                    }
+                                                                    consultation_detail_prescription_opening_ids.set(opening_ids);
                                                                     spawn(async move {
                                                                         if let (Some(client), Some(active_session)) = (client, active_session) {
                                                                             match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &pid).await {
@@ -3849,10 +3854,12 @@ fn App() -> Element {
                                                                                 Err(err) => consultation_detail_error.set(Some(err.to_string())),
                                                                             }
                                                                         }
-                                                                        prescription_opening_id.set(None);
+                                                                        let mut opening_ids = consultation_detail_prescription_opening_ids();
+                                                                        opening_ids.retain(|opening_id| opening_id != &pid);
+                                                                        consultation_detail_prescription_opening_ids.set(opening_ids);
                                                                     });
                                                                 },
-                                                                if prescription_opening_id() == Some(rx_id.clone()) {
+                                                                if consultation_detail_prescription_opening_ids().contains(&rx_id) {
                                                                     {crate::i18n::tr(&language(), "Opening prescription…")}
                                                                 } else {
                                                                     {crate::i18n::tr(&language(), "Open Prescription PDF")}
@@ -4739,14 +4746,18 @@ fn App() -> Element {
                                 }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
-                                    disabled: prescription_opening_id() == Some(prescription_id.clone()),
+                                    disabled: health_vault_prescription_opening_ids().contains(&prescription_id),
                                     onclick: move |_| {
                                         let client = api.read().as_ref().ok().cloned();
                                         let active_session = session();
                                         let (doctor_url, doctor_key) = doctor_endpoint_config();
                                         let id = prescription_id.clone();
                                         health_error.set(None);
-                                        prescription_opening_id.set(Some(id.clone()));
+                                        let mut opening_ids = health_vault_prescription_opening_ids();
+                                        if !opening_ids.contains(&id) {
+                                            opening_ids.push(id.clone());
+                                        }
+                                        health_vault_prescription_opening_ids.set(opening_ids);
                                         spawn(async move {
                                             if let (Some(client), Some(active_session)) = (client, active_session) {
                                                 match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &id).await {
@@ -4757,10 +4768,12 @@ fn App() -> Element {
                                                     Err(err) => health_error.set(Some(err.to_string())),
                                                 }
                                             }
-                                            prescription_opening_id.set(None);
+                                            let mut opening_ids = health_vault_prescription_opening_ids();
+                                            opening_ids.retain(|opening_id| opening_id != &id);
+                                            health_vault_prescription_opening_ids.set(opening_ids);
                                         });
                                     },
-                                    if prescription_opening_id() == Some(prescription_id.clone()) {
+                                    if health_vault_prescription_opening_ids().contains(&prescription_id) {
                                         {crate::i18n::tr(&language(), "Opening prescription…")}
                                     } else {
                                         {crate::i18n::tr(&language(), "Open prescription PDF")}
@@ -6633,14 +6646,27 @@ fn App() -> Element {
                         .find(|row| row.id == completed_cid)
                         .map(|row| {
                             if row.payment_status == "refunded" {
-                                format!("₹{:.2} refunded to your MedLive Wallet", f64::from(row.patient_price_paise) / 100.0)
+                                format!(
+                                    "{} ₹{:.2} {}",
+                                    crate::i18n::tr(&language(), "Refund amount"),
+                                    f64::from(row.patient_price_paise) / 100.0,
+                                    crate::i18n::tr(&language(), "credited to your MedLive Wallet")
+                                )
                             } else if row.payment_status == "paid" {
-                                format!("Consultation payment · ₹{:.2}", f64::from(row.patient_price_paise) / 100.0)
+                                format!(
+                                    "{} · ₹{:.2}",
+                                    crate::i18n::tr(&language(), "Consultation payment"),
+                                    f64::from(row.patient_price_paise) / 100.0
+                                )
                             } else {
-                                format!("Payment status · {}", row.payment_status.replace('_', " "))
+                                format!(
+                                    "{} · {}",
+                                    crate::i18n::tr(&language(), "Payment status"),
+                                    crate::i18n::tr(&language(), row.payment_status.replace('_', " ").as_str())
+                                )
                             }
                         })
-                        .unwrap_or_else(|| "Your consultation has been completed.".to_string());
+                        .unwrap_or_else(|| crate::i18n::tr(&language(), "Your consultation has been completed.").to_string());
                     let target_cid = completed_cid.clone();
                     rsx! {
                         div {
@@ -6662,27 +6688,27 @@ fn App() -> Element {
                                         }
                                     }
                                     div { style: "min-width:0;flex:1;",
-                                        h2 { class: "ml-celebrate-title", "Consultation completed" }
-                                        p { class: "ml-celebrate-sub", "Your doctor has completed your consultation." }
+                                        h2 { class: "ml-celebrate-title", {crate::i18n::tr(&language(), "Consultation completed")} }
+                                        p { class: "ml-celebrate-sub", {crate::i18n::tr(&language(), "Your doctor has completed your consultation.")} }
                                     }
                                 }
                                 div { class: "ml-celebrate-receipt",
                                     div { class: "ml-celebrate-row",
-                                        span { class: "ml-celebrate-label", "Consultation status" }
-                                        span { class: "ml-celebrate-balance", "Completed" }
+                                        span { class: "ml-celebrate-label", {crate::i18n::tr(&language(), "Consultation status")} }
+                                        span { class: "ml-celebrate-balance", {crate::i18n::tr(&language(), "Completed")} }
                                     }
                                     div { class: "ml-celebrate-divider" }
                                     div { class: "ml-celebrate-row",
-                                        span { class: "ml-celebrate-label", "Payment" }
+                                        span { class: "ml-celebrate-label", {crate::i18n::tr(&language(), "Payment")} }
                                         span { class: "ml-celebrate-balance", "{payment_summary}" }
                                     }
-                                    p { class: "ml-small ml-muted", "Your consultation summary, doctor's notes and any issued prescription are available in Consultant Activity." }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your consultation summary, doctor's notes and any issued prescription are available in Consultant Activity.")} }
                                 }
                                 div { class: "ml-celebrate-actions",
                                     button {
                                         class: "ml-button ml-button--secondary",
                                         onclick: move |_| patient_completed_celebration.set(None),
-                                        "Done"
+                                        {crate::i18n::tr(&language(), "Done")}
                                     }
                                     button {
                                         class: "ml-button ml-button--primary",
@@ -6702,7 +6728,7 @@ fn App() -> Element {
                                                 session,
                                             );
                                         },
-                                        "View consultation"
+                                        {crate::i18n::tr(&language(), "View consultation")}
                                     }
                                 }
                             }
