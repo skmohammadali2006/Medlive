@@ -314,7 +314,7 @@ consultationRoutes.post("/:id/action", async (c) => {
   }
 
   const rows = await ctx.clients.doctor
-    .select<{ id: string; status: string; doctor_id?: string | null }>("consultation_requests", {
+    .select<{ id: string; status: string; doctor_id?: string | null; patient_id?: string | null }>("consultation_requests", {
       id: `eq.${consultationId}`,
       select: "id,status,patient_id,doctor_id",
       limit: "1",
@@ -408,6 +408,37 @@ consultationRoutes.post("/:id/action", async (c) => {
     });
     const retry = Array.isArray(retryRows) ? retryRows[0] : undefined;
     if (!retry) return c.json({ error: "Matching service did not return a consultation offer." }, 502);
+
+    const newOfferCreated = Boolean(
+      retry.assigned_doctor_id &&
+      (current.status !== "offered" || String(current.doctor_id ?? "") !== String(retry.assigned_doctor_id)),
+    );
+    if (newOfferCreated && retry.assigned_doctor_id) {
+      await sendAdminFcmPush(ctx.env, ctx.clients, {
+        appTarget: "medlive_doctor",
+        userIds: [retry.assigned_doctor_id],
+        notificationType: "consultation_offer",
+        title: "New consultation offer",
+        body: "A consultation has been returned to matching and is waiting for your response.",
+        data: {
+          consultation_id: consultationId,
+          status: retry.request_status,
+          offer_expires_at: retry.offer_expires_at,
+          attempt_number: retry.attempt_number,
+        },
+      }).catch(() => undefined);
+      if (current.patient_id) {
+        await sendAdminFcmPush(ctx.env, ctx.clients, {
+          appTarget: "medlive_patient",
+          userIds: [current.patient_id],
+          notificationType: "consultation_matching",
+          title: "Finding your doctor",
+          body: "Medlive has sent your consultation to another available doctor.",
+          data: { consultation_id: consultationId, status: retry.request_status },
+        }).catch(() => undefined);
+      }
+    }
+
     await recordAuditLog(ctx.clients, {
       admin: ctx.identity.admin,
       action: "consultation.retry_match",
@@ -428,6 +459,7 @@ consultationRoutes.post("/:id/action", async (c) => {
       assigned_doctor_id: retry.assigned_doctor_id,
       offer_expires_at: retry.offer_expires_at,
       attempt_number: retry.attempt_number,
+      notified_doctor: newOfferCreated,
     });
   } else if (action === "reassign") {
     const candidateId = (body.target_doctor_id ?? "").trim();
