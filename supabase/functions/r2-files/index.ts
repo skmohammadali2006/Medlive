@@ -607,7 +607,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       y: 151.25,
       width: watermarkWidth,
       height: watermarkHeight,
-      opacity: 0.13,
+      opacity: 0.045,
     });
 
     // Only the wordmark appears in the top-left, with no icon or website text.
@@ -638,60 +638,27 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       color: indigo100,
     });
 
-    // Patient demographics are resolved from Patient Supabase at issue time.
-    drawUnicodeText(target, "Patient's Name:", {
-      x: 31, y: pageHeight - 229, size: 11.5, font: bold, color: crimson,
+    // Patient details follow a simple prescription-style reading order.
+    // Keep these as plain text lines rather than a grid or bordered data table.
+    drawUnicodeText(target, `Patient: ${patientName}`, {
+      x: 36, y: pageHeight - 148, size: 10.5, font: bold, color: slate900,
     });
-    drawUnicodeText(target, patientName, {
-      x: 122, y: pageHeight - 229, size: 10.5, font: bold, color: slate900,
+    drawUnicodeText(target, `Date: ${issuedDateLabel}`, {
+      x: 36, y: pageHeight - 166, size: 9, font, color: slate900,
     });
-    target.drawLine({
-      start: { x: 120, y: pageHeight - 237 },
-      end: { x: 405, y: pageHeight - 237 },
-      thickness: 0.65,
-      color: indigo100,
+    drawUnicodeText(target, `Age / DOB: ${patientAgeText}`, {
+      x: 36, y: pageHeight - 183, size: 8.6, font, color: slate900,
     });
-    drawUnicodeText(target, "Date:", {
-      x: 415, y: pageHeight - 229, size: 11.5, font: bold, color: crimson,
-    });
-    drawUnicodeText(target, issuedDateLabel, {
-      x: 463, y: pageHeight - 229, size: 9.3, font: bold, color: slate900,
-    });
-    target.drawLine({
-      start: { x: 462, y: pageHeight - 237 },
-      end: { x: pageWidth - 24, y: pageHeight - 237 },
-      thickness: 0.65,
-      color: indigo100,
-    });
-
-    drawUnicodeText(target, "Address:", {
-      x: 31, y: pageHeight - 265, size: 11.5, font: bold, color: crimson,
-    });
-    drawUnicodeText(target, patientAddress.slice(0, 58), {
-      x: 92, y: pageHeight - 265, size: 8.6, font, color: slate900,
-    });
-    target.drawLine({
-      start: { x: 90, y: pageHeight - 273 },
-      end: { x: 388, y: pageHeight - 273 },
-      thickness: 0.65,
-      color: indigo100,
-    });
-    drawUnicodeText(target, "Age:", {
-      x: 393, y: pageHeight - 265, size: 11.5, font: bold, color: crimson,
-    });
-    drawUnicodeText(target, patientAgeText.slice(0, 29), {
-      x: 433, y: pageHeight - 265, size: 7.3, font, color: slate900,
-    });
-    target.drawLine({
-      start: { x: 432, y: pageHeight - 273 },
-      end: { x: pageWidth - 24, y: pageHeight - 273 },
-      thickness: 0.65,
-      color: indigo100,
+    const addressLines = wrapLines(`Address: ${patientAddress}`, 8.2, pageWidth - 72, false).slice(0, 2);
+    addressLines.forEach((line, index) => {
+      drawUnicodeText(target, line, {
+        x: 36, y: pageHeight - 200 - index * 12, size: 8.2, font, color: slate900,
+      });
     });
 
     if (isContinuation) {
-      drawUnicodeText(target, `CONTINUED PRESCRIPTION | RX-${rxShortId} | ${patientName}`, {
-        x: margin, y: pageHeight - 300, size: 7.2, font: bold, color: crimson,
+      drawUnicodeText(target, `Continued prescription · RX-${rxShortId} · ${patientName}`, {
+        x: margin, y: pageHeight - 240, size: 7.8, font: bold, color: crimson,
       });
     }
   };
@@ -703,151 +670,105 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     drawPageFrameAndHeader(page, true);
   };
 
-  const sectionHeader = (title: string, badge = "", accent = indigo700, pillBg = indigo50) => {
-    if (y < 130) addPage();
-    page.drawRectangle({
-      x: margin, y: y - 7, width: contentWidth, height: 22,
-      color: pillBg, borderColor: border, borderWidth: 0.5,
-    });
-    page.drawRectangle({ x: margin, y: y - 7, width: 4, height: 22, color: accent });
-    drawUnicodeText(page, clean(title).toUpperCase(), { x: margin + 12, y: y + 1, size: 8.2, font: bold, color: accent });
-    if (badge) {
-      const bText = clean(badge);
-      const bWidth = bold.widthOfTextAtSize(bText, 7.2) + 14;
-      page.drawRectangle({
-        x: pageWidth - margin - bWidth - 6, y: y - 3, width: bWidth, height: 14,
-        color: white, borderColor: accent, borderWidth: 0.6,
-      });
-      drawUnicodeText(page, bText, {
-        x: pageWidth - margin - bWidth + 1, y: y + 1.5, size: 7.2, font: bold, color: accent,
-      });
-    }
-    y -= 28;
+  // Render the prescription as a conventional single-column clinical document.
+  // There are no medicine tables, boxed panels, section cards or multi-column content.
+  y = pageHeight - 258;
+
+  const ensureRoom = (height = 16) => {
+    if (y - height < 170) addPage();
   };
 
-  // Start clinical content beneath the patient name, address, date and age rows.
-  y = pageHeight - 292;
-
-  // Presenting Symptoms + Clinical Diagnosis Card
-  sectionHeader("Clinical Assessment & Diagnosis", "VERIFIED CONSULTATION", crimson, crimson50);
-  const symText = clean(consultation.symptoms_summary || "").trim();
-  const diagLines = wrapLines(prescription.diagnosis || "General Clinical Consultation", 11, contentWidth - 28, true);
-  const symLines = symText ? wrapLines(`Chief Concern: ${symText}`, 8.6, contentWidth - 28, false) : [];
-  const diagBoxH = Math.max(38, diagLines.length * 14.5 + (symLines.length ? symLines.length * 12 + 8 : 0) + 16);
-  if (y - diagBoxH < 92) addPage();
-  page.drawRectangle({
-    x: margin, y: y - diagBoxH + 10, width: contentWidth, height: diagBoxH,
-    color: white, borderColor: border, borderWidth: 0.8,
-  });
-  page.drawRectangle({
-    x: margin, y: y - diagBoxH + 10, width: 3.5, height: diagBoxH, color: crimson,
-  });
-  let diagY = y - 6;
-  for (const dl of diagLines) {
-    drawUnicodeText(page, dl, { x: margin + 14, y: diagY, size: 11, font: bold, color: slate900 });
-    diagY -= 14.5;
-  }
-  if (symLines.length > 0) {
-    diagY -= 4;
-    for (const sl of symLines) {
-      drawUnicodeText(page, sl, { x: margin + 14, y: diagY, size: 8.6, font: italic, color: muted });
-      diagY -= 12;
+  const drawPlainLines = (
+    value: string,
+    options: { size?: number; strong?: boolean; indent?: number; lineGap?: number; color?: typeof slate900 } = {},
+  ) => {
+    const size = options.size ?? 9.2;
+    const strong = options.strong ?? false;
+    const indent = options.indent ?? 0;
+    const lineGap = options.lineGap ?? 13.5;
+    const color = options.color ?? slate900;
+    const wrapped = wrapLines(value, size, contentWidth - indent, strong);
+    for (const line of wrapped) {
+      ensureRoom(lineGap);
+      drawUnicodeText(page, line, {
+        x: margin + indent,
+        y,
+        size,
+        font: strong ? bold : font,
+        color,
+      });
+      y -= lineGap;
     }
-  }
-  y -= diagBoxH + 10;
-
-  // Structured Medication Table with Rx badge
-  sectionHeader(
-    "Rx - Prescribed Medications",
-    `${medicines.length} ${medicines.length === 1 ? "MEDICINE" : "MEDICINES"}`,
-    indigo700,
-    indigo50,
-  );
-  const colIdx = margin + 10;
-  const colMed = margin + 34;
-  const colDose = margin + 216;
-  const colFreq = margin + 314;
-  const colDur = margin + 436;
-  const medW = 174;
-  const doseW = 90;
-  const freqW = 114;
-  const durW = contentWidth - 442;
-
-  const drawMedTableHeader = () => {
-    page.drawRectangle({ x: margin, y: y - 7, width: contentWidth, height: 22, color: slate900 });
-    drawUnicodeText(page, "#", { x: colIdx + 2, y: y + 0.5, size: 7.4, font: bold, color: white });
-    drawUnicodeText(page, "MEDICINE / FORMULATION", { x: colMed, y: y + 0.5, size: 7.4, font: bold, color: white });
-    drawUnicodeText(page, "DOSAGE", { x: colDose, y: y + 0.5, size: 7.4, font: bold, color: white });
-    drawUnicodeText(page, "FREQUENCY / TIMING", { x: colFreq, y: y + 0.5, size: 7.4, font: bold, color: white });
-    drawUnicodeText(page, "DURATION", { x: colDur, y: y + 0.5, size: 7.4, font: bold, color: white });
-    y -= 9;
   };
 
-  if (y < 120) addPage();
-  drawMedTableHeader();
+  const drawLabeledText = (label: string, value: string, size = 9.2) => {
+    const safeValue = clean(value).trim();
+    if (!safeValue) return;
+    drawPlainLines(`${label}: ${safeValue}`, { size, lineGap: 14 });
+  };
+
+  const diagnosis = clean(prescription.diagnosis || "General Clinical Consultation").trim();
+  drawLabeledText("Diagnosis", diagnosis, 10.2);
+  const symptoms = clean(consultation.symptoms_summary || "").trim();
+  if (symptoms) drawLabeledText("Presenting concern", symptoms, 8.8);
+  y -= 12;
+
+  ensureRoom(26);
+  drawUnicodeText(page, "Rx", {
+    x: margin,
+    y,
+    size: 17,
+    font: bold,
+    color: crimson,
+  });
+  y -= 27;
+
+  if (medicines.length === 0) {
+    drawPlainLines("No medicines specified.", { size: 9.4 });
+  }
 
   for (let i = 0; i < medicines.length; i++) {
     const item = medicines[i] ?? {};
-    const nameLines = wrapLines(item.name || "Medicine", 9.6, medW, true);
-    const doseLines = wrapLines(item.dose || "-", 8.8, doseW, false);
-    const freqLines = wrapLines(item.frequency || "-", 8.8, freqW, false);
-    const durLines = wrapLines(item.duration || "-", 8.8, Math.max(55, durW), false);
-    const maxRows = Math.max(nameLines.length, doseLines.length, freqLines.length, durLines.length);
-    const rowHeight = Math.max(32, 16 + maxRows * 12.5);
-    if (y - rowHeight < 92) {
-      addPage();
-      drawMedTableHeader();
+    const name = clean(item.name || "Medicine").trim();
+    const detailParts = [
+      item.dose ? `Dose: ${clean(item.dose)}` : "",
+      item.route ? `Route: ${clean(item.route)}` : "",
+      item.frequency ? `Frequency: ${clean(item.frequency)}` : "",
+      item.duration ? `Duration: ${clean(item.duration)}` : "",
+    ].filter(Boolean);
+    const additional = item.instructions ? clean(item.instructions).trim() : "";
+
+    drawPlainLines(`${i + 1}. ${name}`, {
+      size: 10,
+      strong: true,
+      lineGap: 14,
+    });
+    if (detailParts.length > 0) {
+      drawPlainLines(detailParts.join(" · "), {
+        size: 8.8,
+        indent: 16,
+        lineGap: 12.5,
+      });
     }
-
-    page.drawRectangle({
-      x: margin, y: y - rowHeight, width: contentWidth, height: rowHeight,
-      color: i % 2 === 0 ? white : zebra,
-      borderColor: border, borderWidth: 0.6,
-    });
-    page.drawCircle({ x: colIdx + 6, y: y - 16, size: 7.5, color: indigo700 });
-    drawUnicodeText(page, String(i + 1), {
-      x: colIdx + (i + 1 >= 10 ? 2.2 : 3.8), y: y - 18.5, size: 7, font: bold, color: white,
-    });
-
-    const ry = y - 16;
-    nameLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colMed, y: ry - idx * 12.2, size: 9.6, font: bold, color: slate900 }));
-    doseLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colDose, y: ry - idx * 12.2, size: 8.8, font, color: slate900 }));
-    freqLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colFreq, y: ry - idx * 12.2, size: 8.8, font, color: slate900 }));
-    durLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colDur, y: ry - idx * 12.2, size: 8.8, font: bold, color: indigo700 }));
-
-    y -= rowHeight;
+    if (additional) {
+      drawPlainLines(additional, {
+        size: 8.6,
+        indent: 16,
+        lineGap: 12.5,
+      });
+    }
+    y -= 7;
   }
-  y -= 18;
 
   if (prescription.instructions) {
-    sectionHeader("Clinical Advice & Care Instructions", "PATIENT GUIDANCE", teal700, teal50);
-    const instLines = wrapLines(prescription.instructions, 9.4, contentWidth - 26, false);
-    const instH = Math.max(34, instLines.length * 13.5 + 16);
-    if (y - instH < 92) addPage();
-    page.drawRectangle({
-      x: margin, y: y - instH + 10, width: contentWidth, height: instH,
-      color: paperSoft, borderColor: border, borderWidth: 0.7,
-    });
-    let iy = y - 6;
-    for (const il of instLines) {
-      drawUnicodeText(page, il, { x: margin + 12, y: iy, size: 9.4, font, color: slate900 });
-      iy -= 13.5;
-    }
-    y -= instH + 8;
+    y -= 3;
+    drawLabeledText("Advice", String(prescription.instructions), 9);
+    y -= 7;
   }
 
   if (prescription.follow_up_on) {
-    if (y < 130) addPage();
-    page.drawRectangle({
-      x: margin, y: y - 34, width: contentWidth, height: 34,
-      color: amber50, borderColor: rgb(0.95, 0.78, 0.45), borderWidth: 0.8,
-    });
-    page.drawRectangle({ x: margin, y: y - 34, width: 4, height: 34, color: amber700 });
-    drawUnicodeText(page, "SCHEDULED FOLLOW-UP REVIEW", { x: margin + 14, y: y - 14, size: 7.2, font: bold, color: amber700 });
-    drawUnicodeText(page, `Recommended follow-up consultation on: ${clean(prescription.follow_up_on)}`, {
-      x: margin + 14, y: y - 27, size: 9.8, font: bold, color: slate900,
-    });
-    y -= 48;
+    drawLabeledText("Follow-up", String(prescription.follow_up_on), 9);
+    y -= 7;
   }
 
   // Keep the signature in the lower-right template position on the final page.
