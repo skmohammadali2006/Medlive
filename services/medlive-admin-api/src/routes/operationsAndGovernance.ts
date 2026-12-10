@@ -1613,8 +1613,12 @@ securityRoutes.post("/users/:id/role-propose", async (c) => {
     reason?: string;
   };
   const reason = (body.reason ?? "").trim();
-  if (!ADMIN_ROLES.some((role) => role.key === body.new_role_key) || body.new_role_key === "owner_root" || reason.length < 5) {
+  const selectedRole = ADMIN_ROLES.find((role) => role.key === body.new_role_key);
+  if (!selectedRole || body.new_role_key === "owner_root" || reason.length < 5) {
     return c.json({ error: "Choose an existing staff role other than owner_root and provide a reason of at least 5 characters." }, 400);
+  }
+  if (selectedRole.privileged && ctx.identity.admin.role_key !== "owner_root") {
+    return c.json({ error: "Only Owner / Root Admin can propose assignment of a privileged administrator role." }, 403);
   }
 
   const approval = await createApprovalRequest(ctx, {
@@ -2023,11 +2027,13 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
 
   // Verify the co-approver also holds domain authority if action requires specific domain permission (or is owner_root / security_admin for security).
   const actionPerm = approval.action_key as PermissionKey;
+  if (approval.action_key === "security.override_manage" && ctx.identity.admin.role_key !== "owner_root") {
+    throw new AuthorizationError(403, "Only Owner / Root Admin may approve administrator permission overrides.");
+  }
   if (
     ctx.identity.admin.role_key !== "owner_root" &&
     !ctx.identity.effectivePermissions.includes(actionPerm) &&
-    approval.action_key !== "security.team_manage" &&
-    approval.action_key !== "security.override_manage"
+    approval.action_key !== "security.team_manage"
   ) {
     // Allow dedicated security_admin to co-approve only security/platform-governance actions; finance/clinical actions require domain peer OR owner_root.
     throw new AuthorizationError(403, `Co-approver requires domain permission '${actionPerm}' or Owner / Root authority.`);
