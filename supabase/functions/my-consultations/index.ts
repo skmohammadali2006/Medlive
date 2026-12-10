@@ -100,12 +100,21 @@ Deno.serve(async (req: Request) => {
     const messages = Array.isArray(chatPayload?.messages) ? chatPayload.messages : [];
     const transcriptSegments = txRes && txRes.ok ? await txRes.json() : [];
     const txSummaryRows = txSumRes && txSumRes.ok ? await txSumRes.json() : [];
+    const patientSafePrescriptions = Array.isArray(prescriptions)
+      ? prescriptions.map((row: Record<string, unknown>) => {
+          const { pdf_storage_path: privateStorageKey, ...safeRow } = row;
+          return {
+            ...safeRow,
+            has_pdf: typeof privateStorageKey === "string" && privateStorageKey.trim().length > 0,
+          };
+        })
+      : [];
 
     return reply(200, {
       consultation,
       doctor: Array.isArray(docRows) ? (docRows[0] ?? null) : null,
       clinical_note: Array.isArray(noteRows) ? (noteRows[0] ?? null) : null,
-      prescriptions: Array.isArray(prescriptions) ? prescriptions : [],
+      prescriptions: patientSafePrescriptions,
       messages: Array.isArray(messages) ? messages : [],
       transcript_segments: Array.isArray(transcriptSegments) ? transcriptSegments : [],
       transcript_summary: Array.isArray(txSummaryRows) ? (txSummaryRows[0] ?? null) : null,
