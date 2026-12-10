@@ -499,7 +499,7 @@ consultationRoutes.post("/:id/action", async (c) => {
       offer_expires_at: assignment.offer_expires_at,
       attempt_number: assignment.attempt_number,
     });
-
+  }
 
   // Consultation state and doctor assignment changes are handled by dedicated
   // service-role RPCs above. Never PATCH status directly from the Admin Worker.
