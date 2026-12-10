@@ -1783,32 +1783,34 @@ async function executeApprovedAction(
       const ledgerType = String(p.ledger_type);
       const targetId = String(p.target_id);
       const signedPaise = Number(p.signed_amount_paise);
-
-      if (ledgerType === "patient_wallet") {
-        const wallets = await ctx.clients.doctor.select<{ balance_paise: number }>("patient_wallets", {
-          patient_id: `eq.${targetId}`,
-          limit: "1",
-        });
-        const currentBal = Number(wallets[0]?.balance_paise ?? 0);
-        const nextBal = currentBal + signedPaise;
-        if (nextBal < 0) {
-          throw new AuthorizationError(409, "Adjustment rejected at execution: patient wallet balance cannot go negative.");
-        }
-        if (wallets.length === 0) {
-          await ctx.clients.doctor.insert("patient_wallets", { patient_id: targetId, balance_paise: nextBal });
-        } else {
-          await ctx.clients.doctor.update("patient_wallets", { patient_id: `eq.${targetId}` }, { balance_paise: nextBal });
-        }
-        await ctx.clients.doctor.insert("patient_wallet_transactions", {
-          patient_id: targetId,
-          entry_type: "adjustment",
-          amount_paise: signedPaise,
-          balance_after_paise: nextBal,
-          description: `Admin adjustment (${approval.id.slice(0, 8)}): ${approval.reason}`,
-        });
-        return { ledger_type: "patient_wallet", previous_balance_paise: currentBal, balance_after_paise: nextBal };
+      if (!/^[0-9a-f-]{36}$/i.test(targetId) || !Number.isSafeInteger(signedPaise) || signedPaise === 0) {
+        throw new AuthorizationError(400, "A valid target UUID and non-zero integer paise adjustment are required.");
       }
 
+      if (ledgerType === "patient_wallet") {
+        const rows = await ctx.clients.doctor.rpc<Array<{
+          previous_balance_paise: number;
+          balance_after_paise: number;
+          transaction_id: string;
+        }>>("admin_adjust_patient_wallet", {
+          p_patient_id: targetId,
+          p_adjustment_id: approval.id,
+          p_amount_paise: signedPaise,
+          p_description: `Admin adjustment (${approval.id.slice(0, 8)}): ${approval.reason}`,
+        });
+        const result = Array.isArray(rows) ? rows[0] : undefined;
+        if (!result) throw new Error("Atomic patient wallet adjustment returned no ledger result.");
+        return {
+          ledger_type: "patient_wallet",
+          previous_balance_paise: Number(result.previous_balance_paise),
+          balance_after_paise: Number(result.balance_after_paise),
+          transaction_id: result.transaction_id,
+        };
+      }
+
+      if (ledgerType !== "doctor_ledger") {
+        throw new AuthorizationError(400, "Unsupported ledger type.");
+      }
       await ctx.clients.doctor.insert("doctor_ledger_entries", {
         doctor_id: targetId,
         entry_type: "adjustment",
