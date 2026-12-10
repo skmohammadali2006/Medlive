@@ -133,7 +133,7 @@ returns table(
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_existing public.doctor_ledger_entries%rowtype;
   v_result public.doctor_ledger_entries%rowtype;
@@ -187,7 +187,7 @@ begin
 
   return query select v_result.id, v_result.doctor_id, v_result.amount_paise, v_result.created_at;
 end;
-$;
+$$;
 
 revoke all on function public.admin_adjust_doctor_ledger(uuid, uuid, integer, text) from public, anon, authenticated;
 grant execute on function public.admin_adjust_doctor_ledger(uuid, uuid, integer, text) to service_role;
