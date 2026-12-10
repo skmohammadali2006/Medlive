@@ -211,27 +211,27 @@ recordsRoutes.get("/", async (c) => {
       select: "id,patient_id,title,record_type,file_name,mime_type,storage_path,created_at",
       order: "created_at.desc",
       limit: "60",
-    }).catch(() => []),
+    }),
     ctx.clients.doctor.select("prescriptions", {
       select: "id,consultation_id,doctor_id,patient_id,pdf_storage_path,signed_at,created_at",
       order: "created_at.desc",
       limit: "60",
-    }).catch(() => []),
+    }),
     ctx.clients.doctor.select("clinical_notes", {
       select: "id,consultation_id,doctor_id,assessment,created_at",
       order: "created_at.desc",
       limit: "60",
-    }).catch(() => []),
+    }),
     ctx.clients.doctor.select("consultation_transcript_segments", {
       select: "id,consultation_id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
       order: "created_at.desc",
       limit: "120",
-    }).catch(() => []),
+    }),
     ctx.clients.doctor.select("consultation_transcript_summaries", {
       select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at",
       order: "updated_at.desc",
       limit: "60",
-    }).catch(() => []),
+    }),
   ]);
 
   await recordAuditLog(ctx.clients, {
