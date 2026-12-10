@@ -666,8 +666,8 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
 
   const addPage = () => {
     page = pdf.addPage([pageWidth, pageHeight]);
-    y = pageHeight - 156;
     drawPageFrameAndHeader(page, true);
+    y = pageHeight - 258;
   };
 
   // Render the prescription as a conventional single-column clinical document.
