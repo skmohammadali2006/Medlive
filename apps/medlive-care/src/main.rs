@@ -2107,7 +2107,7 @@ fn App() -> Element {
                             spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
                         }, "Sign out" }
                     }
-                main { class: "ml-care-main", key: "{203}",
+                main { class: "ml-care-main",
                     SectionHeading { title: "Complete your professional profile".to_string(), subtitle: Some("Your account remains pending until an authorised review is complete.".to_string()) }
                     label { "Full name" }
                     input { value: "{full_name}", placeholder: "Dr. Full name", oninput: move |e| full_name.set(e.value()) }
@@ -2168,35 +2168,34 @@ fn App() -> Element {
                                     signature_upload_error.set(String::new());
                                     signature_upload_notice.set(String::new());
                                     prescription_signature_file.set(None);
-                                    for file in files {
+                                    if let Some(file) = files.into_iter().next() {
                                         if file.size() == 0 || file.size() > 2 * 1024 * 1024 {
                                             signature_upload_error.set("Choose a PNG or JPG signature image smaller than 2 MB.".to_string());
-                                            break;
-                                        }
-                                        let file_name = file.name();
-                                        let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-                                            "png" => "image/png".to_string(),
-                                            "jpg" | "jpeg" => "image/jpeg".to_string(),
-                                            _ => "application/octet-stream".to_string(),
-                                        });
-                                        if !matches!(mime_type.as_str(), "image/png" | "image/jpeg") {
-                                            signature_upload_error.set("Only PNG and JPG signature images are accepted.".to_string());
-                                            break;
-                                        }
-                                        spawn(async move {
-                                            match file.read_bytes().await {
-                                                Ok(bytes) => {
-                                                    prescription_signature_file.set(Some(DoctorSignatureUpload {
-                                                        file_name,
-                                                        mime_type,
-                                                        bytes: bytes.to_vec(),
-                                                    }));
-                                                    signature_upload_notice.set("Signature image selected.".to_string());
-                                                }
-                                                Err(_) => signature_upload_error.set("The selected signature image could not be read.".to_string()),
+                                        } else {
+                                            let file_name = file.name();
+                                            let mime_type = file.content_type().unwrap_or_else(|| match file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+                                                "png" => "image/png".to_string(),
+                                                "jpg" | "jpeg" => "image/jpeg".to_string(),
+                                                _ => "application/octet-stream".to_string(),
+                                            });
+                                            if !matches!(mime_type.as_str(), "image/png" | "image/jpeg") {
+                                                signature_upload_error.set("Only PNG and JPG signature images are accepted.".to_string());
+                                            } else {
+                                                spawn(async move {
+                                                    match file.read_bytes().await {
+                                                        Ok(bytes) => {
+                                                            prescription_signature_file.set(Some(DoctorSignatureUpload {
+                                                                file_name,
+                                                                mime_type,
+                                                                bytes: bytes.to_vec(),
+                                                            }));
+                                                            signature_upload_notice.set("Signature image selected.".to_string());
+                                                        }
+                                                        Err(_) => signature_upload_error.set("The selected signature image could not be read.".to_string()),
+                                                    }
+                                                });
                                             }
-                                        });
-                                        break;
+                                        }
                                     }
                                 }
                             }
@@ -5643,7 +5642,7 @@ fn App() -> Element {
                     on_click: move |_| selected.set(DoctorTab::Profile),
                 }
             }
-            if let Some((pop_patient, pop_paise, _pop_pay)) = completed_celebration() {
+            if let Some((pop_patient, pop_paise, pop_pay)) = completed_celebration() {
                 div { class: "ml-celebrate-overlay", role: "dialog", "aria-modal": "true",
                     div { class: "ml-celebrate-card",
                         div { class: "ml-celebrate-head",
