@@ -111,6 +111,87 @@ $$;
 revoke all on function public.admin_adjust_patient_wallet(uuid, uuid, bigint, text) from public, anon, authenticated;
 grant execute on function public.admin_adjust_patient_wallet(uuid, uuid, bigint, text) to service_role;
 
+alter table public.doctor_ledger_entries
+  add column if not exists admin_approval_id uuid;
+
+create unique index if not exists doctor_ledger_admin_approval_unique
+  on public.doctor_ledger_entries(admin_approval_id)
+  where admin_approval_id is not null;
+
+create or replace function public.admin_adjust_doctor_ledger(
+  p_doctor_id uuid,
+  p_adjustment_id uuid,
+  p_amount_paise integer,
+  p_description text
+)
+returns table(
+  transaction_id uuid,
+  doctor_id uuid,
+  amount_paise integer,
+  created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_existing public.doctor_ledger_entries%rowtype;
+  v_result public.doctor_ledger_entries%rowtype;
+  v_description text := left(btrim(coalesce(p_description, 'Administrative doctor ledger adjustment')), 300);
+begin
+  if coalesce(nullif(current_setting('role', true), ''), current_setting('request.jwt.claim.role', true), '') <> 'service_role' then
+    raise exception 'Service role required for doctor ledger adjustments';
+  end if;
+  if p_doctor_id is null or p_adjustment_id is null
+     or p_amount_paise is null or p_amount_paise = 0
+     or char_length(v_description) < 1 then
+    raise exception 'A valid doctor, approval, non-zero amount and description are required';
+  end if;
+  if not exists (select 1 from public.doctor_profiles d where d.id = p_doctor_id) then
+    raise exception 'Doctor account not found';
+  end if;
+
+  select * into v_existing
+  from public.doctor_ledger_entries
+  where admin_approval_id = p_adjustment_id
+  for update;
+
+  if found then
+    if v_existing.doctor_id <> p_doctor_id
+       or v_existing.amount_paise <> p_amount_paise then
+      raise exception 'This approval ID was already used for a different doctor ledger adjustment';
+    end if;
+    return query select v_existing.id, v_existing.doctor_id, v_existing.amount_paise, v_existing.created_at;
+    return;
+  end if;
+
+  insert into public.doctor_ledger_entries(
+    doctor_id, entry_type, amount_paise, currency, description, admin_approval_id
+  )
+  values (
+    p_doctor_id, 'adjustment', p_amount_paise, 'INR', v_description, p_adjustment_id
+  )
+  on conflict (admin_approval_id)
+    where admin_approval_id is not null
+    do nothing
+  returning * into v_result;
+
+  if not found then
+    select * into v_result
+    from public.doctor_ledger_entries
+    where admin_approval_id = p_adjustment_id;
+    if not found or v_result.doctor_id <> p_doctor_id or v_result.amount_paise <> p_amount_paise then
+      raise exception 'The doctor ledger adjustment could not be reconciled safely';
+    end if;
+  end if;
+
+  return query select v_result.id, v_result.doctor_id, v_result.amount_paise, v_result.created_at;
+end;
+$;
+
+revoke all on function public.admin_adjust_doctor_ledger(uuid, uuid, integer, text) from public, anon, authenticated;
+grant execute on function public.admin_adjust_doctor_ledger(uuid, uuid, integer, text) to service_role;
+
 create or replace function public.credit_wallet_from_walk_redemption(
   p_patient_id uuid,
   p_withdrawal_id uuid,
