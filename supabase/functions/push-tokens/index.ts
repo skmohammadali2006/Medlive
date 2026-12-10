@@ -239,7 +239,7 @@ async function dispatchFcmMessages(
   if (tokens.length === 0) {
     return {
       configured: true, targets: 0, sent: 0, failed: 0,
-      truncated: moreRecipients, next_offset: moreRecipients ? pageOffset + rows.length : null,
+      ...(moreRecipients ? { truncated: true, next_offset: pageOffset + rows.length } : {}),
     };
   }
 
@@ -315,8 +315,7 @@ async function dispatchFcmMessages(
     targets: tokens.length,
     sent,
     failed,
-    truncated: moreRecipients,
-    next_offset: moreRecipients ? pageOffset + rows.length : null,
+    ...(moreRecipients ? { truncated: true, next_offset: pageOffset + rows.length } : {}),
   };
 }
 
