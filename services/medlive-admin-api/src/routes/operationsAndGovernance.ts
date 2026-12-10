@@ -1933,10 +1933,14 @@ async function executeApprovedAction(
       const source = String(p.payout_source ?? "doctor_withdrawal");
       const payoutId = String(p.payout_id ?? approval.target_id);
       const decision = String(p.decision);
-      if (decision !== "approve" && decision !== "reject") {
-        throw new AuthorizationError(400, "Payout decision must be approve or reject.");
+      if (!["approve", "paid", "reject"].includes(decision)) {
+        throw new AuthorizationError(400, "Payout decision must be approve, paid or reject.");
       }
-      const nextStatus = decision === "approve" ? "processing" : "rejected";
+      const nextStatus = decision === "approve" ? "processing" : decision === "paid" ? "paid" : "rejected";
+      const transferReference = String(p.transfer_reference ?? "").trim();
+      if (decision === "paid" && transferReference.length < 6) {
+        throw new AuthorizationError(400, "A transfer reference of at least 6 characters is required to settle a payout.");
+      }
 
       if (source === "walk_withdrawal") {
         const updatedWalk = await ctx.clients.patient.rpc<Record<string, unknown>>(
@@ -1945,6 +1949,7 @@ async function executeApprovedAction(
             p_withdrawal_id: payoutId,
             p_decision: nextStatus,
             p_admin_note: approval.reason,
+            p_transfer_reference: transferReference || null,
           },
         );
         const targetPatientId = String(updatedWalk.patient_id ?? "");
@@ -1953,10 +1958,16 @@ async function executeApprovedAction(
             appTarget: "medlive_patient",
             userIds: [targetPatientId],
             notificationType: "withdrawal_update",
-            title: decision === "approve" ? "Walk & Earn Payout Processing" : "Walk & Earn Payout Rejected",
-            body: decision === "approve"
-              ? "Your Walk & Earn payout has entered processing."
-              : `Your Walk & Earn withdrawal was rejected. ${Number(updatedWalk.coins_spent ?? 0)} coins have been returned to your Walk&Earn balance.`,
+            title: decision === "paid"
+              ? "Walk & Earn Payout Settled"
+              : decision === "approve"
+                ? "Walk & Earn Payout Processing"
+                : "Walk & Earn Payout Rejected",
+            body: decision === "paid"
+              ? "Your Walk & Earn payout has been marked paid."
+              : decision === "approve"
+                ? "Your Walk & Earn payout has entered processing."
+                : `Your Walk & Earn withdrawal was rejected. ${Number(updatedWalk.coins_spent ?? 0)} coins have been returned to your Walk&Earn balance.`,
             data: { withdrawal_id: payoutId, status: nextStatus },
           }).catch(() => undefined);
         }
@@ -1969,7 +1980,7 @@ async function executeApprovedAction(
           p_withdrawal_id: payoutId,
           p_decision: nextStatus,
           p_admin_note: approval.reason,
-          p_transfer_reference: null,
+          p_transfer_reference: transferReference || null,
         },
       );
       if (updatedDoc.doctor_id) {
