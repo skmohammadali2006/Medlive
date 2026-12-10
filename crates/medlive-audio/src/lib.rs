@@ -28,6 +28,8 @@ pub fn launch_audio_client(
     }
 
     spawn(async move {
+        let mut recent_transcript_lines: Vec<String> = Vec::new();
+        let mut last_diag = String::new();
         loop {
             let raw = match eval.recv::<String>().await {
                 Ok(raw) => raw,
@@ -66,10 +68,70 @@ pub fn launch_audio_client(
                 }
                 "tx-status" => {
                     if let Some(value) = event.get("message").and_then(Value::as_str) {
-                        diag.set(value.to_string());
+                        last_diag = value.to_string();
+                        let transcript = recent_transcript_lines.join("\n");
+                        diag.set(if transcript.is_empty() {
+                            last_diag.clone()
+                        } else if last_diag.is_empty() {
+                            transcript
+                        } else {
+                            format!("{last_diag}\n{transcript}")
+                        });
                     }
                 }
-                "diag" => {}
+                "diag" => {
+                    if let Some(value) = event.get("text").and_then(Value::as_str) {
+                        last_diag = value.to_string();
+                        let transcript = recent_transcript_lines.join("\n");
+                        diag.set(if transcript.is_empty() {
+                            last_diag.clone()
+                        } else {
+                            format!("{last_diag}\n{transcript}")
+                        });
+                    }
+                }
+                "transcript-segment" => {
+                    if let Some(segment) = event.get("segment") {
+                        let spoken = segment
+                            .get("transcript_text")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim();
+                        let translated = segment
+                            .get("english_translation")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim();
+                        let speaker = segment
+                            .get("speaker_name")
+                            .and_then(Value::as_str)
+                            .filter(|value| !value.trim().is_empty())
+                            .unwrap_or("Speaker");
+                        let language = segment
+                            .get("detected_language")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let text = if !translated.is_empty() && translated != spoken {
+                            format!("{speaker} ({language}): {spoken} / {translated}")
+                        } else if !spoken.is_empty() {
+                            format!("{speaker} ({language}): {spoken}")
+                        } else {
+                            String::new()
+                        };
+                        if !text.is_empty() {
+                            recent_transcript_lines.push(text);
+                            if recent_transcript_lines.len() > 4 {
+                                recent_transcript_lines.remove(0);
+                            }
+                            let transcript = recent_transcript_lines.join("\n");
+                            diag.set(if last_diag.is_empty() {
+                                transcript
+                            } else {
+                                format!("{last_diag}\n{transcript}")
+                            });
+                        }
+                    }
+                }
                 "muted" => {
                     muted.set(event.get("value").and_then(Value::as_bool).unwrap_or(false));
                 }

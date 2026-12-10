@@ -5665,9 +5665,17 @@ fn App() -> Element {
                             }
                         }
                         div { class: "ml-celebrate-receipt",
-                            div { class: "ml-celebrate-row",
-                                span { class: "ml-celebrate-label", "Session earning" }
-                                span { class: "ml-celebrate-amount", {format!("+₹{:.2}", pop_paise as f64 / 100.0)} }
+                            if pop_pay == "deferred" || pop_pay == "pending_verification" {
+                                div { class: "ml-celebrate-row",
+                                    span { class: "ml-celebrate-label", "Pending payment" }
+                                    span { class: "ml-celebrate-amount", {format!("₹{:.2} pending", pop_paise as f64 / 100.0)} }
+                                }
+                                p { class: "ml-small ml-muted", "This amount is not withdrawable yet. It will move to your available earnings after patient payment is verified." }
+                            } else {
+                                div { class: "ml-celebrate-row",
+                                    span { class: "ml-celebrate-label", "Session earning" }
+                                    span { class: "ml-celebrate-amount", {format!("+₹{:.2}", pop_paise as f64 / 100.0)} }
+                                }
                             }
                             div { class: "ml-celebrate-divider" }
                             div { class: "ml-celebrate-row",

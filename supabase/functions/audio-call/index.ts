@@ -186,6 +186,7 @@ async function requireConsultation(
   consultationId: string,
   participant: Participant,
   allowAccepted = false,
+  allowCompleted = false,
 ) {
   if (!/^[0-9a-f-]{36}$/i.test(consultationId)) throw new Error("A valid consultation ID is required.");
   const rows = await getRows("consultation_requests", {
@@ -198,7 +199,11 @@ async function requireConsultation(
   const isPatient = participant.role === "patient" && consultation.patient_id === participant.id;
   const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
   if (!isPatient && !isDoctor) throw new Error("You are not a participant in this consultation.");
-  const validStatuses = allowAccepted ? ["accepted", "in_progress"] : ["in_progress"];
+  const validStatuses = allowCompleted
+    ? ["in_progress", "completed"]
+    : allowAccepted
+      ? ["accepted", "in_progress"]
+      : ["in_progress"];
   if (!validStatuses.includes(String(consultation.status))) {
     throw new Error("Audio calling is available only while the consultation is in progress.");
   }
@@ -238,7 +243,7 @@ async function requireCallSession(sessionId: string, roomId: string, participant
   if (call.doctor_id !== participant.id && call.patient_id !== participant.id) {
     throw new Error("You are not a participant in this audio call.");
   }
-  const consultation = await requireConsultation(call.consultation_id, participant);
+  const consultation = await requireConsultation(call.consultation_id, participant, false, true);
   return { call, consultation };
 }
 
@@ -330,37 +335,36 @@ Deno.serve(async (req: Request) => {
 
     if (action === "start") {
       const consultation = await requireConsultation(consultationId, participant);
+      let startIceServers: unknown[];
+      try {
+        startIceServers = await generateIceServers();
+      } catch (error) {
+        console.error("ICE configuration failed before call start", error instanceof Error ? error.message : "UnknownError");
+        return reply(503, { error: "Secure call networking is temporarily unavailable. The call was not started." });
+      }
       const existing = await getRows("audio_call_sessions", {
-        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by,last_activity_at",
+        select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by,last_activity_at,created_at",
         consultation_id: `eq.${consultationId}`,
+        status: "in.(ringing,connected)",
+        order: "created_at.desc",
         limit: "1",
       });
-      const current = existing?.[0];
+      let current = existing?.[0] ?? null;
       const staleRinging = current?.status === "ringing" && elapsedSince(current.last_activity_at) > 120_000;
       const staleConnected = current?.status === "connected" && elapsedSince(current.last_activity_at) > 7_200_000;
-      if (current && ["ringing", "connected"].includes(current.status) && !staleRinging && !staleConnected) {
+      if (current && !staleRinging && !staleConnected) {
         await recordParticipantLocation(consultationId, String(current.id), participant, "call_started", locationSample);
-        const iceServers = await generateIceServers().catch(() => null);
-        return reply(200, { call: current, already_active: true, ...(iceServers ? { ice_servers: iceServers } : {}) });
+        return reply(200, { call: current, already_active: true, ice_servers: startIceServers });
+      }
+
+      if (current) {
+        await expireCall(current);
+        current = null;
       }
 
       const roomId = crypto.randomUUID();
-      let call: Record<string, unknown>;
-      if (current) {
-        await deleteSignals(String(current.id));
-        const updated = await patchRows("audio_call_sessions", { id: `eq.${current.id}` }, {
-          status: "ringing",
-          room_id: roomId,
-          started_at: null,
-          ended_at: null,
-          duration_seconds: null,
-          patient_joined_at: participant.role === "patient" ? new Date().toISOString() : null,
-          doctor_joined_at: participant.role === "doctor" ? new Date().toISOString() : null,
-          initiated_by: participant.id,
-          last_activity_at: new Date().toISOString(),
-        });
-        call = updated?.[0];
-      } else {
+      let call: Record<string, unknown>; 
+      {
         try {
           const created = await postRows("audio_call_sessions", {
             consultation_id: consultationId,
@@ -375,7 +379,7 @@ Deno.serve(async (req: Request) => {
           });
           call = created?.[0];
         } catch (err) {
-          // Concurrent start by the peer participant hits unique(consultation_id); return their active session.
+          // Concurrent start by the peer participant hits the one-active-session partial unique index; return that session.
           const concurrent = await getRows("audio_call_sessions", {
             select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by",
             consultation_id: `eq.${consultationId}`,
@@ -383,8 +387,7 @@ Deno.serve(async (req: Request) => {
             limit: "1",
           });
           if (concurrent?.[0]) {
-            const iceServers = await generateIceServers().catch(() => null);
-            return reply(200, { call: concurrent[0], already_active: true, ...(iceServers ? { ice_servers: iceServers } : {}) });
+            return reply(200, { call: concurrent[0], already_active: true, ice_servers: startIceServers });
           }
           throw err;
         }
@@ -411,8 +414,7 @@ Deno.serve(async (req: Request) => {
           },
         });
       }
-      const iceServers = await generateIceServers().catch(() => null);
-      return reply(201, { call, already_active: false, ...(iceServers ? { ice_servers: iceServers } : {}) });
+      return reply(201, { call, already_active: false, ice_servers: startIceServers });
     }
 
     if (action === "active") {
@@ -436,7 +438,10 @@ Deno.serve(async (req: Request) => {
 
     const sessionId = typeof input.session_id === "string" ? input.session_id : "";
     const roomId = typeof input.room_id === "string" ? input.room_id : "";
-    const { call } = await requireCallSession(sessionId, roomId, participant);
+    const { call, consultation } = await requireCallSession(sessionId, roomId, participant);
+    if (consultation.status === "completed" && action !== "end" && action !== "poll") {
+      return reply(409, { error: "Only call cleanup and transcript polling are available after a consultation is completed." });
+    }
 
     if (action === "accept") {
       if (participant.id === call.initiated_by) {
@@ -446,6 +451,13 @@ Deno.serve(async (req: Request) => {
         return reply(403, { error: "You are not a participant in this audio call." });
       }
       if (call.status !== "ringing") return reply(409, { error: "This call is no longer ringing." });
+      let acceptIceServers: unknown[];
+      try {
+        acceptIceServers = await generateIceServers();
+      } catch (error) {
+        console.error("ICE configuration failed before call acceptance", error instanceof Error ? error.message : "UnknownError");
+        return reply(503, { error: "Secure call networking is temporarily unavailable. The call was not accepted." });
+      }
       const now = new Date().toISOString();
       const joinColumn = participant.id === call.doctor_id ? "doctor_joined_at" : "patient_joined_at";
       const rows = await patchRows("audio_call_sessions", {
@@ -461,8 +473,7 @@ Deno.serve(async (req: Request) => {
       });
       if (!rows?.[0]) return reply(409, { error: "The call was already accepted or ended." });
       await recordParticipantLocation(call.consultation_id, sessionId, participant, "call_accepted", locationSample);
-      const iceServers = await generateIceServers().catch(() => null);
-      return reply(200, { call: rows[0], ...(iceServers ? { ice_servers: iceServers } : {}) });
+      return reply(200, { call: rows[0], ice_servers: acceptIceServers });
     }
 
     if (action === "ice-config") {

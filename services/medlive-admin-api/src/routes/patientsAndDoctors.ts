@@ -18,7 +18,7 @@ patientRoutes.get("/", async (c) => {
   const statusFilter = (c.req.query("status") ?? "all").trim();
 
   const query: Record<string, string> = {
-    select: "id,full_name,phone,date_of_birth,locality,preferred_language,created_at,updated_at",
+    select: "id,full_name,phone,date_of_birth,locality,preferred_language,created_at",
     order: "created_at.desc",
     limit: "150",
   };
@@ -34,13 +34,13 @@ patientRoutes.get("/", async (c) => {
   }
 
   const [rows, restrictions] = await Promise.all([
-    ctx.clients.patient.select<Record<string, unknown> & { id: string }>("patient_profiles", query).catch(() => []),
+    ctx.clients.patient.select<Record<string, unknown> & { id: string }>("patient_profiles", query),
     ctx.clients.admin
       .select<{ user_id: string; status: string; reason: string; updated_at: string }>("admin_account_restrictions", {
         target_project: "eq.patient",
         limit: "500",
       })
-      .catch(() => []),
+      ,
   ]);
 
   const restrictionMap = new Map(restrictions.map((r) => [r.user_id, r]));
@@ -130,6 +130,7 @@ patientRoutes.get("/:id", async (c) => {
   });
 
   const { patient, doctor, admin } = ctx.clients;
+  const canViewAudit = ctx.identity.effectivePermissions.includes("audit.view");
   const pidEq = `eq.${patientId}`;
   const includeRecords = c.req.query("unlock_records") === "true";
   const reason = (c.req.query("reason") ?? "").trim();
@@ -206,7 +207,9 @@ patientRoutes.get("/:id", async (c) => {
     patient.select("patient_favorite_doctors", { patient_id: pidEq, limit: "50" }).catch(() => []),
     doctor.select("consultation_location_logs", { participant_id: pidEq, order: "captured_at.desc", limit: "100" }).catch(() => []),
     admin.select("admin_account_restrictions", { target_project: "eq.patient", user_id: pidEq, limit: "1" }).catch(() => []),
-    admin.select("admin_audit_logs", { target_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
+    canViewAudit
+      ? admin.select("admin_audit_logs", { target_id: pidEq, order: "created_at.desc", limit: "100" })
+      : Promise.resolve([]),
   ]);
 
   return c.json({
@@ -227,10 +230,70 @@ patientRoutes.get("/:id", async (c) => {
     consents,
     favorites,
     locationLogs,
-    auditLogs,
+    auditLogs: canViewAudit ? auditLogs : [],
     records,
     recordsLocked: !includeRecords,
   });
+});
+
+patientRoutes.post("/:id/dossier-export", async (c) => {
+  const ctx = c.get("adminCtx");
+  const patientId = c.req.param("id");
+  await enforcePermission(ctx, "records.export_sensitive", {
+    action: "patients.dossier_pdf_export",
+    moduleKey: "medical_records",
+    targetProject: "patient",
+    targetId: patientId,
+  });
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: string; approval_id?: string };
+  const approvalId = (body.approval_id ?? "").trim();
+
+  if (approvalId) {
+    const approvals = await ctx.clients.admin.select<{
+      id: string;
+      status: string;
+      action_key: string;
+      target_project: string;
+      target_id: string;
+      reason: string;
+    }>("admin_approval_requests", {
+      id: `eq.${approvalId}`,
+      action_key: "eq.records.export_sensitive",
+      target_project: "eq.patient",
+      target_id: `eq.${patientId}`,
+      status: "eq.executed",
+      select: "id,status,action_key,target_project,target_id,reason",
+      limit: "1",
+    });
+    if (!approvals[0]) {
+      return c.json({ error: "A completed two-person export approval for this patient is required before downloading the dossier." }, 409);
+    }
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "patients.dossier_pdf_exported",
+      moduleKey: "medical_records",
+      targetProject: "patient",
+      targetId: patientId,
+      reason: approvals[0].reason,
+      approvalId,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+    return c.json({ authorized: true, approval_id: approvalId });
+  }
+
+  const reason = (body.reason ?? "").trim();
+  if (reason.length < 6) return c.json({ error: "A documented compliance reason (>= 6 chars) is required." }, 400);
+  const approval = await createApprovalRequest(ctx, {
+    actionKey: "records.export_sensitive",
+    moduleKey: "medical_records",
+    targetProject: "patient",
+    targetId: patientId,
+    summary: `Authorize PDF dossier export for patient ${patientId.slice(0, 8)}`,
+    reason,
+    payload: { patient_id: patientId, export_format: "pdf", export_source: "patient_detail_drawer" },
+  });
+  return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
 });
 
 patientRoutes.post("/:id/status", async (c) => {
@@ -359,13 +422,13 @@ doctorRoutes.get("/", async (c) => {
         ...query,
         select: "id,full_name,phone,years_experience,registration_number,registration_council,verification_status,is_online:is_accepting_requests,max_concurrent_consultations,created_at,updated_at",
       })
-      .catch(() => []),
+      ,
     ctx.clients.admin
       .select<{ user_id: string; status: string }>("admin_account_restrictions", {
         target_project: "eq.doctor",
         limit: "500",
       })
-      .catch(() => []),
+      ,
   ]);
 
   const restrMap = new Map(restrictions.map((r) => [r.user_id, r.status]));
@@ -384,6 +447,66 @@ doctorRoutes.get("/", async (c) => {
   return c.json({ doctors: rows });
 });
 
+doctorRoutes.post("/:id/dossier-export", async (c) => {
+  const ctx = c.get("adminCtx");
+  const doctorId = c.req.param("id");
+  await enforcePermission(ctx, "records.export_sensitive", {
+    action: "doctors.dossier_pdf_export",
+    moduleKey: "medical_records",
+    targetProject: "doctor",
+    targetId: doctorId,
+  });
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: string; approval_id?: string };
+  const approvalId = (body.approval_id ?? "").trim();
+
+  if (approvalId) {
+    const approvals = await ctx.clients.admin.select<{
+      id: string;
+      status: string;
+      action_key: string;
+      target_project: string;
+      target_id: string;
+      reason: string;
+    }>("admin_approval_requests", {
+      id: `eq.${approvalId}`,
+      action_key: "eq.records.export_sensitive",
+      target_project: "eq.doctor",
+      target_id: `eq.${doctorId}`,
+      status: "eq.executed",
+      select: "id,status,action_key,target_project,target_id,reason",
+      limit: "1",
+    });
+    if (!approvals[0]) {
+      return c.json({ error: "A completed two-person export approval for this doctor is required before downloading the dossier." }, 409);
+    }
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "doctors.dossier_pdf_exported",
+      moduleKey: "medical_records",
+      targetProject: "doctor",
+      targetId: doctorId,
+      reason: approvals[0].reason,
+      approvalId,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+    return c.json({ authorized: true, approval_id: approvalId });
+  }
+
+  const reason = (body.reason ?? "").trim();
+  if (reason.length < 6) return c.json({ error: "A documented compliance reason (>= 6 chars) is required." }, 400);
+  const approval = await createApprovalRequest(ctx, {
+    actionKey: "records.export_sensitive",
+    moduleKey: "medical_records",
+    targetProject: "doctor",
+    targetId: doctorId,
+    summary: `Authorize PDF dossier export for doctor ${doctorId.slice(0, 8)}`,
+    reason,
+    payload: { doctor_id: doctorId, export_format: "pdf", export_source: "doctor_detail_drawer" },
+  });
+  return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
+});
+
 doctorRoutes.get("/:id", async (c) => {
   const ctx = c.get("adminCtx");
   const doctorId = c.req.param("id");
@@ -395,6 +518,7 @@ doctorRoutes.get("/:id", async (c) => {
   });
 
   const { doctor, admin } = ctx.clients;
+  const canViewAudit = ctx.identity.effectivePermissions.includes("audit.view");
   const didEq = `eq.${doctorId}`;
   const includeRecords = c.req.query("unlock_records") === "true";
   const reason = (c.req.query("reason") ?? "").trim();
@@ -449,36 +573,45 @@ doctorRoutes.get("/:id", async (c) => {
     doctor.select("doctor_specialties", { doctor_id: didEq }),
     doctor.select("doctor_service_areas", { doctor_id: didEq }),
     doctor.select("doctor_availability", { doctor_id: didEq, order: "weekday.asc", limit: "21" }).catch(() => []),
-    doctor.select("doctor_credentials", { doctor_id: didEq, order: "created_at.desc" }).catch(() => []),
+    doctor.select("doctor_credentials", { doctor_id: didEq, order: "submitted_at.desc" }).catch(() => []),
     doctor.select<{ id: string; status: string }>("consultation_requests", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
     doctor.select<Record<string, unknown>>("doctor_ledger_entries", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
     doctor.select<Record<string, unknown>>("doctor_withdrawal_requests", { doctor_id: didEq, order: "requested_at.desc", limit: "100" }).catch(() => []),
-    doctor.select<Record<string, unknown>>("doctor_bank_payout_details", { doctor_id: didEq, limit: "1" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("doctor_withdrawal_requests", {
+      doctor_id: didEq,
+      select: "id,method,upi_id,bank_beneficiary_name,bank_name,bank_account_number,bank_ifsc_code,created_at,amount_paise,status",
+      order: "created_at.desc",
+      limit: "1",
+    }).catch(() => []),
     doctor.select("support_requests", { user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
     doctor.select("consultation_location_logs", { participant_id: didEq, order: "captured_at.desc", limit: "100" }).catch(() => []),
     admin.select("admin_moderation_reports", { target_user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
     admin.select("admin_account_restrictions", { target_project: "eq.doctor", user_id: didEq, limit: "1" }).catch(() => []),
-    admin.select("admin_audit_logs", { target_id: didEq, order: "created_at.desc", limit: "100" }).catch(() => []),
+    canViewAudit
+      ? admin.select("admin_audit_logs", { target_id: didEq, order: "created_at.desc", limit: "100" })
+      : Promise.resolve([]),
   ]);
 
   const rawBank = bankDetails[0] ?? null;
+  const accountNumber = typeof rawBank?.bank_account_number === "string" ? rawBank.bank_account_number : "";
   const maskedBank = rawBank
     ? {
-        beneficiary_name: rawBank.beneficiary_name ?? null,
+        beneficiary_name: rawBank.bank_beneficiary_name ?? null,
         bank_name: rawBank.bank_name ?? null,
-        ifsc_code: rawBank.ifsc_code ?? null,
+        ifsc_code: rawBank.bank_ifsc_code ?? null,
         upi_id: rawBank.upi_id ?? null,
-        account_number_masked: rawBank.account_number
-          ? `****${String(rawBank.account_number).slice(-4)}`
+        method: rawBank.method ?? null,
+        account_number_masked: accountNumber.length >= 4
+          ? `****${accountNumber.slice(-4)}`
           : null,
-        updated_at: rawBank.updated_at ?? null,
+        updated_at: rawBank.created_at ?? null,
       }
     : null;
   const totalEarnedPaise = ledger
     .filter((l) => l.entry_type === "consultation_credit")
     .reduce((sum, l) => sum + Number(l.amount_paise ?? 0), 0);
   const totalWithdrawnOrPendingPaise = withdrawals
-    .filter((w) => ["pending", "approved", "paid", "processing"].includes(String(w.status ?? "")))
+    .filter((w) => ["requested", "processing", "paid"].includes(String(w.status ?? "")))
     .reduce((sum, w) => sum + Number(w.amount_paise ?? 0), 0);
 
   const completed = consultations.filter((x) => x.status === "completed").length;
@@ -509,7 +642,7 @@ doctorRoutes.get("/:id", async (c) => {
     supportTickets,
     locationLogs,
     moderationReports,
-    auditLogs,
+    auditLogs: canViewAudit ? auditLogs : [],
     performance: {
       completedCount: completed,
       acceptanceRatePct: totalOffered > 0 ? Math.round(((totalOffered - declinedOrExpired) / totalOffered) * 100) : 100,

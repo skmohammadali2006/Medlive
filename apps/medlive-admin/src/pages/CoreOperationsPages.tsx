@@ -713,7 +713,7 @@ export function FinancePage({ identity }: { identity: AdminIdentity }) {
   const [payoutModal, setPayoutModal] = useState<{
     id: string;
     source: "doctor_withdrawal" | "walk_withdrawal";
-    decision: "approve" | "reject";
+    decision: "approve" | "paid" | "reject";
   } | null>(null);
   const [transferRef, setTransferRef] = useState("");
 
@@ -756,6 +756,7 @@ export function FinancePage({ identity }: { identity: AdminIdentity }) {
 
   const confirmPayoutDecision = async (reason: string) => {
     if (!payoutModal) return;
+    if (payoutModal.decision === "paid" && transferRef.trim().length < 6) throw new Error("Enter a valid transfer reference of at least 6 characters.");
     const res = await apiRequest<{ approval_id: string }>(`/api/finance/payouts/${payoutModal.id}/decision`, {
       method: "POST",
       body: JSON.stringify({
@@ -862,8 +863,15 @@ export function FinancePage({ identity }: { identity: AdminIdentity }) {
                       <td><span className={`badge ${badgeTone(String(w.status))}`}>{String(w.status)}</span></td>
                       <td className="num">{formatDateTime(String(w.requested_at))}</td>
                       <td style={{ display: "flex", gap: 6 }}>
-                        <button type="button" className="btn btn-sm btn-primary" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "doctor_withdrawal", decision: "approve" })}>Approve</button>
-                        <button type="button" className="btn btn-sm btn-danger" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "doctor_withdrawal", decision: "reject" })}>Reject</button>
+                        {String(w.status) === "requested" ? (
+                          <button type="button" className="btn btn-sm btn-primary" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "doctor_withdrawal", decision: "approve" })}>Approve</button>
+                        ) : null}
+                        {String(w.status) === "processing" ? (
+                          <button type="button" className="btn btn-sm btn-primary" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "doctor_withdrawal", decision: "paid" })}>Mark Paid</button>
+                        ) : null}
+                        {["requested", "processing"].includes(String(w.status)) ? (
+                          <button type="button" className="btn btn-sm btn-danger" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "doctor_withdrawal", decision: "reject" })}>Reject</button>
+                        ) : null}
                       </td>
                     </tr>
                   ))
@@ -895,8 +903,15 @@ export function FinancePage({ identity }: { identity: AdminIdentity }) {
                     <td>{String(w.channel)} ({String(w.destination_label || "Wallet")})</td>
                     <td><span className={`badge ${badgeTone(String(w.status))}`}>{String(w.status)}</span></td>
                     <td style={{ display: "flex", gap: 6 }}>
-                      <button type="button" className="btn btn-sm btn-primary" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "walk_withdrawal", decision: "approve" })}>Approve</button>
-                      <button type="button" className="btn btn-sm btn-danger" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "walk_withdrawal", decision: "reject" })}>Reject</button>
+                      {String(w.status) === "pending_review" ? (
+                        <>
+                          <button type="button" className="btn btn-sm btn-primary" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "walk_withdrawal", decision: "approve" })}>Approve</button>
+                          <button type="button" className="btn btn-sm btn-danger" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "walk_withdrawal", decision: "reject" })}>Reject</button>
+                        </>
+                      ) : null}
+                      {String(w.status) === "processing" && String(w.channel) !== "medlive_wallet" ? (
+                        <button type="button" className="btn btn-sm btn-primary" disabled={!canPayout} onClick={() => setPayoutModal({ id: String(w.id), source: "walk_withdrawal", decision: "paid" })}>Mark Paid</button>
+                      ) : null}
                     </td>
                   </tr>
                 ))
@@ -908,7 +923,7 @@ export function FinancePage({ identity }: { identity: AdminIdentity }) {
 
       {payoutModal ? (
         <ReasonActionModal
-          title={`${payoutModal.decision === "approve" ? "Approve" : "Reject"} Payout (${shortId(payoutModal.id)})`}
+          title={`${payoutModal.decision === "approve" ? "Approve" : payoutModal.decision === "paid" ? "Mark Paid" : "Reject"} Payout (${shortId(payoutModal.id)})`}
           description="Queues a two-person approval request so a second authorized finance/root admin co-signs execution."
           confirmLabel="Queue Co-Approval"
           danger={payoutModal.decision === "reject"}
@@ -916,12 +931,13 @@ export function FinancePage({ identity }: { identity: AdminIdentity }) {
           onClose={() => setPayoutModal(null)}
           onConfirm={confirmPayoutDecision}
         >
-          {payoutModal.decision === "approve" ? (
+          {payoutModal.decision === "approve" || payoutModal.decision === "paid" ? (
             <input
               className="input"
-              placeholder="Optional UTR / bank transfer reference..."
+              placeholder={payoutModal.decision === "paid" ? "Required UTR / settlement reference (minimum 6 characters)..." : "Optional transfer reference..."}
               value={transferRef}
               onChange={(e) => setTransferRef(e.target.value)}
+              required={payoutModal.decision === "paid"}
             />
           ) : null}
         </ReasonActionModal>

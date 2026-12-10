@@ -62,20 +62,17 @@ function decodeJwtPart<T>(part: string): T {
   return JSON.parse(new TextDecoder().decode(bytes)) as T;
 }
 
-async function fetchCloudflareAccessJwks(teamDomain: string): Promise<JsonWebKeyWithKid[]> {
+async function fetchCloudflareAccessJwks(teamDomain: string, forceRefresh = false): Promise<JsonWebKeyWithKid[]> {
   const now = Date.now();
-  if (jwksCache && now - jwksCache.fetchedAt < JWKS_TTL_MS) {
-    return jwksCache.keys;
-  }
+  if (!forceRefresh && jwksCache && now - jwksCache.fetchedAt < JWKS_TTL_MS) return jwksCache.keys;
   const cleanDomain = teamDomain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
   const res = await fetch(`https://${cleanDomain}/cdn-cgi/access/certs`, {
-    headers: { Accept: "application/json" },
+    headers: { Accept: "application/json", ...(forceRefresh ? { "Cache-Control": "no-cache" } : {}) },
   });
-  if (!res.ok) {
-    throw new Error(`Unable to fetch Cloudflare Access JWKS (${res.status}).`);
-  }
+  if (!res.ok) throw new Error(`Unable to fetch Cloudflare Access JWKS (${res.status}).`);
   const body = (await res.json()) as { keys?: JsonWebKeyWithKid[] };
   const keys = Array.isArray(body.keys) ? body.keys : [];
+  if (!keys.length) throw new Error("Cloudflare Access JWKS response contained no signing keys.");
   jwksCache = { fetchedAt: now, keys };
   return keys;
 }
@@ -165,11 +162,14 @@ export async function verifyCloudflareAccessAssertion(
     throw new Error("Cloudflare Access issuer mismatch.");
   }
 
-  const keys = await fetchCloudflareAccessJwks(cleanDomain);
-  const matchingKey = keys.find((k) => k.kid === header.kid);
+  let keys = await fetchCloudflareAccessJwks(cleanDomain);
+  let matchingKey = keys.find((k) => k.kid === header.kid);
   if (!matchingKey) {
-    throw new Error("Cloudflare Access signing key not found.");
+    // Access rotates signing keys, so refresh a cache that does not contain the token's kid.
+    keys = await fetchCloudflareAccessJwks(cleanDomain, true);
+    matchingKey = keys.find((k) => k.kid === header.kid);
   }
+  if (!matchingKey) throw new Error("Cloudflare Access signing key not found after refreshing JWKS.");
 
   const cryptoKey = await crypto.subtle.importKey(
     "jwk",

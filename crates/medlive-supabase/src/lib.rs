@@ -186,12 +186,6 @@ pub struct PatientHealthRecordUpload {
     pub recorded_on: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct SignedStorageUrl {
-    #[serde(rename = "signedURL")]
-    signed_url: String,
-}
-
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorCredential {
     pub id: String,
@@ -970,7 +964,7 @@ struct DoctorProfileInsert<'a> {
 
 
 fn safe_storage_filename(file_name: &str) -> String {
-    let name = file_name.rsplit(|character| character == '/' || character == '\\').next().unwrap_or("upload");
+    let name = file_name.rsplit(['/', '\\']).next().unwrap_or("upload");
     let cleaned: String = name
         .chars()
         .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
@@ -992,20 +986,11 @@ fn file_signature_matches(mime_type: &str, bytes: &[u8]) -> bool {
     }
 }
 
-fn unique_storage_suffix() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default()
-}
-
-
 #[derive(Deserialize)]
 struct R2UploadTicket {
     upload_url: String,
     object_key: String,
     content_type: String,
-    expires_in: u32,
     max_bytes: u64,
 }
 
@@ -2192,6 +2177,7 @@ impl SupabaseClient {
         Ok((valid_session, envelope.call))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn log_consultation_location(
         &self,
         session: &AuthSession,
@@ -2272,6 +2258,7 @@ impl SupabaseClient {
     }
 
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_consultation_attachment(
         &self,
         session: &AuthSession,
@@ -2672,7 +2659,7 @@ impl SupabaseClient {
         session: &AuthSession,
         activity_date: &str,
         steps: i64,
-        source: &str,
+        _source: &str,
         daily_goal: Option<i64>,
     ) -> Result<(AuthSession, WalkSummary), SupabaseError> {
         #[derive(Deserialize)]
@@ -2686,8 +2673,8 @@ impl SupabaseClient {
             .authenticated_headers(self.http.post(self.rpc_url("sync_my_walk_steps")), &valid_session)
             .json(&json!({
                 "p_activity_date": activity_date.trim(),
-                "p_steps": steps.clamp(0, 100_000),
-                "p_source": source,
+                "p_steps": steps.clamp(0, 50_000),
+                "p_source": "client_unverified",
                 "p_daily_goal": daily_goal,
             }))
             .send()
@@ -3291,17 +3278,10 @@ impl SupabaseClient {
         session: &AuthSession,
         online: bool,
     ) -> Result<AuthSession, SupabaseError> {
-        let (mut valid_session, profile) = self.get_doctor_profile(session).await?;
+        let (valid_session, profile) = self.get_doctor_profile(session).await?;
         let profile = profile.ok_or_else(|| SupabaseError::Api("Complete your doctor profile first.".into()))?;
         if online && profile.verification_status != "verified" {
             return Err(SupabaseError::Api("Your professional profile must be verified before you can accept requests.".into()));
-        }
-        if online {
-            let (updated_session, windows) = self.list_doctor_availability(&valid_session).await?;
-            if !windows.iter().any(|window| window.is_enabled) {
-                return Err(SupabaseError::Api("Add at least one enabled weekly availability window before going online.".into()));
-            }
-            valid_session = updated_session;
         }
         let id_filter = format!("eq.{}", valid_session.user.id);
         let response = self.authenticated_headers(
@@ -3717,9 +3697,7 @@ impl SupabaseClient {
         }
         let valid_session = self.refresh_if_expiring(session).await?;
 
-        let (_, mut specialty, mut urgency) = build_carecore_ai_triage(cleaned);
-        let ai_response: String;
-        let mut model_name = default_ai_model();
+        let (_, specialty, _) = build_carecore_ai_triage(cleaned);
 
         let ai_url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "carecore-ai")
             .ok()
@@ -3762,73 +3740,20 @@ impl SupabaseClient {
             return Err(SupabaseError::Api(msg.to_string()));
         }
 
-        if let Some(reply) = ext_json.get("response").or_else(|| ext_json.get("answer")).and_then(Value::as_str) {
-            if !reply.trim().is_empty() {
-                ai_response = reply.trim().to_string();
-            } else {
-                return Err(SupabaseError::Api("CareCore AI received an empty answer from Gemini.".into()));
-            }
-        } else {
-            return Err(SupabaseError::Api("CareCore AI did not return a Gemini response.".into()));
+        // CareCore writes its own Patient log after verifying the Patient JWT.
+        // The mobile client must never create authoritative AI usage history.
+        let row = ext_json
+            .get("log")
+            .cloned()
+            .ok_or_else(|| SupabaseError::Api("CareCore response was not saved to your history.".into()))?;
+        let saved: CareCoreAiLog = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
+        if saved.patient_id != valid_session.user.id
+            || saved.id.starts_with("local-")
+            || saved.ai_response.trim().is_empty()
+        {
+            return Err(SupabaseError::Api("CareCore history ownership could not be verified.".into()));
         }
-        if let Some(spec) = ext_json.get("specialty").and_then(Value::as_str) {
-            specialty = spec.to_string();
-        }
-        if let Some(urg) = ext_json.get("urgency").and_then(Value::as_str) {
-            if matches!(urg, "routine" | "soon" | "urgent") {
-                urgency = match urg {
-                    "urgent" => "urgent",
-                    "soon" => "soon",
-                    _ => "routine",
-                };
-            }
-        }
-        if let Some(m) = ext_json.get("model").or_else(|| ext_json.get("model_name")).and_then(Value::as_str) {
-            model_name = m.to_string();
-        }
-
-        let insert_res = self
-            .authenticated_headers(
-                self.http
-                    .post(self.rest_url("carecore_ai_logs"))
-                    .header("Prefer", "return=representation"),
-                &valid_session,
-            )
-            .json(&json!({
-                "patient_id": valid_session.user.id,
-                "user_prompt": cleaned,
-                "ai_response": ai_response,
-                "detected_specialty": specialty,
-                "urgency_level": urgency,
-                "model_name": model_name,
-                "metadata": { "source": "medlive-patient-app" },
-            }))
-            .send()
-            .await
-            .map_err(|_| SupabaseError::Network)?;
-
-        if insert_res.status().is_success() {
-            let value: Value = Self::read_json(insert_res).await?;
-            let row = if value.is_array() {
-                value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)?
-            } else {
-                value
-            };
-            let saved: CareCoreAiLog = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
-            return Ok((valid_session, saved, true));
-        }
-
-        let fallback = CareCoreAiLog {
-            id: format!("local-{}", valid_session.user.id),
-            patient_id: valid_session.user.id.clone(),
-            user_prompt: cleaned.to_string(),
-            ai_response,
-            detected_specialty: Some(specialty),
-            urgency_level: urgency.to_string(),
-            model_name,
-            created_at: None,
-        };
-        Ok((valid_session, fallback, false))
+        Ok((valid_session, saved, true))
     }
 
     pub async fn list_community_qa(&self, limit: usize) -> Result<Vec<CommunityQaQuestion>, SupabaseError> {
@@ -3850,6 +3775,8 @@ impl SupabaseClient {
     pub async fn submit_community_question(
         &self,
         session: Option<&AuthSession>,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
         author_label: &str,
         specialty: &str,
         question: &str,
@@ -3858,26 +3785,31 @@ impl SupabaseClient {
         if clean_q.len() < 10 || clean_q.len() > 600 {
             return Err(SupabaseError::Api("Question must be between 10 and 600 characters.".into()));
         }
-        let request = self.http.post(self.rpc_url("submit_community_question"));
-        let request = match session {
-            Some(valid_session) => self.authenticated_headers(request, valid_session),
-            None => self.public_headers(request),
-        };
-        let response = request
+        let valid_session = self.refresh_if_expiring(
+            session.ok_or_else(|| SupabaseError::Api("Sign in to submit a community question.".into()))?,
+        ).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/community-qa", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
             .json(&json!({
-                // The database ignores this compatibility argument and derives patient_id from auth.uid().
-                "p_patient_id": null,
-                "p_author_label": author_label.trim(),
-                "p_specialty": specialty.trim(),
-                "p_question": clean_q,
+                "author_label": author_label.trim(),
+                "specialty": specialty.trim(),
+                "question": clean_q,
             }))
             .send()
             .await
             .map_err(|_| SupabaseError::Network)?;
         let value: Value = Self::read_json(response).await?;
-        let row = if value.is_array() { value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)? } else { value };
+        let row = value.get("question").cloned().ok_or(SupabaseError::InvalidResponse)?;
         serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)
     }
+
     pub async fn answer_community_question(
         &self,
         session: &AuthSession,

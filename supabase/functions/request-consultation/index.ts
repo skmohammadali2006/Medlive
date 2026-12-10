@@ -46,10 +46,6 @@ function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: cors });
 }
 
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function adminHeaders(serviceRoleKey: string) {
   return {
     apikey: serviceRoleKey,
@@ -213,7 +209,11 @@ async function updateTerminalRequestState(
         notification_type: "consultation_expired",
         channel: "medlive_updates",
         title: "No doctor available right now",
-        body: `Your ${expiredRow.specialty || "consultation"} request expired and ₹200 has been refunded to your Medlive Wallet.`,
+        body: expiredRow.payment_status === "refunded"
+          ? `Your ${expiredRow.specialty || "consultation"} request expired. The prepaid amount has been refunded to your Medlive Wallet.`
+          : expiredRow.payment_status === "deferred"
+            ? `Your ${expiredRow.specialty || "consultation"} request expired before a doctor accepted. No upfront wallet debit was taken for this deferred consultation.`
+            : `Your ${expiredRow.specialty || "consultation"} request expired before a doctor accepted. Check your Medlive Wallet for the final payment status.`,
         data: { consultation_id: requestId, status: "expired" },
       });
     }
@@ -301,51 +301,6 @@ async function offerNextDoctor(
 // Runs after the patient has received the request ID. Each online doctor gets a
 // strict lease window. Declines advance immediately; silence expires the lease.
 // The loop is bounded so one Edge Runtime invocation cannot run indefinitely.
-async function dispatchOfferRotation(
-  doctorUrl: string,
-  serviceRoleKey: string,
-  requestId: string,
-  initialNotifiedDoctorId?: string,
-) {
-  try {
-    let lastNotifiedDoctorId = initialNotifiedDoctorId ?? "";
-    for (let attempt = 0; attempt < MAX_OFFER_ATTEMPTS; attempt++) {
-      const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
-      if (!offer?.assigned_doctor_id) {
-        const current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
-        if (current && ["pending", "declined"].includes(current.status)) {
-          await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
-        }
-        return;
-      }
-      const assignedDoctorId = String(offer.assigned_doctor_id);
-      if (assignedDoctorId !== lastNotifiedDoctorId) {
-        lastNotifiedDoctorId = assignedDoctorId;
-        await notifyDoctorIncomingOffer(doctorUrl, serviceRoleKey, requestId, assignedDoctorId, offer);
-      }
-      const expiresAt = Date.parse(String(offer.offer_expires_at ?? ""));
-      const deadline = Number.isFinite(expiresAt) ? expiresAt : Date.now() + OFFER_LEASE_SECONDS * 1000;
-
-      while (Date.now() < deadline + 250) {
-        const current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
-        if (!current) return;
-        if (["accepted", "in_progress", "completed", "cancelled", "expired"].includes(current.status)) {
-          return;
-        }
-        if (current.status === "declined" || current.doctor_id !== assignedDoctorId) {
-          break;
-        }
-        await sleep(Math.min(1000, Math.max(150, deadline - Date.now())));
-      }
-    }
-    const finalRow = await readConsultation(doctorUrl, serviceRoleKey, requestId);
-    if (finalRow && ["pending", "offered", "declined"].includes(finalRow.status)) {
-      await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
-    }
-  } catch (error) {
-    console.error("Offer rotation stopped", error instanceof Error ? error.message : error);
-  }
-}
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -425,11 +380,6 @@ Deno.serve(async (req: Request) => {
         await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
       }
       current = (await readConsultation(doctorUrl, serviceRoleKey, requestId)) ?? current;
-    } else if (current.status === "offered" && current.doctor_id) {
-      const currentOffer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
-      offeredName = currentOffer?.matched_doctor_name ?? null;
-      offeredSpecialty = currentOffer?.matched_doctor_specialty ?? null;
-      offeredDistanceKm = typeof currentOffer?.matched_distance_km === "number" ? currentOffer.matched_distance_km : null;
     }
 
     const [matchedDoctor, activeCall, walletBalancePaise] = await Promise.all([
@@ -467,7 +417,6 @@ Deno.serve(async (req: Request) => {
     if (offer?.assigned_doctor_id) {
       const assignedId = String(offer.assigned_doctor_id);
       await notifyDoctorIncomingOffer(doctorUrl, serviceRoleKey, requestId, assignedId, offer);
-      EdgeRuntime.waitUntil(dispatchOfferRotation(doctorUrl, serviceRoleKey, requestId, assignedId));
     }
     const updated = (await readConsultation(doctorUrl, serviceRoleKey, requestId)) ?? current;
     const matchedDoctor = updated.doctor_id
@@ -682,10 +631,6 @@ Deno.serve(async (req: Request) => {
     ),
     readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id)),
   ]);
-
-  EdgeRuntime.waitUntil(
-    dispatchOfferRotation(doctorUrl, serviceRoleKey, String(created.request_id), assignedFirstDoctorId),
-  );
 
   return reply(200, {
     request: {

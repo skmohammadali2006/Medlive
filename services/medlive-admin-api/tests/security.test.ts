@@ -336,15 +336,20 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
             id: "appr-1",
             action_key: "finance.ledger_adjust",
             target_project: "doctor",
-            target_id: "doc-1",
+            target_id: "11111111-1111-4111-8111-111111111111",
             summary: "Adjust doctor ledger",
             reason: "Missing call payout correction",
-            payload: { ledger_type: "doctor_ledger", target_id: "doc-1", signed_amount_paise: 15000 },
+            payload: {
+              ledger_type: "doctor_ledger",
+              target_id: "11111111-1111-4111-8111-111111111111",
+              signed_amount_paise: 15000,
+            },
             previous_state: null,
             requested_by: "requester-1",
             approved_by: null,
             status: approvalStatus,
             decision_note: null,
+            expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
             created_at: new Date().toISOString(),
             decided_at: null,
             executed_at: null,
@@ -363,10 +368,14 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
               id: "appr-1",
               action_key: "finance.ledger_adjust",
               target_project: "doctor",
-              target_id: "doc-1",
+              target_id: "11111111-1111-4111-8111-111111111111",
               summary: "Adjust doctor ledger",
               reason: "Missing call payout correction",
-              payload: { ledger_type: "doctor_ledger", target_id: "doc-1", signed_amount_paise: 15000 },
+              payload: {
+                ledger_type: "doctor_ledger",
+                target_id: "11111111-1111-4111-8111-111111111111",
+                signed_amount_paise: 15000,
+              },
               previous_state: null,
               requested_by: "requester-1",
               approved_by: "approver-2",
@@ -382,9 +391,13 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
         return Response.json([{ id: "appr-1", status: "executed" }]);
       }
 
-      if (url.includes("/rest/v1/doctor_ledger_entries") && method === "POST") {
+      if (url.includes("/rest/v1/rpc/admin_adjust_doctor_ledger") && method === "POST") {
         doctorLedgerInsertCount += 1;
-        return Response.json([{ id: `led-${doctorLedgerInsertCount}` }]);
+        return Response.json([{
+          transaction_id: `led-${doctorLedgerInsertCount}`,
+          doctor_id: "11111111-1111-4111-8111-111111111111",
+          amount_paise: 15000,
+        }]);
       }
 
       return Response.json([]);
@@ -461,6 +474,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
             approved_by: null,
             status: "pending",
             decision_note: null,
+            expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
             created_at: new Date().toISOString(),
             decided_at: null,
             executed_at: null,

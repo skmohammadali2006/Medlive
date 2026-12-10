@@ -322,24 +322,54 @@ export function MedicalRecordsPage() {
     r2_binding_configured: boolean;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
-  const load = async (auditReason = "") => {
+  const load = async () => {
+    const auditReason = reason.trim();
+    if (auditReason.length < 5) {
+      setError("Enter a documented clinical or compliance reason of at least 5 characters before opening restricted records.");
+      return;
+    }
+    setLoading(true);
     setError(null);
     try {
-      const qs = auditReason.trim().length >= 5 ? `?reason=${encodeURIComponent(auditReason.trim())}` : "";
+      const qs = `?reason=${encodeURIComponent(auditReason)}`;
       const res = await apiRequest<typeof data>(`/api/records${qs}`);
       setData(res);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Restricted clinical permission or fresh passkey MFA required");
+    } finally {
+      setLoading(false);
     }
   };
 
-  useEffect(() => {
-    load();
-  }, []);
-
-  if (error) return <div className="banner danger"><Lock size={16} /> {error}</div>;
-  if (!data) return <div className="card">Loading authorized records &amp; prescriptions...</div>;
+  if (!data) {
+    return (
+      <div className="card" style={{ maxWidth: 760 }}>
+        <h1 className="page-title">Restricted Medical Records</h1>
+        <p className="page-subtitle">
+          This page contains patient vault metadata, prescriptions, clinical notes and consultation transcripts.
+          Access requires the appropriate permission and a recorded audit reason.
+        </p>
+        {error ? <div className="banner danger" role="alert"><Lock size={16} /> {error}</div> : null}
+        <label style={{ display: "grid", gap: 8 }}>
+          <span className="kpi-meta">Clinical or compliance reason, minimum 5 characters</span>
+          <input
+            className="input"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="Example: Review requested by patient support ticket..."
+            maxLength={300}
+          />
+        </label>
+        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+          <button type="button" className="btn btn-primary" disabled={loading || reason.trim().length < 5} onClick={() => void load()}>
+            {loading ? "Loading restricted records..." : "Log Reason and Open Records"}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const displayedRx = filterMissingPdf
     ? data.prescriptions.filter((rx) => !rx.pdf_storage_path)
@@ -354,10 +384,13 @@ export function MedicalRecordsPage() {
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <input className="input" placeholder="Log explicit clinical reason..." value={reason} onChange={(e) => setReason(e.target.value)} />
-          <button type="button" className="btn btn-primary" onClick={() => load(reason)}>Log Audit Access</button>
+          <button type="button" className="btn btn-primary" disabled={loading || reason.trim().length < 5} onClick={() => void load()}>
+            {loading ? "Refreshing..." : "Log Audit Access"}
+          </button>
         </div>
       </div>
 
+      {error ? <div className="banner danger" role="alert"><Lock size={16} /> {error}</div> : null}
       <div className="tabs">
         <button type="button" className={`tab-btn ${tab === "prescriptions" ? "active" : ""}`} onClick={() => setTab("prescriptions")}>Prescriptions ({data.prescriptions.length})</button>
         <button type="button" className={`tab-btn ${tab === "vault" ? "active" : ""}`} onClick={() => setTab("vault")}>Patient Vault Files ({data.vault_documents.length})</button>
@@ -1295,9 +1328,25 @@ export function AnalyticsPage({ identity }: { identity: AdminIdentity }) {
     daily_series: Array<{ date: string; consultations: number; completed: number; revenue_paise: number }>;
     by_specialty: Record<string, number>;
   } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await apiRequest<NonNullable<typeof data>>("/api/analytics");
+      setData(response);
+    } catch (err) {
+      setData(null);
+      setError(err instanceof Error ? err.message : "Analytics could not be loaded.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    apiRequest<typeof data>("/api/analytics").then(setData).catch(() => setData(null));
+    void load();
   }, []);
 
   const exportReport = async (format: "csv" | "json") => {
@@ -1312,12 +1361,22 @@ export function AnalyticsPage({ identity }: { identity: AdminIdentity }) {
     URL.revokeObjectURL(url);
   };
 
-  if (!data) return <div className="card">Loading cross-platform analytics...</div>;
+  if (loading) return <div className="card">Loading cross-platform analytics...</div>;
+  if (!data) {
+    return (
+      <div className="card" role="alert">
+        <strong>Analytics could not be loaded.</strong>
+        <p className="kpi-meta">{error ?? "The API returned no analytics data."}</p>
+        <button type="button" className="btn btn-primary" onClick={() => void load()}>Retry</button>
+      </div>
+    );
+  }
   const canExport = identity.effectivePermissions.includes("analytics.export");
   const maxConsults = Math.max(1, ...data.daily_series.map((d) => d.consultations));
 
   return (
     <>
+      {error ? <div className="banner warning" role="status">Some analytics data could not be refreshed: {error}</div> : null}
       <div className="page-header">
         <div>
           <h1 className="page-title">Analytics &amp; Reports</h1>

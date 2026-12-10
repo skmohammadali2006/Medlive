@@ -40,17 +40,14 @@ export function resolveEffectivePermissions(
   roleKey: AdminRoleKey,
   overrides: OverrideRow[],
   nowMs = Date.now(),
+  grantedBasePermissions: PermissionKey[] = ROLE_PERMISSION_MATRIX[roleKey] ?? [],
 ): PermissionKey[] {
-  const base = new Set<PermissionKey>(ROLE_PERMISSION_MATRIX[roleKey] ?? []);
+  // Production supplies the DB role grants. The static matrix remains a dev/test default.
+  const base = new Set<PermissionKey>(grantedBasePermissions);
   for (const ov of overrides) {
-    if (ov.expires_at && new Date(ov.expires_at).getTime() <= nowMs) {
-      continue;
-    }
-    if (ov.effect === "allow") {
-      base.add(ov.permission_key);
-    } else if (ov.effect === "deny") {
-      base.delete(ov.permission_key);
-    }
+    if (ov.expires_at && new Date(ov.expires_at).getTime() <= nowMs) continue;
+    if (ov.effect === "allow") base.add(ov.permission_key);
+    else if (ov.effect === "deny") base.delete(ov.permission_key);
   }
   return Array.from(base);
 }
@@ -110,6 +107,7 @@ export async function authenticateAdminRequest(
   const bearer = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
 
   let claims: VerifiedAccessClaims;
+  let verifiedCloudflareEmail: string | null = null;
   let authUserLastSignInAt: string | null = null;
   if (!bearer && !isProd && env.ALLOW_DEV_ACCESS_BYPASS === "true") {
     const devEmail = req.headers.get("X-Medlive-Dev-Admin-Email")?.trim().toLowerCase() ?? "";
@@ -136,6 +134,7 @@ export async function authenticateAdminRequest(
     if (isProd || accessAssertion) {
       try {
         accessClaims = await verifyCloudflareAccessAssertion(req, env);
+      verifiedCloudflareEmail = accessClaims.email.trim().toLowerCase();
       } catch {
         throw new AuthorizationError(401, "Cloudflare Access authentication or MFA verification failed. Sign in again.");
       }
@@ -161,8 +160,8 @@ export async function authenticateAdminRequest(
     if (!authUser.id || !email) {
       throw new AuthorizationError(401, "The authenticated account does not have a verified email.");
     }
-    const cloudflareIdentityEmail = (env.CF_ACCESS_IDENTITY_EMAIL ?? "").trim().toLowerCase();
-    const medliveAdminIdentityEmail = (env.ADMIN_IDENTITY_EMAIL ?? "").trim().toLowerCase();
+    const cloudflareIdentityEmail = (env.CF_ACCESS_IDENTITY_EMAIL_SECRET ?? "").trim().toLowerCase();
+    const medliveAdminIdentityEmail = (env.ADMIN_IDENTITY_EMAIL_SECRET ?? "").trim().toLowerCase();
     const explicitlyMappedIdentity =
       Boolean(cloudflareIdentityEmail && medliveAdminIdentityEmail) &&
       accessClaims?.email === cloudflareIdentityEmail &&
@@ -245,6 +244,25 @@ export async function authenticateAdminRequest(
     throw new AuthorizationError(403, "This email is not registered as a Medlive administrator.");
   }
 
+  const nowMs = Date.now();
+  if (admin.access_expires_at && new Date(admin.access_expires_at).getTime() <= nowMs) {
+    throw new AuthorizationError(403, "Temporary administrator access has expired.");
+  }
+  if (isProd && admin.session_revoked_at) {
+    const revokedAtMs = new Date(admin.session_revoked_at).getTime();
+    const passwordSignInMs = authUserLastSignInAt ? new Date(authUserLastSignInAt).getTime() : 0;
+    const biometricSignInMs = new Date(claims.issuedAt).getTime();
+    if (
+      !Number.isFinite(revokedAtMs) ||
+      !Number.isFinite(passwordSignInMs) ||
+      !Number.isFinite(biometricSignInMs) ||
+      passwordSignInMs <= revokedAtMs ||
+      biometricSignInMs <= revokedAtMs
+    ) {
+      throw new AuthorizationError(401, "All previous sessions were revoked. Sign in again with your Medlive password and biometric verification.");
+    }
+  }
+
   if (admin.status !== "active") {
     if (admin.status === "invited" && opts.allowInvitedUser) {
       return {
@@ -274,27 +292,30 @@ export async function authenticateAdminRequest(
     throw new AuthorizationError(403, `Administrator account status is '${admin.status}'.`);
   }
 
-  const nowMs = Date.now();
-  if (admin.access_expires_at && new Date(admin.access_expires_at).getTime() <= nowMs) {
-    throw new AuthorizationError(403, "Temporary administrator access has expired.");
-  }
-
   if (isProd) {
     if (!claims.mfaVerified || !claims.jwtId || !claims.accessSub || !claims.issuedAt || !claims.expiresAt) {
       throw new AuthorizationError(401, "A fresh Cloudflare biometric session is required. Sign in again.");
     }
 
-    if (admin.cf_access_sub && admin.cf_access_sub !== claims.accessSub) {
-      throw new AuthorizationError(403, "This Cloudflare identity is not bound to the assigned Medlive staff account.");
-    }
-
-    const revokedAtMs = admin.session_revoked_at ? new Date(admin.session_revoked_at).getTime() : null;
-    if (revokedAtMs !== null) {
-      const passwordSignInMs = authUserLastSignInAt ? new Date(authUserLastSignInAt).getTime() : 0;
-      const biometricSignInMs = new Date(claims.issuedAt).getTime();
-      if (!Number.isFinite(passwordSignInMs) || passwordSignInMs <= revokedAtMs || biometricSignInMs <= revokedAtMs) {
-        throw new AuthorizationError(401, "All previous sessions were revoked. Sign in again with your Medlive password and biometric verification.");
+    let shouldBindCloudflareSubject = false;
+    if (admin.cf_access_sub) {
+      if (admin.cf_access_sub !== claims.accessSub) {
+        throw new AuthorizationError(403, "This Cloudflare identity is not bound to the assigned Medlive staff account.");
       }
+    } else {
+      const configuredAccessEmail = (env.CF_ACCESS_IDENTITY_EMAIL_SECRET ?? "").trim().toLowerCase();
+      const configuredAdminEmail = (env.ADMIN_IDENTITY_EMAIL_SECRET ?? "").trim().toLowerCase();
+      const configuredAccessSubject = (env.CF_ACCESS_IDENTITY_SUB_SECRET ?? "").trim();
+      const explicitlyPinnedOwner =
+        admin.role_key === "owner_root" &&
+        Boolean(configuredAccessEmail && configuredAdminEmail && configuredAccessSubject) &&
+        verifiedCloudflareEmail === configuredAccessEmail &&
+        admin.email.toLowerCase() === configuredAdminEmail &&
+        claims.accessSub === configuredAccessSubject;
+      if (!explicitlyPinnedOwner) {
+        throw new AuthorizationError(403, "This administrator has no trusted Cloudflare identity binding. Configure the exact Cloudflare subject before access is enabled.");
+      }
+      shouldBindCloudflareSubject = true;
     }
 
     let newSessionRegistered = false;
@@ -341,9 +362,9 @@ export async function authenticateAdminRequest(
       }
     }
 
-    if (newSessionRegistered || !admin.cf_access_sub || !admin.passkey_enrolled || !admin.last_mfa_at) {
+    if (shouldBindCloudflareSubject || newSessionRegistered || !admin.passkey_enrolled || !admin.last_mfa_at) {
       await clients.admin.update("admin_users", { id: `eq.${admin.id}` }, {
-        cf_access_sub: admin.cf_access_sub ?? claims.accessSub,
+        ...(shouldBindCloudflareSubject ? { cf_access_sub: claims.accessSub } : {}),
         passkey_enrolled: true,
         last_mfa_at: claims.issuedAt,
         last_login_at: authUserLastSignInAt ?? new Date(nowMs).toISOString(),
@@ -351,7 +372,11 @@ export async function authenticateAdminRequest(
     }
   }
 
-  const [overrides, pendingApprovals] = await Promise.all([
+  const [rolePermissionRows, overrides, pendingApprovals] = await Promise.all([
+    clients.admin.select<{ permission_key: PermissionKey }>("admin_role_permissions", {
+      role_key: `eq.${admin.role_key}`,
+      select: "permission_key",
+    }),
     clients.admin.select<OverrideRow>("admin_user_permission_overrides", {
       admin_user_id: `eq.${admin.id}`,
       select: "permission_key,effect,expires_at",
@@ -363,7 +388,16 @@ export async function authenticateAdminRequest(
     }),
   ]);
 
-  const effectivePermissions = resolveEffectivePermissions(admin.role_key, overrides, nowMs);
+  const databaseRoleGrants = rolePermissionRows.map((row) => row.permission_key);
+  const baseRoleGrants = databaseRoleGrants.length > 0
+    ? databaseRoleGrants
+    : (!isProd ? (ROLE_PERMISSION_MATRIX[admin.role_key] ?? []) : []);
+  const effectivePermissions = resolveEffectivePermissions(
+    admin.role_key,
+    overrides,
+    nowMs,
+    baseRoleGrants,
+  );
   return {
     env, clients, claims, ipAddress,
     identity: {

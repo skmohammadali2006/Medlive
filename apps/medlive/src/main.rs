@@ -5659,6 +5659,8 @@ fn App() -> Element {
                                         qa_error.set(None);
                                         qa_notice.set(None);
                                         spawn(async move {
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
                                             match dir_client.submit_community_question(current_session.as_ref(), &author, &spec, &text).await {
                                                 Ok(created) => {
                                                     let mut rows = qa_questions();

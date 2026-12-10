@@ -188,6 +188,7 @@ interface PushDispatchInput {
   channel?: "medlive_calls" | "medlive_updates";
   ttlSeconds?: number;
   data?: Record<string, string>;
+  offset?: number;
 }
 
 async function dispatchFcmMessages(
@@ -214,16 +215,32 @@ async function dispatchFcmMessages(
     }
     query.searchParams.set("user_id", `in.(${cleanIds.join(",")})`);
   }
-  query.searchParams.set("limit", "1000");
+  const pageLimit = 700;
+  const pageOffset = Number.isSafeInteger(input.offset) && Number(input.offset) >= 0
+    ? Math.min(Number(input.offset), 10_000_000)
+    : 0;
+  query.searchParams.set("limit", String(pageLimit));
+  query.searchParams.set("offset", String(pageOffset));
 
   const tokensRes = await fetch(query, { headers: adminHeaders(serviceRoleKey) });
   if (!tokensRes.ok) {
     throw new Error("Could not query registered device push tokens.");
   }
   const rows = (await tokensRes.json()) as Array<{ fcm_token: string }>;
+  const probeUrl = new URL(query);
+  probeUrl.searchParams.set("limit", "1");
+  probeUrl.searchParams.set("offset", String(pageOffset + rows.length));
+  const probeRes = rows.length === pageLimit
+    ? await fetch(probeUrl, { headers: adminHeaders(serviceRoleKey) })
+    : null;
+  if (probeRes && !probeRes.ok) throw new Error("Could not determine whether more push recipients remain.");
+  const moreRecipients = Boolean(probeRes && ((await probeRes.json()) as unknown[]).length > 0);
   const tokens = Array.from(new Set(rows.map((r) => r.fcm_token).filter(Boolean)));
   if (tokens.length === 0) {
-    return { configured: true, targets: 0, sent: 0, failed: 0 };
+    return {
+      configured: true, targets: 0, sent: 0, failed: 0,
+      ...(moreRecipients ? { truncated: true, next_offset: pageOffset + rows.length } : {}),
+    };
   }
 
   const accessToken = await getFcmAccessToken(sa);
@@ -293,7 +310,13 @@ async function dispatchFcmMessages(
     );
   }
 
-  return { configured: true, targets: tokens.length, sent, failed };
+  return {
+    configured: true,
+    targets: tokens.length,
+    sent,
+    failed,
+    ...(moreRecipients ? { truncated: true, next_offset: pageOffset + rows.length } : {}),
+  };
 }
 
 Deno.serve(async (req: Request) => {
@@ -340,6 +363,7 @@ Deno.serve(async (req: Request) => {
             ? input.channel
             : undefined,
         ttlSeconds: typeof input.ttl_seconds === "number" ? input.ttl_seconds : undefined,
+        offset: typeof input.page_offset === "number" ? input.page_offset : 0,
         data:
           input.data && typeof input.data === "object"
             ? Object.fromEntries(Object.entries(input.data as Record<string, unknown>).map(([k, v]) => [k, String(v ?? "")]))
@@ -375,27 +399,72 @@ Deno.serve(async (req: Request) => {
       return reply(400, { error: "A valid FCM device token is required." });
     }
 
-    const upsertUrl = new URL(`${doctorUrl}/rest/v1/device_push_tokens`);
-    upsertUrl.searchParams.set("on_conflict", "fcm_token");
-    const res = await fetch(upsertUrl, {
-      method: "POST",
-      headers: {
-        ...adminHeaders(serviceRoleKey),
-        Prefer: "resolution=merge-duplicates,return=minimal",
-      },
-      body: JSON.stringify({
-        user_id: participant.id,
-        app_target: appTarget,
-        fcm_token: fcmToken,
-        platform,
-        device_label: deviceLabel,
-        updated_at: new Date().toISOString(),
-      }),
-    });
+    // FCM tokens are unique credentials. Never merge a caller-supplied token
+    // into a row owned by a different user or app target.
+    const tokenLookup = new URL(`${doctorUrl}/rest/v1/device_push_tokens`);
+    tokenLookup.searchParams.set("select", "id,user_id,app_target");
+    tokenLookup.searchParams.set("fcm_token", `eq.${fcmToken}`);
+    tokenLookup.searchParams.set("limit", "1");
+    const existingRes = await fetch(tokenLookup, { headers: adminHeaders(serviceRoleKey) });
+    if (!existingRes.ok) {
+      return reply(502, { error: "Push notification registration could not be verified." });
+    }
+    const existingRows = await existingRes.json() as Array<{id:string;user_id:string;app_target:string}>;
+    const existing = existingRows[0];
+    if (existing && (existing.user_id !== participant.id || existing.app_target !== appTarget)) {
+      return reply(409, {
+        error: "This device token is already registered to another account. Unregister it from that account before moving this device.",
+      });
+    }
+
+    let res: Response;
+    if (existing) {
+      const updateUrl = new URL(`${doctorUrl}/rest/v1/device_push_tokens`);
+      updateUrl.searchParams.set("id", `eq.${existing.id}`);
+      updateUrl.searchParams.set("user_id", `eq.${participant.id}`);
+      updateUrl.searchParams.set("app_target", `eq.${appTarget}`);
+      res = await fetch(updateUrl, {
+        method: "PATCH",
+        headers: { ...adminHeaders(serviceRoleKey), Prefer: "return=representation" },
+        body: JSON.stringify({
+          platform,
+          device_label: deviceLabel,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+    } else {
+      const insertUrl = new URL(`${doctorUrl}/rest/v1/device_push_tokens`);
+      insertUrl.searchParams.set("on_conflict", "fcm_token");
+      res = await fetch(insertUrl, {
+        method: "POST",
+        headers: {
+          ...adminHeaders(serviceRoleKey),
+          Prefer: "resolution=ignore-duplicates,return=representation",
+        },
+        body: JSON.stringify({
+          user_id: participant.id,
+          app_target: appTarget,
+          fcm_token: fcmToken,
+          platform,
+          device_label: deviceLabel,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+    }
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
       console.error("Failed to save push token:", detail.slice(0, 240));
       return reply(502, { error: "Push notification registration failed." });
+    }
+
+    // Re-read after insert to catch a concurrent registration race. Ignore-duplicate
+    // on conflict prevents a second caller from replacing the original owner.
+    const verifyRes = await fetch(tokenLookup, { headers: adminHeaders(serviceRoleKey) });
+    if (!verifyRes.ok) return reply(502, { error: "Push registration ownership could not be verified." });
+    const verifiedRows = await verifyRes.json() as Array<{user_id:string;app_target:string}>;
+    const verified = verifiedRows[0];
+    if (!verified || verified.user_id !== participant.id || verified.app_target !== appTarget) {
+      return reply(409, { error: "This device token is already registered to another account." });
     }
     return reply(200, { ok: true, registered: true, app_target: appTarget });
   }

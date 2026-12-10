@@ -388,7 +388,10 @@ async function generateConversationSummary(
       }
       if (gemRes && gemRes.ok) {
         const gemJson = await gemRes.json();
-        const raw = gemJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+        const raw = String(gemJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+          .trim()
+          .replace(/^```(?:json)?\s*/i, "")
+          .replace(/\s*```$/, "");
         const parsed = JSON.parse(raw) as {
           chief_complaint?: string;
           summary_text?: string;
@@ -669,14 +672,11 @@ Deno.serve(async (req: Request) => {
         p_action: "transcribe-chunk",
       }),
     });
-    if (quotaRes.ok) {
-      quotaAllowed = (await quotaRes.json()) === true;
-    } else if (quotaRes.status === 404) {
-      console.warn("consume_consultation_transcript_quota RPC not installed yet; allowing chunk.");
-    } else {
+    if (!quotaRes.ok) {
       console.error("Transcript quota check failed", quotaRes.status);
-      return reply(503, { error: "Live transcription is temporarily unavailable." });
+      return reply(503, { error: "Live transcription quota could not be verified. Try again shortly." });
     }
+    quotaAllowed = (await quotaRes.json()) === true;
   } catch {
     return reply(503, { error: "Live transcription is temporarily unavailable." });
   }

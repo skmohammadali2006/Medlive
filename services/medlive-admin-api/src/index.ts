@@ -129,19 +129,42 @@ app.route("/api/security", securityRoutes);
 app.route("/api/audit", auditRoutes);
 
 app.onError((err, c) => {
+  const requestId = (c.req.header("x-request-id") ?? c.req.header("cf-ray") ?? crypto.randomUUID()).slice(0, 128);
+  c.header("X-Request-ID", requestId);
+  const isProd = (c.env.ENVIRONMENT ?? "production").toLowerCase() === "production";
+
   if (err instanceof AuthorizationError) {
+    console.warn(JSON.stringify({
+      event: "admin_api_authorization_error",
+      request_id: requestId,
+      method: c.req.method,
+      path: c.req.path,
+      status: err.status,
+      error_code: err.code ?? "AUTHORIZATION_DENIED",
+    }));
     return c.json(
       {
         error: err.message,
         requires_fresh_mfa: err.status === 428,
         invitation_pending: err.code === "INVITATION_PENDING",
+        request_id: requestId,
       },
       err.status as 400 | 401 | 403 | 409 | 428 | 503,
     );
   }
-  const isProd = (c.env.ENVIRONMENT ?? "production").toLowerCase() === "production";
-  const detail = isProd ? "Internal admin authorization service error." : err instanceof Error ? err.message : String(err);
-  return c.json({ error: detail }, 500);
+
+  console.error(JSON.stringify({
+    event: "admin_api_unhandled_error",
+    request_id: requestId,
+    method: c.req.method,
+    path: c.req.path,
+    error_name: err instanceof Error ? err.name : "UnknownError",
+    error_message: err instanceof Error ? err.message.slice(0, 500) : String(err).slice(0, 500),
+  }));
+  const detail = isProd
+    ? "Internal admin authorization service error."
+    : err instanceof Error ? err.message : String(err);
+  return c.json({ error: detail, request_id: requestId }, 500);
 });
 
 app.notFound((c) => c.json({ error: "Admin API endpoint not found." }, 404));

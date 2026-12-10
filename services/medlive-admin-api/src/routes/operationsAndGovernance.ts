@@ -203,45 +203,46 @@ recordsRoutes.get("/", async (c) => {
   });
 
   const unlockReason = (c.req.query("reason") ?? "").trim();
+  if (unlockReason.length < 5) {
+    return c.json({ error: "A documented compliance or clinical reason (>= 5 characters) is required to access patient medical records." }, 400);
+  }
   const [vaultDocs, prescriptions, notes, transcriptSegments, transcriptSummaries] = await Promise.all([
     ctx.clients.patient.select("patient_health_records", {
       select: "id,patient_id,title,record_type,file_name,mime_type,storage_path,created_at",
       order: "created_at.desc",
       limit: "60",
-    }).catch(() => []),
+    }),
     ctx.clients.doctor.select("prescriptions", {
       select: "id,consultation_id,doctor_id,patient_id,pdf_storage_path,signed_at,created_at",
       order: "created_at.desc",
       limit: "60",
-    }).catch(() => []),
+    }),
     ctx.clients.doctor.select("clinical_notes", {
-      select: "id,consultation_id,doctor_id,diagnosis,created_at",
+      select: "id,consultation_id,doctor_id,assessment,created_at",
       order: "created_at.desc",
       limit: "60",
-    }).catch(() => []),
+    }),
     ctx.clients.doctor.select("consultation_transcript_segments", {
       select: "id,consultation_id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
       order: "created_at.desc",
       limit: "120",
-    }).catch(() => []),
+    }),
     ctx.clients.doctor.select("consultation_transcript_summaries", {
       select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at",
       order: "updated_at.desc",
       limit: "60",
-    }).catch(() => []),
+    }),
   ]);
 
-  if (unlockReason.length >= 5) {
-    await recordAuditLog(ctx.clients, {
-      admin: ctx.identity.admin,
-      action: "records.restricted_audit_access",
-      moduleKey: "medical_records",
-      targetProject: "patient",
-      reason: unlockReason,
-      ipAddress: ctx.ipAddress,
-      result: "success",
-    });
-  }
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "records.restricted_audit_access",
+    moduleKey: "medical_records",
+    targetProject: "patient",
+    reason: unlockReason,
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
 
   return c.json({
     vault_documents: vaultDocs,
@@ -425,9 +426,18 @@ async function appendRemoteNotificationsToDoctor(
       const prevList = Array.isArray(prevConfig.recent_notifications)
         ? (prevConfig.recent_notifications as Array<Record<string, unknown>>)
         : [];
+      const isPrivateAudience = ["single_patient", "single_doctor"].includes(entry.audience);
+      const isTargeted = Boolean(entry.target_user_id);
+      const publicEntry = !isPrivateAudience && !isTargeted;
+      const publicHistory = prevList.filter((item) =>
+        item &&
+        !["single_patient", "single_doctor"].includes(String(item.audience ?? "")) &&
+        !item.target_user_id &&
+        String(item.id ?? "") !== entry.id
+      );
       const mergedList = [
-        entry,
-        ...prevList.filter((item) => item && String(item.id ?? "") !== entry.id),
+        ...(publicEntry ? [entry] : []),
+        ...publicHistory,
       ].slice(0, 15);
       await ctx.clients.doctor.upsert(
         "app_remote_configs",
@@ -482,34 +492,39 @@ commsRoutes.get("/lookup-users", async (c) => {
   const audience = c.req.query("audience") ?? "single_patient";
   const q = (c.req.query("q") ?? "").trim().replace(/[,%()*]/g, " ");
   const isDoctor = audience === "single_doctor";
+  const client = isDoctor ? ctx.clients.doctor : ctx.clients.patient;
 
-  if (isDoctor) {
-    const query: Record<string, string> = {
-      select: "id,full_name,email,phone,verification_status",
-      order: "created_at.desc",
-      limit: "20",
-    };
-    if (q.length > 0) {
-      query.or = `(full_name.ilike.*${q}*,email.ilike.*${q}*,phone.ilike.*${q}*)`;
-    }
-    const rows = await ctx.clients.doctor
-      .select<{ id: string; full_name?: string; email?: string; phone?: string; verification_status?: string }>("doctor_profiles", query)
-      .catch(() => []);
-    return c.json({ users: rows });
-  }
-
+  // E-mail addresses belong to auth.users, not doctor_profiles or patient_profiles.
+  // Search profile fields that actually exist, then attach the Auth email by user ID.
   const query: Record<string, string> = {
-    select: "id,full_name,email,phone",
+    select: isDoctor
+      ? "id,full_name,phone,verification_status,created_at"
+      : "id,full_name,phone,created_at",
     order: "created_at.desc",
-    limit: "20",
+    limit: "100",
   };
-  if (q.length > 0) {
-    query.or = `(full_name.ilike.*${q}*,email.ilike.*${q}*,phone.ilike.*${q}*)`;
-  }
-  const rows = await ctx.clients.patient
-    .select<{ id: string; full_name?: string; email?: string; phone?: string }>("patient_profiles", query)
-    .catch(() => []);
-  return c.json({ users: rows });
+  if (q.length > 0) query.or = `(full_name.ilike.*${q}*,phone.ilike.*${q}*)`;
+  const profiles = await client.select<{
+    id: string;
+    full_name?: string;
+    phone?: string | null;
+    verification_status?: string;
+  }>(isDoctor ? "doctor_profiles" : "patient_profiles", query);
+
+  const candidates = await Promise.all(profiles.map(async (profile) => {
+    const auth = await client.getAuthUser(profile.id);
+    return {
+      id: profile.id,
+      full_name: profile.full_name ?? null,
+      email: auth?.email ?? null,
+      phone: profile.phone ?? auth?.phone ?? null,
+      ...(isDoctor ? { verification_status: profile.verification_status ?? null } : {}),
+    };
+  }));
+  const filtered = q.includes("@")
+    ? candidates.filter((user) => (user.email ?? "").toLowerCase().includes(q.toLowerCase()))
+    : candidates;
+  return c.json({ users: filtered.slice(0, 20) });
 });
 
 async function dispatchCampaignPayload(
@@ -1061,6 +1076,13 @@ analyticsRoutes.get("/", async (c) => {
   });
 });
 
+function safeCsvCell(value: unknown): string {
+  let text = value == null ? "" : String(value);
+  // Spreadsheet programs may execute formulas in cells beginning with these characters.
+  if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
 analyticsRoutes.get("/export", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "analytics.export", { action: "analytics.export_report", moduleKey: "analytics" });
@@ -1088,10 +1110,17 @@ analyticsRoutes.get("/export", async (c) => {
   });
 
   if (format === "csv") {
-    const header = "id,status,request_type,specialty,patient_price_paise,platform_fee_paise,created_at";
-    const lines = rows.map((r) =>
-      [r.id, r.status, r.request_type ?? "", (r.specialty ?? "").replace(/,/g, " "), r.patient_price_paise ?? 0, r.platform_fee_paise ?? 0, r.created_at].join(","),
-    );
+    const columns = ["id", "status", "request_type", "specialty", "patient_price_paise", "platform_fee_paise", "created_at"];
+    const header = columns.map(safeCsvCell).join(",");
+    const lines = rows.map((r) => [
+      r.id,
+      r.status,
+      r.request_type ?? "",
+      r.specialty ?? "",
+      r.patient_price_paise ?? 0,
+      r.platform_fee_paise ?? 0,
+      r.created_at,
+    ].map(safeCsvCell).join(","));
     return new Response([header, ...lines].join("\n"), {
       status: 200,
       headers: {
@@ -1130,9 +1159,28 @@ async function syncAppConfigToDoctor(
       .catch(() => []);
     preservedNotifications = existingRows[0]?.config?.recent_notifications;
   }
-  const mergedConfig = Array.isArray(preservedNotifications)
-    ? { recent_notifications: preservedNotifications, ...config }
-    : config;
+  const safeNotification = (item: unknown): item is Record<string, unknown> =>
+    Boolean(
+      item &&
+      typeof item === "object" &&
+      !["single_patient", "single_doctor"].includes(String((item as Record<string, unknown>).audience ?? "")) &&
+      !(item as Record<string, unknown>).target_user_id
+    );
+  const previousPublic = Array.isArray(preservedNotifications)
+    ? preservedNotifications.filter(safeNotification)
+    : [];
+  const incomingPublic = Array.isArray(config.recent_notifications)
+    ? config.recent_notifications.filter(safeNotification)
+    : [];
+  const notificationById = new Map<string, Record<string, unknown>>();
+  for (const item of [...incomingPublic, ...previousPublic]) {
+    const id = String(item.id ?? "");
+    if (id && !notificationById.has(id)) notificationById.set(id, item);
+  }
+  const mergedConfig = {
+    ...config,
+    recent_notifications: Array.from(notificationById.values()).slice(0, 15),
+  };
   await ctx.clients.doctor
     .upsert(
       "app_remote_configs",
@@ -1188,8 +1236,7 @@ configRoutes.post("/update", async (c) => {
   const active = existing.find((r) => r.is_active) ?? existing[0];
   const touchesPricing =
     Boolean(body.includes_pricing_change) ||
-    JSON.stringify(active?.config?.consultation_fee_paise) !== JSON.stringify(body.config.consultation_fee_paise) ||
-    JSON.stringify(active?.config?.doctor_payout_pct) !== JSON.stringify(body.config.doctor_payout_pct);
+    appConfigChangesPricing(active?.config, body.config);
 
   if (touchesPricing) {
     await enforcePermission(ctx, "config.pricing_change", {
@@ -1247,33 +1294,102 @@ configRoutes.post("/update", async (c) => {
   return c.json({ ok: true, version: inserted[0] ?? null });
 });
 
+const PRICING_CONFIG_KEYS = [
+  "consultation_fee_inr",
+  "consultation_fee_paise",
+  "doctor_payout_inr",
+  "doctor_payout_pct",
+  "platform_fee_inr",
+  "platform_fee_paise",
+] as const;
+
+function appConfigChangesPricing(
+  previous: Record<string, unknown> | null | undefined,
+  next: Record<string, unknown> | null | undefined,
+): boolean {
+  return PRICING_CONFIG_KEYS.some((key) =>
+    JSON.stringify(previous?.[key] ?? null) !== JSON.stringify(next?.[key] ?? null)
+  );
+}
+
 configRoutes.post("/rollback", async (c) => {
   const ctx = c.get("adminCtx");
-  await enforcePermission(ctx, "config.update", { action: "config.rollback", moduleKey: "app_config", targetProject: "admin" });
-
-  const body = (await c.req.json().catch(() => ({}))) as { app_target?: "medlive_patient" | "medlive_doctor"; version_num?: number; reason?: string };
-  if (!body.app_target || !body.version_num || (body.reason ?? "").trim().length < 4) {
-    return c.json({ error: "app_target, version_num and reason are required." }, 400);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    app_target?: "medlive_patient" | "medlive_doctor";
+    version_num?: number;
+    reason?: string;
+  };
+  const reason = (body.reason ?? "").trim();
+  if (!body.app_target || !Number.isInteger(body.version_num) || Number(body.version_num) <= 0 || reason.length < 5) {
+    return c.json({ error: "app_target, valid version_num and a reason of at least 5 characters are required." }, 400);
   }
 
-  await ctx.clients.admin.update("admin_app_configs", { app_target: `eq.${body.app_target}` }, { is_active: false });
+  const versions = await ctx.clients.admin.select<{
+    version_num: number;
+    is_active: boolean;
+    config: Record<string, unknown>;
+  }>("admin_app_configs", {
+    app_target: `eq.${body.app_target}`,
+    order: "version_num.desc",
+    limit: "100",
+  });
+  const target = versions.find((version) => version.version_num === Number(body.version_num));
+  const active = versions.find((version) => version.is_active);
+  if (!target || !target.config || typeof target.config !== "object") {
+    return c.json({ error: "The requested configuration version was not found." }, 404);
+  }
+
+  if (appConfigChangesPricing(active?.config, target.config)) {
+    await enforcePermission(ctx, "config.pricing_change", {
+      action: "config.pricing_rollback_request",
+      moduleKey: "app_config",
+      targetProject: "admin",
+      targetId: body.app_target,
+    });
+    const approval = await createApprovalRequest(ctx, {
+      actionKey: "config.pricing_change",
+      moduleKey: "app_config",
+      targetProject: "admin",
+      targetId: body.app_target,
+      summary: `Rollback ${body.app_target} configuration to v${target.version_num}, including pricing changes`,
+      reason,
+      previousState: active?.config ?? null,
+      payload: {
+        app_target: body.app_target,
+        rollback_version_num: target.version_num,
+        change_summary: reason,
+      },
+    });
+    return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
+  }
+
+  await enforcePermission(ctx, "config.update", {
+    action: "config.rollback",
+    moduleKey: "app_config",
+    targetProject: "admin",
+    targetId: body.app_target,
+  });
   const updated = await ctx.clients.admin.update<{ config?: Record<string, unknown> }>(
     "admin_app_configs",
-    { app_target: `eq.${body.app_target}`, version_num: `eq.${body.version_num}` },
+    { app_target: `eq.${body.app_target}`, version_num: `eq.${target.version_num}` },
     { is_active: true },
   );
-
-  if (updated[0]?.config && typeof updated[0].config === "object") {
-    await syncAppConfigToDoctor(ctx, body.app_target, updated[0].config);
-  }
+  await ctx.clients.admin.update(
+    "admin_app_configs",
+    { app_target: `eq.${body.app_target}`, version_num: `neq.${target.version_num}`, is_active: "eq.true" },
+    { is_active: false },
+  );
+  if (updated[0]?.config) await syncAppConfigToDoctor(ctx, body.app_target, updated[0].config);
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
     action: "config.rollback_executed",
     moduleKey: "app_config",
     targetProject: "admin",
-    targetId: `${body.app_target}@v${body.version_num}`,
-    reason: body.reason ?? null,
+    targetId: `${body.app_target}@v${target.version_num}`,
+    previousValue: active?.config ?? null,
+    newValue: updated[0]?.config ?? null,
+    reason,
     ipAddress: ctx.ipAddress,
     result: "success",
   });
@@ -1603,8 +1719,12 @@ securityRoutes.post("/users/:id/role-propose", async (c) => {
     reason?: string;
   };
   const reason = (body.reason ?? "").trim();
-  if (!ADMIN_ROLES.some((role) => role.key === body.new_role_key) || body.new_role_key === "owner_root" || reason.length < 5) {
+  const selectedRole = ADMIN_ROLES.find((role) => role.key === body.new_role_key);
+  if (!selectedRole || body.new_role_key === "owner_root" || reason.length < 5) {
     return c.json({ error: "Choose an existing staff role other than owner_root and provide a reason of at least 5 characters." }, 400);
+  }
+  if (selectedRole.privileged && ctx.identity.admin.role_key !== "owner_root") {
+    return c.json({ error: "Only Owner / Root Admin can propose assignment of a privileged administrator role." }, 403);
   }
 
   const approval = await createApprovalRequest(ctx, {
@@ -1773,96 +1893,128 @@ async function executeApprovedAction(
       const ledgerType = String(p.ledger_type);
       const targetId = String(p.target_id);
       const signedPaise = Number(p.signed_amount_paise);
-
-      if (ledgerType === "patient_wallet") {
-        const wallets = await ctx.clients.doctor.select<{ balance_paise: number }>("patient_wallets", {
-          patient_id: `eq.${targetId}`,
-          limit: "1",
-        });
-        const currentBal = Number(wallets[0]?.balance_paise ?? 0);
-        const nextBal = currentBal + signedPaise;
-        if (nextBal < 0) {
-          throw new AuthorizationError(409, "Adjustment rejected at execution: patient wallet balance cannot go negative.");
-        }
-        if (wallets.length === 0) {
-          await ctx.clients.doctor.insert("patient_wallets", { patient_id: targetId, balance_paise: nextBal });
-        } else {
-          await ctx.clients.doctor.update("patient_wallets", { patient_id: `eq.${targetId}` }, { balance_paise: nextBal });
-        }
-        await ctx.clients.doctor.insert("patient_wallet_transactions", {
-          patient_id: targetId,
-          entry_type: "adjustment",
-          amount_paise: signedPaise,
-          balance_after_paise: nextBal,
-          description: `Admin adjustment (${approval.id.slice(0, 8)}): ${approval.reason}`,
-        });
-        return { ledger_type: "patient_wallet", previous_balance_paise: currentBal, balance_after_paise: nextBal };
+      if (!/^[0-9a-f-]{36}$/i.test(targetId) || !Number.isSafeInteger(signedPaise) || signedPaise === 0) {
+        throw new AuthorizationError(400, "A valid target UUID and non-zero integer paise adjustment are required.");
       }
 
-      await ctx.clients.doctor.insert("doctor_ledger_entries", {
-        doctor_id: targetId,
-        entry_type: "adjustment",
-        amount_paise: signedPaise,
-        description: `Admin adjustment (${approval.id.slice(0, 8)}): ${approval.reason}`,
+      if (ledgerType === "patient_wallet") {
+        const rows = await ctx.clients.doctor.rpc<Array<{
+          previous_balance_paise: number;
+          balance_after_paise: number;
+          transaction_id: string;
+        }>>("admin_adjust_patient_wallet", {
+          p_patient_id: targetId,
+          p_adjustment_id: approval.id,
+          p_amount_paise: signedPaise,
+          p_description: `Admin adjustment (${approval.id.slice(0, 8)}): ${approval.reason}`,
+        });
+        const result = Array.isArray(rows) ? rows[0] : undefined;
+        if (!result) throw new Error("Atomic patient wallet adjustment returned no ledger result.");
+        return {
+          ledger_type: "patient_wallet",
+          previous_balance_paise: Number(result.previous_balance_paise),
+          balance_after_paise: Number(result.balance_after_paise),
+          transaction_id: result.transaction_id,
+        };
+      }
+
+      if (ledgerType !== "doctor_ledger") {
+        throw new AuthorizationError(400, "Unsupported ledger type.");
+      }
+      const rows = await ctx.clients.doctor.rpc<Array<{
+        transaction_id: string;
+        doctor_id: string;
+        amount_paise: number;
+      }>>("admin_adjust_doctor_ledger", {
+        p_doctor_id: targetId,
+        p_adjustment_id: approval.id,
+        p_amount_paise: signedPaise,
+        p_description: `Admin adjustment (${approval.id.slice(0, 8)}): ${approval.reason}`,
       });
-      return { ledger_type: "doctor_ledger", doctor_id: targetId, amount_paise: signedPaise };
+      const result = Array.isArray(rows) ? rows[0] : undefined;
+      if (!result) throw new Error("Idempotent doctor ledger adjustment returned no result.");
+      return {
+        ledger_type: "doctor_ledger",
+        transaction_id: result.transaction_id,
+        doctor_id: result.doctor_id,
+        amount_paise: Number(result.amount_paise),
+      };
     }
 
     case "finance.payout_approve": {
       const source = String(p.payout_source ?? "doctor_withdrawal");
       const payoutId = String(p.payout_id ?? approval.target_id);
       const decision = String(p.decision);
-      const nextStatus = decision === "approve" ? "approved" : "rejected";
-      const nowIso = new Date().toISOString();
+      if (!["approve", "paid", "reject"].includes(decision)) {
+        throw new AuthorizationError(400, "Payout decision must be approve, paid or reject.");
+      }
+      const nextStatus = decision === "approve" ? "processing" : decision === "paid" ? "paid" : "rejected";
+      const transferReference = String(p.transfer_reference ?? "").trim();
+      if (decision === "paid" && transferReference.length < 6) {
+        throw new AuthorizationError(400, "A transfer reference of at least 6 characters is required to settle a payout.");
+      }
 
       if (source === "walk_withdrawal") {
-        const updatedWalk = await ctx.clients.patient.update<{
-          user_id?: string;
-          patient_id?: string;
-          amount_paise?: number;
-          rupee_amount?: number;
-        }>("patient_walk_withdrawals", { id: `eq.${payoutId}` }, {
-          status: nextStatus,
-        });
-        const targetPatientId = updatedWalk[0]?.user_id ?? updatedWalk[0]?.patient_id;
+        const updatedWalk = await ctx.clients.patient.rpc<Record<string, unknown>>(
+          "admin_review_patient_walk_withdrawal",
+          {
+            p_withdrawal_id: payoutId,
+            p_decision: nextStatus,
+            p_admin_note: approval.reason,
+            p_transfer_reference: transferReference || null,
+          },
+        );
+        const targetPatientId = String(updatedWalk.patient_id ?? "");
         if (targetPatientId) {
           await sendAdminFcmPush(ctx.env, ctx.clients, {
             appTarget: "medlive_patient",
-            userIds: [String(targetPatientId)],
+            userIds: [targetPatientId],
             notificationType: "withdrawal_update",
-            title: decision === "approve" ? "Walk & Earn Payout Approved" : "Walk & Earn Payout Update",
-            body: decision === "approve"
-              ? "Your Walk & Earn withdrawal request has been approved for settlement."
-              : `Your Walk & Earn withdrawal request was declined: ${approval.reason}`,
+            title: decision === "paid"
+              ? "Walk & Earn Payout Settled"
+              : decision === "approve"
+                ? "Walk & Earn Payout Processing"
+                : "Walk & Earn Payout Rejected",
+            body: decision === "paid"
+              ? "Your Walk & Earn payout has been marked paid."
+              : decision === "approve"
+                ? "Your Walk & Earn payout has entered processing."
+                : `Your Walk & Earn withdrawal was rejected. ${Number(updatedWalk.coins_spent ?? 0)} coins have been returned to your Walk&Earn balance.`,
             data: { withdrawal_id: payoutId, status: nextStatus },
           }).catch(() => undefined);
         }
-      } else {
-        const updatedDoc = await ctx.clients.doctor.update<{
-          doctor_id?: string;
-          amount_paise?: number;
-        }>("doctor_withdrawal_requests", { id: `eq.${payoutId}` }, {
-          status: nextStatus,
-          reviewed_at: nowIso,
-          processed_at: decision === "approve" ? nowIso : null,
-          admin_note: approval.reason,
-          transfer_reference: p.transfer_reference ?? null,
-        });
-        if (updatedDoc[0]?.doctor_id) {
-          const amountText = updatedDoc[0].amount_paise
-            ? `₹${(Number(updatedDoc[0].amount_paise) / 100).toFixed(2)} `
-            : "";
-          await sendAdminFcmPush(ctx.env, ctx.clients, {
-            appTarget: "medlive_doctor",
-            userIds: [String(updatedDoc[0].doctor_id)],
-            notificationType: "withdrawal_update",
-            title: decision === "approve" ? "Doctor Payout Approved" : "Withdrawal Request Declined",
-            body: decision === "approve"
-              ? `Your ${amountText}doctor payout was approved${p.transfer_reference ? ` (Ref: ${String(p.transfer_reference)})` : ""}.`
+        return { payout_id: payoutId, status: nextStatus, coins_refunded: decision === "reject" };
+      }
+
+      const updatedDoc = await ctx.clients.doctor.rpc<Record<string, unknown>>(
+        "admin_review_doctor_withdrawal",
+        {
+          p_withdrawal_id: payoutId,
+          p_decision: nextStatus,
+          p_admin_note: approval.reason,
+          p_transfer_reference: transferReference || null,
+        },
+      );
+      if (updatedDoc.doctor_id) {
+        const amountText = updatedDoc.amount_paise
+          ? `₹${(Number(updatedDoc.amount_paise) / 100).toFixed(2)} `
+          : "";
+        await sendAdminFcmPush(ctx.env, ctx.clients, {
+          appTarget: "medlive_doctor",
+          userIds: [String(updatedDoc.doctor_id)],
+          notificationType: "withdrawal_update",
+          title: decision === "paid"
+            ? "Doctor Payout Settled"
+            : decision === "approve"
+              ? "Doctor Payout Processing"
+              : "Withdrawal Request Declined",
+          body: decision === "paid"
+            ? `Your ${amountText}doctor payout has been marked paid.`
+            : decision === "approve"
+              ? `Your ${amountText}doctor payout has entered processing.`
               : `Your ${amountText}withdrawal request was declined: ${approval.reason}`,
-            data: { withdrawal_id: payoutId, status: nextStatus },
-          }).catch(() => undefined);
-        }
+          data: { withdrawal_id: payoutId, status: nextStatus },
+        }).catch(() => undefined);
       }
       return { payout_id: payoutId, status: nextStatus };
     }
@@ -1892,34 +2044,120 @@ async function executeApprovedAction(
     }
 
     case "ai.config_change": {
-      if (p.rollback_version_num) {
+      const publishCareCoreRuntime = async (config: {
+        version_num: number;
+        model_name: string;
+        system_prompt: string;
+        rate_limit_per_hour: number;
+        is_paused: boolean;
+        change_note: string;
+      }) => {
+        const requestedModel = config.model_name.trim();
+        const modelName = /^gemini-[a-z0-9][a-z0-9.-]{2,80}$/i.test(requestedModel)
+          ? requestedModel
+          : "gemini-2.5-flash";
+        await ctx.clients.doctor.upsert(
+          "carecore_ai_runtime_config",
+          {
+            singleton: true,
+            version_num: config.version_num,
+            model_name: modelName,
+            system_prompt: config.system_prompt,
+            rate_limit_per_hour: Math.max(1, Math.min(1000, Math.trunc(config.rate_limit_per_hour))),
+            token_limit_per_hour: 12000,
+            is_paused: config.is_paused,
+            change_note: config.change_note,
+            updated_at: new Date().toISOString(),
+          },
+          "singleton",
+        );
+        return modelName;
+      };
+
+      if (p.rollback_version_num !== undefined && p.rollback_version_num !== null) {
+        const rollbackVersion = Number(p.rollback_version_num);
+        if (!Number.isInteger(rollbackVersion) || rollbackVersion <= 0) {
+          throw new AuthorizationError(400, "Invalid CareCore rollback version.");
+        }
+        const rows = await ctx.clients.admin.select<{
+          version_num: number;
+          model_name: string;
+          system_prompt: string;
+          rate_limit_per_hour: number;
+          is_paused: boolean;
+          change_note: string;
+        }>("admin_ai_prompt_versions", {
+          version_num: `eq.${rollbackVersion}`,
+          select: "version_num,model_name,system_prompt,rate_limit_per_hour,is_paused,change_note",
+          limit: "1",
+        });
+        const config = rows[0];
+        if (!config) throw new AuthorizationError(404, "CareCore rollback version was not found.");
         await ctx.clients.admin.update("admin_ai_prompt_versions", { is_active: "eq.true" }, { is_active: false });
-        await ctx.clients.admin.update("admin_ai_prompt_versions", { version_num: `eq.${p.rollback_version_num}` }, { is_active: true });
-        return { rolled_back_to_version: p.rollback_version_num };
+        await ctx.clients.admin.update("admin_ai_prompt_versions", { version_num: `eq.${rollbackVersion}` }, { is_active: true });
+        const modelName = await publishCareCoreRuntime({
+          ...config,
+          change_note: `Approved rollback to version ${rollbackVersion}: ${approval.reason}`,
+        });
+        return { rolled_back_to_version: rollbackVersion, active_model: modelName, runtime_synced: true };
       }
+
       const latest = await ctx.clients.admin.select<{ version_num: number }>("admin_ai_prompt_versions", {
         select: "version_num",
         order: "version_num.desc",
         limit: "1",
       });
       const nextVer = (latest[0]?.version_num ?? 0) + 1;
-      await ctx.clients.admin.update("admin_ai_prompt_versions", { is_active: "eq.true" }, { is_active: false });
-      await ctx.clients.admin.insert("admin_ai_prompt_versions", {
+      const config = {
         version_num: nextVer,
         model_name: String(p.model_name ?? "gemini-2.5-flash"),
         system_prompt: String(p.system_prompt ?? ""),
         rate_limit_per_hour: Number(p.rate_limit_per_hour ?? 30),
         is_paused: Boolean(p.is_paused),
-        is_active: true,
         change_note: String(p.change_note ?? approval.reason),
+      };
+      await ctx.clients.admin.update("admin_ai_prompt_versions", { is_active: "eq.true" }, { is_active: false });
+      await ctx.clients.admin.insert("admin_ai_prompt_versions", {
+        ...config,
+        is_active: true,
         approval_id: approval.id,
         created_by: approval.requested_by,
       });
-      return { ai_prompt_version: nextVer };
+      const activeModel = await publishCareCoreRuntime(config);
+      return { ai_prompt_version: nextVer, active_model: activeModel, runtime_synced: true };
     }
 
     case "config.pricing_change": {
       const appTarget = String(p.app_target);
+      if (appTarget !== "medlive_patient" && appTarget !== "medlive_doctor") {
+        throw new AuthorizationError(400, "Unsupported app target for pricing approval.");
+      }
+      let config = p.config && typeof p.config === "object"
+        ? p.config as Record<string, unknown>
+        : null;
+      let changeSummary = String(p.change_summary ?? approval.reason);
+      if (p.rollback_version_num !== undefined && p.rollback_version_num !== null) {
+        const rollbackVersion = Number(p.rollback_version_num);
+        if (!Number.isInteger(rollbackVersion) || rollbackVersion <= 0) {
+          throw new AuthorizationError(400, "Invalid approved configuration rollback version.");
+        }
+        const sourceRows = await ctx.clients.admin.select<{
+          version_num: number;
+          config: Record<string, unknown>;
+        }>("admin_app_configs", {
+          app_target: `eq.${appTarget}`,
+          version_num: `eq.${rollbackVersion}`,
+          select: "version_num,config",
+          limit: "1",
+        });
+        if (!sourceRows[0]?.config) {
+          throw new AuthorizationError(404, "The approved rollback configuration version no longer exists.");
+        }
+        config = sourceRows[0].config;
+        changeSummary = `Approved pricing rollback to v${rollbackVersion}: ${approval.reason}`;
+      }
+      if (!config) throw new AuthorizationError(400, "Approved pricing configuration is missing.");
+
       const latest = await ctx.clients.admin.select<{ version_num: number }>("admin_app_configs", {
         app_target: `eq.${appTarget}`,
         select: "version_num",
@@ -1931,14 +2169,14 @@ async function executeApprovedAction(
       await ctx.clients.admin.insert("admin_app_configs", {
         app_target: appTarget,
         version_num: nextVer,
-        config: p.config ?? {},
+        config,
         is_active: true,
-        change_summary: String(p.change_summary ?? approval.reason),
+        change_summary: changeSummary,
         approval_id: approval.id,
         created_by: approval.requested_by,
       });
-      await syncAppConfigToDoctor(ctx, appTarget, (p.config ?? {}) as Record<string, unknown>);
-      return { app_target: appTarget, version_num: nextVer };
+      await syncAppConfigToDoctor(ctx, appTarget, config);
+      return { app_target: appTarget, version_num: nextVer, rolled_back_from_version: p.rollback_version_num ?? null };
     }
 
     case "security.team_manage": {
@@ -1947,12 +2185,35 @@ async function executeApprovedAction(
       if (!ADMIN_ROLES.some((role) => role.key === nextRoleKey) || nextRoleKey === "owner_root") {
         throw new Error("Approved staff role is invalid. owner_root cannot be assigned through the staff role workflow.");
       }
+      const nextStatus = String(p.status ?? "active");
+      if (!["active", "suspended", "revoked"].includes(nextStatus)) {
+        throw new Error("Approved administrator status is invalid.");
+      }
+      const now = new Date().toISOString();
       await ctx.clients.admin.update("admin_users", { id: `eq.${targetAdminId}` }, {
         role_key: nextRoleKey,
-        status: String(p.status ?? "active"),
-        updated_at: new Date().toISOString(),
+        status: nextStatus,
+        ...(nextStatus === "active" ? {} : { session_revoked_at: now }),
+        updated_at: now,
       });
-      return { target_admin_id: targetAdminId, role_key: p.new_role_key };
+      if (nextStatus !== "active") {
+        await ctx.clients.admin.update(
+          "admin_sessions",
+          { admin_user_id: `eq.${targetAdminId}`, revoked_at: "is.null" },
+          { revoked_at: now },
+        );
+      }
+      await ctx.clients.admin.setAuthUserBan(
+        targetAdminId,
+        nextStatus === "active" ? "none" : "876000h",
+      );
+      return {
+        target_admin_id: targetAdminId,
+        role_key: nextRoleKey,
+        status: nextStatus,
+        sessions_revoked: nextStatus !== "active",
+        auth_banned: nextStatus !== "active",
+      };
     }
 
     case "security.override_manage": {
@@ -1973,7 +2234,13 @@ async function executeApprovedAction(
     }
 
     case "records.export_sensitive": {
-      return { export_authorized_for_patient: String(p.patient_id ?? approval.target_id), authorized_at: new Date().toISOString() };
+      if (approval.target_project !== "patient" && approval.target_project !== "doctor") {
+        throw new AuthorizationError(400, "Sensitive export approval target is invalid.");
+      }
+      return {
+        export_authorized_for: { project: approval.target_project, id: approval.target_id },
+        authorized_at: new Date().toISOString(),
+      };
     }
 
     default:
@@ -2005,15 +2272,30 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
     return c.json({ error: "Approval request not found." }, 404);
   }
 
+  if (approval.status !== "pending") {
+    return c.json({ error: `This approval is no longer pending (status: ${approval.status}).` }, 409);
+  }
+  const expiryMs = new Date(approval.expires_at).getTime();
+  if (!Number.isFinite(expiryMs) || expiryMs <= Date.now()) {
+    await ctx.clients.admin.update(
+      "admin_approval_requests",
+      { id: `eq.${approvalId}`, status: "eq.pending" },
+      { status: "expired" },
+    );
+    return c.json({ error: "This approval request has expired. Submit a new request." }, 410);
+  }
+
   assertCanDecideApproval(approval, ctx.identity.admin.id);
 
   // Verify the co-approver also holds domain authority if action requires specific domain permission (or is owner_root / security_admin for security).
   const actionPerm = approval.action_key as PermissionKey;
+  if (approval.action_key === "security.override_manage" && ctx.identity.admin.role_key !== "owner_root") {
+    throw new AuthorizationError(403, "Only Owner / Root Admin may approve administrator permission overrides.");
+  }
   if (
     ctx.identity.admin.role_key !== "owner_root" &&
     !ctx.identity.effectivePermissions.includes(actionPerm) &&
-    approval.action_key !== "security.team_manage" &&
-    approval.action_key !== "security.override_manage"
+    approval.action_key !== "security.team_manage"
   ) {
     // Allow dedicated security_admin to co-approve only security/platform-governance actions; finance/clinical actions require domain peer OR owner_root.
     throw new AuthorizationError(403, `Co-approver requires domain permission '${actionPerm}' or Owner / Root authority.`);

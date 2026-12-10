@@ -194,6 +194,16 @@ Deno.serve(async (req: Request) => {
         return reply(400, { error: "Walk&Earn transfer amount is invalid." });
       }
 
+      // A cross-project redemption is a two-step saga. Only rows still marked
+      // processing may be credited. Replays after completion are read-only.
+      if (row.status === "completed") {
+        const wallet = await fetchWalletPayload(doctorUrl, serviceRoleKey, String(user.id));
+        return reply(200, { wallet, credited_paise: amountPaise, already_completed: true });
+      }
+      if (row.status !== "processing") {
+        return reply(409, { error: "This Walk&Earn redemption is not awaiting transfer.", status: row.status ?? "unknown" });
+      }
+
       const creditRes = await fetch(`${doctorUrl}/rest/v1/rpc/credit_wallet_from_walk_redemption`, {
         method: "POST",
         headers: adminHeaders(serviceRoleKey),
@@ -210,7 +220,7 @@ Deno.serve(async (req: Request) => {
         return reply(400, { error: "Could not credit Walk&Earn rewards to MedLive Wallet." });
       }
 
-      await fetch(`${MEDLIVE_URL}/rest/v1/rpc/complete_my_walk_wallet_redemption`, {
+      const completeRes = await fetch(`${MEDLIVE_URL}/rest/v1/rpc/complete_my_walk_wallet_redemption`, {
         method: "POST",
         headers: {
           apikey: MEDLIVE_PUBLISHABLE_KEY,
@@ -219,6 +229,15 @@ Deno.serve(async (req: Request) => {
         },
         body: JSON.stringify({ p_withdrawal_id: withdrawalId }),
       });
+      if (!completeRes.ok) {
+        const detail = await completeRes.text().catch(() => "");
+        console.error("complete_my_walk_wallet_redemption failed after idempotent Doctor credit", detail.slice(0, 260));
+        return reply(502, {
+          error: "Your wallet credit has been recorded. The redemption status is still being reconciled. Retry this same redemption to finish safely.",
+          status: "processing",
+          withdrawal_id: withdrawalId,
+        });
+      }
 
       await sendPatientPush(
         doctorUrl,
