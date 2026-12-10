@@ -5661,7 +5661,7 @@ fn App() -> Element {
                                         spawn(async move {
                                             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                            match dir_client.submit_community_question(current_session.as_ref(), &author, &spec, &text).await {
+                                            match dir_client.submit_community_question(current_session.as_ref(), &doctor_url, &doctor_key, &author, &spec, &text).await {
                                                 Ok(created) => {
                                                     let mut rows = qa_questions();
                                                     rows.insert(0, created);
@@ -6728,7 +6728,6 @@ fn App() -> Element {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn submit_carecore_prompt(
     client: Option<SupabaseClient>,
