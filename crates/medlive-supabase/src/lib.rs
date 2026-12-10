@@ -3843,6 +3843,8 @@ impl SupabaseClient {
     pub async fn submit_community_question(
         &self,
         session: Option<&AuthSession>,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
         author_label: &str,
         specialty: &str,
         question: &str,
@@ -3851,13 +3853,18 @@ impl SupabaseClient {
         if clean_q.len() < 10 || clean_q.len() > 600 {
             return Err(SupabaseError::Api("Question must be between 10 and 600 characters.".into()));
         }
-        let url = format!("{}/functions/v1/community-qa", self.base_url.trim_end_matches('/'));
-        let request = self.http.post(url);
-        let request = match session {
-            Some(valid_session) => self.authenticated_headers(request, valid_session),
-            None => self.public_headers(request),
-        };
-        let response = request
+        let valid_session = self.refresh_if_expiring(
+            session.ok_or_else(|| SupabaseError::Api("Sign in to submit a community question.".into()))?,
+        ).await?;
+        let base = reqwest::Url::parse(doctor_project_url.trim())
+            .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
+        if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
+            return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
+        }
+        let url = format!("{}/functions/v1/community-qa", doctor_project_url.trim().trim_end_matches('/'));
+        let response = self.http.post(url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
             .json(&json!({
                 "author_label": author_label.trim(),
                 "specialty": specialty.trim(),
