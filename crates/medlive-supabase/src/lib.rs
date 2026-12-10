@@ -3780,48 +3780,17 @@ impl SupabaseClient {
             model_name = m.to_string();
         }
 
-        let insert_res = self
-            .authenticated_headers(
-                self.http
-                    .post(self.rest_url("carecore_ai_logs"))
-                    .header("Prefer", "return=representation"),
-                &valid_session,
-            )
-            .json(&json!({
-                "patient_id": valid_session.user.id,
-                "user_prompt": cleaned,
-                "ai_response": ai_response,
-                "detected_specialty": specialty,
-                "urgency_level": urgency,
-                "model_name": model_name,
-                "metadata": { "source": "medlive-patient-app" },
-            }))
-            .send()
-            .await
-            .map_err(|_| SupabaseError::Network)?;
-
-        if insert_res.status().is_success() {
-            let value: Value = Self::read_json(insert_res).await?;
-            let row = if value.is_array() {
-                value.get(0).cloned().ok_or(SupabaseError::InvalidResponse)?
-            } else {
-                value
-            };
-            let saved: CareCoreAiLog = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
-            return Ok((valid_session, saved, true));
+        // CareCore writes its own Patient log after verifying the Patient JWT.
+        // The mobile client must never create authoritative AI usage history.
+        let row = ext_json
+            .get("log")
+            .cloned()
+            .ok_or_else(|| SupabaseError::Api("CareCore response was not saved to your history.".into()))?;
+        let saved: CareCoreAiLog = serde_json::from_value(row).map_err(|_| SupabaseError::InvalidResponse)?;
+        if saved.patient_id != valid_session.user.id || saved.id.starts_with("local-") {
+            return Err(SupabaseError::Api("CareCore history ownership could not be verified.".into()));
         }
-
-        let fallback = CareCoreAiLog {
-            id: format!("local-{}", valid_session.user.id),
-            patient_id: valid_session.user.id.clone(),
-            user_prompt: cleaned.to_string(),
-            ai_response,
-            detected_specialty: Some(specialty),
-            urgency_level: urgency.to_string(),
-            model_name,
-            created_at: None,
-        };
-        Ok((valid_session, fallback, false))
+        Ok((valid_session, saved, true))
     }
 
     pub async fn list_community_qa(&self, limit: usize) -> Result<Vec<CommunityQaQuestion>, SupabaseError> {
