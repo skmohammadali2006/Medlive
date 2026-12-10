@@ -36,7 +36,7 @@ export default function App() {
   const [inviteTokenInput, setInviteTokenInput] = useState("");
   const [invitePassword, setInvitePassword] = useState("");
   const [confirmInvitePassword, setConfirmInvitePassword] = useState("");
-  const [email, setEmail] = useState("connect@skmohammadali.in");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
   const [loading, setLoading] = useState(true);
