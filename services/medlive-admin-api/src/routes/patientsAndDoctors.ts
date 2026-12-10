@@ -233,6 +233,66 @@ patientRoutes.get("/:id", async (c) => {
   });
 });
 
+patientRoutes.post("/:id/dossier-export", async (c) => {
+  const ctx = c.get("adminCtx");
+  const patientId = c.req.param("id");
+  await enforcePermission(ctx, "records.export_sensitive", {
+    action: "patients.dossier_pdf_export",
+    moduleKey: "medical_records",
+    targetProject: "patient",
+    targetId: patientId,
+  });
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: string; approval_id?: string };
+  const approvalId = (body.approval_id ?? "").trim();
+
+  if (approvalId) {
+    const approvals = await ctx.clients.admin.select<{
+      id: string;
+      status: string;
+      action_key: string;
+      target_project: string;
+      target_id: string;
+      reason: string;
+    }>("admin_approval_requests", {
+      id: `eq.${approvalId}`,
+      action_key: "eq.records.export_sensitive",
+      target_project: "eq.patient",
+      target_id: `eq.${patientId}`,
+      status: "eq.executed",
+      select: "id,status,action_key,target_project,target_id,reason",
+      limit: "1",
+    });
+    if (!approvals[0]) {
+      return c.json({ error: "A completed two-person export approval for this patient is required before downloading the dossier." }, 409);
+    }
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "patients.dossier_pdf_exported",
+      moduleKey: "medical_records",
+      targetProject: "patient",
+      targetId: patientId,
+      reason: approvals[0].reason,
+      approvalId,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+    return c.json({ authorized: true, approval_id: approvalId });
+  }
+
+  const reason = (body.reason ?? "").trim();
+  if (reason.length < 6) return c.json({ error: "A documented compliance reason (>= 6 chars) is required." }, 400);
+  const approval = await createApprovalRequest(ctx, {
+    actionKey: "records.export_sensitive",
+    moduleKey: "medical_records",
+    targetProject: "patient",
+    targetId: patientId,
+    summary: `Authorize PDF dossier export for patient ${patientId.slice(0, 8)}`,
+    reason,
+    payload: { patient_id: patientId, export_format: "pdf", export_source: "patient_detail_drawer" },
+  });
+  return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
+});
+
 patientRoutes.post("/:id/status", async (c) => {
   const ctx = c.get("adminCtx");
   const patientId = c.req.param("id");
@@ -382,6 +442,66 @@ doctorRoutes.get("/", async (c) => {
     });
 
   return c.json({ doctors: rows });
+});
+
+doctorRoutes.post("/:id/dossier-export", async (c) => {
+  const ctx = c.get("adminCtx");
+  const doctorId = c.req.param("id");
+  await enforcePermission(ctx, "records.export_sensitive", {
+    action: "doctors.dossier_pdf_export",
+    moduleKey: "medical_records",
+    targetProject: "doctor",
+    targetId: doctorId,
+  });
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: string; approval_id?: string };
+  const approvalId = (body.approval_id ?? "").trim();
+
+  if (approvalId) {
+    const approvals = await ctx.clients.admin.select<{
+      id: string;
+      status: string;
+      action_key: string;
+      target_project: string;
+      target_id: string;
+      reason: string;
+    }>("admin_approval_requests", {
+      id: `eq.${approvalId}`,
+      action_key: "eq.records.export_sensitive",
+      target_project: "eq.doctor",
+      target_id: `eq.${doctorId}`,
+      status: "eq.executed",
+      select: "id,status,action_key,target_project,target_id,reason",
+      limit: "1",
+    });
+    if (!approvals[0]) {
+      return c.json({ error: "A completed two-person export approval for this doctor is required before downloading the dossier." }, 409);
+    }
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "doctors.dossier_pdf_exported",
+      moduleKey: "medical_records",
+      targetProject: "doctor",
+      targetId: doctorId,
+      reason: approvals[0].reason,
+      approvalId,
+      ipAddress: ctx.ipAddress,
+      result: "success",
+    });
+    return c.json({ authorized: true, approval_id: approvalId });
+  }
+
+  const reason = (body.reason ?? "").trim();
+  if (reason.length < 6) return c.json({ error: "A documented compliance reason (>= 6 chars) is required." }, 400);
+  const approval = await createApprovalRequest(ctx, {
+    actionKey: "records.export_sensitive",
+    moduleKey: "medical_records",
+    targetProject: "doctor",
+    targetId: doctorId,
+    summary: `Authorize PDF dossier export for doctor ${doctorId.slice(0, 8)}`,
+    reason,
+    payload: { doctor_id: doctorId, export_format: "pdf", export_source: "doctor_detail_drawer" },
+  });
+  return c.json({ queued_for_approval: true, approval_id: approval.id, status: approval.status }, 202);
 });
 
 doctorRoutes.get("/:id", async (c) => {
