@@ -43,7 +43,7 @@ overviewRoutes.get("/overview", async (c) => {
     patient.select<{ id: string; created_at: string }>("patient_profiles", { select: "id,created_at", order: "created_at.desc", limit: "1000" }),
     patient.select<{ coin_balance: number; lifetime_coins_earned: number }>("patient_walk_balances", { select: "coin_balance,lifetime_coins_earned", limit: "1000" }).catch(() => []),
     patient.select<{ id: string; created_at: string; urgency_level: string }>("carecore_ai_logs", { select: "id,created_at,urgency_level", limit: "500" }).catch(() => []),
-    doctor.select<{ id: string; verification_status: string; is_accepting_requests: boolean; is_online: boolean }>("doctor_profiles", { select: "id,verification_status,is_accepting_requests,is_online", limit: "1000" }),
+    doctor.select<{ id: string; verification_status: string; is_accepting_requests: boolean; is_online: boolean }>("doctor_profiles", { select: "id,verification_status,is_accepting_requests,is_online:is_accepting_requests", limit: "1000" }),
     doctor.select<{ id: string; patient_id: string; status: string; payment_status: string; patient_price_paise: number; platform_fee_paise: number; request_type: string; specialty: string | null; created_at: string }>("consultation_requests", {
       select: "id,patient_id,status,payment_status,patient_price_paise,platform_fee_paise,request_type,specialty,created_at",
       order: "created_at.desc",
@@ -168,7 +168,7 @@ overviewRoutes.get("/overview", async (c) => {
     },
     stats: {
       totalPatients: patientProfiles.length,
-      dailyActiveEstimate: activeTodayPatients + walkBalances.length,
+      dailyActiveEstimate: activeTodayPatients,
       totalDoctors: doctorProfiles.length,
       verifiedDoctors,
       pendingDoctors,
@@ -185,7 +185,7 @@ overviewRoutes.get("/overview", async (c) => {
       failedOrRefundedPayments: consultations.filter((c) => c.payment_status === "refunded" || c.payment_status === "failed").length,
       patientWalletLiabilityPaise: totalPatientWalletPaise,
       doctorAvailableEarningsPaise: Math.max(0, doctorEarnedPaise - doctorPaidOutPaise),
-      pendingDoctorWithdrawalsCount: doctorWithdrawals.filter((w) => w.status === "pending" || w.status === "under_review").length,
+      pendingDoctorWithdrawalsCount: doctorWithdrawals.filter((w) => w.status === "requested" || w.status === "processing").length,
       pendingWalkWithdrawalsCount: walkWithdrawals.filter((w) => w.status === "pending_review").length,
       totalPlatformRevenuePaise: totalRevenuePaise,
       grossTransactionVolumePaise: grossConsultationPaise,
