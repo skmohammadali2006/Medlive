@@ -97,6 +97,34 @@ jobs:
             echo "MEDLIVE_DOCTOR_FIREBASE_APP_ID=$MEDLIVE_DOCTOR_FIREBASE_APP_ID"
           } >> "$GITHUB_ENV"
 
+      # Create a throwaway key so CI can publish installable test APKs without
+      # storing a release keystore in the repository. This key changes every run.
+      - name: Create ephemeral Android CI signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          store_password="$(openssl rand -hex 24)"
+          key_password="$(openssl rand -hex 24)"
+          keystore_path="$RUNNER_TEMP/medlive-ci-test.jks"
+
+          keytool -genkeypair -noprompt -v \\
+            -keystore "$keystore_path" \\
+            -storetype JKS \\
+            -storepass "$store_password" \\
+            -keypass "$key_password" \\
+            -alias medlive-ci \\
+            -keyalg RSA \\
+            -keysize 2048 \\
+            -validity 10000 \\
+            -dname "CN=Medlive CI Test, OU=Automation, O=Medlive, C=IN"
+
+          {
+            echo "MEDLIVE_CI_KEYSTORE=$keystore_path"
+            echo "MEDLIVE_CI_KEY_ALIAS=medlive-ci"
+            echo "MEDLIVE_CI_KEYSTORE_PASSWORD=$store_password"
+            echo "MEDLIVE_CI_KEY_PASSWORD=$key_password"
+          } >> "$GITHUB_ENV"
+
       # Match rust-check.yml: normalize formatting before enforcing the check.
       # This prevents the Android workflow from failing on pre-existing rustfmt drift.
       - name: Normalize Rust workspace formatting
@@ -125,19 +153,26 @@ jobs:
           python3 .github/scripts/patch_android_launcher_icons.py apps/medlive/assets/medlive-patient-icon.png "$android_dir/app/src/main/res"
           (cd "$android_dir" && ./gradlew assembleRelease)
 
-      - name: Collect and verify patient APK
+      - name: Sign and verify patient CI APK
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p artifacts
           apk="$(find target/dx/medlive -path '*/build/outputs/apk/release/*.apk' | head -n 1)"
           test -n "$apk"
           apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
-          if ! "$apksigner" verify "$apk" >/dev/null 2>&1; then
-            echo "Patient release APK is unsigned. Configure the production signing credentials. Refusing to publish a debug-signed release." >&2
-            exit 1
-          fi
-          cp "$apk" artifacts/Medlive-patient.apk
-          "$apksigner" verify artifacts/Medlive-patient.apk
+          aligned="$RUNNER_TEMP/Medlive-patient-aligned.apk"
+          "$zipalign" -f -p 4 "$apk" "$aligned"
+          "$apksigner" sign \\
+            --ks "$MEDLIVE_CI_KEYSTORE" \\
+            --ks-key-alias "$MEDLIVE_CI_KEY_ALIAS" \\
+            --ks-pass env:MEDLIVE_CI_KEYSTORE_PASSWORD \\
+            --key-pass env:MEDLIVE_CI_KEY_PASSWORD \\
+            --out artifacts/Medlive-patient-ci.apk \\
+            "$aligned"
+          "$apksigner" verify --verbose artifacts/Medlive-patient-ci.apk
+          "$zipalign" -c -v 4 artifacts/Medlive-patient-ci.apk
 
       - name: Clear patient bundle output before doctor build
         run: find target/dx -type f -name '*.apk' -delete
@@ -153,30 +188,48 @@ jobs:
           python3 .github/scripts/patch_android_launcher_icons.py apps/medlive-care/assets/medlive-doctor-icon.png "$android_dir/app/src/main/res"
           (cd "$android_dir" && ./gradlew assembleRelease)
 
-      - name: Collect and verify doctor APK
+      - name: Sign and verify doctor CI APK
+        shell: bash
         run: |
+          set -euo pipefail
           apk="$(find target/dx/medlive-care -path '*/build/outputs/apk/release/*.apk' | head -n 1)"
           test -n "$apk"
           apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
-          if ! "$apksigner" verify "$apk" >/dev/null 2>&1; then
-            echo "Doctor release APK is unsigned. Configure the production signing credentials. Refusing to publish a debug-signed release." >&2
-            exit 1
-          fi
-          cp "$apk" artifacts/Medlive-care.apk
-          "$apksigner" verify artifacts/Medlive-care.apk
+          aligned="$RUNNER_TEMP/Medlive-care-aligned.apk"
+          "$zipalign" -f -p 4 "$apk" "$aligned"
+          "$apksigner" sign \\
+            --ks "$MEDLIVE_CI_KEYSTORE" \\
+            --ks-key-alias "$MEDLIVE_CI_KEY_ALIAS" \\
+            --ks-pass env:MEDLIVE_CI_KEYSTORE_PASSWORD \\
+            --key-pass env:MEDLIVE_CI_KEY_PASSWORD \\
+            --out artifacts/Medlive-care-ci.apk \\
+            "$aligned"
+          "$apksigner" verify --verbose artifacts/Medlive-care-ci.apk
+          "$zipalign" -c -v 4 artifacts/Medlive-care-ci.apk
 
-      - name: Verify APK outputs
+      - name: Verify CI APK outputs
         run: |
-          test -s artifacts/Medlive-patient.apk
-          test -s artifacts/Medlive-care.apk
+          test -s artifacts/Medlive-patient-ci.apk
+          test -s artifacts/Medlive-care-ci.apk
+          cat > artifacts/README.txt <<'EOF'
+          These are installable CI test APKs signed with a temporary key generated for this workflow run.
+          The key is destroyed when the job ends. These APKs are not production releases and cannot update
+          builds signed with another key. Configure a persistent, organization-controlled release keystore
+          before distributing production APKs.
+          EOF
+          {
+            echo "### Android CI artifacts"
+            echo "Patient and Doctor APKs were built and signed with an ephemeral, per-run CI key."
+            echo "These artifacts are for internal testing only, not production distribution or future updates."
+          } >> "$GITHUB_STEP_SUMMARY"
           ls -lh artifacts/
 
-      - name: Upload both APKs
+      - name: Upload Patient and Doctor CI APKs
         uses: actions/upload-artifact@v4
         with:
-          name: medlive-android-apks
-          path: artifacts/*.apk
+          name: medlive-android-ci-test-apks
+          path: artifacts/*
           if-no-files-found: error
           retention-days: 14
           
