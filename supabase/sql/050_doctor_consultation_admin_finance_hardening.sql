@@ -167,6 +167,7 @@ set search_path = public, pg_temp
 as $$
 declare
   v_request public.consultation_requests%rowtype;
+  v_refunded boolean := false;
 begin
   if coalesce(nullif(current_setting('role', true), ''), current_setting('request.jwt.claim.role', true), '') <> 'service_role' then
     raise exception 'Service role required to cancel a consultation';
@@ -198,6 +199,16 @@ begin
       offer_expires_at = null
   where id = p_request_id;
 
+  -- The existing refund RPC checks the original Patient wallet debit, is idempotent,
+  -- and updates payment_status to refunded. Deferred emergency requests return false
+  -- because no upfront debit exists. Run it in this transaction with cancellation.
+  select coalesce(r.refunded, false)
+  into v_refunded
+  from public.refund_patient_wallet_for_consultation(
+    p_request_id,
+    'Medlive Admin cancelled an unaccepted consultation'
+  ) r;
+
   select * into v_request
   from public.consultation_requests
   where id = p_request_id;
@@ -209,7 +220,7 @@ begin
     v_request.doctor_id,
     v_request.status,
     v_request.payment_status,
-    v_request.payment_status = 'refunded';
+    v_refunded;
 end;
 $$;
 
