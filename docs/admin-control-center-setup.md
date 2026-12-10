@@ -81,8 +81,8 @@ Do not re-enable TOTP or security-key alternatives for the Medlive admin applica
 In the dedicated **Medlive Admin Supabase** project:
 
 1. Open **Authentication → URL Configuration**.
-2. Set the Site URL to https://admin.skmohammadali.in.
-3. Add https://admin.skmohammadali.in/** to Redirect URLs. Keep the redirect allow-list narrow. Do not add a wildcard for every domain.
+2. Set the Site URL to https://admin.medlive.tech.
+3. Add https://admin.medlive.tech/** to Redirect URLs. Keep the redirect allow-list narrow. Do not add a wildcard for every domain.
 4. Open **Authentication → Providers → Email** and ensure email invitations are enabled.
 5. Configure a production SMTP provider and sender identity. Do not rely on the default test mailer for real staff onboarding.
 6. In the Email provider's password settings, set the minimum password length to at least 12 characters and require mixed character classes (uppercase, lowercase, numbers and symbols). The invitation form also rejects passwords shorter than 12 characters.
