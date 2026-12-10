@@ -14,7 +14,7 @@ CF_ACCESS_MFA_ENFORCED = "true"
 # CF_ACCESS_IDENTITY_EMAIL_SECRET, ADMIN_IDENTITY_EMAIL_SECRET and CF_ACCESS_IDENTITY_SUB_SECRET are Wrangler Secrets.
 # Cloudflare Workers Builds deploys this Worker from the connected GitHub main branch.
 # GitHub Actions performs CI checks and a Wrangler dry-run; it does not deploy production.
-ALLOWED_ADMIN_ORIGINS = "https://medlive-admin-panel.pages.dev,https://admin.medlive.tech,https://admin.skmohammadali.in"
+ALLOWED_ADMIN_ORIGINS = "https://medlive-admin-panel.pages.dev,https://admin.medlive.tech"
 ADMIN_SUPABASE_URL = "https://othheawauygfwsdghyph.supabase.co"
 PATIENT_SUPABASE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co"
 DOCTOR_SUPABASE_URL = "https://tmnweivuerlpjypoddsd.supabase.co"
