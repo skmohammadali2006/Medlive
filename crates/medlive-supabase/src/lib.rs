@@ -2672,7 +2672,7 @@ impl SupabaseClient {
         session: &AuthSession,
         activity_date: &str,
         steps: i64,
-        source: &str,
+        _source: &str,
         daily_goal: Option<i64>,
     ) -> Result<(AuthSession, WalkSummary), SupabaseError> {
         #[derive(Deserialize)]
@@ -2686,8 +2686,8 @@ impl SupabaseClient {
             .authenticated_headers(self.http.post(self.rpc_url("sync_my_walk_steps")), &valid_session)
             .json(&json!({
                 "p_activity_date": activity_date.trim(),
-                "p_steps": steps.clamp(0, 100_000),
-                "p_source": source,
+                "p_steps": steps.clamp(0, 50_000),
+                "p_source": "client_unverified",
                 "p_daily_goal": daily_goal,
             }))
             .send()
