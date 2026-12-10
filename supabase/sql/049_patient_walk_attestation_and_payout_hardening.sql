@@ -265,10 +265,16 @@ $$;
 revoke all on function public.begin_my_walk_wallet_redemption(bigint) from public, anon;
 grant execute on function public.begin_my_walk_wallet_redemption(bigint) to authenticated;
 
+alter table public.patient_walk_withdrawals
+  add column if not exists transfer_reference text;
+
+drop function if exists public.admin_review_patient_walk_withdrawal(uuid, text, text);
+
 create or replace function public.admin_review_patient_walk_withdrawal(
   p_withdrawal_id uuid,
   p_decision text,
-  p_admin_note text default null
+  p_admin_note text default null,
+  p_transfer_reference text default null
 )
 returns public.patient_walk_withdrawals
 language plpgsql
@@ -283,8 +289,8 @@ begin
      and coalesce(current_setting('request.jwt.claim.role', true), '') <> 'service_role' then
     raise exception 'Service role required to review Walk&Earn withdrawals';
   end if;
-  if p_decision not in ('processing', 'rejected') then
-    raise exception 'Choose processing or rejected';
+  if p_decision not in ('processing', 'paid', 'rejected') then
+    raise exception 'Choose processing, paid or rejected';
   end if;
 
   select * into v_row
@@ -304,10 +310,24 @@ begin
   if p_decision = 'processing' and v_row.status not in ('pending_review', 'processing') then
     raise exception 'Only a pending-review or already-processing payout can be advanced';
   end if;
+  if p_decision = 'paid' and (
+    v_row.status <> 'processing'
+    or v_row.channel = 'medlive_wallet'
+    or char_length(btrim(coalesce(p_transfer_reference, ''))) < 6
+  ) then
+    raise exception 'Only an external payout already in processing can be marked paid with a valid transfer reference';
+  end if;
 
   if p_decision = 'processing' then
     update public.patient_walk_withdrawals
     set status = 'processing'
+    where id = p_withdrawal_id
+    returning * into v_row;
+    return v_row;
+  elsif p_decision = 'paid' then
+    update public.patient_walk_withdrawals
+    set status = 'paid',
+        transfer_reference = btrim(p_transfer_reference)
     where id = p_withdrawal_id
     returning * into v_row;
     return v_row;
@@ -350,7 +370,7 @@ begin
 end;
 $$;
 
-revoke all on function public.admin_review_patient_walk_withdrawal(uuid, text, text) from public, anon, authenticated;
-grant execute on function public.admin_review_patient_walk_withdrawal(uuid, text, text) to service_role;
+revoke all on function public.admin_review_patient_walk_withdrawal(uuid, text, text, text) from public, anon, authenticated;
+grant execute on function public.admin_review_patient_walk_withdrawal(uuid, text, text, text) to service_role;
 
 notify pgrst, 'reload schema';
