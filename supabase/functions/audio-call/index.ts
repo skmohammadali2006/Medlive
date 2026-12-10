@@ -379,7 +379,7 @@ Deno.serve(async (req: Request) => {
           });
           call = created?.[0];
         } catch (err) {
-          // Concurrent start by the peer participant hits unique(consultation_id); return their active session.
+          // Concurrent start by the peer participant hits the one-active-session partial unique index; return that session.
           const concurrent = await getRows("audio_call_sessions", {
             select: "id,consultation_id,doctor_id,patient_id,status,room_id,started_at,ended_at,initiated_by",
             consultation_id: `eq.${consultationId}`,
@@ -438,7 +438,10 @@ Deno.serve(async (req: Request) => {
 
     const sessionId = typeof input.session_id === "string" ? input.session_id : "";
     const roomId = typeof input.room_id === "string" ? input.room_id : "";
-    const { call } = await requireCallSession(sessionId, roomId, participant);
+    const { call, consultation } = await requireCallSession(sessionId, roomId, participant);
+    if (consultation.status === "completed" && action !== "end" && action !== "poll") {
+      return reply(409, { error: "Only call cleanup and transcript polling are available after a consultation is completed." });
+    }
 
     if (action === "accept") {
       if (participant.id === call.initiated_by) {
