@@ -34,13 +34,13 @@ patientRoutes.get("/", async (c) => {
   }
 
   const [rows, restrictions] = await Promise.all([
-    ctx.clients.patient.select<Record<string, unknown> & { id: string }>("patient_profiles", query).catch(() => []),
+    ctx.clients.patient.select<Record<string, unknown> & { id: string }>("patient_profiles", query),
     ctx.clients.admin
       .select<{ user_id: string; status: string; reason: string; updated_at: string }>("admin_account_restrictions", {
         target_project: "eq.patient",
         limit: "500",
       })
-      .catch(() => []),
+      ,
   ]);
 
   const restrictionMap = new Map(restrictions.map((r) => [r.user_id, r]));
@@ -419,13 +419,13 @@ doctorRoutes.get("/", async (c) => {
         ...query,
         select: "id,full_name,phone,years_experience,registration_number,registration_council,verification_status,is_online:is_accepting_requests,max_concurrent_consultations,created_at,updated_at",
       })
-      .catch(() => []),
+      ,
     ctx.clients.admin
       .select<{ user_id: string; status: string }>("admin_account_restrictions", {
         target_project: "eq.doctor",
         limit: "500",
       })
-      .catch(() => []),
+      ,
   ]);
 
   const restrMap = new Map(restrictions.map((r) => [r.user_id, r.status]));
