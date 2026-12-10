@@ -199,6 +199,18 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  const finalizeUsage = async (responseTokens: number) => {
+    const finalizeRes = await fetch(`${DOCTOR_URL}/rest/v1/rpc/finalize_carecore_ai_usage`, {
+      method: "POST",
+      headers: serviceHeaders(),
+      body: JSON.stringify({
+        p_usage_event_id: quota.usage_event_id,
+        p_response_tokens: Math.max(0, Math.min(100000, Math.trunc(responseTokens))),
+      }),
+    }).catch(() => null);
+    return Boolean(finalizeRes?.ok);
+  };
+
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   let geminiRes: Response;
   try {
@@ -216,10 +228,12 @@ Deno.serve(async (req: Request) => {
       signal: AbortSignal.timeout(25000),
     });
   } catch {
+    await finalizeUsage(0);
     return reply(502, { configured: true, error: "CareCore is temporarily unavailable. Please try again.", model });
   }
 
   if (!geminiRes.ok) {
+    await finalizeUsage(0);
     const detail = await geminiRes.text().catch(() => "");
     console.error("CareCore Gemini HTTP error", geminiRes.status, detail.slice(0, 240));
     return reply(502, {
@@ -240,31 +254,33 @@ Deno.serve(async (req: Request) => {
     .map((part: Record<string, unknown>) => String(part.text))
     .join("\n")
     .trim();
-  if (!raw) return reply(502, { configured: true, error: "Gemini returned an empty response.", model });
+  if (!raw) {
+    await finalizeUsage(0);
+    return reply(502, { configured: true, error: "Gemini returned an empty response.", model });
+  }
 
   let parsed: { response?: string; answer?: string; reply?: string; specialty?: string; urgency?: string };
   try {
     parsed = JSON.parse(extractJson(raw));
   } catch {
+    await finalizeUsage(0);
     console.error("CareCore Gemini response was not valid JSON");
     return reply(502, { configured: true, error: "CareCore returned an unreadable response. Please try again.", model });
   }
 
   const answer = String(parsed.response ?? parsed.answer ?? parsed.reply ?? "").trim();
-  if (!answer) return reply(502, { configured: true, error: "Gemini returned an empty answer.", model });
+  if (!answer) {
+    await finalizeUsage(0);
+    return reply(502, { configured: true, error: "Gemini returned an empty answer.", model });
+  }
   const specialty = normalizeSpecialty(parsed.specialty ?? input.specialty_hint);
   const urgency = normalizeUrgency(parsed.urgency);
   const usage = payload?.usageMetadata ?? {};
   const actualOutputTokens = Number(usage.candidatesTokenCount ?? Math.ceil(answer.length / 4));
-  const finalizeRes = await fetch(`${DOCTOR_URL}/rest/v1/rpc/finalize_carecore_ai_usage`, {
-    method: "POST",
-    headers: serviceHeaders(),
-    body: JSON.stringify({
-      p_usage_event_id: quota.usage_event_id,
-      p_response_tokens: Number.isFinite(actualOutputTokens) ? actualOutputTokens : Math.ceil(answer.length / 4),
-    }),
-  }).catch(() => null);
-  if (!finalizeRes?.ok) {
+  const finalized = await finalizeUsage(
+    Number.isFinite(actualOutputTokens) ? actualOutputTokens : Math.ceil(answer.length / 4),
+  );
+  if (!finalized) {
     console.error("CareCore usage finalization failed", finalizeRes?.status ?? "network");
     return reply(503, { configured: true, error: "CareCore usage could not be reconciled safely. Please retry.", model });
   }
