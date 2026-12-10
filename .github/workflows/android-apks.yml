@@ -107,15 +107,15 @@ jobs:
           key_password="$(openssl rand -hex 24)"
           keystore_path="$RUNNER_TEMP/medlive-ci-test.jks"
 
-          keytool -genkeypair -noprompt -v \\
-            -keystore "$keystore_path" \\
-            -storetype JKS \\
-            -storepass "$store_password" \\
-            -keypass "$key_password" \\
-            -alias medlive-ci \\
-            -keyalg RSA \\
-            -keysize 2048 \\
-            -validity 10000 \\
+          keytool -genkeypair -noprompt -v \
+            -keystore "$keystore_path" \
+            -storetype JKS \
+            -storepass "$store_password" \
+            -keypass "$key_password" \
+            -alias medlive-ci \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
             -dname "CN=Medlive CI Test, OU=Automation, O=Medlive, C=IN"
 
           {
@@ -164,12 +164,12 @@ jobs:
           zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
           aligned="$RUNNER_TEMP/Medlive-patient-aligned.apk"
           "$zipalign" -f -p 4 "$apk" "$aligned"
-          "$apksigner" sign \\
-            --ks "$MEDLIVE_CI_KEYSTORE" \\
-            --ks-key-alias "$MEDLIVE_CI_KEY_ALIAS" \\
-            --ks-pass env:MEDLIVE_CI_KEYSTORE_PASSWORD \\
-            --key-pass env:MEDLIVE_CI_KEY_PASSWORD \\
-            --out artifacts/Medlive-patient-ci.apk \\
+          "$apksigner" sign \
+            --ks "$MEDLIVE_CI_KEYSTORE" \
+            --ks-key-alias "$MEDLIVE_CI_KEY_ALIAS" \
+            --ks-pass env:MEDLIVE_CI_KEYSTORE_PASSWORD \
+            --key-pass env:MEDLIVE_CI_KEY_PASSWORD \
+            --out artifacts/Medlive-patient-ci.apk \
             "$aligned"
           "$apksigner" verify --verbose artifacts/Medlive-patient-ci.apk
           "$zipalign" -c -v 4 artifacts/Medlive-patient-ci.apk
@@ -198,12 +198,12 @@ jobs:
           zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
           aligned="$RUNNER_TEMP/Medlive-care-aligned.apk"
           "$zipalign" -f -p 4 "$apk" "$aligned"
-          "$apksigner" sign \\
-            --ks "$MEDLIVE_CI_KEYSTORE" \\
-            --ks-key-alias "$MEDLIVE_CI_KEY_ALIAS" \\
-            --ks-pass env:MEDLIVE_CI_KEYSTORE_PASSWORD \\
-            --key-pass env:MEDLIVE_CI_KEY_PASSWORD \\
-            --out artifacts/Medlive-care-ci.apk \\
+          "$apksigner" sign \
+            --ks "$MEDLIVE_CI_KEYSTORE" \
+            --ks-key-alias "$MEDLIVE_CI_KEY_ALIAS" \
+            --ks-pass env:MEDLIVE_CI_KEYSTORE_PASSWORD \
+            --key-pass env:MEDLIVE_CI_KEY_PASSWORD \
+            --out artifacts/Medlive-care-ci.apk \
             "$aligned"
           "$apksigner" verify --verbose artifacts/Medlive-care-ci.apk
           "$zipalign" -c -v 4 artifacts/Medlive-care-ci.apk
