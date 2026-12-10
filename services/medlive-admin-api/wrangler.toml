@@ -12,8 +12,9 @@ CF_ACCESS_AUD = "42e2858f3d70d12da0130d2afbf76bb87e6aaab33845d92d1718d4284c40195
 CF_ACCESS_MFA_ENFORCED = "true"
 # Cloudflare Access enforces biometric independent MFA in the Access application policy.
 # CF_ACCESS_IDENTITY_EMAIL_SECRET, ADMIN_IDENTITY_EMAIL_SECRET and CF_ACCESS_IDENTITY_SUB_SECRET are Wrangler Secrets.
-# The CI workflow publishes a validated bundle to the isolated worker-build branch.
-ALLOWED_ADMIN_ORIGINS = "https://medlive-admin-panel.pages.dev,https://admin.medlive.tech,https://admin.skmohammadali.in"
+# Cloudflare Workers Builds deploys this Worker from the connected GitHub main branch.
+# GitHub Actions performs CI checks and a Wrangler dry-run; it does not deploy production.
+ALLOWED_ADMIN_ORIGINS = "https://medlive-admin-panel.pages.dev,https://admin.medlive.tech"
 ADMIN_SUPABASE_URL = "https://othheawauygfwsdghyph.supabase.co"
 PATIENT_SUPABASE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co"
 DOCTOR_SUPABASE_URL = "https://tmnweivuerlpjypoddsd.supabase.co"
