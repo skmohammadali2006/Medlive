@@ -441,6 +441,34 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
+  fun openDocument(documentUrl: String?): Int {
+    val url = documentUrl?.trim().orEmpty()
+    val uri = try { android.net.Uri.parse(url) } catch (_: Exception) { return 0 }
+    if (uri.scheme != "https" || uri.host.isNullOrBlank()) return 0
+    return try {
+      activity.runOnUiThread {
+        val pdfIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+          setDataAndType(uri, "application/pdf")
+          addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+          activity.startActivity(pdfIntent)
+        } catch (_: Exception) {
+          try {
+            val browserIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+              addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(browserIntent)
+          } catch (_: Exception) {
+          }
+        }
+      }
+      1
+    } catch (_: Exception) {
+      0
+    }
+  }
+
   fun moveTaskToBack(): Int {
     return try {
       activity.runOnUiThread {
