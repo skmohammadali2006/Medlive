@@ -930,7 +930,7 @@ class GeolocationPlugin(private val activity: Activity) {
       val enabled = cfg.optBoolean("enabled", true)
       val hour = cfg.optInt("hour", MedliveWalkReminderReceiver.DEFAULT_HOUR)
       val minute = cfg.optInt("minute", MedliveWalkReminderReceiver.DEFAULT_MINUTE)
-      val goal = cfg.optInt("dailyGoal", 10000)
+      val goal = cfg.optInt("dailyGoal", 6000)
       MedliveWalkReminderReceiver.scheduleDailyReminder(appCtx, enabled, hour, minute, goal)
       MedliveWalkReminderReceiver.readSettingsJson(appCtx)
     } catch (_: Exception) {
