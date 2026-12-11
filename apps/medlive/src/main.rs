@@ -3682,7 +3682,9 @@ fn App() -> Element {
                             div { style: "min-width:0;",
                                 strong { class: "ml-small", {format!("{}: {wallet_balance_display}", crate::i18n::tr(&language(), "MedLive Wallet"))} }
                                 p { class: "ml-small ml-muted",
-                                    if wallet_below_consultation_fee {
+                                    if consultation_fee_paise <= 0 {
+                                        "Refresh your wallet to load the consultation fee."
+                                    } else if wallet_balance_paise < consultation_fee_paise {
                                         {format!("Add at least {consultation_fee_display} to place a paid doctor call")}
                                     } else {
                                         {format!("Consultation fee {consultation_fee_display} · Auto-refunded if unanswered")}
@@ -3725,7 +3727,10 @@ fn App() -> Element {
                                 audio_call_error, audio_call_muted, audio_call_diag,
                             );
                         },
-                        if wallet_below_consultation_fee && patient_wallet().is_some() {
+                        if consultation_fee_paise <= 0 {
+                            SvgIcon { icon: ClinicalIcon::Wallet, size: 18 }
+                            span { "Refresh wallet to load the consultation fee" }
+                        } else if wallet_below_consultation_fee && patient_wallet().is_some() {
                             SvgIcon { icon: ClinicalIcon::Wallet, size: 18 }
                             span { {format!("Add money to Wallet to Call ({consultation_fee_display})")} }
                         } else {
