@@ -992,16 +992,20 @@ fn App() -> Element {
 
     // Periodic remote config + custom admin notification polling every 20s for Doctor app.
     use_effect(move || {
-        let generation = (*doctor_remote_poll_generation.peek()).wrapping_add(1);
-        doctor_remote_poll_generation.set(generation);
         let Some(active_session) = session() else {
+            let generation = (*doctor_remote_poll_generation.peek()).wrapping_add(1);
+            doctor_remote_poll_generation.set(generation);
             doctor_remote_poll_user_id.set(None);
             return;
         };
         let uid = active_session.user.id.clone();
+        // A token refresh for the same clinician must not invalidate or fork
+        // the active remote-config poll loop.
         if doctor_remote_poll_user_id.peek().as_deref() == Some(uid.as_str()) {
             return;
         }
+        let generation = (*doctor_remote_poll_generation.peek()).wrapping_add(1);
+        doctor_remote_poll_generation.set(generation);
         doctor_remote_poll_user_id.set(Some(uid.clone()));
         let Some(c) = client.read().as_ref().cloned() else {
             doctor_remote_poll_user_id.set(None);
