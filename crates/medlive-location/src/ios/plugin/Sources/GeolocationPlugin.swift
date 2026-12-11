@@ -7,6 +7,44 @@ import Foundation
 import Security
 import Dispatch
 
+private final class LocationRequestResult: @unchecked Sendable {
+  let semaphore = DispatchSemaphore(value: 0)
+  private let lock = NSLock()
+  private var completed = false
+  private var value: String?
+  private var managerID: ObjectIdentifier?
+
+  func setManagerID(_ id: ObjectIdentifier) {
+    lock.lock()
+    managerID = id
+    lock.unlock()
+  }
+
+  func getManagerID() -> ObjectIdentifier? {
+    lock.lock()
+    defer { lock.unlock() }
+    return managerID
+  }
+
+  func finish(_ result: String) {
+    lock.lock()
+    guard !completed else {
+      lock.unlock()
+      return
+    }
+    completed = true
+    value = result
+    lock.unlock()
+    semaphore.signal()
+  }
+
+  func getValue() -> String? {
+    lock.lock()
+    defer { lock.unlock() }
+    return value
+  }
+}
+
 /**
  * Simplified GeolocationPlugin for Dioxus that works without Tauri dependencies.
  * This can be shared with Tauri plugins with minimal changes.
@@ -106,21 +144,17 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
     let timeoutMs = optionsDict["timeout"] as? Double ?? 10000
     let maximumAgeMs = optionsDict["maximumAge"] as? Double ?? 0
     let timeoutSeconds = min(max(timeoutMs / 1000.0, 1.0), 60.0)
-    let semaphore = DispatchSemaphore(value: 0)
-    var responseJson: String?
-    var requestKey: ObjectIdentifier?
+    let requestResult = LocationRequestResult()
 
     DispatchQueue.main.async {
       guard CLLocationManager.locationServicesEnabled() else {
-        responseJson = self.jsonError("Location services are disabled.")
-        semaphore.signal()
+        requestResult.finish(self.jsonError("Location services are disabled."))
         return
       }
 
       let authorization = CLLocationManager.authorizationStatus()
       guard authorization == .authorizedAlways || authorization == .authorizedWhenInUse else {
-        responseJson = self.jsonError("Location permission is not granted. Allow location access in Settings and try again.")
-        semaphore.signal()
+        requestResult.finish(self.jsonError("Location permission is not granted. Allow location access in Settings and try again."))
         return
       }
 
@@ -128,8 +162,7 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
       if let cachedLocation = self.locationManagerOnMainThread().location {
         let ageMs = Date().timeIntervalSince(cachedLocation.timestamp) * 1000
         if maximumAgeMs > 0 && ageMs <= maximumAgeMs {
-          responseJson = self.convertLocationToJson(cachedLocation)
-          semaphore.signal()
+          requestResult.finish(self.convertLocationToJson(cachedLocation))
           return
         }
       }
@@ -138,11 +171,10 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
       manager.delegate = self
       manager.desiredAccuracy = enableHighAccuracy ? kCLLocationAccuracyBest : kCLLocationAccuracyKilometer
       let key = ObjectIdentifier(manager)
-      requestKey = key
+      requestResult.setManagerID(key)
       self.positionManagers[key] = manager
       self.positionCallbacks[key] = { result in
-        responseJson = result
-        semaphore.signal()
+        requestResult.finish(result)
       }
       manager.requestLocation()
 
@@ -155,17 +187,18 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
       }
     }
 
-    let waitResult = semaphore.wait(timeout: .now() + timeoutSeconds + 2.0)
+    let waitResult = requestResult.semaphore.wait(timeout: .now() + timeoutSeconds + 2.0)
     if waitResult == .timedOut {
       DispatchQueue.main.sync {
-        if let key = requestKey,
+        if let key = requestResult.getManagerID(),
            let callback = self.positionCallbacks.removeValue(forKey: key) {
           self.positionManagers.removeValue(forKey: key)?.delegate = nil
           callback(self.jsonError("Location timed out. Check GPS and try again."))
         }
+        requestResult.finish(self.jsonError("Location timed out. Check GPS and try again."))
       }
     }
-    return responseJson ?? self.jsonError("The location request did not return a result.")
+    return requestResult.getValue() ?? self.jsonError("The location request did not return a result.")
   }
   /**
    * Check permissions and return JSON string (called from ObjC/Rust)
