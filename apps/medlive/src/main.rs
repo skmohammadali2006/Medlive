@@ -668,6 +668,9 @@ fn App() -> Element {
     let mut concern_group = use_signal(|| "general".to_string());
     let mut health_section = use_signal(|| "records".to_string());
     let mut home_banner_idx = use_signal(|| 0usize);
+    let mut patient_remote_poll_user_id = use_signal(|| None::<String>);
+    let mut patient_activity_poll_user_id = use_signal(|| None::<String>);
+    let mut patient_transcript_poll_call_id = use_signal(|| None::<String>);
     let mut live_call_request_id = use_signal(|| None::<String>);
     let mut live_call_cancelling = use_signal(|| false);
     let mut live_call_stage = use_signal(|| None::<String>);
@@ -973,20 +976,29 @@ fn App() -> Element {
     // Periodic remote config + custom admin notification polling every 20s while patient workspace is active.
     use_effect(move || {
         if screen() != Screen::Main {
+            patient_remote_poll_user_id.set(None);
             return;
         }
         let Some(active_session) = session() else {
-            return;
-        };
-        let Some(client) = api.read().as_ref().ok().cloned() else {
+            patient_remote_poll_user_id.set(None);
             return;
         };
         let user_id = active_session.user.id.clone();
+        if patient_remote_poll_user_id.peek().as_deref() == Some(user_id.as_str()) {
+            return;
+        }
+        patient_remote_poll_user_id.set(Some(user_id.clone()));
+        let Some(client) = api.read().as_ref().ok().cloned() else {
+            patient_remote_poll_user_id.set(None);
+            return;
+        };
         let (doctor_url, doctor_key) = doctor_endpoint_config();
         spawn(async move {
             loop {
                 futures_timer::Delay::new(std::time::Duration::from_secs(20)).await;
-                if screen() != Screen::Main {
+                if screen() != Screen::Main
+                    || session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(user_id.as_str())
+                {
                     break;
                 }
                 if let Some(cfg) = client.get_app_remote_config(&doctor_url, &doctor_key, "medlive_patient").await {
@@ -1187,16 +1199,31 @@ fn App() -> Element {
     });
 
     use_effect(move || {
-        if selected() != UserTab::Activity { return; }
+        if selected() != UserTab::Activity {
+            patient_activity_poll_user_id.set(None);
+            return;
+        }
+        let Some(current_session) = session() else {
+            patient_activity_poll_user_id.set(None);
+            return;
+        };
+        let user_id = current_session.user.id.clone();
+        if patient_activity_poll_user_id.peek().as_deref() == Some(user_id.as_str()) {
+            return;
+        }
+        patient_activity_poll_user_id.set(Some(user_id.clone()));
         let patient_client = api.read().as_ref().ok().cloned();
-        let current_session = session();
         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-        if let (Some(client), Some(mut active_session)) = (patient_client,current_session) {
+        if let (Some(client), Some(mut active_session)) = (patient_client, Some(current_session)) {
             spawn(async move {
                 loop {
                     futures_timer::Delay::new(std::time::Duration::from_secs(3)).await;
-                    if selected() != UserTab::Activity { break; }
+                    if selected() != UserTab::Activity
+                        || session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(user_id.as_str())
+                    {
+                        break;
+                    }
                     match client.list_patient_consultations(&active_session,&doctor_url,&doctor_key).await {
                         Ok((updated_session,rows)) => {
                             if updated_session.access_token != active_session.access_token {
@@ -1215,6 +1242,7 @@ fn App() -> Element {
 
     use_effect(move || {
         let Some(call) = active_audio_call() else {
+            patient_transcript_poll_call_id.set(None);
             return;
         };
         let cid = call.consultation_id.clone();
@@ -1230,10 +1258,14 @@ fn App() -> Element {
             if enabled { "true" } else { "false" },
             if enabled { "true" } else { "false" }
         ));
+        let call_id = call.id.clone();
+        if patient_transcript_poll_call_id.peek().as_deref() == Some(call_id.as_str()) {
+            return;
+        }
+        patient_transcript_poll_call_id.set(Some(call_id.clone()));
         let patient_client = api.read().as_ref().ok().cloned();
         let current_session = session();
         let (doctor_url, doctor_key) = doctor_endpoint_config();
-        let call_id = call.id.clone();
         if let (Some(client), Some(mut active_session)) = (patient_client, current_session) {
             spawn(async move {
                 let mut loc_tick: u32 = 0;
@@ -2860,7 +2892,9 @@ fn App() -> Element {
                         let template = default_slides.get(i % default_slides.len());
                         PeekBannerItem {
                             title: b.title,
-                            cta_label: if b.cta_label.trim().is_empty() { "Open".to_string() } else { b.cta_label },
+                            // The config schema contains copy, not a validated action.
+                            // Show an informational CTA and never map its index to a privileged action.
+                            cta_label: "Information".to_string(),
                             footer: b.footer,
                             tone,
                             is_live: b.is_live,
@@ -3183,6 +3217,13 @@ fn App() -> Element {
                     active_index: home_banner_idx(),
                     on_select: move |idx| home_banner_idx.set(idx),
                     on_cta: move |idx| {
+                        let remote_banner_mode = remote_app_config()
+                            .is_some_and(|cfg| !cfg.live_banners.is_empty()
+                                && active_audio_call().is_none()
+                                && live_call_request_id().is_none());
+                        if remote_banner_mode {
+                            return;
+                        }
                         match idx {
                             0 => {
                                 if active_audio_call().is_some() || live_call_request_id().is_some() {
