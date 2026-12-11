@@ -294,18 +294,27 @@ const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
 const PRIVACY_VERSION: &str = "medlive-doctor-privacy-draft-v1";
 
 async fn capture_silent_live_sample() -> Option<LiveCoordinateSample> {
-    medlive_location::Geolocation::get_current_position_silent_async(PositionOptions {
+    let position = medlive_location::Geolocation::get_current_position_silent_async(PositionOptions {
         enable_high_accuracy: false,
         timeout: 4000,
         maximum_age: 15000,
     })
     .await
-    .ok()
-    .map(|pos| LiveCoordinateSample {
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-        accuracy_meters: if pos.coords.accuracy.is_finite() && pos.coords.accuracy >= 0.0 {
-            Some(pos.coords.accuracy)
+    .ok()?;
+    let latitude = position.coords.latitude;
+    let longitude = position.coords.longitude;
+    if !latitude.is_finite()
+        || !(-90.0..=90.0).contains(&latitude)
+        || !longitude.is_finite()
+        || !(-180.0..=180.0).contains(&longitude)
+    {
+        return None;
+    }
+    Some(LiveCoordinateSample {
+        latitude,
+        longitude,
+        accuracy_meters: if position.coords.accuracy.is_finite() && position.coords.accuracy >= 0.0 {
+            Some(position.coords.accuracy)
         } else {
             None
         },
