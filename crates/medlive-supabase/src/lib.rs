@@ -2231,7 +2231,7 @@ impl SupabaseClient {
         event_stage: &str,
         location: LiveCoordinateSample,
     ) -> Result<AuthSession, SupabaseError> {
-        if location.as_ref().is_some_and(|location| !location.is_valid()) {
+        if !location.is_valid() {
             return Err(SupabaseError::Api("Live location coordinates are invalid.".into()));
         }
 
