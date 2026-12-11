@@ -863,12 +863,12 @@ fn decode_base64_clean(input: &str) -> std::result::Result<Vec<u8>, LocationErro
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(LocationError::Bridge("Invalid base64 payload from file picker.".into()));
     }
 
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let a = decode_char(chunk[0]).ok_or_else(|| LocationError::Bridge("Corrupt base64 data.".into()))?;
         let b = decode_char(chunk[1]).ok_or_else(|| LocationError::Bridge("Corrupt base64 data.".into()))?;
         out.push((a << 2) | (b >> 4));

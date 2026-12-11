@@ -1740,8 +1740,8 @@ fn App() -> Element {
                                     )
                                     .await
                                 {
-                                    registered_push_user.set(Some(user_id.clone()));
-                    session.set(Some(updated));
+                                    registered_push_user.set(Some(active_session.user.id.clone()));
+                                    session.set(Some(updated));
                                 }
                                 return;
                             }
@@ -1893,6 +1893,7 @@ fn App() -> Element {
                     )
                     .await
                 {
+                    registered_push_user.set(Some(user_id.clone()));
                     session.set(Some(updated));
                 }
             }
