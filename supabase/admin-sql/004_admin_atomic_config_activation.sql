@@ -13,7 +13,7 @@ as $function$
 declare
   v_target public.admin_app_configs%rowtype;
 begin
-  if coalesce(current_setting('request.jwt.claim.role', true), '') not in ('service_role', 'postgres', 'supabase_admin') then
+  if coalesce(nullif(current_setting('role', true), ''), current_setting('request.jwt.claim.role', true), '') not in ('service_role', 'postgres', 'supabase_admin') then
     raise exception 'Service-role access is required to activate app configuration'
       using errcode = '42501';
   end if;
@@ -69,7 +69,7 @@ declare
   v_next_version integer;
   v_created public.admin_app_configs%rowtype;
 begin
-  if coalesce(current_setting('request.jwt.claim.role', true), '') not in ('service_role', 'postgres', 'supabase_admin') then
+  if coalesce(nullif(current_setting('role', true), ''), current_setting('request.jwt.claim.role', true), '') not in ('service_role', 'postgres', 'supabase_admin') then
     raise exception 'Service-role access is required to publish app configuration'
       using errcode = '42501';
   end if;
