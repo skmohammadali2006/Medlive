@@ -2665,7 +2665,7 @@ fn App() -> Element {
     let clinic_locality = detected_locality()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {
-            service_areas()
+            service_area_rows
                 .first()
                 .map(|a| format!("{}, {}", a.locality, a.city))
         })
