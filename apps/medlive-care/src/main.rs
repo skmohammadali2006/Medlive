@@ -1038,7 +1038,7 @@ fn App() -> Element {
     // whenever the clinician changes the patient or exits the active record.
     use_effect(move || {
         let selected_id = active_consultation_id();
-        if prescription_draft_consultation_id.peek().as_ref() != &selected_id {
+        if prescription_draft_consultation_id.peek().as_ref() != selected_id.as_ref() {
             prescription_diagnosis.set(String::new());
             prescription_medicines.set(String::new());
             prescription_instructions.set(String::new());
