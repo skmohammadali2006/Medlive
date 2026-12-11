@@ -253,7 +253,11 @@ pub fn PeekLiveBannerRail(
     }
     let idx = active_index % slides.len();
     let real_count = slides.len().to_string();
-    let loop_clone = if slides.len() > 1 { slides.first().cloned() } else { None };
+    let loop_clones: Vec<PeekBannerItem> = if slides.len() > 1 {
+        vec![slides[0].clone(), slides[1 % slides.len()].clone()]
+    } else {
+        Vec::new()
+    };
     rsx! {
         div { class: "ml-live-carousel",
             div { class: "ml-peek-rail", "data-real-count": "{real_count}",
@@ -312,21 +316,22 @@ pub fn PeekLiveBannerRail(
                         }
                     }
                 })}
-                {loop_clone.map(|slide| {
+                {loop_clones.into_iter().enumerate().map(|(clone_offset, slide)| {
+                    let target_idx = clone_offset % slides.len();
                     let cls = match slide.tone {
                         PeekBannerTone::Blue => "ml-peek-banner is-blue",
                         PeekBannerTone::Purple => "ml-peek-banner is-purple",
                         PeekBannerTone::Teal => "ml-peek-banner is-teal",
                     };
-                    let clone_key = format!("clone-{real_count}");
+                    let clone_key = format!("clone-{real_count}-{clone_offset}");
                     rsx! {
                         div {
                             key: "{clone_key}",
                             class: "{cls}",
                             aria_hidden: "true",
                             onclick: move |_| {
-                                on_select.call(0);
-                                on_cta.call(0);
+                                on_select.call(target_idx);
+                                on_cta.call(target_idx);
                             },
                             div { class: "ml-peek-banner-copy",
                                 h2 { class: "ml-peek-banner-title", "{slide.title}" }
@@ -334,7 +339,7 @@ pub fn PeekLiveBannerRail(
                                     class: "ml-peek-banner-cta",
                                     onclick: move |evt| {
                                         evt.stop_propagation();
-                                        on_cta.call(0);
+                                        on_cta.call(target_idx);
                                     },
                                     "{slide.cta_label}"
                                 }
