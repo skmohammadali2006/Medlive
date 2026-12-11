@@ -2726,12 +2726,16 @@ impl SupabaseClient {
             ));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
+        // Every deliberate redemption has a fresh request ID. Retries remain
+        // idempotent by ID, while a completed prior redemption never blocks a
+        // new user action merely because it happened recently.
+        let request_id = uuid::Uuid::new_v4().to_string();
         let begin_res = self
             .authenticated_headers(
                 self.http.post(self.rpc_url("begin_my_walk_wallet_redemption")),
                 &valid_session,
             )
-            .json(&json!({ "p_coins": coins }))
+            .json(&json!({ "p_coins": coins, "p_request_id": request_id }))
             .send()
             .await
             .map_err(|_| SupabaseError::Network)?;
