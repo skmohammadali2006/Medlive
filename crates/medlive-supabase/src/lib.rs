@@ -1039,9 +1039,16 @@ struct R2PatientPrescriptionsEnvelope {
 }
 
 
+fn deserialize_optional_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveBannerConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_string")]
     pub title: String,
     #[serde(default)]
     pub cta_label: String,
@@ -2763,7 +2770,14 @@ impl SupabaseClient {
         let begin_response = begin_response.ok_or_else(|| {
             SupabaseError::Api("Could not confirm the Walk&Earn redemption. Please retry.".into())
         })?;
-        let rows: Vec<BeginRedemptionRow> = Self::read_json(begin_response).await?;
+        let rows: Vec<BeginRedemptionRow> = Self::read_json(begin_response).await.map_err(|err| {
+            match err {
+                SupabaseError::Network => SupabaseError::Api(
+                    "We could not confirm the Walk&Earn redemption. Retry the same action to recover any in-flight redemption without another coin deduction.".into(),
+                ),
+                other => other,
+            }
+        })?;
         let claimed = rows.into_iter().next().ok_or_else(|| {
             SupabaseError::Api("Could not start Walk&Earn wallet transfer.".into())
         })?;
