@@ -747,8 +747,10 @@ fn App() -> Element {
     let mut signature_upload_notice = use_signal(String::new);
     let mut active_consultation_id = use_signal(|| None::<String>);
     let mut doctor_remote_poll_user_id = use_signal(|| None::<String>);
+    let mut doctor_remote_poll_generation = use_signal(|| 0u64);
     let mut doctor_transcript_poll_call_id = use_signal(|| None::<String>);
     let mut doctor_request_poll_owner = use_signal(|| None::<String>);
+    let mut doctor_request_poll_generation = use_signal(|| 0u64);
     let mut prescription_draft_consultation_id = use_signal(|| None::<String>);
     let mut active_audio_call = use_signal(|| None::<AudioCallSession>);
     let mut audio_call_loading = use_signal(|| false);
@@ -990,6 +992,8 @@ fn App() -> Element {
 
     // Periodic remote config + custom admin notification polling every 20s for Doctor app.
     use_effect(move || {
+        let generation = (*doctor_remote_poll_generation.peek()).wrapping_add(1);
+        doctor_remote_poll_generation.set(generation);
         let Some(active_session) = session() else {
             doctor_remote_poll_user_id.set(None);
             return;
@@ -1007,7 +1011,9 @@ fn App() -> Element {
         spawn(async move {
             loop {
                 futures_timer::Delay::new(std::time::Duration::from_secs(20)).await;
-                if session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(uid.as_str()) {
+                if *doctor_remote_poll_generation.peek() != generation
+                    || session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(uid.as_str())
+                {
                     break;
                 }
                 if let Some(cfg) = c.get_app_remote_config(&doctor_url, &doctor_key, "medlive_doctor").await {
@@ -1246,7 +1252,7 @@ fn App() -> Element {
                     if active_audio_call
                         .peek()
                         .as_ref()
-                        .is_none_or(|c| c.consultation_id != cid)
+                        .is_none_or(|c| c.consultation_id != cid || c.id != call_id)
                     {
                         break;
                     }
@@ -1264,6 +1270,8 @@ fn App() -> Element {
     });
 
     use_effect(move || {
+        let generation = (*doctor_request_poll_generation.peek()).wrapping_add(1);
+        doctor_request_poll_generation.set(generation);
         let Some(verified_doctor_id) = poll_doctor_id() else {
             doctor_request_poll_owner.set(None);
             return;
@@ -1274,7 +1282,9 @@ fn App() -> Element {
         doctor_request_poll_owner.set(Some(verified_doctor_id.clone()));
         spawn(async move {
             loop {
-                if poll_doctor_id.peek().as_deref() != Some(verified_doctor_id.as_str()) {
+                if *doctor_request_poll_generation.peek() != generation
+                    || poll_doctor_id.peek().as_deref() != Some(verified_doctor_id.as_str())
+                {
                     break;
                 }
                 let Some(request_client) = client.peek().as_ref().cloned() else {
