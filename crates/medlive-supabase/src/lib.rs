@@ -458,9 +458,7 @@ pub struct PatientWalletSummary {
 }
 
 impl PatientWalletSummary {
-    /// Older patient-wallet responses omit the fee field. Treat missing and
-    /// zero values as the established ₹200 standard consultation fee rather
-    /// than disabling or blocking every call during an app/backend rollout.
+    /// Use the standard fee when an older response omits it or returns zero.
     pub fn effective_consultation_fee_paise(&self) -> i64 {
         if self.consultation_fee_paise > 0 {
             self.consultation_fee_paise
@@ -470,9 +468,9 @@ impl PatientWalletSummary {
     }
 }
 
-/// Computes earned coins at 20 coins per 1,000 steps (integer floor).
+/// Computes the display-only walk coin estimate, respecting the server's 50,000-step daily cap.
 pub fn compute_walk_coins(steps: i64) -> i64 {
-    steps.clamp(0, 100_000) * 20 / 1000
+    steps.clamp(0, 50_000) * 20 / 1000
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,6 +535,8 @@ pub struct WalkSummary {
     pub newly_earned_coins: i64,
     #[serde(default)]
     pub credited_paise: i64,
+    #[serde(default)]
+    pub redemption_already_completed: bool,
     #[serde(default)]
     pub wallet: Option<PatientWalletSummary>,
     #[serde(default)]
@@ -743,6 +743,16 @@ pub struct LiveCoordinateSample {
     pub latitude: f64,
     pub longitude: f64,
     pub accuracy_meters: Option<f64>,
+}
+
+impl LiveCoordinateSample {
+    pub fn is_valid(&self) -> bool {
+        self.latitude.is_finite()
+            && (-90.0..=90.0).contains(&self.latitude)
+            && self.longitude.is_finite()
+            && (-180.0..=180.0).contains(&self.longitude)
+            && self.accuracy_meters.is_none_or(|accuracy| accuracy.is_finite() && accuracy >= 0.0)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -971,6 +981,7 @@ struct PatientConsultationsEnvelope {
     consultations: Vec<PatientConsultation>,
 }
 
+
 #[derive(Serialize)]
 struct DoctorSpecialtyInsert<'a> {
     doctor_id: &'a str,
@@ -1051,12 +1062,21 @@ struct R2PatientPrescriptionsEnvelope {
 }
 
 
+fn deserialize_optional_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().unwrap_or_default().to_string())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveBannerConfig {
+    #[serde(default, deserialize_with = "deserialize_optional_string")]
     pub title: String,
     #[serde(default)]
     pub cta_label: String,
-    /// Closed, allow-listed in-app action key. Unknown values are ignored by clients.
+    /// Allow-listed in-app action key for the live banner CTA.
     #[serde(default)]
     pub cta_action: String,
     #[serde(default)]
@@ -1300,7 +1320,7 @@ impl SupabaseClient {
             "Account deletion is not set up on this Supabase project yet. Run the account deletion SQL migration."
         } else if status == StatusCode::PAYMENT_REQUIRED || lower.contains("insufficient wallet balance") {
             return SupabaseError::Api(
-                "Insufficient wallet balance. Add at least ₹200 to your MedLive Wallet before placing a call.".to_string(),
+                "Insufficient wallet balance. Refresh your MedLive Wallet to check the current consultation fee before placing a call.".to_string(),
             );
         } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             "Your session could not be verified. Sign in again."
@@ -1598,6 +1618,19 @@ impl SupabaseClient {
 
 
 
+
+    /// Refuses legacy text-only service areas. Nearby matching requires validated coordinates.
+    pub async fn add_doctor_service_area(
+        &self,
+        _session: &AuthSession,
+        _locality: &str,
+        _city: &str,
+        _state: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        Err(SupabaseError::Api(
+            "A GPS-verified clinic location is required. Add the service area from the Doctor Profile screen.".into(),
+        ))
+    }
 
     pub async fn add_doctor_specialty(
         &self,
@@ -1985,6 +2018,10 @@ impl SupabaseClient {
         consultation_id: &str,
         location: Option<LiveCoordinateSample>,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        if location.as_ref().is_some_and(|location| !location.is_valid()) {
+            return Err(SupabaseError::Api("Live location coordinates are invalid.".into()));
+        }
+
         let mut payload = json!({"action":"start","consultation_id":consultation_id});
         if let Some(loc) = location {
             payload["location"] = json!(loc);
@@ -2036,6 +2073,10 @@ impl SupabaseClient {
         call: &AudioCallSession,
         location: Option<LiveCoordinateSample>,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        if location.as_ref().is_some_and(|location| !location.is_valid()) {
+            return Err(SupabaseError::Api("Live location coordinates are invalid.".into()));
+        }
+
         let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
         let mut payload = json!({"action":"accept","session_id":call.id,"room_id":room_id});
         if let Some(loc) = location {
@@ -2174,6 +2215,10 @@ impl SupabaseClient {
         failed: bool,
         location: Option<LiveCoordinateSample>,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        if location.as_ref().is_some_and(|location| !location.is_valid()) {
+            return Err(SupabaseError::Api("Live location coordinates are invalid.".into()));
+        }
+
         let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
         let mut payload = json!({
             "action": if failed { "fail" } else { "end" },
@@ -2201,6 +2246,10 @@ impl SupabaseClient {
         event_stage: &str,
         location: LiveCoordinateSample,
     ) -> Result<AuthSession, SupabaseError> {
+        if !location.is_valid() {
+            return Err(SupabaseError::Api("Live location coordinates are invalid.".into()));
+        }
+
         let mut payload = json!({
             "action": "log-location",
             "consultation_id": consultation_id,
@@ -2457,6 +2506,15 @@ impl SupabaseClient {
         if !matches!(input.request_type.as_str(), "standard" | "emergency") {
             return Err(SupabaseError::Api("Invalid consultation type.".into()));
         }
+        match (input.patient_latitude, input.patient_longitude) {
+            (Some(latitude), Some(longitude))
+                if latitude.is_finite()
+                    && (-90.0..=90.0).contains(&latitude)
+                    && longitude.is_finite()
+                    && (-180.0..=180.0).contains(&longitude) => {}
+            (None, None) => {}
+            _ => return Err(SupabaseError::Api("Patient location coordinates are invalid or incomplete.".into())),
+        }
         let valid_session = self.refresh_if_expiring(session).await?;
         let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "request-consultation")?;
         let response = self.http.post(url)
@@ -2651,6 +2709,7 @@ impl SupabaseClient {
             paise_per_coin: head.paise_per_coin,
             newly_earned_coins: 0,
             credited_paise: 0,
+            redemption_already_completed: false,
             wallet: None,
             daily_logs,
             transactions,
@@ -2711,13 +2770,21 @@ impl SupabaseClient {
         struct BeginRedemptionRow {
             withdrawal_id: String,
             #[serde(default)]
+            coins_spent: i64,
+            #[serde(default)]
             amount_paise: i64,
+            #[serde(default)]
+            coin_balance: i64,
+            #[serde(default)]
+            already_completed: bool,
         }
         #[derive(Deserialize)]
         struct BridgeWalletResponse {
             wallet: PatientWalletSummary,
             #[serde(default)]
             credited_paise: i64,
+            #[serde(default)]
+            already_completed: bool,
         }
 
         if !(50..=100_000).contains(&coins) {
@@ -2726,44 +2793,117 @@ impl SupabaseClient {
             ));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
-        // Every deliberate redemption has a fresh request ID. Retries remain
-        // idempotent by ID, while a completed prior redemption never blocks a
-        // new user action merely because it happened recently.
+        // Keep a pre-debit summary so a successful bridge credit can still be
+        // reported when the subsequent summary refresh is temporarily offline.
+        let fallback_summary = self.fetch_walk_summary_inner(&valid_session).await?;
+
+        // begin_my_walk_wallet_redemption is idempotent for an in-flight row.
+        // Each intentional redemption gets a new key. The retry loop below
+        // reuses this key, so a retried request cannot create a second debit.
         let request_id = uuid::Uuid::new_v4().to_string();
-        let begin_res = self
-            .authenticated_headers(
-                self.http.post(self.rpc_url("begin_my_walk_wallet_redemption")),
-                &valid_session,
-            )
-            .json(&json!({ "p_coins": coins, "p_request_id": request_id }))
-            .send()
-            .await
-            .map_err(|_| SupabaseError::Network)?;
-        let rows: Vec<BeginRedemptionRow> = Self::read_json(begin_res).await?;
+
+        // Retry the identical RPC after an ambiguous transport/5xx result so
+        // we can recover its withdrawal_id without creating a second debit.
+        let mut begin_response = None;
+        for attempt in 0..2 {
+            let response = self
+                .authenticated_headers(
+                    self.http.post(self.rpc_url("begin_my_walk_wallet_redemption")),
+                    &valid_session,
+                )
+                .json(&json!({ "p_coins": coins, "p_request_id": request_id.clone() }))
+                .send()
+                .await;
+            match response {
+                Ok(response) if response.status().is_server_error() && attempt == 0 => continue,
+                Ok(response) => {
+                    begin_response = Some(response);
+                    break;
+                }
+                Err(_) if attempt == 0 => continue,
+                Err(_) => {
+                    return Err(SupabaseError::Api(
+                        "We could not confirm the Walk&Earn redemption. Retry the same action to resume it safely. An in-flight redemption is reused and coins are not deducted twice.".into(),
+                    ));
+                }
+            }
+        }
+        let begin_response = begin_response.ok_or_else(|| {
+            SupabaseError::Api("Could not confirm the Walk&Earn redemption. Please retry.".into())
+        })?;
+        let rows: Vec<BeginRedemptionRow> = Self::read_json(begin_response).await.map_err(|err| {
+            match err {
+                SupabaseError::Network => SupabaseError::Api(
+                    "We could not confirm the Walk&Earn redemption. Retry the same action to recover any in-flight redemption without another coin deduction.".into(),
+                ),
+                other => other,
+            }
+        })?;
         let claimed = rows.into_iter().next().ok_or_else(|| {
             SupabaseError::Api("Could not start Walk&Earn wallet transfer.".into())
         })?;
 
         let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "patient-wallet")?;
-        let bridge_res = self.http.post(url)
-            .header("apikey", doctor_publishable_key.trim())
-            .bearer_auth(&valid_session.access_token)
-            .json(&json!({
-                "action": "walk_redeem_wallet",
-                "withdrawal_id": claimed.withdrawal_id,
-            }))
-            .send()
-            .await
-            .map_err(|_| SupabaseError::Network)?;
-        let bridge: BridgeWalletResponse = Self::read_json(bridge_res).await?;
+        // The bridge and Doctor-side credit RPC are idempotent by withdrawal_id.
+        // Every retry below reuses that exact ID, never a fresh debit.
+        let mut bridge_response = None;
+        for attempt in 0..3 {
+            let response = self.http.post(&url)
+                .header("apikey", doctor_publishable_key.trim())
+                .bearer_auth(&valid_session.access_token)
+                .json(&json!({
+                    "action": "walk_redeem_wallet",
+                    "withdrawal_id": claimed.withdrawal_id,
+                }))
+                .send()
+                .await;
+            match response {
+                Ok(response) if response.status().is_server_error() && attempt < 2 => continue,
+                Ok(response) if response.status().is_server_error() => {
+                    return Err(SupabaseError::Api(
+                        "Your coins are reserved in a pending wallet transfer. Tap redeem again to resume this same transfer. The original coins will not be deducted again.".into(),
+                    ));
+                }
+                Ok(response) => {
+                    bridge_response = Some(response);
+                    break;
+                }
+                Err(_) if attempt < 2 => continue,
+                Err(_) => {
+                    return Err(SupabaseError::Api(
+                        "Your coins are reserved in a pending wallet transfer. Tap redeem again to resume this same transfer. The original coins will not be deducted again.".into(),
+                    ));
+                }
+            }
+        }
+        let bridge_response = bridge_response.ok_or_else(|| {
+            SupabaseError::Api(
+                "Your coins are reserved in a pending wallet transfer. Retry to resume the same transfer without another deduction.".into(),
+            )
+        })?;
+        let bridge: BridgeWalletResponse = Self::read_json(bridge_response).await.map_err(|err| {
+            match err {
+                SupabaseError::Network => SupabaseError::Api(
+                    "Your coins are reserved in a pending wallet transfer. Retry to resume the same transfer without another deduction.".into(),
+                ),
+                other => other,
+            }
+        })?;
 
-        let mut summary = self.fetch_walk_summary_inner(&valid_session).await?;
+        let mut summary = self
+            .fetch_walk_summary_inner(&valid_session)
+            .await
+            .unwrap_or(fallback_summary);
+        summary.coin_balance = claimed.coin_balance;
         summary.wallet = Some(bridge.wallet);
+        summary.newly_earned_coins = 0;
         summary.credited_paise = if bridge.credited_paise > 0 {
             bridge.credited_paise
         } else {
             claimed.amount_paise
         };
+        summary.redemption_already_completed = claimed.already_completed || bridge.already_completed;
+        let _ = claimed.coins_spent;
         Ok((valid_session, summary))
     }
 
@@ -4147,23 +4287,6 @@ mod tests {
         assert_eq!(summary.consultation_fee_paise, 20_000);
         assert_eq!(summary.transactions.len(), 2);
         assert_eq!(summary.transactions[0].amount_paise, -20_000);
-        assert_eq!(summary.effective_consultation_fee_paise(), 20_000);
-    }
-
-    #[test]
-    fn legacy_wallet_summary_uses_safe_standard_fee_fallback() {
-        let missing: PatientWalletSummary =
-            serde_json::from_str(r#"{"balance_paise": 25000, "currency": "INR"}"#).unwrap();
-        assert_eq!(missing.consultation_fee_paise, 0);
-        assert_eq!(missing.effective_consultation_fee_paise(), 20_000);
-
-        let zero: PatientWalletSummary =
-            serde_json::from_str(r#"{"balance_paise": 25000, "consultation_fee_paise": 0}"#).unwrap();
-        assert_eq!(zero.effective_consultation_fee_paise(), 20_000);
-
-        let configured: PatientWalletSummary =
-            serde_json::from_str(r#"{"balance_paise": 25000, "consultation_fee_paise": 15000}"#).unwrap();
-        assert_eq!(configured.effective_consultation_fee_paise(), 15_000);
     }
 
     #[test]
@@ -4184,6 +4307,8 @@ mod tests {
         assert_eq!(compute_walk_coins(999), 19);
         assert_eq!(compute_walk_coins(1000), 20);
         assert_eq!(compute_walk_coins(5000), 100);
+        assert_eq!(compute_walk_coins(50_000), 1000);
+        assert_eq!(compute_walk_coins(100_000), 1000);
         assert_eq!(compute_walk_coins(-100), 0);
     }
 
@@ -4273,6 +4398,24 @@ mod tests {
 
 
 #[cfg(test)]
+mod live_banner_config_tests {
+    use super::LiveBannerConfig;
+    use serde_json::json;
+
+    #[test]
+    fn malformed_optional_banner_titles_do_not_discard_remote_config() {
+        for value in [json!({}), json!({"title": null}), json!({"title": 42}), json!({"title": {}})] {
+            let banner: LiveBannerConfig = serde_json::from_value(value)
+                .expect("malformed optional title should not break banner parsing");
+            assert!(banner.title.is_empty());
+        }
+        let banner: LiveBannerConfig = serde_json::from_value(json!({"title": "Emergency"}))
+            .expect("string title should be preserved");
+        assert_eq!(banner.title, "Emergency");
+    }
+}
+
+#[cfg(test)]
 mod patient_prescription_compat_tests {
     use super::PatientPrescription;
     use serde_json::json;
@@ -4322,5 +4465,25 @@ mod patient_prescription_compat_tests {
             "created_at": null
         })).expect("payload without a PDF should deserialize");
         assert!(!without_pdf.has_pdf);
+    }
+}
+#[cfg(test)]
+mod patient_wallet_fee_fallback_tests {
+    use super::PatientWalletSummary;
+
+    #[test]
+    fn older_missing_or_zero_fee_uses_standard_fee() {
+        let missing: PatientWalletSummary = serde_json::from_str(r#"{"balance_paise": 25000, "currency": "INR"}"#).unwrap();
+        assert_eq!(missing.consultation_fee_paise, 0);
+        assert_eq!(missing.effective_consultation_fee_paise(), 20_000);
+
+        let zero: PatientWalletSummary = serde_json::from_str(r#"{"balance_paise": 25000, "consultation_fee_paise": 0}"#).unwrap();
+        assert_eq!(zero.effective_consultation_fee_paise(), 20_000);
+    }
+
+    #[test]
+    fn configured_fee_is_preserved() {
+        let configured: PatientWalletSummary = serde_json::from_str(r#"{"balance_paise": 25000, "consultation_fee_paise": 15000}"#).unwrap();
+        assert_eq!(configured.effective_consultation_fee_paise(), 15_000);
     }
 }

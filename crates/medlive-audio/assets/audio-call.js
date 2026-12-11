@@ -398,6 +398,30 @@ function pickSupportedRecorderMime() {
   return "";
 }
 
+function cloneTranscriptStream(source) {
+  if (!source) return null;
+  try {
+    if (typeof source.clone === "function") {
+      const cloned = source.clone();
+      if (cloned && cloned !== source) return cloned;
+    }
+  } catch (_) {}
+  try {
+    const tracks = source.getTracks?.() || [];
+    if (!tracks.length || tracks.some((track) => typeof track.clone !== "function")) return null;
+    const clonedTracks = tracks.map((track) => track.clone());
+    if (clonedTracks.some((track) => !track || tracks.includes(track))) {
+      for (const track of clonedTracks) {
+        try { track?.stop?.(); } catch (_) {}
+      }
+      return null;
+    }
+    return new MediaStream(clonedTracks);
+  } catch (_) {
+    return null;
+  }
+}
+
 function disconnectAudioContextTap() {
   try { txProcessor?.disconnect(); } catch (_) {}
   try { txSource?.disconnect(); } catch (_) {}
@@ -449,11 +473,12 @@ function startFallbackRecorderCycle(rawStream) {
   const sourceBase = rawStream || localStream;
   if (!sourceBase) return;
   if (!txRecorderStream || !txRecorderStream.getAudioTracks?.().some((t) => t.readyState === "live")) {
-    try {
-      txRecorderStream = typeof sourceBase.clone === "function" ? sourceBase.clone() : sourceBase;
-    } catch (_) {
-      txRecorderStream = sourceBase;
-    }
+    txRecorderStream = cloneTranscriptStream(sourceBase);
+  }
+  if (!txRecorderStream) {
+    txLastOutcome = "stream-clone-unavailable";
+    emit("tx-status", { message: "Transcript capture could not safely clone the microphone stream. The call remains connected." });
+    return;
   }
   txUsingRecorder = true;
   const mime = pickSupportedRecorderMime();
@@ -534,19 +559,20 @@ function startTranscriptMonitor(rawStream) {
   txPcmFramesSeen = 0;
   txPcmNonZeroFrames = 0;
   txSilentSinceMs = Date.now();
-  try {
-    txStream = typeof rawStream?.clone === "function" ? rawStream.clone() : rawStream;
-  } catch (_) {
-    txStream = rawStream;
+  txStream = cloneTranscriptStream(rawStream || localStream);
+  if (!txStream) {
+    txLastOutcome = "stream-clone-unavailable";
+    emit("tx-status", { message: "Transcript capture could not safely clone the microphone stream. The call remains connected." });
+    return;
   }
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) {
-    startFallbackRecorderCycle(localStream || rawStream);
+    startFallbackRecorderCycle(txStream);
     return;
   }
 
   try {
-    const rawTrack = (txStream || rawStream)?.getAudioTracks?.()?.[0];
+    const rawTrack = txStream?.getAudioTracks?.()?.[0];
     if (!rawTrack) {
       txLastOutcome = "no-mic-track";
       return;
@@ -563,7 +589,7 @@ function startTranscriptMonitor(rawStream) {
       txContext.resume().catch(() => {});
     }
 
-    txSource = txContext.createMediaStreamSource(txStream || rawStream);
+    txSource = txContext.createMediaStreamSource(txStream);
     txProcessor = txContext.createScriptProcessor(4096, 1, 1);
     txZeroGain = txContext.createGain();
     txZeroGain.gain.value = 0;
