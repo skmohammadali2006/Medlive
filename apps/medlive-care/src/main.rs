@@ -33,6 +33,50 @@ fn doctor_now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Maps raw snake_case backend consultation statuses into crisp clinician-facing badges.
+fn doctor_status_presentation(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "offered" => ("Incoming offer", "is-live"),
+        "in_progress" => ("In progress", "is-live"),
+        "accepted" => ("Accepted", "is-live"),
+        "completed" => ("Completed", "is-completed"),
+        "declined" => ("Declined", "is-closed"),
+        "cancelled" => ("Cancelled", "is-closed"),
+        "expired" => ("Expired", "is-closed"),
+        "pending" => ("Pending", "is-closed"),
+        _ => ("Closed", "is-closed"),
+    }
+}
+
+/// Formats doctor entitlement paise cleanly without noisy trailing zeros on whole rupees.
+fn format_doctor_fee(paise: i32, settled: bool) -> String {
+    if paise <= 0 {
+        return String::new();
+    }
+    let prefix = if settled { "+₹" } else { "₹" };
+    if paise % 100 == 0 {
+        format!("{prefix}{}", paise / 100)
+    } else {
+        format!("{prefix}{:.2}", paise as f64 / 100.0)
+    }
+}
+
+/// Formats an ISO timestamp from a consultation request into a short clinician-friendly label.
+fn format_request_timestamp(item: &DoctorRequest) -> String {
+    let raw = item
+        .completed_at
+        .as_deref()
+        .or(item.accepted_at.as_deref())
+        .or(item.created_at.as_deref())
+        .unwrap_or("");
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        medlive_design_system::format_short_datetime(trimmed)
+    }
+}
+
 async fn process_doctor_remote_notifications(
     cfg: &medlive_supabase::AppRemoteConfig,
     doctor_user_id: Option<&str>,
@@ -921,6 +965,7 @@ fn App() -> Element {
     let mut selected = use_signal(|| DoctorTab::Overview);
     let mut profile_section = use_signal(|| None::<String>);
     let mut emr_tab = use_signal(|| "call".to_string());
+    let mut requests_filter = use_signal(|| "all".to_string());
     let mut workspace_filter = use_signal(|| "all".to_string());
     let mut rx_med_name = use_signal(String::new);
     let mut rx_med_dose = use_signal(String::new);
@@ -3219,15 +3264,12 @@ fn App() -> Element {
         },
         DoctorTab::Requests => rsx! {
             section { class: "ml-care-main is-subtab", key: "{211}",
-                SectionHeading { title: "Consultation requests".to_string() }
+                SectionHeading { title: "Consultation requests".to_string(), subtitle: None }
                 if !notice().is_empty() {
                     div { class: "ml-alert ml-alert--success", role: "status", "{notice}" }
                 }
                 if !error().is_empty() {
                     div { class: "ml-alert ml-alert--error", role: "alert", "{error}" }
-                }
-                if filtered_requests.is_empty() {
-                    div { class: "ml-card ml-empty", p { class: "ml-muted", "No assigned requests. New requests will appear here after the secure matching service assigns them." } }
                 }
                 {
                     let mut sorted_reqs = filtered_requests.clone();
@@ -3237,127 +3279,299 @@ fn App() -> Element {
                             "in_progress" => 1,
                             "accepted" => 2,
                             "pending" => 3,
-                            _ => 4,
+                            "completed" => 4,
+                            _ => 5,
                         };
                         rank(&a.status).cmp(&rank(&b.status)).then_with(|| b.created_at.cmp(&a.created_at))
                     });
-                    sorted_reqs.into_iter().map(|item| {
-                        let accept_request_id = item.id.clone();
-                        let decline_request_id = item.id.clone();
-                        let open_consultation_id = item.id.clone();
-                        let accept_doctor_id = current_profile.id.clone();
-                        let specialty_label = item.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
-                        let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
-                        let patient_initial = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
-                        let patient_locality = item.patient_locality.clone().unwrap_or_else(|| "Nearby location".to_string());
-                        let request_type = item.request_type.clone();
-                        let is_offered = item.status == "offered";
-                        let is_live_req = matches!(item.status.as_str(), "offered" | "in_progress" | "accepted");
-                        let status_tag = item.status.replace('_', " ");
-                        rsx! {
-                            div {
-                                key: "{item.id}",
-                                class: if is_live_req { "ml-visit-card is-live" } else { "ml-visit-card" },
-                                div { class: "ml-visit-head",
-                                    div { class: "ml-visit-avatar", "{patient_initial}" }
-                                    div { class: "ml-visit-meta",
-                                        h3 { class: "ml-visit-title", "{patient_name}" }
-                                        p { class: "ml-visit-sub", "{specialty_label} · {patient_locality}" }
-                                    }
-                                    span { class: "ml-visit-tag", "{status_tag}" }
+                    let live_reqs: Vec<_> = sorted_reqs
+                        .iter()
+                        .filter(|r| matches!(r.status.as_str(), "offered" | "in_progress" | "accepted" | "pending"))
+                        .cloned()
+                        .collect();
+                    let completed_reqs: Vec<_> = sorted_reqs
+                        .iter()
+                        .filter(|r| r.status == "completed")
+                        .cloned()
+                        .collect();
+                    let closed_reqs: Vec<_> = sorted_reqs
+                        .iter()
+                        .filter(|r| matches!(r.status.as_str(), "declined" | "cancelled" | "expired"))
+                        .cloned()
+                        .collect();
+                    let total_cnt = sorted_reqs.len();
+                    let live_cnt = live_reqs.len();
+                    let completed_cnt = completed_reqs.len();
+                    let closed_cnt = closed_reqs.len();
+                    let rf = requests_filter();
+                    let show_live = rf == "all" || rf == "live";
+                    let history_reqs: Vec<_> = match rf.as_str() {
+                        "completed" => completed_reqs.clone(),
+                        "closed" => closed_reqs.clone(),
+                        "live" => Vec::new(),
+                        _ => sorted_reqs
+                            .iter()
+                            .filter(|r| !matches!(r.status.as_str(), "offered" | "in_progress" | "accepted" | "pending"))
+                            .cloned()
+                            .collect(),
+                    };
+                    let visible_empty = (rf == "live" && live_reqs.is_empty())
+                        || (rf == "completed" && completed_reqs.is_empty())
+                        || (rf == "closed" && closed_reqs.is_empty())
+                        || (rf == "all" && sorted_reqs.is_empty());
+                    rsx! {
+                        if !sorted_reqs.is_empty() {
+                            div { class: "ml-filter-bar",
+                                button {
+                                    class: if rf == "all" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
+                                    onclick: move |_| requests_filter.set("all".to_string()),
+                                    "All ({total_cnt})"
                                 }
-                                if let Some(summary) = item.symptoms_summary.clone().filter(|s| !s.trim().is_empty()) {
-                                    div { class: "ml-soap-summary-item",
-                                        p { class: "ml-small", style: "margin:0;", "{summary}" }
-                                    }
+                                button {
+                                    class: if rf == "live" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
+                                    onclick: move |_| requests_filter.set("live".to_string()),
+                                    "Needs action ({live_cnt})"
                                 }
-                                p { class: "ml-small ml-muted", style: "margin:0;",
-                                    "{request_type} consultation · "
-                                    if item.payment_status == "paid" { "Paid via patient wallet" }
-                                    else if item.payment_status == "refunded" { "Refunded to patient wallet" }
-                                    else { "Wallet credit processed" }
+                                button {
+                                    class: if rf == "completed" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
+                                    onclick: move |_| requests_filter.set("completed".to_string()),
+                                    "Completed ({completed_cnt})"
                                 }
-                                if is_offered {
-                                    if let Some(deadline) = item.offer_expires_at.as_ref() {
-                                        p { class: "ml-small ml-muted", style: "margin:0;", "Accept or decline before {deadline} (Attempt {item.offer_attempt_count})" }
+                                if closed_cnt > 0 {
+                                    button {
+                                        class: if rf == "closed" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
+                                        onclick: move |_| requests_filter.set("closed".to_string()),
+                                        "Closed ({closed_cnt})"
                                     }
-                                    div { class: "ml-request-actions",
-                                        button {
-                                            class: "ml-button ml-button--primary",
-                                            style: "flex:1;",
-                                            disabled: request_action_busy() || !is_online || current_profile.verification_status != "verified",
-                                            onclick: move |_| {
-                                                document::eval(AUDIO_CTX_UNLOCK_JS);
-                                                let c = client.read().as_ref().cloned();
-                                                let active_session = session();
-                                                let id = accept_request_id.clone();
-                                                let doctor_id = accept_doctor_id.clone();
-                                                spawn(async move {
-                                                    accept_and_answer_offer(
-                                                        c,
-                                                        active_session,
-                                                        id,
-                                                        doctor_id,
-                                                        session,
-                                                        requests,
-                                                        active_consultation_id,
-                                                        selected,
-                                                        request_action_busy,
-                                                        error,
-                                                        active_audio_call,
-                                                        audio_call_loading,
-                                                        audio_call_status,
-                                                        audio_call_error,
-                                                        audio_call_muted,
-                                                        audio_call_diag,
-                                                    ).await;
-                                                });
-                                            },
-                                            if request_action_busy() { "Connecting…" } else { "Accept & answer call" }
-                                        }
-                                        button {
-                                            class: "ml-button ml-button--secondary",
-                                            disabled: request_action_busy(),
-                                            onclick: move |_| {
-                                                let c = client.read().as_ref().cloned();
-                                                let active_session = session();
-                                                let id = decline_request_id.clone();
-                                                request_action_busy.set(true);
-                                                error.set(String::new());
-                                                document::eval(&doctor_ringtone_eval(false));
-                                                spawn(async move {
-                                                    if let (Some(c), Some(active_session)) = (c, active_session) {
-                                                        match c.update_doctor_request_status(&active_session, &id, "declined").await {
-                                                            Ok(updated_session) => {
-                                                                session.set(Some(updated_session.clone()));
-                                                                match c.list_doctor_requests(&updated_session).await {
-                                                                    Ok((next_session, rows)) => {
-                                                                        session.set(Some(next_session));
-                                                                        requests.set(rows);
-                                                                    }
-                                                                    Err(err) => error.set(format!("Offer declined, but queue refresh failed: {err}")),
-                                                                }
-                                                            }
-                                                            Err(err) => error.set(err.to_string()),
-                                                        }
-                                                    } else {
-                                                        error.set("Sign in again before declining this request.".to_string());
-                                                    }
-                                                    request_action_busy.set(false);
-                                                });
-                                            },
-                                            if request_action_busy() { "Declining…" } else { "Decline" }
-                                        }
-                                    }
-                                }
-                                if item.status == "accepted" {
-                                    button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { active_consultation_id.set(Some(open_consultation_id.clone())); selected.set(DoctorTab::Consultations); }, "Open consultation workspace" }
                                 }
                             }
                         }
-                    })
+                        if show_live && !live_reqs.is_empty() {
+                            div { class: "ml-care-group-head",
+                                h3 { class: "ml-care-group-title", "Live queue" }
+                                span { class: "ml-care-group-count", "{live_cnt} active" }
+                            }
+                            {live_reqs.into_iter().map(|item| {
+                                let accept_request_id = item.id.clone();
+                                let decline_request_id = item.id.clone();
+                                let open_consultation_id = item.id.clone();
+                                let accept_doctor_id = current_profile.id.clone();
+                                let specialty_label = item.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
+                                let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
+                                let patient_initial = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
+                                let patient_locality = item.patient_locality.clone().unwrap_or_else(|| "Nearby".to_string());
+                                let is_offered = item.status == "offered";
+                                let (status_label, _) = doctor_status_presentation(&item.status);
+                                let fee_label = format_doctor_fee(item.doctor_entitlement_paise, false);
+                                let time_label = format_request_timestamp(&item);
+                                rsx! {
+                                    div { key: "{item.id}", class: "ml-care-offer-card",
+                                        div { class: "ml-care-offer-top",
+                                            span { class: if is_offered { "ml-care-live-pill is-ringing" } else { "ml-care-live-pill" },
+                                                span { class: "ml-care-live-dot" }
+                                                "{status_label}"
+                                            }
+                                            if !fee_label.is_empty() {
+                                                span { class: "ml-care-fee is-paid", "{fee_label}" }
+                                            }
+                                        }
+                                        div { class: "ml-visit-head",
+                                            div { class: "ml-care-avatar", "{patient_initial}" }
+                                            div { class: "ml-care-row-body",
+                                                div { class: "ml-care-row-name", "{patient_name}" }
+                                                div { class: "ml-care-row-sub", "{specialty_label} · {patient_locality}" }
+                                                if !time_label.is_empty() {
+                                                    div { class: "ml-care-row-meta", "{time_label}" }
+                                                }
+                                            }
+                                        }
+                                        if let Some(summary) = item.symptoms_summary.clone().filter(|s| !s.trim().is_empty()) {
+                                            div { class: "ml-care-symptoms-chip", "{summary}" }
+                                        }
+                                        if is_offered {
+                                            if let Some(deadline) = item.offer_expires_at.as_deref() {
+                                                p { class: "ml-small ml-muted", style: "margin:0;",
+                                                    {format!("Respond before {} (Attempt {})", medlive_design_system::format_short_datetime(deadline), item.offer_attempt_count)}
+                                                }
+                                            }
+                                            div { class: "ml-request-actions",
+                                                button {
+                                                    class: "ml-button ml-button--primary",
+                                                    style: "flex:1;",
+                                                    disabled: request_action_busy() || !is_online || current_profile.verification_status != "verified",
+                                                    onclick: move |_| {
+                                                        document::eval(AUDIO_CTX_UNLOCK_JS);
+                                                        let c = client.read().as_ref().cloned();
+                                                        let active_session = session();
+                                                        let id = accept_request_id.clone();
+                                                        let doctor_id = accept_doctor_id.clone();
+                                                        spawn(async move {
+                                                            accept_and_answer_offer(
+                                                                c,
+                                                                active_session,
+                                                                id,
+                                                                doctor_id,
+                                                                session,
+                                                                requests,
+                                                                active_consultation_id,
+                                                                selected,
+                                                                request_action_busy,
+                                                                error,
+                                                                active_audio_call,
+                                                                audio_call_loading,
+                                                                audio_call_status,
+                                                                audio_call_error,
+                                                                audio_call_muted,
+                                                                audio_call_diag,
+                                                            ).await;
+                                                        });
+                                                    },
+                                                    if request_action_busy() { "Connecting…" } else { "Accept & answer call" }
+                                                }
+                                                button {
+                                                    class: "ml-button ml-button--secondary",
+                                                    disabled: request_action_busy(),
+                                                    onclick: move |_| {
+                                                        let c = client.read().as_ref().cloned();
+                                                        let active_session = session();
+                                                        let id = decline_request_id.clone();
+                                                        request_action_busy.set(true);
+                                                        error.set(String::new());
+                                                        document::eval(&doctor_ringtone_eval(false));
+                                                        spawn(async move {
+                                                            if let (Some(c), Some(active_session)) = (c, active_session) {
+                                                                match c.update_doctor_request_status(&active_session, &id, "declined").await {
+                                                                    Ok(updated_session) => {
+                                                                        session.set(Some(updated_session.clone()));
+                                                                        match c.list_doctor_requests(&updated_session).await {
+                                                                            Ok((next_session, rows)) => {
+                                                                                session.set(Some(next_session));
+                                                                                requests.set(rows);
+                                                                            }
+                                                                            Err(err) => error.set(format!("Offer declined, but queue refresh failed: {err}")),
+                                                                        }
+                                                                    }
+                                                                    Err(err) => error.set(err.to_string()),
+                                                                }
+                                                            } else {
+                                                                error.set("Sign in again before declining this request.".to_string());
+                                                            }
+                                                            request_action_busy.set(false);
+                                                        });
+                                                    },
+                                                    if request_action_busy() { "Declining…" } else { "Decline" }
+                                                }
+                                            }
+                                        } else if matches!(item.status.as_str(), "accepted" | "in_progress") {
+                                            button {
+                                                class: "ml-button ml-button--primary ml-button--block",
+                                                onclick: move |_| {
+                                                    active_consultation_id.set(Some(open_consultation_id.clone()));
+                                                    selected.set(DoctorTab::Consultations);
+                                                    document::eval("window.scrollTo({top:0,behavior:'smooth'});");
+                                                },
+                                                "Open consultation workspace"
+                                            }
+                                        }
+                                    }
+                                }
+                            })}
+                        }
+                        if !history_reqs.is_empty() {
+                            div { class: "ml-care-group-head",
+                                h3 { class: "ml-care-group-title",
+                                    if rf == "completed" { "Completed visits" }
+                                    else if rf == "closed" { "Closed requests" }
+                                    else { "Recent history" }
+                                }
+                                span { class: "ml-care-group-count", {format!("{} visits", history_reqs.len())} }
+                            }
+                            div { class: "ml-care-list",
+                                {history_reqs.into_iter().map(|item| {
+                                    let open_id = item.id.clone();
+                                    let is_completed = item.status == "completed";
+                                    let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
+                                    let patient_initial = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
+                                    let specialty_label = item.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
+                                    let locality_label = item.patient_locality.clone().unwrap_or_else(|| "Nearby".to_string());
+                                    let (status_label, status_tone) = doctor_status_presentation(&item.status);
+                                    let fee_label = format_doctor_fee(item.doctor_entitlement_paise, is_completed && item.payment_status == "paid");
+                                    let time_label = format_request_timestamp(&item);
+                                    let avatar_cls = if is_completed { "ml-care-avatar is-completed" } else { "ml-care-avatar is-closed" };
+                                    let badge_cls = format!("ml-care-status-badge {status_tone}");
+                                    let fee_cls = if is_completed && item.payment_status == "paid" { "ml-care-fee is-paid" } else { "ml-care-fee is-muted" };
+                                    if is_completed {
+                                        rsx! {
+                                            button {
+                                                key: "{item.id}",
+                                                r#type: "button",
+                                                class: "ml-care-row",
+                                                onclick: move |_| {
+                                                    active_consultation_id.set(Some(open_id.clone()));
+                                                    selected.set(DoctorTab::Consultations);
+                                                    document::eval("window.scrollTo({top:0,behavior:'smooth'});");
+                                                },
+                                                div { class: "{avatar_cls}", "{patient_initial}" }
+                                                div { class: "ml-care-row-body",
+                                                    div { class: "ml-care-row-top",
+                                                        span { class: "ml-care-row-name", "{patient_name}" }
+                                                        span { class: "{badge_cls}", "{status_label}" }
+                                                    }
+                                                    div { class: "ml-care-row-sub", "{specialty_label} · {locality_label}" }
+                                                    if !time_label.is_empty() {
+                                                        div { class: "ml-care-row-meta", "{time_label}" }
+                                                    }
+                                                }
+                                                div { class: "ml-care-row-end",
+                                                    if !fee_label.is_empty() {
+                                                        span { class: "{fee_cls}", "{fee_label}" }
+                                                    }
+                                                    span { class: "ml-care-row-chev", SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 } }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        rsx! {
+                                            div { key: "{item.id}", class: "ml-care-row",
+                                                div { class: "{avatar_cls}", "{patient_initial}" }
+                                                div { class: "ml-care-row-body",
+                                                    div { class: "ml-care-row-top",
+                                                        span { class: "ml-care-row-name", "{patient_name}" }
+                                                        span { class: "{badge_cls}", "{status_label}" }
+                                                    }
+                                                    div { class: "ml-care-row-sub", "{specialty_label} · {locality_label}" }
+                                                    if !time_label.is_empty() {
+                                                        div { class: "ml-care-row-meta", "{time_label}" }
+                                                    }
+                                                }
+                                                if !fee_label.is_empty() {
+                                                    div { class: "ml-care-row-end",
+                                                        span { class: "{fee_cls}", "{fee_label}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                })}
+                            }
+                        }
+                        if visible_empty {
+                            div { class: "ml-care-empty",
+                                div { class: "ml-care-empty-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 22 } }
+                                h3 { class: "ml-care-empty-title",
+                                    if rf == "live" { "No pending consultation offers" }
+                                    else if rf == "completed" { "No completed requests yet" }
+                                    else if rf == "closed" { "No declined or expired requests" }
+                                    else { "No assigned requests yet" }
+                                }
+                                p { class: "ml-care-empty-sub",
+                                    if rf == "live" { "Stay online to receive live patient consultation requests right here." }
+                                    else { "New patient consultation requests will appear here once assigned." }
+                                }
+                            }
+                        }
+                    }
                 }
-                if !error().is_empty() { div { class: "ml-alert ml-alert--error", "{error}" } }
             }
         },
         DoctorTab::Consultations => rsx! {
@@ -4612,23 +4826,43 @@ let input = PrescriptionInput {
                             }
                         }
                         if show_active && !active_items.is_empty() {
-                            SectionHeading { title: "Active & ongoing calls".to_string(), subtitle: None }
+                            div { class: "ml-care-group-head",
+                                h3 { class: "ml-care-group-title", "Active calls & charts" }
+                                span { class: "ml-care-group-count", "{active_cnt} live" }
+                            }
                             {active_items.into_iter().map(|item| {
                                 let request_id = item.id.clone();
                                 let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                                 let patient_init = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
                                 let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
-                                let status_tag = item.status.replace('_', " ");
+                                let locality = item.patient_locality.clone().unwrap_or_else(|| "Nearby".to_string());
+                                let (status_label, _) = doctor_status_presentation(&item.status);
+                                let fee_label = format_doctor_fee(item.doctor_entitlement_paise, false);
+                                let time_label = format_request_timestamp(&item);
                                 let start_id = item.id.clone();
                                 rsx! {
-                                    div { key: "{request_id}", class: "ml-visit-card is-live",
-                                        div { class: "ml-visit-head",
-                                            div { class: "ml-visit-avatar", "{patient_init}" }
-                                            div { class: "ml-visit-meta",
-                                                h3 { class: "ml-visit-title", "{patient_name}" }
-                                                p { class: "ml-visit-sub", "{specialty}" }
+                                    div { key: "{request_id}", class: "ml-care-offer-card",
+                                        div { class: "ml-care-offer-top",
+                                            span { class: if item.status == "in_progress" { "ml-care-live-pill is-ringing" } else { "ml-care-live-pill" },
+                                                span { class: "ml-care-live-dot" }
+                                                "{status_label}"
                                             }
-                                            span { class: "ml-visit-tag", "{status_tag}" }
+                                            if !fee_label.is_empty() {
+                                                span { class: "ml-care-fee is-paid", "{fee_label}" }
+                                            }
+                                        }
+                                        div { class: "ml-visit-head",
+                                            div { class: "ml-care-avatar", "{patient_init}" }
+                                            div { class: "ml-care-row-body",
+                                                div { class: "ml-care-row-name", "{patient_name}" }
+                                                div { class: "ml-care-row-sub", "{specialty} · {locality}" }
+                                                if !time_label.is_empty() {
+                                                    div { class: "ml-care-row-meta", "{time_label}" }
+                                                }
+                                            }
+                                        }
+                                        if let Some(summary) = item.symptoms_summary.clone().filter(|s| !s.trim().is_empty()) {
+                                            div { class: "ml-care-symptoms-chip", "{summary}" }
                                         }
                                         div { class: "ml-request-actions",
                                             button {
@@ -4679,50 +4913,73 @@ let input = PrescriptionInput {
                                     }
                                 }
                             })}
-                        } else if show_active && active_request.is_none() {
-                            div { class: "ml-card",
-                                h2 { class: "ml-section-title", "Choose an active consultation" }
-                                p { class: "ml-subtitle", "Open an accepted or in-progress request to record findings and prepare a prescription." }
+                        } else if wf == "active" && active_cnt == 0 && active_request.is_none() {
+                            div { class: "ml-care-empty",
+                                div { class: "ml-care-empty-icon", SvgIcon { icon: ClinicalIcon::Stethoscope, size: 22 } }
+                                h3 { class: "ml-care-empty-title", "No active consultations right now" }
+                                p { class: "ml-care-empty-sub", "Accept a patient request to start charting, or browse completed clinical records." }
+                                if completed_cnt > 0 {
+                                    button {
+                                        class: "ml-button ml-button--secondary",
+                                        style: "margin-top:4px;",
+                                        onclick: move |_| workspace_filter.set("completed".to_string()),
+                                        "View completed ({completed_cnt})"
+                                    }
+                                }
                             }
                         }
                         if show_completed && !completed_items.is_empty() {
-                            SectionHeading { title: "Completed consultations".to_string(), subtitle: Some("View transcript, summary, SOAP notes & prescriptions".to_string()) }
-                            {completed_items.into_iter().map(|item| {
-                                let request_id = item.id.clone();
-                                let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
-                                let patient_init = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
-                                let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
-                                let when_label = item
-                                    .completed_at
-                                    .as_deref()
-                                    .or(item.created_at.as_deref())
-                                    .unwrap_or("")
-                                    .get(..10)
-                                    .unwrap_or("")
-                                    .to_string();
-                                rsx! {
-                                    div { key: "{request_id}", class: "ml-visit-card",
-                                        div { class: "ml-visit-head",
-                                            div { class: "ml-visit-avatar", "{patient_init}" }
-                                            div { class: "ml-visit-meta",
-                                                h3 { class: "ml-visit-title", "{patient_name}" }
-                                                p { class: "ml-visit-sub", "{specialty} · {when_label}" }
+                            div { class: "ml-care-group-head",
+                                h3 { class: "ml-care-group-title", "Patient records" }
+                                span { class: "ml-care-group-count", "{completed_cnt} completed" }
+                            }
+                            div { class: "ml-care-list",
+                                {completed_items.into_iter().map(|item| {
+                                    let request_id = item.id.clone();
+                                    let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
+                                    let patient_init = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
+                                    let specialty = item.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
+                                    let locality = item.patient_locality.clone().unwrap_or_else(|| "Nearby".to_string());
+                                    let when_label = format_request_timestamp(&item);
+                                    let fee_label = format_doctor_fee(item.doctor_entitlement_paise, item.payment_status == "paid");
+                                    rsx! {
+                                        button {
+                                            key: "{request_id}",
+                                            r#type: "button",
+                                            class: "ml-care-row",
+                                            onclick: move |_| {
+                                                active_consultation_id.set(Some(request_id.clone()));
+                                                document::eval("window.scrollTo({top:0,behavior:'smooth'});");
+                                            },
+                                            div { class: "ml-care-avatar is-completed", "{patient_init}" }
+                                            div { class: "ml-care-row-body",
+                                                div { class: "ml-care-row-top",
+                                                    span { class: "ml-care-row-name", "{patient_name}" }
+                                                    span { class: "ml-care-status-badge is-completed", "Completed" }
+                                                }
+                                                div { class: "ml-care-row-sub", "{specialty} · {locality}" }
+                                                if !when_label.is_empty() {
+                                                    div { class: "ml-care-row-meta", "{when_label} · Transcript & Rx" }
+                                                } else {
+                                                    div { class: "ml-care-row-meta", "Transcript & Rx" }
+                                                }
                                             }
-                                            span { class: "ml-visit-tag", "completed" }
-                                        }
-                                        div { class: "ml-request-actions",
-                                            button {
-                                                class: "ml-button ml-button--secondary ml-button--block",
-                                                onclick: move |_| {
-                                                    active_consultation_id.set(Some(request_id.clone()));
-                                                    document::eval("window.scrollTo({top:0,behavior:'smooth'});");
-                                                },
-                                                "View full details & transcript"
+                                            div { class: "ml-care-row-end",
+                                                if !fee_label.is_empty() {
+                                                    span { class: "ml-care-fee is-paid", "{fee_label}" }
+                                                }
+                                                span { class: "ml-care-row-chev", SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 } }
                                             }
                                         }
                                     }
-                                }
-                            })}
+                                })}
+                            }
+                        } else if show_completed && completed_cnt == 0 && active_cnt == 0 && wf != "active" && active_request.is_none() {
+                            div { class: "ml-care-empty",
+                                div { class: "ml-care-empty-icon", SvgIcon { icon: ClinicalIcon::Stethoscope, size: 22 } }
+                                h3 { class: "ml-care-empty-title", "No clinical records yet" }
+                                p { class: "ml-care-empty-sub", "Completed consultations, transcripts, SOAP notes, and issued prescriptions will appear here." }
+                            }
                         }
                     }
                 }
