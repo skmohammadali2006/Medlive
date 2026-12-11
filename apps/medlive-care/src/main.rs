@@ -917,8 +917,8 @@ fn App() -> Element {
                 if !medlive_location::has_completed_onboarding_async().await {
                     onboarding_open.set(true);
                 }
-            } else {
-                medlive_location::mark_completed_onboarding_async().await;
+            } else if !medlive_location::mark_completed_onboarding_async().await {
+                onboarding_open.set(true);
             }
             if let (Some(auth_client), Some(serialized)) = (auth_client, stored) {
                 if let Some((saved_session, cached_profile)) = decode_stored_doctor_bundle(&serialized) {
