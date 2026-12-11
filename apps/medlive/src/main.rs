@@ -3283,7 +3283,7 @@ fn App() -> Element {
                     slides: patient_live_slides,
                     active_index: home_banner_idx(),
                     on_select: move |idx| home_banner_idx.set(idx),
-                    on_cta: move |idx| {
+                    on_cta: move |idx: usize| {
                         let remote_config: Option<medlive_supabase::AppRemoteConfig> = remote_app_config();
                         if let Some(cfg) = remote_config.filter(|cfg| !cfg.live_banners.is_empty()) {
                             let action = cfg.live_banners.get(idx)
