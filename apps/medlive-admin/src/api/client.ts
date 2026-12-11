@@ -16,6 +16,7 @@ type AuthSession = {
 };
 
 let devAdminEmail = localStorage.getItem("medlive_dev_admin_email") || "owner@medlive.in";
+let refreshInFlight: Promise<string | null> | null = null;
 export const DEV_SWITCHER_ENABLED = import.meta.env.VITE_ENABLE_DEV_SWITCHER === "true";
 
 export function getDevAdminEmail(): string { return devAdminEmail; }
@@ -117,16 +118,34 @@ export async function getAccessToken(): Promise<string | null> {
   if (session.expires_at > Math.floor(Date.now() / 1000)) return session.access_token;
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) { clearAuthSession(); return null; }
 
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
-    method: "POST",
-    headers: { apikey: SUPABASE_ANON_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: session.refresh_token }),
-  });
-  const data = await res.json().catch(() => ({})) as AuthSession & { expires_in?: number };
-  if (!res.ok || !data.access_token || !data.refresh_token) { clearAuthSession(); return null; }
-  const next = { ...data, expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in ?? 3600) - 45 };
-  saveSession(next);
-  return next.access_token;
+  if (!refreshInFlight) {
+    const refreshToken = session.refresh_token;
+    refreshInFlight = (async () => {
+      // Another request may already have rotated the session before this
+      // request reaches the refresh endpoint.
+      const latest = readSession();
+      if (!latest?.access_token || !latest.refresh_token) return null;
+      if (latest.refresh_token !== refreshToken) return latest.access_token;
+      if (latest.expires_at > Math.floor(Date.now() / 1000)) return latest.access_token;
+
+      const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: "POST",
+        headers: { apikey: SUPABASE_ANON_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      const data = await res.json().catch(() => ({})) as AuthSession & { expires_in?: number };
+      if (!res.ok || !data.access_token || !data.refresh_token) {
+        // Do not erase a replacement session installed by sign-in or a newer
+        // refresh while this request was in flight.
+        if (readSession()?.refresh_token === refreshToken) clearAuthSession();
+        return null;
+      }
+      const next = { ...data, expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in ?? 3600) - 45 };
+      saveSession(next);
+      return next.access_token;
+    })().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
 }
 
 export async function signOut(): Promise<void> {
@@ -164,7 +183,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     const errBody = await res.json().catch(() => ({})) as {
       error?: string; requires_fresh_mfa?: boolean; invitation_pending?: boolean;
     };
-    if (res.status === 401) clearAuthSession();
+    if (res.status === 401 && readSession()?.access_token === token) clearAuthSession();
     throw new ApiError(res.status, errBody.error ?? `Request failed (${res.status})`,
       Boolean(errBody.requires_fresh_mfa), Boolean(errBody.invitation_pending));
   }
