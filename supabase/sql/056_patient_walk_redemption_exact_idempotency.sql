@@ -68,6 +68,9 @@ begin
   for update;
 
   if found then
+    if v_existing.coins_spent <> p_coins then
+      raise exception 'This redemption request ID is already linked to a different coin amount';
+    end if;
     return query
     select v_existing.id, v_existing.coins_spent, v_existing.amount_paise, v_walk.coin_balance;
     return;
