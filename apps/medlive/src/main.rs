@@ -858,7 +858,8 @@ fn App() -> Element {
         let current_user_id = current.as_ref().map(|active| active.user.id.clone());
         if walk_session_user_id.peek().as_ref() != current_user_id.as_ref() {
             walk_session_user_id.set(current_user_id);
-            walk_sync_generation.set(walk_sync_generation.peek().wrapping_add(1));
+            let next_walk_sync_generation = walk_sync_generation.peek().wrapping_add(1);
+            walk_sync_generation.set(next_walk_sync_generation);
             walk_summary.set(None);
             walk_last_synced_steps.set((String::new(), 0));
             walk_auto_syncing.set(false);
@@ -5099,7 +5100,8 @@ fn App() -> Element {
                                                 onclick: move |_| {
                                                     let next_language = crate::i18n::Language::from_code(&code_str).code().to_string();
                                                     language.set(next_language.clone());
-                                                    if let Some(mut current_profile) = (*profile.peek()).clone() {
+                                                    let profile_snapshot = (*profile.peek()).clone();
+                                                    if let Some(mut current_profile) = profile_snapshot {
                                                         current_profile.preferred_language = next_language.clone();
                                                         profile.set(Some(current_profile));
                                                     }
@@ -5410,7 +5412,8 @@ fn App() -> Element {
                                     button {
                                         class: "ml-search-clear",
                                         onclick: move |_| {
-                                            doctor_search_generation.set(doctor_search_generation.peek().wrapping_add(1));
+                                            let next_doctor_search_generation = doctor_search_generation.peek().wrapping_add(1);
+                                            doctor_search_generation.set(next_doctor_search_generation);
                                             symptom_query.set(String::new());
                                             doctor_search_results.set(Vec::new());
                                             doctor_search_busy.set(false);
