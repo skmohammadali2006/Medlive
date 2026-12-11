@@ -2710,7 +2710,11 @@ impl SupabaseClient {
         struct BeginRedemptionRow {
             withdrawal_id: String,
             #[serde(default)]
+            coins_spent: i64,
+            #[serde(default)]
             amount_paise: i64,
+            #[serde(default)]
+            coin_balance: i64,
         }
         #[derive(Deserialize)]
         struct BridgeWalletResponse {
@@ -2725,40 +2729,105 @@ impl SupabaseClient {
             ));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
-        let begin_res = self
-            .authenticated_headers(
-                self.http.post(self.rpc_url("begin_my_walk_wallet_redemption")),
-                &valid_session,
-            )
-            .json(&json!({ "p_coins": coins }))
-            .send()
-            .await
-            .map_err(|_| SupabaseError::Network)?;
-        let rows: Vec<BeginRedemptionRow> = Self::read_json(begin_res).await?;
+        // Keep a pre-debit summary so a successful bridge credit can still be
+        // reported when the subsequent summary refresh is temporarily offline.
+        let fallback_summary = self.fetch_walk_summary_inner(&valid_session).await?;
+
+        // begin_my_walk_wallet_redemption is idempotent for an in-flight row.
+        // Retry the identical RPC after an ambiguous transport/5xx result so
+        // we can recover its withdrawal_id without creating a second debit.
+        let mut begin_response = None;
+        for attempt in 0..2 {
+            let response = self
+                .authenticated_headers(
+                    self.http.post(self.rpc_url("begin_my_walk_wallet_redemption")),
+                    &valid_session,
+                )
+                .json(&json!({ "p_coins": coins }))
+                .send()
+                .await;
+            match response {
+                Ok(response) if response.status().is_server_error() && attempt == 0 => continue,
+                Ok(response) => {
+                    begin_response = Some(response);
+                    break;
+                }
+                Err(_) if attempt == 0 => continue,
+                Err(_) => {
+                    return Err(SupabaseError::Api(
+                        "We could not confirm the Walk&Earn redemption. Retry the same action to resume it safely. An in-flight redemption is reused and coins are not deducted twice.".into(),
+                    ));
+                }
+            }
+        }
+        let begin_response = begin_response.ok_or_else(|| {
+            SupabaseError::Api("Could not confirm the Walk&Earn redemption. Please retry.".into())
+        })?;
+        let rows: Vec<BeginRedemptionRow> = Self::read_json(begin_response).await?;
         let claimed = rows.into_iter().next().ok_or_else(|| {
             SupabaseError::Api("Could not start Walk&Earn wallet transfer.".into())
         })?;
 
         let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "patient-wallet")?;
-        let bridge_res = self.http.post(url)
-            .header("apikey", doctor_publishable_key.trim())
-            .bearer_auth(&valid_session.access_token)
-            .json(&json!({
-                "action": "walk_redeem_wallet",
-                "withdrawal_id": claimed.withdrawal_id,
-            }))
-            .send()
-            .await
-            .map_err(|_| SupabaseError::Network)?;
-        let bridge: BridgeWalletResponse = Self::read_json(bridge_res).await?;
+        // The bridge and Doctor-side credit RPC are idempotent by withdrawal_id.
+        // Every retry below reuses that exact ID, never a fresh debit.
+        let mut bridge_response = None;
+        for attempt in 0..3 {
+            let response = self.http.post(&url)
+                .header("apikey", doctor_publishable_key.trim())
+                .bearer_auth(&valid_session.access_token)
+                .json(&json!({
+                    "action": "walk_redeem_wallet",
+                    "withdrawal_id": claimed.withdrawal_id,
+                }))
+                .send()
+                .await;
+            match response {
+                Ok(response) if response.status().is_server_error() && attempt < 2 => continue,
+                Ok(response) if response.status().is_server_error() => {
+                    return Err(SupabaseError::Api(
+                        "Your coins are reserved in a pending wallet transfer. Tap redeem again to resume this same transfer. The original coins will not be deducted again.".into(),
+                    ));
+                }
+                Ok(response) => {
+                    bridge_response = Some(response);
+                    break;
+                }
+                Err(_) if attempt < 2 => continue,
+                Err(_) => {
+                    return Err(SupabaseError::Api(
+                        "Your coins are reserved in a pending wallet transfer. Tap redeem again to resume this same transfer. The original coins will not be deducted again.".into(),
+                    ));
+                }
+            }
+        }
+        let bridge_response = bridge_response.ok_or_else(|| {
+            SupabaseError::Api(
+                "Your coins are reserved in a pending wallet transfer. Retry to resume the same transfer without another deduction.".into(),
+            )
+        })?;
+        let bridge: BridgeWalletResponse = Self::read_json(bridge_response).await.map_err(|err| {
+            match err {
+                SupabaseError::Network => SupabaseError::Api(
+                    "Your coins are reserved in a pending wallet transfer. Retry to resume the same transfer without another deduction.".into(),
+                ),
+                other => other,
+            }
+        })?;
 
-        let mut summary = self.fetch_walk_summary_inner(&valid_session).await?;
+        let mut summary = self
+            .fetch_walk_summary_inner(&valid_session)
+            .await
+            .unwrap_or(fallback_summary);
+        summary.coin_balance = claimed.coin_balance;
         summary.wallet = Some(bridge.wallet);
+        summary.newly_earned_coins = 0;
         summary.credited_paise = if bridge.credited_paise > 0 {
             bridge.credited_paise
         } else {
             claimed.amount_paise
         };
+        let _ = claimed.coins_spent;
         Ok((valid_session, summary))
     }
 
