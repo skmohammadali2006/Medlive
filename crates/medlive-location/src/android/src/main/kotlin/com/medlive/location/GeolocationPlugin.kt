@@ -38,8 +38,8 @@ class GeolocationPlugin(private val activity: Activity) {
     val coarseStatus = ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_COARSE_LOCATION)
     val fineStatus = ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION)
 
-    response["location"] = permissionToStatus(fineStatus)
-    response["coarseLocation"] = permissionToStatus(coarseStatus)
+    response["location"] = permissionToStatus(Manifest.permission.ACCESS_FINE_LOCATION, fineStatus)
+    response["coarseLocation"] = permissionToStatus(Manifest.permission.ACCESS_COARSE_LOCATION, coarseStatus)
 
     return response
   }
@@ -48,11 +48,14 @@ class GeolocationPlugin(private val activity: Activity) {
     val permissionsToRequest = mutableListOf<String>()
 
     try {
-      if (ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+      val fineStatus = ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_FINE_LOCATION)
+      val coarseStatus = ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_COARSE_LOCATION)
+      if (permissionToStatus(Manifest.permission.ACCESS_FINE_LOCATION, fineStatus) != "denied" &&
+        fineStatus != PackageManager.PERMISSION_GRANTED) {
         permissionsToRequest.add(Manifest.permission.ACCESS_FINE_LOCATION)
       }
-
-      if (ContextCompat.checkSelfPermission(activity, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+      if (permissionToStatus(Manifest.permission.ACCESS_COARSE_LOCATION, coarseStatus) != "denied" &&
+        coarseStatus != PackageManager.PERMISSION_GRANTED) {
         permissionsToRequest.add(Manifest.permission.ACCESS_COARSE_LOCATION)
       }
 
@@ -66,6 +69,10 @@ class GeolocationPlugin(private val activity: Activity) {
       // the actual permission state again.
       activity.runOnUiThread {
         try {
+          val permissionPrefs = activity.getSharedPreferences("medlive_permission_state_v1", Activity.MODE_PRIVATE)
+          val editor = permissionPrefs.edit()
+          permissionsToRequest.forEach { editor.putBoolean("requested:$it", true) }
+          editor.apply()
           ActivityCompat.requestPermissions(activity, permissionsToRequest.toTypedArray(), 1001)
         } catch (_: SecurityException) {
           callback(checkPermissions())
@@ -152,12 +159,17 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
-  private fun permissionToStatus(value: Int): String =
-    when (value) {
-      PackageManager.PERMISSION_GRANTED -> "granted"
-      PackageManager.PERMISSION_DENIED -> "denied"
-      else -> "prompt"
+  private fun permissionToStatus(permission: String, value: Int): String {
+    if (value == PackageManager.PERMISSION_GRANTED) return "granted"
+    val prefs = activity.getSharedPreferences("medlive_permission_state_v1", Activity.MODE_PRIVATE)
+    val wasRequested = prefs.getBoolean("requested:$permission", false)
+    if (!wasRequested) return "prompt"
+    return if (ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)) {
+      "prompt"
+    } else {
+      "denied"
     }
+  }
 
   // ---- Platform bridge helpers expected by Rust JNI layer ----
 
@@ -177,10 +189,16 @@ class GeolocationPlugin(private val activity: Activity) {
   // The native dialog completes asynchronously. The Rust UI asks the user to tap
   // the location action again after the OS permission result has been applied.
   fun requestPermissionsJson(permissionsJson: String?): String {
+    // Return the pre-dialog state. Android presents the permission prompt
+    // asynchronously, and the next user action reads the actual result.
+    val beforeRequest = checkPermissions()
     requestPermissions { _ ->
       // Permission state is read again by checkPermissionsJson on the next user action.
     }
-    return checkPermissionsJson()
+    return JSONObject().apply {
+      put("location", beforeRequest["location"] ?: "prompt")
+      put("coarseLocation", beforeRequest["coarseLocation"] ?: "prompt")
+    }.toString()
   }
 
   // Convert a Location to the Position JSON expected by Rust side
@@ -632,7 +650,7 @@ class GeolocationPlugin(private val activity: Activity) {
   private fun activityPermissionStateString(): String {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "granted"
     val status = ContextCompat.checkSelfPermission(activity, Manifest.permission.ACTIVITY_RECOGNITION)
-    return permissionToStatus(status)
+    return permissionToStatus(Manifest.permission.ACTIVITY_RECOGNITION, status)
   }
 
   fun checkActivityPermissionJson(): String {
@@ -982,33 +1000,62 @@ class GeolocationPlugin(private val activity: Activity) {
         webView.webChromeClient = object : android.webkit.WebChromeClient() {
           override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
             if (request == null) return
-            val wantsAudio = request.resources?.contains(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE) == true
-            if (wantsAudio) {
-              val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
-                activity.applicationContext,
-                android.Manifest.permission.RECORD_AUDIO
-              ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-              if (hasMic) {
-                try {
-                  request.grant(arrayOf(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-                  return
-                } catch (_: Exception) {
-                }
-              } else {
-                try {
-                  androidx.core.app.ActivityCompat.requestPermissions(
-                    activity,
-                    arrayOf(android.Manifest.permission.RECORD_AUDIO),
-                    9412
-                  )
-                } catch (_: Exception) {
-                }
+            val audioResource = android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE
+            val requestedResources = request.resources?.toSet().orEmpty()
+            if (requestedResources != setOf(audioResource)) {
+              request.deny()
+              return
+            }
+
+            val requestOrigin = request.origin
+            val pageUri = try {
+              android.net.Uri.parse(webView.url ?: "")
+            } catch (_: Exception) {
+              null
+            }
+            fun effectivePort(uri: android.net.Uri): Int {
+              if (uri.port >= 0) return uri.port
+              return when (uri.scheme?.lowercase()) {
+                "https" -> 443
+                "http" -> 80
+                else -> -1
               }
             }
-            if (delegate != null) {
-              delegate.onPermissionRequest(request)
-            } else {
-              super.onPermissionRequest(request)
+            val sameOrigin = pageUri != null &&
+              !pageUri.host.isNullOrBlank() &&
+              requestOrigin.scheme.equals(pageUri.scheme, ignoreCase = true) &&
+              requestOrigin.host.equals(pageUri.host, ignoreCase = true) &&
+              effectivePort(requestOrigin) == effectivePort(pageUri)
+            if (!sameOrigin) {
+              request.deny()
+              return
+            }
+
+            val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+              activity.applicationContext,
+              android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+              try {
+                request.grant(arrayOf(audioResource))
+              } catch (_: Exception) {
+                request.deny()
+              }
+              return
+            }
+
+            // Do not leave a WebView permission request pending while the OS
+            // dialog is open. The page can request audio again after approval.
+            request.deny()
+            activity.runOnUiThread {
+              try {
+                androidx.core.app.ActivityCompat.requestPermissions(
+                  activity,
+                  arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                  9412
+                )
+              } catch (_: Exception) {
+              }
             }
           }
 
@@ -1139,55 +1186,57 @@ class GeolocationPlugin(private val activity: Activity) {
       val body = cfg.optString("body", "")
       val consultationId = cfg.optString("consultationId", "")
 
-      synchronized(ringtoneLock) {
-        if (activeRingKey != ringKey || activeRingtone?.isPlaying != true) {
-          stopRingtoneInternal(appCtx)
-          val ringUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
-            ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
-          if (ringUri != null) {
-            val ringtone = android.media.RingtoneManager.getRingtone(appCtx, ringUri)
-            if (ringtone != null) {
-              ringtone.audioAttributes = android.media.AudioAttributes.Builder()
-                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-              if (android.os.Build.VERSION.SDK_INT >= 28) {
-                ringtone.isLooping = true
+      val started = launchOnUiThreadAndWait {
+        synchronized(ringtoneLock) {
+          if (activeRingKey != ringKey || activeRingtone?.isPlaying != true) {
+            stopRingtoneInternal(appCtx)
+            val ringUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+              ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            if (ringUri != null) {
+              val ringtone = android.media.RingtoneManager.getRingtone(appCtx, ringUri)
+              if (ringtone != null) {
+                ringtone.audioAttributes = android.media.AudioAttributes.Builder()
+                  .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                  .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                  .build()
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                  ringtone.isLooping = true
+                }
+                ringtone.play()
+                activeRingtone = ringtone
+                activeRingKey = ringKey
               }
-              ringtone.play()
-              activeRingtone = ringtone
-              activeRingKey = ringKey
             }
+            startCallVibration(appCtx)
           }
-          startCallVibration(appCtx)
         }
-      }
 
-      if (title.isNotBlank()) {
-        MedliveFirebaseMessagingService.postLocalNotification(
-          context = appCtx,
-          pushType = pushType,
-          title = title,
-          body = body,
-          consultationId = consultationId,
-          urgentOverride = true
-        )
+        if (title.isNotBlank()) {
+          MedliveFirebaseMessagingService.postLocalNotification(
+            context = appCtx,
+            pushType = pushType,
+            title = title,
+            body = body,
+            consultationId = consultationId,
+            urgentOverride = true
+          )
+        }
+        true
       }
-      1
+      if (started) 1 else 0
     } catch (_: Exception) {
       0
     }
   }
 
   fun stopNativeCallRingtoneJson(): Int {
-    return try {
+    val stopped = launchOnUiThreadAndWait {
       synchronized(ringtoneLock) {
         stopRingtoneInternal(activity.applicationContext)
       }
-      1
-    } catch (_: Exception) {
-      0
+      true
     }
+    return if (stopped) 1 else 0
   }
 
   fun setAudioCommunicationModeJson(configJson: String?): Int {

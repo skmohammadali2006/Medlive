@@ -457,6 +457,17 @@ pub struct PatientWalletSummary {
     pub transactions: Vec<PatientWalletTransaction>,
 }
 
+impl PatientWalletSummary {
+    /// Use the standard fee when an older response omits it or returns zero.
+    pub fn effective_consultation_fee_paise(&self) -> i64 {
+        if self.consultation_fee_paise > 0 {
+            self.consultation_fee_paise
+        } else {
+            20_000
+        }
+    }
+}
+
 /// Computes the display-only walk coin estimate, respecting the server's 50,000-step daily cap.
 pub fn compute_walk_coins(steps: i64) -> i64 {
     steps.clamp(0, 50_000) * 20 / 1000
@@ -1065,6 +1076,9 @@ pub struct LiveBannerConfig {
     pub title: String,
     #[serde(default)]
     pub cta_label: String,
+    /// Allow-listed in-app action key for the live banner CTA.
+    #[serde(default)]
+    pub cta_action: String,
     #[serde(default)]
     pub footer: String,
     #[serde(default)]
@@ -1456,10 +1470,10 @@ impl SupabaseClient {
         // same expiring session, so they must share one refresh request and its
         // replacement token rather than racing the one-time refresh token.
         let mut refresh_state = self.refresh_state.lock().await;
-        if let Some((previous_refresh_token, refreshed_session)) = refresh_state.as_ref() {
-            if previous_refresh_token == &session.refresh_token {
-                return Ok(refreshed_session.clone());
-            }
+        if let Some((previous_refresh_token, refreshed_session)) = refresh_state.as_ref()
+            && previous_refresh_token == &session.refresh_token
+        {
+            return Ok(refreshed_session.clone());
         }
 
         let refreshed_session = self.refresh_session(session).await?;
@@ -2784,6 +2798,10 @@ impl SupabaseClient {
         let fallback_summary = self.fetch_walk_summary_inner(&valid_session).await?;
 
         // begin_my_walk_wallet_redemption is idempotent for an in-flight row.
+        // Each intentional redemption gets a new key. The retry loop below
+        // reuses this key, so a retried request cannot create a second debit.
+        let request_id = uuid::Uuid::new_v4().to_string();
+
         // Retry the identical RPC after an ambiguous transport/5xx result so
         // we can recover its withdrawal_id without creating a second debit.
         let mut begin_response = None;
@@ -2793,7 +2811,7 @@ impl SupabaseClient {
                     self.http.post(self.rpc_url("begin_my_walk_wallet_redemption")),
                     &valid_session,
                 )
-                .json(&json!({ "p_coins": coins }))
+                .json(&json!({ "p_coins": coins, "p_request_id": request_id.clone() }))
                 .send()
                 .await;
             match response {
@@ -4447,5 +4465,25 @@ mod patient_prescription_compat_tests {
             "created_at": null
         })).expect("payload without a PDF should deserialize");
         assert!(!without_pdf.has_pdf);
+    }
+}
+#[cfg(test)]
+mod patient_wallet_fee_fallback_tests {
+    use super::PatientWalletSummary;
+
+    #[test]
+    fn older_missing_or_zero_fee_uses_standard_fee() {
+        let missing: PatientWalletSummary = serde_json::from_str(r#"{"balance_paise": 25000, "currency": "INR"}"#).unwrap();
+        assert_eq!(missing.consultation_fee_paise, 0);
+        assert_eq!(missing.effective_consultation_fee_paise(), 20_000);
+
+        let zero: PatientWalletSummary = serde_json::from_str(r#"{"balance_paise": 25000, "consultation_fee_paise": 0}"#).unwrap();
+        assert_eq!(zero.effective_consultation_fee_paise(), 20_000);
+    }
+
+    #[test]
+    fn configured_fee_is_preserved() {
+        let configured: PatientWalletSummary = serde_json::from_str(r#"{"balance_paise": 25000, "consultation_fee_paise": 15000}"#).unwrap();
+        assert_eq!(configured.effective_consultation_fee_paise(), 15_000);
     }
 }

@@ -1472,9 +1472,22 @@ export function AnalyticsPage({ identity }: { identity: AdminIdentity }) {
 /* ============================================================================
  * 12) App Config & Remote Controls (Section K — Structured Controls + Rollback)
  * ========================================================================== */
+type LiveBannerAction =
+  | "call_doctor"
+  | "open_carecore_ai"
+  | "open_health_vault"
+  | "open_prescriptions"
+  | "open_activity"
+  | "open_wallet"
+  | "call_112"
+  | "open_queue"
+  | "open_consultations"
+  | "open_earnings";
+
 interface LiveBannerFormRow {
   title: string;
   cta_label: string;
+  cta_action: LiveBannerAction;
   footer: string;
   tone: "blue" | "purple" | "teal";
   is_live: boolean;
@@ -1484,15 +1497,15 @@ interface LiveBannerFormRow {
 function defaultLiveBannersForTarget(target: "medlive_patient" | "medlive_doctor"): LiveBannerFormRow[] {
   if (target === "medlive_doctor") {
     return [
-      { title: "Listening for\nNearby Calls", cta_label: "Open Queue", footer: "Ready for nearby patient requests", tone: "blue", is_live: false, live_label: "LIVE" },
-      { title: "Active\nConsultation Desk", cta_label: "Clinical Desk", footer: "Audio & digital Rx workspace", tone: "purple", is_live: false, live_label: "LIVE" },
-      { title: "Wallet &\nPayouts", cta_label: "Earnings", footer: "Credited directly from patient wallet", tone: "teal", is_live: false, live_label: "LIVE" },
+      { title: "Listening for\nNearby Calls", cta_label: "Open Queue", cta_action: "open_queue", footer: "Ready for nearby patient requests", tone: "blue", is_live: false, live_label: "LIVE" },
+      { title: "Active\nConsultation Desk", cta_label: "Clinical Desk", cta_action: "open_consultations", footer: "Audio & digital Rx workspace", tone: "purple", is_live: false, live_label: "LIVE" },
+      { title: "Wallet &\nPayouts", cta_label: "Earnings", cta_action: "open_earnings", footer: "Credited directly from patient wallet", tone: "teal", is_live: false, live_label: "LIVE" },
     ];
   }
   return [
-    { title: "Talk to a Verified\nDoctor Now", cta_label: "Consult Now", footer: "Flat ₹200 wallet · Live audio & digital Rx", tone: "blue", is_live: true, live_label: "24/7 LIVE" },
-    { title: "CareCore AI\nSymptom Triage", cta_label: "Ask CareCore AI", footer: "Instant guidance in English, বাংলা & हिन्दी", tone: "purple", is_live: false, live_label: "AI" },
-    { title: "Emergency Medical\nSupport", cta_label: "Call 112", footer: "Direct ambulance & emergency response", tone: "teal", is_live: false, live_label: "SOS" },
+    { title: "Talk to a Verified\nDoctor Now", cta_label: "Consult Now", cta_action: "call_doctor", footer: "Flat ₹200 wallet · Live audio & digital Rx", tone: "blue", is_live: true, live_label: "24/7 LIVE" },
+    { title: "CareCore AI\nSymptom Triage", cta_label: "Ask CareCore AI", cta_action: "open_carecore_ai", footer: "Instant guidance in English, বাংলা & हिन्दी", tone: "purple", is_live: false, live_label: "AI" },
+    { title: "Emergency Medical\nSupport", cta_label: "Call 112", cta_action: "call_112", footer: "Direct ambulance & emergency response", tone: "teal", is_live: false, live_label: "SOS" },
   ];
 }
 
@@ -1534,12 +1547,19 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
     if (cfg.doctor_payout_pct !== undefined) setPayoutPct(String(cfg.doctor_payout_pct));
     if (Array.isArray(cfg.live_banners) && cfg.live_banners.length > 0) {
       setLiveBanners(
-        cfg.live_banners.map((raw) => {
+        cfg.live_banners.map((raw, index) => {
           const b = (raw ?? {}) as Record<string, unknown>;
           const toneRaw = String(b.tone ?? "blue").toLowerCase();
+          const fallbackAction = defaultLiveBannersForTarget(targetApp)[index]?.cta_action
+            ?? (targetApp === "medlive_patient" ? "call_doctor" : "open_queue");
+          const actionRaw = String(b.cta_action ?? fallbackAction);
+          const actionOptions: LiveBannerAction[] = targetApp === "medlive_patient"
+            ? ["call_doctor", "open_carecore_ai", "open_health_vault", "open_prescriptions", "open_activity", "open_wallet", "call_112"]
+            : ["open_queue", "open_consultations", "open_earnings"];
           return {
             title: String(b.title ?? ""),
             cta_label: String(b.cta_label ?? "Open"),
+            cta_action: actionOptions.includes(actionRaw as LiveBannerAction) ? actionRaw as LiveBannerAction : fallbackAction,
             footer: String(b.footer ?? ""),
             tone: toneRaw === "purple" || toneRaw === "teal" ? toneRaw : "blue",
             is_live: Boolean(b.is_live),
@@ -1570,6 +1590,7 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
       .map((b) => ({
         title: b.title.trim(),
         cta_label: b.cta_label.trim() || "Open",
+        cta_action: b.cta_action,
         footer: b.footer.trim(),
         tone: b.tone,
         is_live: b.is_live,
@@ -1676,7 +1697,15 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => setLiveBanners((prev) => [...prev, { title: "New Health\nCampaign", cta_label: "Explore", footer: "MedLive instant care", tone: "blue", is_live: false, live_label: "LIVE" }])}
+                    onClick={() => setLiveBanners((prev) => [...prev, {
+                      title: "New Health\nCampaign",
+                      cta_label: "Explore",
+                      cta_action: targetApp === "medlive_patient" ? "open_health_vault" : "open_queue",
+                      footer: "MedLive instant care",
+                      tone: "blue",
+                      is_live: false,
+                      live_label: "LIVE",
+                    }])}
                   >
                     + Add Slide
                   </button>
@@ -1723,6 +1752,31 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
                     value={banner.footer}
                     onChange={(e) => setLiveBanners((prev) => prev.map((row, i) => (i === idx ? { ...row, footer: e.target.value } : row)))}
                   />
+                  <label className="kpi-meta" htmlFor={`banner-action-${idx}`}>Button action</label>
+                  <select
+                    id={`banner-action-${idx}`}
+                    className="select"
+                    value={banner.cta_action}
+                    onChange={(e) => setLiveBanners((prev) => prev.map((row, i) => (i === idx ? { ...row, cta_action: e.target.value as LiveBannerAction } : row)))}
+                  >
+                    {targetApp === "medlive_patient" ? (
+                      <>
+                        <option value="call_doctor">Call nearest doctor</option>
+                        <option value="open_carecore_ai">Open CareCore AI</option>
+                        <option value="open_health_vault">Open Health Vault</option>
+                        <option value="open_prescriptions">Open prescriptions</option>
+                        <option value="open_activity">Open consultations</option>
+                        <option value="open_wallet">Open wallet</option>
+                        <option value="call_112">Call emergency number 112</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="open_queue">Open patient queue</option>
+                        <option value="open_consultations">Open clinical desk</option>
+                        <option value="open_earnings">Open earnings</option>
+                      </>
+                    )}
+                  </select>
                   <div className="grid-2" style={{ alignItems: "center" }}>
                     <select
                       className="select"

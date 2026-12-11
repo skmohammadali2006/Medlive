@@ -1491,6 +1491,7 @@ fn App() -> Element {
                                     )
                                     .await
                                 {
+                                    registered_push_user.set(Some(active_session.user.id.clone()));
                                     session.set(Some(updated));
                                 }
                                 return;
@@ -1680,7 +1681,6 @@ fn App() -> Element {
         let Some(client) = api.read().as_ref().ok().cloned() else {
             return;
         };
-        registered_push_user.set(Some(user_id.clone()));
         let (doctor_url, doctor_key) = doctor_endpoint_config();
         let project_id = option_env!("MEDLIVE_FIREBASE_PROJECT_ID").unwrap_or("");
         let api_key = option_env!("MEDLIVE_FIREBASE_API_KEY").unwrap_or("");
@@ -1706,6 +1706,7 @@ fn App() -> Element {
                     )
                     .await
                 {
+                    registered_push_user.set(Some(user_id.clone()));
                     session.set(Some(updated));
                 }
             }
@@ -2847,9 +2848,11 @@ fn App() -> Element {
         }
     };
     let wallet_balance_paise = patient_wallet().as_ref().map(|w| w.balance_paise).unwrap_or(0);
-    let consultation_fee_paise = patient_wallet().as_ref().map(|w| w.consultation_fee_paise).unwrap_or(0).max(0);
+    let consultation_fee_paise = patient_wallet().as_ref()
+        .map(|w| w.effective_consultation_fee_paise())
+        .unwrap_or(20_000);
     let consultation_fee_display = format!("₹{:.2}", consultation_fee_paise as f64 / 100.0);
-    let wallet_below_consultation_fee = consultation_fee_paise <= 0 || wallet_balance_paise < consultation_fee_paise;
+    let wallet_below_consultation_fee = wallet_balance_paise < consultation_fee_paise;
     let wallet_balance_display = format!("₹{:.2}", wallet_balance_paise as f64 / 100.0);
     let active_consultation_badge = consultations()
         .iter()
@@ -3280,12 +3283,63 @@ fn App() -> Element {
                     slides: patient_live_slides,
                     active_index: home_banner_idx(),
                     on_select: move |idx| home_banner_idx.set(idx),
-                    on_cta: move |idx| {
-                        let remote_banner_mode = remote_app_config()
-                            .is_some_and(|cfg| !cfg.live_banners.is_empty()
-                                && active_audio_call().is_none()
-                                && live_call_request_id().is_none());
-                        if remote_banner_mode {
+                    on_cta: move |idx: usize| {
+                        let remote_config: Option<medlive_supabase::AppRemoteConfig> = remote_app_config();
+                        if let Some(cfg) = remote_config.filter(|cfg| !cfg.live_banners.is_empty()) {
+                            let action = cfg.live_banners.get(idx)
+                                .map(|banner| banner.cta_action.trim().to_ascii_lowercase())
+                                .filter(|action| !action.is_empty())
+                                .unwrap_or_else(|| match idx {
+                                    0 => "call_doctor".to_string(),
+                                    1 => "open_prescriptions".to_string(),
+                                    _ => "call_112".to_string(),
+                                });
+                            match action.as_str() {
+                                "call_doctor" => {
+                                    if active_audio_call().is_some() || live_call_request_id().is_some() {
+                                        selected.set(UserTab::Activity);
+                                    } else {
+                                        let inferred = selected_specialty()
+                                            .or_else(|| infer_specialty_for_query(&symptom_query()).map(ToString::to_string));
+                                        let note = {
+                                            let trimmed = symptom_query().trim().to_string();
+                                            if trimmed.is_empty() { None } else { Some(trimmed) }
+                                        };
+                                        request_direct_doctor_call(
+                                            api.read().as_ref().ok().cloned(), session(), language(),
+                                            inferred, note,
+                                            session, selected, consultations, consultation_request_busy,
+                                            live_call_request_id, live_call_stage, matched_doctor_preview,
+                                            request_notice, error, consultation_error,
+                                            patient_wallet, wallet_open, wallet_error, wallet_notice,
+                                            active_audio_call, audio_call_loading, audio_call_status,
+                                            audio_call_error, audio_call_muted, audio_call_diag,
+                                        );
+                                    }
+                                }
+                                "open_carecore_ai" => {
+                                    selected.set(UserTab::Home);
+                                    carecore_open.set(true);
+                                }
+                                "open_health_vault" => {
+                                    health_section.set("records".to_string());
+                                    selected.set(UserTab::Health);
+                                }
+                                "open_prescriptions" => {
+                                    health_section.set("prescriptions".to_string());
+                                    selected.set(UserTab::Health);
+                                }
+                                "open_activity" => selected.set(UserTab::Activity),
+                                "open_wallet" => {
+                                    wallet_error.set(None);
+                                    wallet_notice.set(None);
+                                    wallet_open.set(true);
+                                }
+                                "call_112" => {
+                                    medlive_location::open_dialer("112");
+                                }
+                                _ => error.set(Some("This banner action is not supported in this app version.".to_string())),
+                            }
                             return;
                         }
                         match idx {
@@ -3315,9 +3369,7 @@ fn App() -> Element {
                                 health_section.set("prescriptions".to_string());
                                 selected.set(UserTab::Health);
                             }
-                            _ => {
-                                medlive_location::open_dialer("112");
-                            }
+                            _ => { medlive_location::open_dialer("112"); },
                         }
                     },
                 }
@@ -7176,18 +7228,14 @@ fn request_direct_doctor_call(
                 },
             };
 
-            let consultation_fee_paise = wallet_summary.consultation_fee_paise.max(0);
-            if consultation_fee_paise <= 0 || wallet_summary.balance_paise < consultation_fee_paise {
+            let consultation_fee_paise = wallet_summary.effective_consultation_fee_paise();
+            if wallet_summary.balance_paise < consultation_fee_paise {
                 live_call_stage.set(None);
-                let msg = if consultation_fee_paise <= 0 {
-                    "The consultation fee is not available yet. Refresh your wallet and try again.".to_string()
-                } else {
-                    format!(
-                        "Insufficient MedLive Wallet balance (₹{:.2}). Add at least ₹{:.2} before calling a doctor.",
-                        wallet_summary.balance_paise as f64 / 100.0,
-                        consultation_fee_paise as f64 / 100.0
-                    )
-                };
+                let msg = format!(
+                    "Insufficient MedLive Wallet balance (₹{:.2}). Add at least ₹{:.2} before calling a doctor.",
+                    wallet_summary.balance_paise as f64 / 100.0,
+                    consultation_fee_paise as f64 / 100.0
+                );
                 wallet_error_signal.set(Some(msg.clone()));
                 wallet_notice_signal.set(None);
                 wallet_open_signal.set(true);
