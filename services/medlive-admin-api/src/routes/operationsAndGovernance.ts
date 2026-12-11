@@ -1155,8 +1155,7 @@ async function syncAppConfigToDoctor(
         app_target: `eq.${appTarget}`,
         select: "config",
         limit: "1",
-      })
-      .catch(() => []);
+      });
     preservedNotifications = existingRows[0]?.config?.recent_notifications;
   }
   const safeNotification = (item: unknown): item is Record<string, unknown> =>
@@ -1190,8 +1189,63 @@ async function syncAppConfigToDoctor(
         updated_at: new Date().toISOString(),
       },
       "app_target",
-    )
-    .catch(() => []);
+    );
+}
+
+async function syncAppConfigOrRestore(
+  ctx: {
+    clients: {
+      admin: {
+        rpc: <T>(functionName: string, args: Record<string, unknown>) => Promise<T>;
+      };
+      doctor: {
+        select?: <T>(table: string, query?: Record<string, string>) => Promise<T[]>;
+        upsert: <T>(table: string, payload: Record<string, unknown>, onConflict?: string) => Promise<T[]>;
+      };
+    };
+  },
+  appTarget: string,
+  nextVersion: number,
+  nextConfig: Record<string, unknown>,
+  previous: { version_num: number; config: Record<string, unknown> } | null,
+): Promise<void> {
+  try {
+    await syncAppConfigToDoctor(ctx, appTarget, nextConfig);
+    return;
+  } catch (syncError) {
+    if (!previous) {
+      throw new Error(
+        `Configuration v${nextVersion} was activated in Admin, but Doctor remote configuration sync failed and there was no previous active version to restore. Manual reconciliation is required. ${syncError instanceof Error ? syncError.message : "Unknown sync failure"}`,
+      );
+    }
+
+    try {
+      const restoredRaw = await ctx.clients.admin.rpc<Record<string, unknown> | Record<string, unknown>[]>(
+        "admin_activate_app_config_version",
+        { p_app_target: appTarget, p_version_num: previous.version_num },
+      );
+      const restored = Array.isArray(restoredRaw) ? restoredRaw[0] : restoredRaw;
+      if (!restored || typeof restored.version_num !== "number") {
+        throw new Error("The previous Admin configuration version was not restored.");
+      }
+    } catch (restoreError) {
+      throw new Error(
+        `Doctor remote configuration sync failed for v${nextVersion}, and restoring Admin's previous active version also failed. Manual reconciliation is required. ${restoreError instanceof Error ? restoreError.message : "Unknown restore failure"}`,
+      );
+    }
+
+    try {
+      await syncAppConfigToDoctor(ctx, appTarget, previous.config);
+    } catch (restoreSyncError) {
+      throw new Error(
+        `Admin was rolled back to configuration v${previous.version_num}, but restoring the Doctor remote configuration also failed. Manual reconciliation is required. ${restoreSyncError instanceof Error ? restoreSyncError.message : "Unknown restore sync failure"}`,
+      );
+    }
+
+    throw new Error(
+      `Doctor remote configuration sync failed. Admin was restored to the previous active version v${previous.version_num}; the change was not published. ${syncError instanceof Error ? syncError.message : "Unknown sync failure"}`,
+    );
+  }
 }
 
 configRoutes.get("/", async (c) => {
@@ -1280,7 +1334,13 @@ configRoutes.post("/update", async (c) => {
     return c.json({ error: "The configuration could not be activated. The previous active version was preserved." }, 409);
   }
 
-  await syncAppConfigToDoctor(ctx, body.app_target, created.config as Record<string, unknown>);
+  await syncAppConfigOrRestore(
+    ctx,
+    body.app_target,
+    created.version_num,
+    created.config as Record<string, unknown>,
+    active ? { version_num: active.version_num, config: active.config } : null,
+  );
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
@@ -1381,7 +1441,13 @@ configRoutes.post("/rollback", async (c) => {
   if (!activated || !activated.config || typeof activated.version_num !== "number") {
     return c.json({ error: "The requested configuration version could not be activated. The existing active version was preserved." }, 409);
   }
-  await syncAppConfigToDoctor(ctx, body.app_target, activated.config as Record<string, unknown>);
+  await syncAppConfigOrRestore(
+    ctx,
+    body.app_target,
+    activated.version_num,
+    activated.config as Record<string, unknown>,
+    active ? { version_num: active.version_num, config: active.config } : null,
+  );
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
@@ -2160,6 +2226,17 @@ async function executeApprovedAction(
       }
       if (!config) throw new AuthorizationError(400, "Approved pricing configuration is missing.");
 
+      const previousRows = await ctx.clients.admin.select<{
+        version_num: number;
+        config: Record<string, unknown>;
+      }>("admin_app_configs", {
+        app_target: `eq.${appTarget}`,
+        is_active: "eq.true",
+        select: "version_num,config",
+        limit: "1",
+      });
+      const previousActive = previousRows[0] ?? null;
+
       const createdRaw = await ctx.clients.admin.rpc<Record<string, unknown> | Record<string, unknown>[]>(
         "admin_create_active_app_config_version",
         {
@@ -2174,7 +2251,13 @@ async function executeApprovedAction(
       if (!created || !created.config || typeof created.version_num !== "number") {
         throw new Error("The approved configuration version was not activated.");
       }
-      await syncAppConfigToDoctor(ctx, appTarget, created.config as Record<string, unknown>);
+      await syncAppConfigOrRestore(
+        ctx,
+        appTarget,
+        created.version_num,
+        created.config as Record<string, unknown>,
+        previousActive,
+      );
       return {
         app_target: appTarget,
         version_num: created.version_num,
