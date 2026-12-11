@@ -4913,7 +4913,7 @@ let input = PrescriptionInput {
                                     }
                                 }
                             })}
-                        } else if wf == "active" && active_request.is_none() {
+                        } else if wf == "active" && active_cnt == 0 && active_request.is_none() {
                             div { class: "ml-care-empty",
                                 div { class: "ml-care-empty-icon", SvgIcon { icon: ClinicalIcon::Stethoscope, size: 22 } }
                                 h3 { class: "ml-care-empty-title", "No active consultations right now" }
@@ -4974,7 +4974,7 @@ let input = PrescriptionInput {
                                     }
                                 })}
                             }
-                        } else if show_completed && completed_items.is_empty() && active_items.is_empty() && wf != "active" && active_request.is_none() {
+                        } else if show_completed && completed_cnt == 0 && active_cnt == 0 && wf != "active" && active_request.is_none() {
                             div { class: "ml-care-empty",
                                 div { class: "ml-care-empty-icon", SvgIcon { icon: ClinicalIcon::Stethoscope, size: 22 } }
                                 h3 { class: "ml-care-empty-title", "No clinical records yet" }
