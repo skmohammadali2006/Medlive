@@ -1265,33 +1265,37 @@ configRoutes.post("/update", async (c) => {
     targetId: body.app_target,
   });
 
-  const nextVersion = (existing[0]?.version_num ?? 0) + 1;
-  await ctx.clients.admin.update("admin_app_configs", { app_target: `eq.${body.app_target}`, is_active: "eq.true" }, { is_active: false });
-  const inserted = await ctx.clients.admin.insert("admin_app_configs", {
-    app_target: body.app_target,
-    version_num: nextVersion,
-    config: body.config,
-    is_active: true,
-    change_summary: summary,
-    created_by: ctx.identity.admin.id,
-  });
+  const createdRaw = await ctx.clients.admin.rpc<Record<string, unknown> | Record<string, unknown>[]>(
+    "admin_create_active_app_config_version",
+    {
+      p_app_target: body.app_target,
+      p_config: body.config,
+      p_change_summary: summary,
+      p_approval_id: null,
+      p_created_by: ctx.identity.admin.id,
+    },
+  );
+  const created = Array.isArray(createdRaw) ? createdRaw[0] : createdRaw;
+  if (!created || !created.config || typeof created.version_num !== "number") {
+    return c.json({ error: "The configuration could not be activated. The previous active version was preserved." }, 409);
+  }
 
-  await syncAppConfigToDoctor(ctx, body.app_target, body.config);
+  await syncAppConfigToDoctor(ctx, body.app_target, created.config as Record<string, unknown>);
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
     action: "config.version_published",
     moduleKey: "app_config",
     targetProject: "admin",
-    targetId: `${body.app_target}@v${nextVersion}`,
+    targetId: `${body.app_target}@v${created.version_num}`,
     previousValue: active?.config ?? null,
-    newValue: body.config,
+    newValue: created.config as Record<string, unknown>,
     reason: summary,
     ipAddress: ctx.ipAddress,
     result: "success",
   });
 
-  return c.json({ ok: true, version: inserted[0] ?? null });
+  return c.json({ ok: true, version: created });
 });
 
 const PRICING_CONFIG_KEYS = [
@@ -1369,17 +1373,15 @@ configRoutes.post("/rollback", async (c) => {
     targetProject: "admin",
     targetId: body.app_target,
   });
-  const updated = await ctx.clients.admin.update<{ config?: Record<string, unknown> }>(
-    "admin_app_configs",
-    { app_target: `eq.${body.app_target}`, version_num: `eq.${target.version_num}` },
-    { is_active: true },
+  const activatedRaw = await ctx.clients.admin.rpc<Record<string, unknown> | Record<string, unknown>[]>(
+    "admin_activate_app_config_version",
+    { p_app_target: body.app_target, p_version_num: target.version_num },
   );
-  await ctx.clients.admin.update(
-    "admin_app_configs",
-    { app_target: `eq.${body.app_target}`, version_num: `neq.${target.version_num}`, is_active: "eq.true" },
-    { is_active: false },
-  );
-  if (updated[0]?.config) await syncAppConfigToDoctor(ctx, body.app_target, updated[0].config);
+  const activated = Array.isArray(activatedRaw) ? activatedRaw[0] : activatedRaw;
+  if (!activated || !activated.config || typeof activated.version_num !== "number") {
+    return c.json({ error: "The requested configuration version could not be activated. The existing active version was preserved." }, 409);
+  }
+  await syncAppConfigToDoctor(ctx, body.app_target, activated.config as Record<string, unknown>);
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
@@ -1388,13 +1390,13 @@ configRoutes.post("/rollback", async (c) => {
     targetProject: "admin",
     targetId: `${body.app_target}@v${target.version_num}`,
     previousValue: active?.config ?? null,
-    newValue: updated[0]?.config ?? null,
+    newValue: activated.config as Record<string, unknown>,
     reason,
     ipAddress: ctx.ipAddress,
     result: "success",
   });
 
-  return c.json({ ok: true, active: updated[0] ?? null });
+  return c.json({ ok: true, active: activated });
 });
 
 /* ============================================================================
@@ -2158,29 +2160,44 @@ async function executeApprovedAction(
       }
       if (!config) throw new AuthorizationError(400, "Approved pricing configuration is missing.");
 
-      const latest = await ctx.clients.admin.select<{ version_num: number }>("admin_app_configs", {
-        app_target: `eq.${appTarget}`,
-        select: "version_num",
-        order: "version_num.desc",
-        limit: "1",
-      });
-      const nextVer = (latest[0]?.version_num ?? 0) + 1;
-      await ctx.clients.admin.update("admin_app_configs", { app_target: `eq.${appTarget}`, is_active: "eq.true" }, { is_active: false });
-      await ctx.clients.admin.insert("admin_app_configs", {
+      const createdRaw = await ctx.clients.admin.rpc<Record<string, unknown> | Record<string, unknown>[]>(
+        "admin_create_active_app_config_version",
+        {
+          p_app_target: appTarget,
+          p_config: config,
+          p_change_summary: changeSummary,
+          p_approval_id: approval.id,
+          p_created_by: approval.requested_by,
+        },
+      );
+      const created = Array.isArray(createdRaw) ? createdRaw[0] : createdRaw;
+      if (!created || !created.config || typeof created.version_num !== "number") {
+        throw new Error("The approved configuration version was not activated.");
+      }
+      await syncAppConfigToDoctor(ctx, appTarget, created.config as Record<string, unknown>);
+      return {
         app_target: appTarget,
-        version_num: nextVer,
-        config,
-        is_active: true,
-        change_summary: changeSummary,
-        approval_id: approval.id,
-        created_by: approval.requested_by,
-      });
-      await syncAppConfigToDoctor(ctx, appTarget, config);
-      return { app_target: appTarget, version_num: nextVer, rolled_back_from_version: p.rollback_version_num ?? null };
+        version_num: created.version_num,
+        rolled_back_from_version: p.rollback_version_num ?? null,
+      };
     }
 
     case "security.team_manage": {
-      const targetAdminId = String(p.target_admin_id ?? approval.target_id);
+      const requestedTargetId = String(p.target_admin_id ?? approval.target_id);
+      const targetAdminId = approval.target_id;
+      if (requestedTargetId !== targetAdminId || approval.target_project !== "admin") {
+        throw new Error("Approved administrator target does not match the approval record.");
+      }
+      const targetRows = await ctx.clients.admin.select<{ id: string; role_key: string }>("admin_users", {
+        id: `eq.${targetAdminId}`,
+        select: "id,role_key",
+        limit: "1",
+      });
+      const targetAdmin = targetRows[0];
+      if (!targetAdmin) throw new Error("The target administrator no longer exists.");
+      if (targetAdmin.role_key === "owner_root") {
+        throw new Error("The Owner / Root Admin account is protected and cannot be demoted, suspended or revoked through staff management.");
+      }
       const nextRoleKey = String(p.new_role_key);
       if (!ADMIN_ROLES.some((role) => role.key === nextRoleKey) || nextRoleKey === "owner_root") {
         throw new Error("Approved staff role is invalid. owner_root cannot be assigned through the staff role workflow.");
@@ -2286,6 +2303,22 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
   }
 
   assertCanDecideApproval(approval, ctx.identity.admin.id);
+  if (approval.target_project === "admin" && approval.target_id === ctx.identity.admin.id) {
+    throw new AuthorizationError(403, "An administrator who is the target of an approval cannot decide that approval.");
+  }
+
+  const approvalPayload = approval.payload && typeof approval.payload === "object"
+    ? approval.payload as Record<string, unknown>
+    : {};
+  const approvalTargetAdminId = typeof approvalPayload.target_admin_id === "string"
+    ? approvalPayload.target_admin_id
+    : approval.target_id;
+  if (
+    ["security.team_manage", "security.override_manage"].includes(approval.action_key) &&
+    approvalTargetAdminId === ctx.identity.admin.id
+  ) {
+    throw new AuthorizationError(403, "An administrator cannot approve an action that changes their own account or permissions.");
+  }
 
   // Verify the co-approver also holds domain authority if action requires specific domain permission (or is owner_root / security_admin for security).
   const actionPerm = approval.action_key as PermissionKey;
