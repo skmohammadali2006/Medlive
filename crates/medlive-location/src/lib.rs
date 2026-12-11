@@ -1236,8 +1236,8 @@ impl Default for WalkReminderSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            hour: 18,
-            minute: 30,
+            hour: 8,
+            minute: 0,
         }
     }
 }
@@ -1269,7 +1269,7 @@ pub async fn get_walk_reminder_settings_async() -> WalkReminderSettings {
     }
 }
 
-/// Enables, disables, or reschedules the daily Walk & Earn step reminder notification.
+/// Enables, disables, or reschedules five daily Walk & Earn reminders in Indian Standard Time.
 pub async fn schedule_walk_reminder_async(
     enabled: bool,
     hour: i32,
