@@ -230,6 +230,7 @@ async fn auto_sync_walk_steps_if_needed(
     walk_summary: &mut Signal<Option<medlive_supabase::WalkSummary>>,
     walk_auto_syncing: &mut Signal<bool>,
     walk_last_synced_steps: &mut Signal<(String, i64)>,
+    walk_sync_generation: &mut Signal<u64>,
     walk_notice: &mut Signal<Option<String>>,
     force_any_increase: bool,
     step_count: i64,
@@ -240,9 +241,16 @@ async fn auto_sync_walk_steps_if_needed(
     let Some(mut active_session) = (*session_signal.peek()).clone() else {
         return;
     };
+    let active_user_id = active_session.user.id.clone();
+    let request_generation = *walk_sync_generation.peek();
     let today_iso = ist_date_iso_days_ago(0);
     if walk_summary.peek().is_none() {
         if let Ok((updated_session, summary)) = client.get_walk_summary(&active_session).await {
+            let still_same_account = session_signal.peek().as_ref()
+                .is_some_and(|current| current.user.id == active_user_id);
+            if *walk_sync_generation.peek() != request_generation || !still_same_account {
+                return;
+            }
             if updated_session.access_token != active_session.access_token {
                 session_signal.set(Some(updated_session.clone()));
             }
@@ -269,17 +277,28 @@ async fn auto_sync_walk_steps_if_needed(
     if delta <= 0 || (!force_any_increase && delta < 10) {
         return;
     }
+    if *walk_sync_generation.peek() != request_generation
+        || !session_signal.peek().as_ref().is_some_and(|current| current.user.id == active_user_id)
+    {
+        return;
+    }
     walk_auto_syncing.set(true);
     if let Ok((updated_session, updated)) = client
         .sync_walk_steps(&active_session, &today_iso, sync_steps, "device_sensor", None)
         .await
     {
-        session_signal.set(Some(updated_session));
-        walk_summary.set(Some(updated));
-        walk_last_synced_steps.set((today_iso, sync_steps));
-        walk_notice.set(Some(format!("Today's steps synced: {sync_steps}.")));
+        let still_same_account = session_signal.peek().as_ref()
+            .is_some_and(|current| current.user.id == active_user_id);
+        if *walk_sync_generation.peek() == request_generation && still_same_account {
+            session_signal.set(Some(updated_session));
+            walk_summary.set(Some(updated));
+            walk_last_synced_steps.set((today_iso, sync_steps));
+            walk_notice.set(Some(format!("Today's steps synced: {sync_steps}.")));
+        }
     }
-    walk_auto_syncing.set(false);
+    if *walk_sync_generation.peek() == request_generation {
+        walk_auto_syncing.set(false);
+    }
 }
 
 fn short_date_label(iso: &str) -> String {
@@ -649,6 +668,7 @@ fn App() -> Element {
     let mut walk_auto_syncing = use_signal(|| false);
     let mut walk_last_synced_steps = use_signal(|| (String::new(), 0i64));
     let mut walk_session_user_id = use_signal(|| None::<String>);
+    let mut walk_sync_generation = use_signal(|| 0u64);
     let mut walk_error = use_signal(|| None::<String>);
     let mut walk_notice = use_signal(|| None::<String>);
     let mut walk_chart_days = use_signal(|| 7usize);
@@ -838,6 +858,7 @@ fn App() -> Element {
         let current_user_id = current.as_ref().map(|active| active.user.id.clone());
         if walk_session_user_id.peek().as_ref() != current_user_id.as_ref() {
             walk_session_user_id.set(current_user_id);
+            walk_sync_generation.set(walk_sync_generation.peek().wrapping_add(1));
             walk_summary.set(None);
             walk_last_synced_steps.set((String::new(), 0));
             walk_auto_syncing.set(false);
@@ -1117,6 +1138,7 @@ fn App() -> Element {
         let mut w_sum_sig = walk_summary;
         let mut w_sync_sig = walk_auto_syncing;
         let mut w_last_sig = walk_last_synced_steps;
+        let mut w_generation_sig = walk_sync_generation;
         let mut w_notice_sig = walk_notice;
         spawn(async move {
             // Immediate initial warmup + sync on workspace open.
@@ -1133,6 +1155,7 @@ fn App() -> Element {
                             &mut w_sum_sig,
                             &mut w_sync_sig,
                             &mut w_last_sig,
+                            &mut w_generation_sig,
                             &mut w_notice_sig,
                             true,
                             steps,
@@ -1165,6 +1188,7 @@ fn App() -> Element {
                                 &mut w_sum_sig,
                                 &mut w_sync_sig,
                                 &mut w_last_sig,
+                                &mut w_generation_sig,
                                 &mut w_notice_sig,
                                 is_walk_screen,
                                 steps,
@@ -1191,6 +1215,7 @@ fn App() -> Element {
         let mut w_sum_sig = walk_summary;
         let mut w_sync_sig = walk_auto_syncing;
         let mut w_last_sig = walk_last_synced_steps;
+        let mut w_generation_sig = walk_sync_generation;
         let mut w_notice_sig = walk_notice;
         spawn(async move {
             if let Ok(snap) = medlive_location::check_activity_permission_async().await {
@@ -1204,6 +1229,7 @@ fn App() -> Element {
                             &mut w_sum_sig,
                             &mut w_sync_sig,
                             &mut w_last_sig,
+                            &mut w_generation_sig,
                             &mut w_notice_sig,
                             true,
                             steps,
@@ -6250,6 +6276,7 @@ fn App() -> Element {
                                                         let mut w_sum_sig = walk_summary;
                                                         let mut w_sync_sig = walk_auto_syncing;
                                                         let mut w_last_sig = walk_last_synced_steps;
+                                                        let mut w_generation_sig = walk_sync_generation;
                                                         let mut w_notice_sig = walk_notice;
                                                         spawn(async move {
                                                             match medlive_location::request_activity_permission_async().await {
@@ -6266,6 +6293,7 @@ fn App() -> Element {
                                                                                     &mut w_sum_sig,
                                                                                     &mut w_sync_sig,
                                                                                     &mut w_last_sig,
+                                                                                    &mut w_generation_sig,
                                                                                     &mut w_notice_sig,
                                                                                     true,
                                                                                     steps,
