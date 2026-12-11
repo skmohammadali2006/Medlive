@@ -491,23 +491,88 @@ async fn accept_and_answer_offer(
     request_action_busy.set(false);
 }
 
-fn medicine_payload(lines: &str) -> serde_json::Value {
-    let medicines: Vec<serde_json::Value> = lines
-        .lines()
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct MedicineDraft {
+    name: String,
+    dose: String,
+    frequency: String,
+    duration: String,
+}
+
+fn parse_medicine_drafts(raw: &str) -> Vec<MedicineDraft> {
+    if let Ok(entries) = serde_json::from_str::<Vec<MedicineDraft>>(raw) {
+        return entries
+            .into_iter()
+            .filter(|entry| !entry.name.trim().is_empty())
+            .collect();
+    }
+
+    // Backward compatibility for drafts from older builds. New drafts are JSON,
+    // so separators inside medicine fields never shift the field positions.
+    raw.lines()
         .filter_map(|line| {
-            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
-            if parts.first().is_none_or(|name| name.is_empty()) {
+            let mut parts = line.splitn(4, '|').map(str::trim);
+            let name = parts.next().unwrap_or_default();
+            if name.is_empty() {
                 return None;
             }
-            Some(serde_json::json!({
-                "name": parts.first().unwrap_or(&""),
-                "dose": parts.get(1).copied().unwrap_or(""),
-                "frequency": parts.get(2).copied().unwrap_or(""),
-                "duration": parts.get(3).copied().unwrap_or(""),
-            }))
+            Some(MedicineDraft {
+                name: name.to_string(),
+                dose: parts.next().unwrap_or_default().to_string(),
+                frequency: parts.next().unwrap_or_default().to_string(),
+                duration: parts.next().unwrap_or_default().to_string(),
+            })
         })
-        .collect();
-    serde_json::Value::Array(medicines)
+        .collect()
+}
+
+fn encode_medicine_drafts(entries: &[MedicineDraft]) -> String {
+    serde_json::to_string(entries).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn medicine_payload(raw: &str) -> serde_json::Value {
+    serde_json::Value::Array(
+        parse_medicine_drafts(raw)
+            .into_iter()
+            .map(|entry| serde_json::json!({
+                "name": entry.name,
+                "dose": entry.dose,
+                "frequency": entry.frequency,
+                "duration": entry.duration,
+            }))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod medicine_draft_tests {
+    use super::*;
+
+    #[test]
+    fn medicine_fields_keep_embedded_delimiters() {
+        let entries = vec![MedicineDraft {
+            name: "Drug | brand; variant".to_string(),
+            dose: "10 mg | 20 mg".to_string(),
+            frequency: "Morning; evening | after meals".to_string(),
+            duration: "5 days | review".to_string(),
+        }];
+        let encoded = encode_medicine_drafts(&entries);
+        assert_eq!(parse_medicine_drafts(&encoded), entries);
+
+        let payload = medicine_payload(&encoded);
+        assert_eq!(payload[0]["name"], "Drug | brand; variant");
+        assert_eq!(payload[0]["dose"], "10 mg | 20 mg");
+        assert_eq!(payload[0]["frequency"], "Morning; evening | after meals");
+        assert_eq!(payload[0]["duration"], "5 days | review");
+    }
+
+    #[test]
+    fn legacy_medicine_drafts_still_load() {
+        let parsed = parse_medicine_drafts("Paracetamol | 500 mg | Twice daily | 3 days");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "Paracetamol");
+        assert_eq!(parsed[0].duration, "3 days");
+    }
 }
 
 fn decode_stored_doctor_bundle(raw: &str) -> Option<(AuthSession, Option<DoctorProfile>)> {
@@ -1070,6 +1135,17 @@ fn App() -> Element {
                 .any(|request| &request.id == id && matches!(request.status.as_str(), "accepted" | "in_progress" | "completed"))
         });
         if let Some(consultation_id) = selected_id {
+            if loaded_doctor_chat_id.peek().as_deref() != Some(consultation_id.as_str()) {
+                loaded_doctor_chat_id.set(None);
+                chat_messages.set(Vec::new());
+            }
+            if transcript_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) {
+                transcript_consultation_id.set(None);
+                transcript_segments.set(Vec::new());
+                transcript_summary.set(None);
+                transcript_summarizing.set(false);
+                transcript_paused.set(false);
+            }
             detail_pdf_url.set(None);
             patient_vault_file_url.set(None);
             patient_context_error.set(None);
@@ -1381,7 +1457,7 @@ fn App() -> Element {
 
     use_effect(move || {
         let st = audio_call_status();
-        if matches!(st.as_str(), "connection connected" | "remote audio connected") {
+        if matches!(st.as_str(), "connected" | "connection connected" | "remote audio connected") {
             audio_call_error.set(String::new());
             error.set(String::new());
             let spk = *audio_call_speaker.peek();
@@ -3237,24 +3313,18 @@ fn App() -> Element {
                         .unwrap_or_else(|| "P".to_string());
                     let req_specialty = request.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
                     let is_completed_record = request.status == "completed";
-                    let parsed_medicines: Vec<(usize, String, String, String, String)> = prescription_medicines()
-                        .lines()
-                        .enumerate()
-                        .filter_map(|(idx, line)| {
-                            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
-                            let name = parts.first().copied().unwrap_or("");
-                            if name.is_empty() {
-                                return None;
-                            }
-                            Some((
+                    let parsed_medicines: Vec<(usize, String, String, String, String)> =
+                        parse_medicine_drafts(&prescription_medicines())
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, entry)| (
                                 idx,
-                                name.to_string(),
-                                parts.get(1).copied().unwrap_or("").to_string(),
-                                parts.get(2).copied().unwrap_or("").to_string(),
-                                parts.get(3).copied().unwrap_or("").to_string(),
+                                entry.name,
+                                entry.dose,
+                                entry.frequency,
+                                entry.duration,
                             ))
-                        })
-                        .collect();
+                            .collect();
                     let active_emr_tab = emr_tab();
                     rsx! {
                     div { class: "ml-emr-header",
@@ -4291,13 +4361,14 @@ fn App() -> Element {
                                     let dose = rx_med_dose().trim().to_string();
                                     let freq = rx_med_freq().trim().to_string();
                                     let dur = rx_med_duration().trim().to_string();
-                                    let entry = format!("{name} | {dose} | {freq} | {dur}");
-                                    let mut next = prescription_medicines();
-                                    if !next.trim().is_empty() && !next.ends_with('\n') {
-                                        next.push('\n');
-                                    }
-                                    next.push_str(&entry);
-                                    prescription_medicines.set(next);
+                                    let mut entries = parse_medicine_drafts(&prescription_medicines());
+                                    entries.push(MedicineDraft {
+                                        name,
+                                        dose,
+                                        frequency: freq,
+                                        duration: dur,
+                                    });
+                                    prescription_medicines.set(encode_medicine_drafts(&entries));
                                     rx_med_name.set(String::new());
                                     rx_med_dose.set(String::new());
                                 },
@@ -4316,13 +4387,11 @@ fn App() -> Element {
                                                 class: "ml-rx-remove",
                                                 aria_label: "Remove medicine",
                                                 onclick: move |_| {
-                                                    let updated: Vec<String> = prescription_medicines()
-                                                        .lines()
-                                                        .enumerate()
-                                                        .filter(|(line_idx, line)| *line_idx != idx && !line.trim().is_empty())
-                                                        .map(|(_, line)| line.to_string())
-                                                        .collect();
-                                                    prescription_medicines.set(updated.join("\n"));
+                                                    let mut updated = parse_medicine_drafts(&prescription_medicines());
+                                                    if idx < updated.len() {
+                                                        updated.remove(idx);
+                                                    }
+                                                    prescription_medicines.set(encode_medicine_drafts(&updated));
                                                 },
                                                 "×"
                                             }
@@ -4339,23 +4408,20 @@ fn App() -> Element {
                                 disabled: prescription_saving(),
                                 onclick: move |_| {
                                     let c = client.read().as_ref().cloned(); let s = session();
-                                    let mut medicines_text = prescription_medicines();
+                                    let mut medicine_entries = parse_medicine_drafts(&prescription_medicines());
                                     let pending_name = rx_med_name().trim().to_string();
                                     if !pending_name.is_empty() {
-                                        let entry = format!(
-                                            "{pending_name} | {} | {} | {}",
-                                            rx_med_dose().trim(),
-                                            rx_med_freq().trim(),
-                                            rx_med_duration().trim(),
-                                        );
-                                        if !medicines_text.trim().is_empty() && !medicines_text.ends_with('\n') {
-                                            medicines_text.push('\n');
-                                        }
-                                        medicines_text.push_str(&entry);
-                                        prescription_medicines.set(medicines_text.clone());
+                                        medicine_entries.push(MedicineDraft {
+                                            name: pending_name,
+                                            dose: rx_med_dose().trim().to_string(),
+                                            frequency: rx_med_freq().trim().to_string(),
+                                            duration: rx_med_duration().trim().to_string(),
+                                        });
                                         rx_med_name.set(String::new());
                                         rx_med_dose.set(String::new());
                                     }
+                                    let medicines_text = encode_medicine_drafts(&medicine_entries);
+                                    prescription_medicines.set(medicines_text.clone());
                                     let input = PrescriptionInput {
                                         consultation_id: prescription_consultation_id.clone(),
                                         patient_id: active_patient_id.clone(),
