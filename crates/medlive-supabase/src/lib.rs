@@ -1055,7 +1055,8 @@ fn deserialize_optional_string<'de, D>(deserializer: D) -> Result<String, D::Err
 where
     D: serde::Deserializer<'de>,
 {
-    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().unwrap_or_default().to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -4377,6 +4378,24 @@ mod tests {
 }
 
 
+
+#[cfg(test)]
+mod live_banner_config_tests {
+    use super::LiveBannerConfig;
+    use serde_json::json;
+
+    #[test]
+    fn malformed_optional_banner_titles_do_not_discard_remote_config() {
+        for value in [json!({}), json!({"title": null}), json!({"title": 42}), json!({"title": {}})] {
+            let banner: LiveBannerConfig = serde_json::from_value(value)
+                .expect("malformed optional title should not break banner parsing");
+            assert!(banner.title.is_empty());
+        }
+        let banner: LiveBannerConfig = serde_json::from_value(json!({"title": "Emergency"}))
+            .expect("string title should be preserved");
+        assert_eq!(banner.title, "Emergency");
+    }
+}
 
 #[cfg(test)]
 mod patient_prescription_compat_tests {
