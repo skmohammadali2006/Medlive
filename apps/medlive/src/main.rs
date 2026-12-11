@@ -669,7 +669,10 @@ fn App() -> Element {
     let mut health_section = use_signal(|| "records".to_string());
     let mut home_banner_idx = use_signal(|| 0usize);
     let mut patient_remote_poll_user_id = use_signal(|| None::<String>);
+    let mut patient_remote_poll_generation = use_signal(|| 0u64);
     let mut patient_activity_poll_user_id = use_signal(|| None::<String>);
+    let mut patient_activity_poll_generation = use_signal(|| 0u64);
+    let mut patient_walk_poll_generation = use_signal(|| 0u64);
     let mut patient_transcript_poll_call_id = use_signal(|| None::<String>);
     let mut live_call_request_id = use_signal(|| None::<String>);
     let mut live_call_cancelling = use_signal(|| false);
@@ -975,6 +978,8 @@ fn App() -> Element {
 
     // Periodic remote config + custom admin notification polling every 20s while patient workspace is active.
     use_effect(move || {
+        let generation = (*patient_remote_poll_generation.peek()).wrapping_add(1);
+        patient_remote_poll_generation.set(generation);
         if screen() != Screen::Main {
             patient_remote_poll_user_id.set(None);
             return;
@@ -996,7 +1001,8 @@ fn App() -> Element {
         spawn(async move {
             loop {
                 futures_timer::Delay::new(std::time::Duration::from_secs(20)).await;
-                if screen() != Screen::Main
+                if *patient_remote_poll_generation.peek() != generation
+                    || screen() != Screen::Main
                     || session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(user_id.as_str())
                 {
                     break;
@@ -1088,6 +1094,8 @@ fn App() -> Element {
 
     // Continuous hardware step reading & silent automatic Walk&Earn sync while workspace is open.
     use_effect(move || {
+        let generation = (*patient_walk_poll_generation.peek()).wrapping_add(1);
+        patient_walk_poll_generation.set(generation);
         if screen() != Screen::Main {
             return;
         }
@@ -1126,7 +1134,7 @@ fn App() -> Element {
             let mut tick = 0u32;
             loop {
                 futures_timer::Delay::new(std::time::Duration::from_millis(2500)).await;
-                if *screen.peek() != Screen::Main {
+                if *patient_walk_poll_generation.peek() != generation || *screen.peek() != Screen::Main {
                     break;
                 }
                 tick = tick.wrapping_add(1);
@@ -1199,6 +1207,8 @@ fn App() -> Element {
     });
 
     use_effect(move || {
+        let generation = (*patient_activity_poll_generation.peek()).wrapping_add(1);
+        patient_activity_poll_generation.set(generation);
         if selected() != UserTab::Activity {
             patient_activity_poll_user_id.set(None);
             return;
@@ -1219,7 +1229,8 @@ fn App() -> Element {
             spawn(async move {
                 loop {
                     futures_timer::Delay::new(std::time::Duration::from_secs(3)).await;
-                    if selected() != UserTab::Activity
+                    if *patient_activity_poll_generation.peek() != generation
+                        || selected() != UserTab::Activity
                         || session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(user_id.as_str())
                     {
                         break;
@@ -1307,7 +1318,7 @@ fn App() -> Element {
                     if active_audio_call
                         .peek()
                         .as_ref()
-                        .is_none_or(|c| c.consultation_id != cid)
+                        .is_none_or(|c| c.consultation_id != cid || c.id != call_id)
                     {
                         break;
                     }
