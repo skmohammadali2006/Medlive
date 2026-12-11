@@ -2937,6 +2937,11 @@ fn App() -> Element {
         }
     };
 
+    let current_consultation_fee_paise = patient_wallet()
+        .as_ref()
+        .map(|summary| summary.effective_consultation_fee_paise())
+        .unwrap_or(20_000);
+
     let main_page = match selected() {
         UserTab::Home => rsx! {
             section { class: "ml-main", key: "{110}",
@@ -3712,16 +3717,16 @@ fn App() -> Element {
                         placeholder: {crate::i18n::tr(&language(), "Briefly describe how you are feeling (duration, fever, pain, allergies)…")},
                         oninput: move |e| symptom_query.set(e.value()),
                     }
-                    div { class: if wallet_balance_paise < 20_000 { "ml-wallet-bar is-low" } else { "ml-wallet-bar" },
+                    div { class: if wallet_balance_paise < current_consultation_fee_paise { "ml-wallet-bar is-low" } else { "ml-wallet-bar" },
                         div { style: "display:flex;align-items:center;gap:10px;min-width:0;",
                             div { class: "ml-acct-row-icon", SvgIcon { icon: ClinicalIcon::Wallet, size: 18 } }
                             div { style: "min-width:0;",
                                 strong { class: "ml-small", {format!("{}: {wallet_balance_display}", crate::i18n::tr(&language(), "MedLive Wallet"))} }
                                 p { class: "ml-small ml-muted",
-                                    if wallet_balance_paise < 20_000 {
-                                        {crate::i18n::tr(&language(), "Add at least ₹200 to place a paid doctor call")}
+                                    if wallet_balance_paise < current_consultation_fee_paise {
+                                        {format!("Add at least ₹{:.2} to place a paid doctor call", current_consultation_fee_paise as f64 / 100.0)}
                                     } else {
-                                        {crate::i18n::tr(&language(), "Flat ₹200 consultation · Auto-refunded if unanswered")}
+                                        {format!("Flat ₹{:.2} consultation · Auto-refunded if unanswered", current_consultation_fee_paise as f64 / 100.0)}
                                     }
                                 }
                             }
@@ -3733,7 +3738,7 @@ fn App() -> Element {
                                 wallet_notice.set(None);
                                 wallet_open.set(true);
                             },
-                            if wallet_balance_paise < 20_000 {
+                            if wallet_balance_paise < current_consultation_fee_paise {
                                 {crate::i18n::tr(&language(), "Add money >")}
                             } else {
                                 {crate::i18n::tr(&language(), "Wallet >")}
@@ -3761,9 +3766,9 @@ fn App() -> Element {
                                 audio_call_error, audio_call_muted, audio_call_diag,
                             );
                         },
-                        if wallet_balance_paise < 20_000 && patient_wallet().is_some() {
+                        if wallet_balance_paise < current_consultation_fee_paise && patient_wallet().is_some() {
                             SvgIcon { icon: ClinicalIcon::Wallet, size: 18 }
-                            span { {crate::i18n::tr(&language(), "Add money to Wallet to Call (₹200)")} }
+                            span { {format!("Add money to Wallet to Call (₹{:.2})", current_consultation_fee_paise as f64 / 100.0)} }
                         } else {
                             SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
                             span { {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Start Audio Consultation") }} }
@@ -5553,7 +5558,7 @@ fn App() -> Element {
                                         {format!("{} ₹{} {}", crate::i18n::tr(&language(), "Add"), wallet_amount_input().trim(), crate::i18n::tr(&language(), "to Wallet"))}
                                     }
                                 }
-                                if wallet_balance_paise >= 20_000 {
+                                if wallet_balance_paise >= current_consultation_fee_paise {
                                     button {
                                         class: "ml-button ml-button--secondary ml-button--block",
                                         onclick: move |_| {
@@ -5561,7 +5566,7 @@ fn App() -> Element {
                                             selected.set(UserTab::Call);
                                         },
                                         SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 }
-                                        span { {crate::i18n::tr(&language(), "Call a Doctor Now (₹200)")} }
+                                        span { {format!("Call a Doctor Now (₹{:.2})", current_consultation_fee_paise as f64 / 100.0)} }
                                     }
                                 }
                             }
