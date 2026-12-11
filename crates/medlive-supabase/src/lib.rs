@@ -3883,14 +3883,23 @@ impl SupabaseClient {
         Ok((valid_session, parsed))
     }
 
-    pub async fn increment_community_qa_view(&self, question_id: &str) -> Result<(), SupabaseError> {
+    pub async fn increment_community_qa_view(
+        &self,
+        session: &AuthSession,
+        question_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
         let response = self
-            .public_headers(self.http.post(self.rpc_url("increment_community_qa_view")))
+            .authenticated_headers(
+                self.http.post(self.rpc_url("increment_community_qa_view")),
+                &valid_session,
+            )
             .json(&json!({ "p_question_id": question_id }))
             .send()
             .await
             .map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(response).await
+        Self::expect_success(response).await?;
+        Ok(valid_session)
     }
 
     /// Invokes the `delete_my_account()` PostgreSQL RPC on the authenticated Supabase project
