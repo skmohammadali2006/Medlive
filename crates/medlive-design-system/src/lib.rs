@@ -221,14 +221,21 @@ pub fn scroll_carousel_to_js(index: usize, force: bool) -> String {
         if (rc <= 1 || rail.children.length <= rc) return;
         const cloneSlide = rail.children[rc];
         if (!cloneSlide) return;
-        if (rail.scrollLeft >= cloneSlide.offsetLeft - 6) {{
+        const secondClone = rail.children[rc + 1];
+        const firstCloneReached = rail.scrollLeft >= cloneSlide.offsetLeft - 6;
+        const secondCloneReached = secondClone && rail.scrollLeft >= secondClone.offsetLeft - 6;
+        if (firstCloneReached) {{
           clearTimeout(manualWrapTimer);
           manualWrapTimer = setTimeout(() => {{
-            const curClone = rail.children[rc];
-            if (!curClone) return;
-            if (rail.scrollLeft >= curClone.offsetLeft - 6) {{
-              instantReset(rail, 0);
-              rail.dataset.lastIdx = '0';
+            const currentLeft = rail.scrollLeft;
+            const cloneIndex = secondClone && currentLeft >= secondClone.offsetLeft - 6 ? rc + 1 : rc;
+            const realIndex = cloneIndex - rc;
+            const matchingRealSlide = rail.children[realIndex];
+            const reachedClone = rail.children[cloneIndex];
+            if (!matchingRealSlide || !reachedClone) return;
+            if (currentLeft >= reachedClone.offsetLeft - 6) {{
+              instantReset(rail, matchingRealSlide.offsetLeft);
+              rail.dataset.lastIdx = String(realIndex);
             }}
           }}, 240);
         }} else {{
