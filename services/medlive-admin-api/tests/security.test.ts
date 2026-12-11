@@ -748,6 +748,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       {
         title: "Monsoon Fever Clinic",
         cta_label: "Consult Now",
+        cta_action: "call_doctor",
         footer: "Instant audio doctor in 30s",
         tone: "teal",
         is_live: true,
