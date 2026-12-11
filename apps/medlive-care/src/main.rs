@@ -746,6 +746,9 @@ fn App() -> Element {
     let mut signature_upload_error = use_signal(String::new);
     let mut signature_upload_notice = use_signal(String::new);
     let mut active_consultation_id = use_signal(|| None::<String>);
+    let mut doctor_remote_poll_user_id = use_signal(|| None::<String>);
+    let mut doctor_transcript_poll_call_id = use_signal(|| None::<String>);
+    let mut doctor_request_poll_owner = use_signal(|| None::<String>);
     let mut prescription_draft_consultation_id = use_signal(|| None::<String>);
     let mut active_audio_call = use_signal(|| None::<AudioCallSession>);
     let mut audio_call_loading = use_signal(|| false);
@@ -988,17 +991,23 @@ fn App() -> Element {
     // Periodic remote config + custom admin notification polling every 20s for Doctor app.
     use_effect(move || {
         let Some(active_session) = session() else {
-            return;
-        };
-        let Some(c) = client.read().as_ref().cloned() else {
+            doctor_remote_poll_user_id.set(None);
             return;
         };
         let uid = active_session.user.id.clone();
+        if doctor_remote_poll_user_id.peek().as_deref() == Some(uid.as_str()) {
+            return;
+        }
+        doctor_remote_poll_user_id.set(Some(uid.clone()));
+        let Some(c) = client.read().as_ref().cloned() else {
+            doctor_remote_poll_user_id.set(None);
+            return;
+        };
         let (doctor_url, doctor_key) = doctor_endpoint_config();
         spawn(async move {
             loop {
                 futures_timer::Delay::new(std::time::Duration::from_secs(20)).await;
-                if session.peek().is_none() {
+                if session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(uid.as_str()) {
                     break;
                 }
                 if let Some(cfg) = c.get_app_remote_config(&doctor_url, &doctor_key, "medlive_doctor").await {
@@ -1172,6 +1181,7 @@ fn App() -> Element {
 
     use_effect(move || {
         let Some(call) = active_audio_call() else {
+            doctor_transcript_poll_call_id.set(None);
             return;
         };
         let cid = call.consultation_id.clone();
@@ -1187,10 +1197,14 @@ fn App() -> Element {
             if enabled { "true" } else { "false" },
             if enabled { "true" } else { "false" }
         ));
+        let call_id = call.id.clone();
+        if doctor_transcript_poll_call_id.peek().as_deref() == Some(call_id.as_str()) {
+            return;
+        }
+        doctor_transcript_poll_call_id.set(Some(call_id.clone()));
         let doctor_client = client.read().as_ref().cloned();
         let current_session = session();
         let (doctor_url, doctor_key) = doctor_endpoint_config();
-        let call_id = call.id.clone();
         if let (Some(c), Some(mut active_session)) = (doctor_client, current_session) {
             spawn(async move {
                 let mut loc_tick: u32 = 0;
@@ -1251,8 +1265,13 @@ fn App() -> Element {
 
     use_effect(move || {
         let Some(verified_doctor_id) = poll_doctor_id() else {
+            doctor_request_poll_owner.set(None);
             return;
         };
+        if doctor_request_poll_owner.peek().as_deref() == Some(verified_doctor_id.as_str()) {
+            return;
+        }
+        doctor_request_poll_owner.set(Some(verified_doctor_id.clone()));
         spawn(async move {
             loop {
                 if poll_doctor_id.peek().as_deref() != Some(verified_doctor_id.as_str()) {
