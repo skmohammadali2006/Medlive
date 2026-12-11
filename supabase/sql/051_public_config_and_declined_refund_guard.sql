@@ -83,7 +83,15 @@ begin
          offer_expires_at = null
    where request.status = 'declined'
      and request.payment_status = 'paid'
-     and request.updated_at <= now() - interval '2 minutes'
+     and coalesce(
+       (
+         select max(attempt.responded_at)
+           from public.doctor_offer_attempts attempt
+          where attempt.consultation_id = request.id
+            and attempt.state = 'declined'
+       ),
+       request.updated_at
+     ) <= now() - interval '2 minutes'
      and (p_patient_id is null or request.patient_id = p_patient_id)
      and not exists (
        select 1
