@@ -103,11 +103,6 @@ Deno.serve(async (req: Request) => {
     return reply(400, { error: "Only PDF, JPEG and PNG attachments are accepted." });
   }
 
-  const bytes = await readBodyWithLimit(req, MAX_FILE_BYTES);
-  if (!bytes) return reply(413, { error: "Attachments must be smaller than 15 MB." });
-  if (bytes.length === 0) return reply(400, { error: "The attachment file is empty." });
-  if (!validSignature(mimeType, bytes)) return reply(415, { error: "The file contents do not match the selected type." });
-
   const consultationUrl = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
   consultationUrl.searchParams.set("select", "id,patient_id,doctor_id,status");
   consultationUrl.searchParams.set("id", `eq.${consultationId}`);
@@ -123,6 +118,11 @@ Deno.serve(async (req: Request) => {
   const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
   if (!isPatient && !isDoctor) return reply(403, { error: "You are not a participant in this consultation." });
   if (consultation.status !== "in_progress") return reply(409, { error: "Attachments are only available during an active consultation." });
+
+  const bytes = await readBodyWithLimit(req, MAX_FILE_BYTES);
+  if (!bytes) return reply(413, { error: "Attachments must be smaller than 15 MB." });
+  if (bytes.length === 0) return reply(400, { error: "The attachment file is empty." });
+  if (!validSignature(mimeType, bytes)) return reply(415, { error: "The file contents do not match the selected type." });
 
   const objectPath = `${consultationId}/${participant.id}/${Date.now()}-${fileName}`;
   const uploadResponse = await fetch(`${doctorUrl}/storage/v1/object/consultation-attachments/${objectPath}`, {

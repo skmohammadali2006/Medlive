@@ -311,6 +311,19 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       const url = requestUrl(input);
       const method = init?.method ?? "GET";
 
+      if (url.includes("/auth/v1/admin/users/11111111-1111-4111-8111-111111111111")) {
+        return Response.json({
+          id: "11111111-1111-4111-8111-111111111111",
+          email: "doctor-beneficiary@medlive.in",
+          phone: null,
+          created_at: new Date().toISOString(),
+          email_confirmed_at: new Date().toISOString(),
+          phone_confirmed_at: null,
+          last_sign_in_at: null,
+          banned_until: null,
+        });
+      }
+
       if (url.includes("/rest/v1/admin_users")) {
         return Response.json([
           {
@@ -709,9 +722,18 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
         ]);
       }
 
-      if (url.pathname === "/rest/v1/admin_app_configs" && method === "POST") {
+      if (url.pathname === "/rest/v1/rpc/admin_create_active_app_config_version" && method === "POST") {
         captured.adminConfig = bodyObj;
-        return Response.json([{ id: "cfg-2", ...bodyObj }]);
+        return Response.json({
+          id: "cfg-2",
+          app_target: bodyObj.p_app_target,
+          version_num: 2,
+          is_active: true,
+          config: bodyObj.p_config,
+          change_summary: bodyObj.p_change_summary,
+          approval_id: bodyObj.p_approval_id,
+          created_by: bodyObj.p_created_by,
+        });
       }
 
       if (url.pathname === "/rest/v1/app_remote_configs" && method === "POST") {
@@ -756,7 +778,8 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
     );
 
     expect(res.status).toBe(200);
-    expect((captured.adminConfig?.config as { live_banners?: unknown })?.live_banners).toEqual(banners);
+    expect(captured.adminConfig?.p_app_target).toBe("medlive_patient");
+    expect((captured.adminConfig?.p_config as { live_banners?: unknown })?.live_banners).toEqual(banners);
     expect(captured.remoteConfig?.app_target).toBe("medlive_patient");
     expect((captured.remoteConfig?.config as { live_banners?: unknown })?.live_banners).toEqual(banners);
   });

@@ -582,6 +582,14 @@ mod android_bridge {
     }
 
     #[allow(non_snake_case)]
+    pub(super) fn openDocument(
+        plugin: &GeolocationPlugin,
+        document_url: String,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "openDocument", Some(&document_url))
+    }
+
+    #[allow(non_snake_case)]
     pub(super) fn installBackHandler(
         plugin: &GeolocationPlugin,
     ) -> std::result::Result<i32, String> {
@@ -954,6 +962,23 @@ pub fn open_email(email: &str) -> bool {
     #[cfg(not(target_os = "android"))]
     {
         let _ = email;
+        false
+    }
+}
+
+/// Open an HTTPS document in Android's PDF viewer or browser.
+/// Returns false on non-Android platforms so the caller can use the WebView fallback.
+pub fn open_document(url: &str) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(android_bridge::openDocument(&plugin, url.to_string()), Ok(1));
+        }
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = url;
         false
     }
 }

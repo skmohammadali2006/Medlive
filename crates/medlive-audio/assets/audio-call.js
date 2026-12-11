@@ -225,8 +225,13 @@ async function pollSignals() {
         return;
       }
       for (const signal of result.signals || []) {
-        if (Number.isSafeInteger(signal.sequence)) pollCursor = Math.max(pollCursor, signal.sequence);
+        // A signal is acknowledged only after its SDP/ICE handler completes.
+        // On handler failure the current cursor remains unchanged, so the next
+        // poll returns the failed signal for retry instead of losing the call.
         await handleSignal(signal);
+        if (Number.isSafeInteger(signal.sequence)) {
+          pollCursor = Math.max(pollCursor, signal.sequence);
+        }
       }
     } catch (error) {
       emit("warning", { message: error.message || "Audio signaling temporarily unavailable." });
@@ -728,7 +733,7 @@ async function start() {
     emit("status", { status: "requesting-microphone" });
 
     // Explicitly audio-only. The app never requests camera access.
-    localStream = await navigator.mediaDevices.getUserMedia({
+    const acquiredStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
@@ -737,8 +742,16 @@ async function start() {
       video: false,
     });
 
+    // Hang-up can happen while the permission prompt is open. cleanup() may
+    // already have run before getUserMedia resolves, so stop this late stream
+    // here rather than attaching a live microphone to a stopped call.
+    if (stopped) {
+      for (const track of acquiredStream.getTracks()) track.stop();
+      return;
+    }
+    localStream = acquiredStream;
     for (const track of localStream.getAudioTracks()) {
-      track.enabled = true;
+      track.enabled = !isMuted;
     }
 
     if (!Array.isArray(cfg.iceServers) || cfg.iceServers.length === 0) {

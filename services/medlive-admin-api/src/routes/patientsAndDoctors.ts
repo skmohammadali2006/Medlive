@@ -666,7 +666,6 @@ doctorRoutes.patch("/:id", async (c) => {
     years_experience?: number;
     max_concurrent_consultations?: number;
     is_accepting_requests?: boolean;
-    is_online?: boolean;
     bio?: string;
     reason?: string;
   };
@@ -681,8 +680,9 @@ doctorRoutes.patch("/:id", async (c) => {
   if (body.max_concurrent_consultations !== undefined) {
     patch.max_concurrent_consultations = Math.max(1, Math.min(20, Number(body.max_concurrent_consultations)));
   }
-  if (typeof body.is_accepting_requests === "boolean") patch.is_accepting_requests = body.is_accepting_requests;
-  if (typeof body.is_online === "boolean") patch.is_accepting_requests = body.is_online;
+  if (typeof body.is_accepting_requests === "boolean") {
+    patch.is_accepting_requests = body.is_accepting_requests;
+  }
   if (typeof body.bio === "string") patch.bio = body.bio.trim();
 
   const updated = await ctx.clients.doctor.update("doctor_profiles", { id: `eq.${doctorId}` }, patch);
@@ -693,7 +693,7 @@ doctorRoutes.patch("/:id", async (c) => {
     moduleKey: "doctors",
     targetProject: "doctor",
     targetId: doctorId,
-    newValue: { ...patch, is_online: body.is_online },
+    newValue: patch,
     reason,
     ipAddress: ctx.ipAddress,
     result: "success",

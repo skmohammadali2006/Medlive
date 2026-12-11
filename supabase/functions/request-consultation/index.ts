@@ -185,20 +185,34 @@ async function updateTerminalRequestState(
   const attemptUrl = new URL(`${doctorUrl}/rest/v1/doctor_offer_attempts`);
   attemptUrl.searchParams.set("consultation_id", `eq.${requestId}`);
   attemptUrl.searchParams.set("state", "eq.offered");
-  await fetch(attemptUrl, {
+  const attemptResponse = await fetch(attemptUrl, {
     method: "PATCH",
-    headers: adminHeaders(serviceRoleKey),
+    headers: { ...adminHeaders(serviceRoleKey), Prefer: "return=minimal" },
     body: JSON.stringify({ state: targetStatus, responded_at: now }),
   });
+  if (!attemptResponse.ok) {
+    throw new Error(`Could not close the outstanding doctor offer (HTTP ${attemptResponse.status}).`);
+  }
 
   const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
   url.searchParams.set("id", `eq.${requestId}`);
   url.searchParams.set("status", "in.(payment_pending,pending,offered,declined)");
-  await fetch(url, {
+  const terminalResponse = await fetch(url, {
     method: "PATCH",
-    headers: adminHeaders(serviceRoleKey),
+    headers: { ...adminHeaders(serviceRoleKey), Prefer: "return=representation" },
     body: JSON.stringify({ status: targetStatus, offer_expires_at: null }),
   });
+  if (!terminalResponse.ok) {
+    const detail = await terminalResponse.text().catch(() => "");
+    throw new Error(`Consultation ${targetStatus} transition failed (HTTP ${terminalResponse.status})${detail ? `: ${detail.slice(0, 160)}` : ""}.`);
+  }
+  const transitionedRows = await terminalResponse.json().catch(() => []);
+  if (!Array.isArray(transitionedRows) || transitionedRows.length === 0) {
+    const latest = await readConsultation(doctorUrl, serviceRoleKey, requestId);
+    if (!latest || latest.status !== targetStatus) {
+      throw new Error("Consultation state changed before the cancellation or expiry could be applied. Refresh the request and check its payment status.");
+    }
+  }
 
   if (targetStatus === "expired") {
     const expiredRow = await readConsultation(doctorUrl, serviceRoleKey, requestId);
@@ -495,6 +509,19 @@ Deno.serve(async (req: Request) => {
         dispatch_started: false,
       });
     }
+  }
+
+  const declinedSweepResponse = await fetch(`${doctorUrl}/rest/v1/rpc/expire_stale_declined_consultations`, {
+    method: "POST",
+    headers: adminHeaders(serviceRoleKey),
+    body: JSON.stringify({ p_patient_id: user.id, p_stale_minutes: 10 }),
+  });
+  if (!declinedSweepResponse.ok) {
+    const detail = await declinedSweepResponse.text().catch(() => "");
+    console.error("declined consultation refund sweep failed", detail.slice(0, 300));
+    return reply(503, {
+      error: "Consultation billing safety checks are temporarily unavailable. Please try again shortly.",
+    });
   }
 
   const rpcResponse = await fetch(`${doctorUrl}/rest/v1/rpc/create_matched_consultation_request`, {

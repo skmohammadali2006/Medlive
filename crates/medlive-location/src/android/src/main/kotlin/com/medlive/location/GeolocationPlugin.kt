@@ -391,33 +391,60 @@ class GeolocationPlugin(private val activity: Activity) {
     }
   }
 
-  fun openDialer(phoneNumber: String?): Int {
-    val digits = phoneNumber?.trim().orEmpty().filter { it.isDigit() || it == '+' }
-    if (digits.isEmpty()) return 0
+  private fun launchOnUiThreadAndWait(action: () -> Boolean): Boolean {
+    if (Looper.myLooper() == Looper.getMainLooper()) return try { action() } catch (_: Exception) { false }
+    val launched = AtomicBoolean(false)
+    val latch = CountDownLatch(1)
     return try {
       activity.runOnUiThread {
         try {
-          val intent = android.content.Intent(
-            android.content.Intent.ACTION_DIAL,
-            android.net.Uri.parse("tel:$digits")
-          ).apply {
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-          }
-          activity.startActivity(intent)
+          launched.set(action())
         } catch (_: Exception) {
+          launched.set(false)
+        } finally {
+          latch.countDown()
         }
       }
-      1
+      latch.await(5L, TimeUnit.SECONDS) && launched.get()
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      false
     } catch (_: Exception) {
-      0
+      false
     }
+  }
+
+  fun openDialer(phoneNumber: String?): Int {
+    val digits = phoneNumber?.trim().orEmpty().filter { it.isDigit() || it == '+' }
+    if (digits.isEmpty()) return 0
+    val launched = launchOnUiThreadAndWait {
+      if (activity.isFinishing || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) {
+        false
+      } else {
+        val intent = android.content.Intent(
+          android.content.Intent.ACTION_DIAL,
+          android.net.Uri.parse("tel:$digits")
+        ).apply {
+          addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+          activity.startActivity(intent)
+          true
+        } catch (_: Exception) {
+          false
+        }
+      }
+    }
+    return if (launched) 1 else 0
   }
 
   fun openEmail(emailAddress: String?): Int {
     val address = emailAddress?.trim().orEmpty()
     if (address.isEmpty() || !address.contains("@")) return 0
-    return try {
-      activity.runOnUiThread {
+    val launched = launchOnUiThreadAndWait {
+      if (activity.isFinishing || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) {
+        false
+      } else {
         val mailtoUri = android.net.Uri.parse("mailto:$address")
         val sendTo = android.content.Intent(android.content.Intent.ACTION_SENDTO, mailtoUri).apply {
           putExtra(android.content.Intent.EXTRA_EMAIL, arrayOf(address))
@@ -425,17 +452,77 @@ class GeolocationPlugin(private val activity: Activity) {
         }
         try {
           activity.startActivity(sendTo)
+          true
         } catch (_: Exception) {
+          val viewIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, mailtoUri).apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
           try {
-            val viewIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, mailtoUri).apply {
-              addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
             activity.startActivity(viewIntent)
+            true
           } catch (_: Exception) {
+            false
           }
         }
       }
-      1
+    }
+    return if (launched) 1 else 0
+  }
+
+  fun openDocument(documentUrl: String?): Int {
+    val url = documentUrl?.trim().orEmpty()
+    val uri = try { android.net.Uri.parse(url) } catch (_: Exception) { return 0 }
+    if (uri.scheme != "https" || uri.host.isNullOrBlank()) return 0
+
+    fun launchDocumentIntent(): Boolean {
+      if (activity.isFinishing || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) {
+        return false
+      }
+      val pdfIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/pdf")
+        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      try {
+        activity.startActivity(pdfIntent)
+        return true
+      } catch (_: Exception) {
+        // Continue to the browser fallback only when no PDF handler can launch.
+      }
+
+      val browserIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      return try {
+        activity.startActivity(browserIntent)
+        true
+      } catch (_: Exception) {
+        false
+      }
+    }
+
+    // Starting an activity is synchronous when already on Android's UI thread.
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      return if (launchDocumentIntent()) 1 else 0
+    }
+
+    // The Rust bridge is synchronous and runs off the UI thread. Wait for the
+    // UI-thread launch result instead of reporting success when merely queued.
+    val launched = AtomicBoolean(false)
+    val latch = CountDownLatch(1)
+    return try {
+      activity.runOnUiThread {
+        try {
+          launched.set(launchDocumentIntent())
+        } catch (_: Exception) {
+          launched.set(false)
+        } finally {
+          latch.countDown()
+        }
+      }
+      if (latch.await(5L, TimeUnit.SECONDS) && launched.get()) 1 else 0
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      0
     } catch (_: Exception) {
       0
     }
@@ -476,21 +563,7 @@ class GeolocationPlugin(private val activity: Activity) {
     applyHardwareTotalStatic(activity.applicationContext, hardwareTotal)
 
   private fun recordLiveStepDetectorTick(hasStepCounter: Boolean) {
-    if (hasStepCounter) {
-      // Hold detector increments only transiently in memory until TYPE_STEP_COUNTER emits;
-      // never mutate persistent bootCarry so hardware steps are never double-counted.
-      pendingDetectorSteps.incrementAndGet()
-      return
-    }
-    synchronized(stepLock) {
-      val prefs = stepPrefs()
-      val today = todayDateKey()
-      val current = prefs.getLong("today_steps_$today", 0L) + 1L
-      prefs.edit()
-        .putString("baseline_date", today)
-        .putLong("today_steps_$today", current)
-        .apply()
-    }
+    recordLiveStepDetectorTickStatic(activity.applicationContext, hasStepCounter)
   }
 
   private fun ensureContinuousStepListener(sensorManager: SensorManager): SensorEventListener? {
@@ -517,7 +590,7 @@ class GeolocationPlugin(private val activity: Activity) {
             applyHardwareTotalStatic(appCtx, hw)
             pendingReadLatch?.countDown()
           } else if (sType == Sensor.TYPE_STEP_DETECTOR) {
-            recordLiveStepDetectorTick(hasCounter)
+            recordLiveStepDetectorTickStatic(appCtx, hasCounter)
           }
         }
 
@@ -857,7 +930,7 @@ class GeolocationPlugin(private val activity: Activity) {
       val enabled = cfg.optBoolean("enabled", true)
       val hour = cfg.optInt("hour", MedliveWalkReminderReceiver.DEFAULT_HOUR)
       val minute = cfg.optInt("minute", MedliveWalkReminderReceiver.DEFAULT_MINUTE)
-      val goal = cfg.optInt("dailyGoal", 10000)
+      val goal = cfg.optInt("dailyGoal", 6000)
       MedliveWalkReminderReceiver.scheduleDailyReminder(appCtx, enabled, hour, minute, goal)
       MedliveWalkReminderReceiver.readSettingsJson(appCtx)
     } catch (_: Exception) {
@@ -1293,6 +1366,23 @@ class GeolocationPlugin(private val activity: Activity) {
     private val latestHardwareTotal = AtomicLong(-1L)
     private val lastHardwareEventAtMs = AtomicLong(0L)
     private val pendingDetectorSteps = AtomicLong(0L)
+
+    private fun recordLiveStepDetectorTickStatic(appCtx: Context, hasStepCounter: Boolean) {
+      if (hasStepCounter) {
+        // Keep the static listener independent of any Activity-owning plugin instance.
+        pendingDetectorSteps.incrementAndGet()
+        return
+      }
+      synchronized(stepLock) {
+        val prefs = stepPrefsForContext(appCtx)
+        val today = todayDateKeyStatic()
+        val current = prefs.getLong("today_steps_$today", 0L) + 1L
+        prefs.edit()
+          .putString("baseline_date", today)
+          .putLong("today_steps_$today", current)
+          .apply()
+      }
+    }
     @Volatile
     private var sharedStepListener: SensorEventListener? = null
     @Volatile

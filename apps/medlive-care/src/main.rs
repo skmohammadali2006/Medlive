@@ -746,6 +746,12 @@ fn App() -> Element {
     let mut signature_upload_error = use_signal(String::new);
     let mut signature_upload_notice = use_signal(String::new);
     let mut active_consultation_id = use_signal(|| None::<String>);
+    let mut doctor_remote_poll_user_id = use_signal(|| None::<String>);
+    let mut doctor_remote_poll_generation = use_signal(|| 0u64);
+    let mut doctor_transcript_poll_call_id = use_signal(|| None::<String>);
+    let mut doctor_request_poll_owner = use_signal(|| None::<String>);
+    let mut doctor_request_poll_generation = use_signal(|| 0u64);
+    let mut prescription_draft_consultation_id = use_signal(|| None::<String>);
     let mut active_audio_call = use_signal(|| None::<AudioCallSession>);
     let mut audio_call_loading = use_signal(|| false);
     let mut audio_call_status = use_signal(|| "not connected".to_string());
@@ -987,17 +993,31 @@ fn App() -> Element {
     // Periodic remote config + custom admin notification polling every 20s for Doctor app.
     use_effect(move || {
         let Some(active_session) = session() else {
-            return;
-        };
-        let Some(c) = client.read().as_ref().cloned() else {
+            let generation = (*doctor_remote_poll_generation.peek()).wrapping_add(1);
+            doctor_remote_poll_generation.set(generation);
+            doctor_remote_poll_user_id.set(None);
             return;
         };
         let uid = active_session.user.id.clone();
+        // A token refresh for the same clinician must not invalidate or fork
+        // the active remote-config poll loop.
+        if doctor_remote_poll_user_id.peek().as_deref() == Some(uid.as_str()) {
+            return;
+        }
+        let generation = (*doctor_remote_poll_generation.peek()).wrapping_add(1);
+        doctor_remote_poll_generation.set(generation);
+        doctor_remote_poll_user_id.set(Some(uid.clone()));
+        let Some(c) = client.read().as_ref().cloned() else {
+            doctor_remote_poll_user_id.set(None);
+            return;
+        };
         let (doctor_url, doctor_key) = doctor_endpoint_config();
         spawn(async move {
             loop {
                 futures_timer::Delay::new(std::time::Duration::from_secs(20)).await;
-                if session.peek().is_none() {
+                if *doctor_remote_poll_generation.peek() != generation
+                    || session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(uid.as_str())
+                {
                     break;
                 }
                 if let Some(cfg) = c.get_app_remote_config(&doctor_url, &doctor_key, "medlive_doctor").await {
@@ -1014,9 +1034,25 @@ fn App() -> Element {
         error.set(String::new());
     });
 
+    // The unsigned prescription editor belongs to one consultation. Clear it
+    // whenever the clinician changes the patient or exits the active record.
     use_effect(move || {
         let selected_id = active_consultation_id();
-        let active_uid = session().map(|s| s.user.id);
+        if prescription_draft_consultation_id.peek().as_ref() != selected_id.as_ref() {
+            prescription_diagnosis.set(String::new());
+            prescription_medicines.set(String::new());
+            prescription_instructions.set(String::new());
+            prescription_follow_up.set(String::new());
+            rx_med_name.set(String::new());
+            rx_med_dose.set(String::new());
+            rx_med_freq.set("Twice daily".to_string());
+            rx_med_duration.set("3 days".to_string());
+            prescription_draft_consultation_id.set(selected_id);
+        }
+    });
+
+    use_effect(move || {
+        let selected_id = active_consultation_id();
         let Some(active_session) = (*session.peek()).clone() else {
             loaded_doctor_chat_id.set(None);
             clinical_note.set(None);
@@ -1027,9 +1063,6 @@ fn App() -> Element {
             transcript_summary.set(None);
             return;
         };
-        if active_uid.as_deref() != Some(active_session.user.id.as_str()) {
-            return;
-        }
         let active_request_allows_chat = selected_id.as_ref().is_some_and(|id| {
             requests
                 .peek()
@@ -1051,6 +1084,7 @@ fn App() -> Element {
                 if let Some(client) = client {
                     let mut latest_session = active_session.clone();
                     match client.get_active_audio_call(&latest_session, &doctor_url, &doctor_key, &consultation_id).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, call)) => {
                             latest_session = updated_session;
                             let state = call.as_ref().map(|call| {
@@ -1068,6 +1102,7 @@ fn App() -> Element {
                         Err(err) => error.set(err.to_string()),
                     }
                     match client.get_clinical_note(&latest_session, &consultation_id).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, note)) => {
                             latest_session = updated_session;
                             if let Some(note) = note.clone() {
@@ -1086,11 +1121,13 @@ fn App() -> Element {
                         Err(err) => error.set(err.to_string()),
                     }
                     match client.list_consultation_prescriptions(&latest_session, &consultation_id).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, rows)) => {
                             latest_session = updated_session;
                             prescriptions.set(rows);
                             if active_request_allows_chat {
                                 match client.list_consultation_messages(&latest_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                    _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                                     Ok((updated_session, rows)) => {
                                         latest_session = updated_session;
                                         chat_messages.set(rows);
@@ -1105,6 +1142,7 @@ fn App() -> Element {
                         Err(err) => error.set(err.to_string()),
                     }
                     match client.list_consultation_transcript(&latest_session, &doctor_url, &doctor_key, &consultation_id, None).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, segs, summ)) => {
                             latest_session = updated_session;
                             transcript_consultation_id.set(Some(consultation_id.clone()));
@@ -1114,6 +1152,7 @@ fn App() -> Element {
                         Err(_) => {}
                     }
                     match client.get_doctor_patient_context(&latest_session, &consultation_id).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, ctx_res)) => {
                             latest_session = updated_session;
                             if let Some(first) = ctx_res.previous_consultations.first() {
@@ -1152,6 +1191,7 @@ fn App() -> Element {
 
     use_effect(move || {
         let Some(call) = active_audio_call() else {
+            doctor_transcript_poll_call_id.set(None);
             return;
         };
         let cid = call.consultation_id.clone();
@@ -1167,10 +1207,14 @@ fn App() -> Element {
             if enabled { "true" } else { "false" },
             if enabled { "true" } else { "false" }
         ));
+        let call_id = call.id.clone();
+        if doctor_transcript_poll_call_id.peek().as_deref() == Some(call_id.as_str()) {
+            return;
+        }
+        doctor_transcript_poll_call_id.set(Some(call_id.clone()));
         let doctor_client = client.read().as_ref().cloned();
         let current_session = session();
         let (doctor_url, doctor_key) = doctor_endpoint_config();
-        let call_id = call.id.clone();
         if let (Some(c), Some(mut active_session)) = (doctor_client, current_session) {
             spawn(async move {
                 let mut loc_tick: u32 = 0;
@@ -1212,7 +1256,7 @@ fn App() -> Element {
                     if active_audio_call
                         .peek()
                         .as_ref()
-                        .is_none_or(|c| c.consultation_id != cid)
+                        .is_none_or(|c| c.consultation_id != cid || c.id != call_id)
                     {
                         break;
                     }
@@ -1231,11 +1275,24 @@ fn App() -> Element {
 
     use_effect(move || {
         let Some(verified_doctor_id) = poll_doctor_id() else {
+            let generation = (*doctor_request_poll_generation.peek()).wrapping_add(1);
+            doctor_request_poll_generation.set(generation);
+            doctor_request_poll_owner.set(None);
             return;
         };
+        // Do not advance the generation for a token refresh that keeps the
+        // same clinician signed in. The existing polling task owns that user.
+        if doctor_request_poll_owner.peek().as_deref() == Some(verified_doctor_id.as_str()) {
+            return;
+        }
+        let generation = (*doctor_request_poll_generation.peek()).wrapping_add(1);
+        doctor_request_poll_generation.set(generation);
+        doctor_request_poll_owner.set(Some(verified_doctor_id.clone()));
         spawn(async move {
             loop {
-                if poll_doctor_id.peek().as_deref() != Some(verified_doctor_id.as_str()) {
+                if *doctor_request_poll_generation.peek() != generation
+                    || poll_doctor_id.peek().as_deref() != Some(verified_doctor_id.as_str())
+                {
                     break;
                 }
                 let Some(request_client) = client.peek().as_ref().cloned() else {
@@ -2286,6 +2343,7 @@ fn App() -> Element {
                                             match c.upload_doctor_signature(&created_session, &signature_input).await {
                                                 Ok((signature_session, signed_profile)) => {
                                                     profile.set(Some(signed_profile));
+                                                    prescription_signature_file.set(None);
                                                     session.set(Some(signature_session.clone()));
                                                     let s = match c.add_doctor_specialty(&signature_session, &chosen_specialty).await {
                                                         Ok(s) => s,
@@ -5349,6 +5407,10 @@ fn App() -> Element {
                                 chat_input.set(String::new());
                                 clinical_note.set(None);
                                 prescriptions.set(Vec::new());
+                                prescription_signature_file.set(None);
+                                signature_upload_busy.set(false);
+                                signature_upload_error.set(String::new());
+                                signature_upload_notice.set(String::new());
                                 note_subjective.set(String::new());
                                 note_objective.set(String::new());
                                 note_assessment.set(String::new());
@@ -5772,6 +5834,10 @@ fn App() -> Element {
                                                 chat_input.set(String::new());
                                                 clinical_note.set(None);
                                                 prescriptions.set(Vec::new());
+                                                prescription_signature_file.set(None);
+                                                signature_upload_busy.set(false);
+                                                signature_upload_error.set(String::new());
+                                                signature_upload_notice.set(String::new());
                                                 note_subjective.set(String::new());
                                                 note_objective.set(String::new());
                                                 note_assessment.set(String::new());

@@ -266,6 +266,9 @@ pub fn infer_specialty_for_query(query: &str) -> Option<&'static str> {
 fn palette_vars(p: &ClinicalPalette) -> String {
     format!(
         "  --color-accent: {accent};
+  --color-primary: {accent};
+  --color-background-subtle: {background_muted};
+  --color-background-canvas: {background_body};
   --color-accent-hover: {accent_hover};
   --color-accent-muted: {accent_muted};
   --color-on-accent: {on_accent};
@@ -1025,18 +1028,26 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   letter-spacing: -0.01em;
   color: #64748B;
 }}
-[data-theme="dark"] .ml-brand-footer-canvas {{
+@media (prefers-color-scheme: dark) {{
+  .ml-brand-footer-canvas {{
   background: linear-gradient(180deg, #101827 0%, #0B1220 100%);
   border-top-color: rgba(148, 163, 184, 0.14);
+  }}
 }}
-[data-theme="dark"] .ml-footer-bg-art {{
+@media (prefers-color-scheme: dark) {{
+  .ml-footer-bg-art {{
   opacity: 0.14;
+  }}
 }}
-[data-theme="dark"] .ml-footer-hashtag {{
+@media (prefers-color-scheme: dark) {{
+  .ml-footer-hashtag {{
   color: #64748B;
+  }}
 }}
-[data-theme="dark"] .ml-footer-origin-txt {{
+@media (prefers-color-scheme: dark) {{
+  .ml-footer-origin-txt {{
   color: #94A3B8;
+  }}
 }}
 
 /* Ask CareCore AI Topbar Pill & Doctor Tactile Duty Toggle */
@@ -1554,17 +1565,23 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 .ml-ai-send-btn:not(:disabled):active {{
   transform: scale(0.95);
 }}
-[data-theme="dark"] .ml-ai-badge,
-[data-theme="dark"] .ml-ai-bot-brand,
-[data-theme="dark"] .ml-ai-spec-qa {{
+@media (prefers-color-scheme: dark) {{
+.ml-ai-badge,
+.ml-ai-bot-brand,
+.ml-ai-spec-qa {{
   color: #7DD3FC;
 }}
-[data-theme="dark"] .ml-ai-starter-icon {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-ai-starter-icon {{
   background: #1E293B;
   color: #7DD3FC;
 }}
-[data-theme="dark"] .ml-ai-composer-form {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-ai-composer-form {{
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}}
 }}
 
 /* Account / Profile Experience */
@@ -1916,7 +1933,9 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   text-align: center;
 }}
 .ml-trust-chip svg {{ color: #334155; }}
-[data-theme="dark"] .ml-trust-chip svg {{ color: #CBD5E1; }}
+@media (prefers-color-scheme: dark) {{
+.ml-trust-chip svg {{ color: #CBD5E1; }}
+}}
 
 /* Symptom & Concern Grid */
 .ml-triage-grid {{
@@ -2185,12 +2204,16 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   display: inline-flex;
   flex-shrink: 0;
 }}
-[data-theme="dark"] .ml-support-email-icon {{
+@media (prefers-color-scheme: dark) {{
+.ml-support-email-icon {{
   background: #1E293B;
   color: #7DD3FC;
 }}
-[data-theme="dark"] .ml-support-email-addr {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-support-email-addr {{
   color: #7DD3FC;
+}}
 }}
 .ml-profile-detail, .ml-profile-row {{
   display: flex;
@@ -2417,10 +2440,12 @@ input[type="file"] {{
   place-items: center;
   flex-shrink: 0;
 }}
-[data-theme="dark"] .ml-call-icon-orb {{
+@media (prefers-color-scheme: dark) {{
+.ml-call-icon-orb {{
   background: #1E293B;
   border-color: #334155;
   color: #93C5FD;
+}}
 }}
 .ml-call-meta-chip {{
   display: inline-flex;
@@ -2458,8 +2483,10 @@ input[type="file"] {{
 .ml-call-split-cell.is-wallet svg {{
   color: #0B7A47;
 }}
-[data-theme="dark"] .ml-call-split-cell.is-wallet svg {{
+@media (prefers-color-scheme: dark) {{
+.ml-call-split-cell.is-wallet svg {{
   color: #34D399;
+}}
 }}
 .ml-call-split-cell + .ml-call-split-cell {{
   border-left: 1px solid var(--color-border);
@@ -2499,9 +2526,11 @@ input[type="file"] {{
   border: 1px solid color-mix(in srgb, var(--color-error) 28%, var(--color-border));
   color: #C8403A;
 }}
-[data-theme="dark"] .ml-call-control--soft-danger {{
+@media (prefers-color-scheme: dark) {{
+.ml-call-control--soft-danger {{
   background: color-mix(in srgb, var(--color-error) 12%, var(--color-background-surface));
   color: #FCA5A5;
+}}
 }}
 .ml-call-control--danger {{
   background: var(--color-error);
@@ -2676,9 +2705,11 @@ input[type="file"] {{
   place-items: center;
   flex-shrink: 0;
 }}
-[data-theme="dark"] .ml-celebrate-badge {{
+@media (prefers-color-scheme: dark) {{
+.ml-celebrate-badge {{
   background: rgba(16, 185, 129, 0.14);
   color: #34D399;
+}}
 }}
 .ml-celebrate-check {{
   stroke-dasharray: 48;
@@ -2695,8 +2726,10 @@ input[type="file"] {{
   text-transform: uppercase;
   color: #059669;
 }}
-[data-theme="dark"] .ml-celebrate-eyebrow {{
+@media (prefers-color-scheme: dark) {{
+.ml-celebrate-eyebrow {{
   color: #34D399;
+}}
 }}
 .ml-celebrate-title {{
   margin: 2px 0 0;
@@ -2740,8 +2773,10 @@ input[type="file"] {{
   font-variant-numeric: tabular-nums;
   color: #059669;
 }}
-[data-theme="dark"] .ml-celebrate-amount {{
+@media (prefers-color-scheme: dark) {{
+.ml-celebrate-amount {{
   color: #34D399;
+}}
 }}
 .ml-celebrate-balance {{
   font-size: 14.5px;
@@ -2801,13 +2836,17 @@ input[type="file"] {{
   color: var(--color-clinical-indigo);
   border: 1px solid var(--color-border);
 }}
-[data-theme="dark"] .ml-txn-icon.is-credit {{
+@media (prefers-color-scheme: dark) {{
+.ml-txn-icon.is-credit {{
   background: rgba(16, 185, 129, 0.14);
   color: #34D399;
 }}
-[data-theme="dark"] .ml-txn-icon.is-debit {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-txn-icon.is-debit {{
   background: #1E293B;
   color: #93C5FD;
+}}
 }}
 .ml-txn-body {{
   flex: 1;
@@ -2848,8 +2887,10 @@ input[type="file"] {{
 .ml-txn-amt.is-debit {{
   color: var(--color-text-primary);
 }}
-[data-theme="dark"] .ml-txn-amt.is-credit {{
+@media (prefers-color-scheme: dark) {{
+.ml-txn-amt.is-credit {{
   color: #34D399;
+}}
 }}
 .ml-txn-status {{
   display: inline-flex;
@@ -2862,8 +2903,10 @@ input[type="file"] {{
 .ml-txn-status.is-credit {{
   color: #059669;
 }}
-[data-theme="dark"] .ml-txn-status.is-credit {{
+@media (prefers-color-scheme: dark) {{
+.ml-txn-status.is-credit {{
   color: #34D399;
+}}
 }}
 
 /* Chat */
@@ -3044,11 +3087,13 @@ input[type="file"] {{
     radial-gradient(circle at 90% 10%, rgba(190, 29, 60, 0.08) 0%, transparent 38%),
     var(--color-background-canvas);
 }}
-[data-theme="dark"] .ml-auth-shell {{
+@media (prefers-color-scheme: dark) {{
+.ml-auth-shell {{
   background:
     radial-gradient(circle at 14% 4%, rgba(96, 128, 255, 0.16) 0%, transparent 45%),
     radial-gradient(circle at 90% 12%, rgba(225, 29, 72, 0.12) 0%, transparent 38%),
     var(--color-background-canvas);
+}}
 }}
 .ml-auth-main {{
   width: 100%;
@@ -3097,8 +3142,10 @@ input[type="file"] {{
   flex-direction: column;
   gap: 14px;
 }}
-[data-theme="dark"] .ml-auth-card {{
+@media (prefers-color-scheme: dark) {{
+.ml-auth-card {{
   box-shadow: 0 22px 52px rgba(0, 0, 0, 0.36);
+}}
 }}
 .ml-auth-seg {{
   display: grid;
@@ -3125,8 +3172,10 @@ input[type="file"] {{
   color: var(--color-clinical-indigo);
   box-shadow: 0 3px 10px rgba(16, 30, 90, 0.09);
 }}
-[data-theme="dark"] .ml-auth-seg-btn.is-active {{
+@media (prefers-color-scheme: dark) {{
+.ml-auth-seg-btn.is-active {{
   color: var(--color-text-primary);
+}}
 }}
 .ml-auth-input-wrap {{
   display: flex;
@@ -3305,9 +3354,11 @@ input[type="file"] {{
   flex-shrink: 0;
   font-weight: 800;
 }}
-[data-theme="dark"] .ml-auth-feature-icon {{
+@media (prefers-color-scheme: dark) {{
+.ml-auth-feature-icon {{
   background: #1E293B;
   color: #93C5FD;
+}}
 }}
 .ml-auth-feature p {{ margin: 2px 0 0; font-size: 13px; color: var(--color-text-secondary); }}
 .ml-auth-actions {{ display: flex; flex-direction: column; gap: 10px; }}
@@ -3920,49 +3971,69 @@ input[type="file"] {{
   font-weight: 650;
   color: var(--color-clinical-indigo);
 }}
-[data-theme="dark"] .ml-walk-hero {{
+@media (prefers-color-scheme: dark) {{
+.ml-walk-hero {{
   background: linear-gradient(180deg, #162033 0%, #111827 50%);
   border-color: rgba(148, 163, 184, 0.16);
 }}
-[data-theme="dark"] .ml-walk-ring-wrap {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-walk-ring-wrap {{
   background: #0F172A;
 }}
-[data-theme="dark"] .ml-walk-ring-val,
-[data-theme="dark"] .ml-walk-coin-val,
-[data-theme="dark"] .ml-walk-kpi-cell strong {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-walk-ring-val,
+.ml-walk-coin-val,
+.ml-walk-kpi-cell strong {{
   color: #F8FAFC;
 }}
-[data-theme="dark"] .ml-walk-kpi-row,
-[data-theme="dark"] .ml-walk-tooltip,
-[data-theme="dark"] .ml-seg-control {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-walk-kpi-row,
+.ml-walk-tooltip,
+.ml-seg-control {{
   background: #1E293B;
   border-color: rgba(148, 163, 184, 0.18);
 }}
-[data-theme="dark"] .ml-walk-kpi-cell + .ml-walk-kpi-cell {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-walk-kpi-cell + .ml-walk-kpi-cell {{
   border-left-color: rgba(148, 163, 184, 0.16);
 }}
-[data-theme="dark"] .ml-seg-btn.is-active {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-seg-btn.is-active {{
   background: #0F172A;
   color: #FFFFFF;
 }}
-[data-theme="dark"] .ml-walk-eyebrow-row,
-[data-theme="dark"] .ml-walk-quick-chip,
-[data-theme="dark"] .ml-walk-manual-toggle,
-[data-theme="dark"] .ml-walk-date-pill {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-walk-eyebrow-row,
+.ml-walk-quick-chip,
+.ml-walk-manual-toggle,
+.ml-walk-date-pill {{
   background: #1E293B;
   border-color: rgba(148, 163, 184, 0.22);
   color: #E2E8F0;
 }}
-[data-theme="dark"] .ml-walk-date-pill.is-active {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-walk-date-pill.is-active {{
   background: #1E3A5F;
   border-color: #0AA6D8;
 }}
-[data-theme="dark"] .ml-walk-date-pill span {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-walk-date-pill span {{
   color: #38BDF8;
 }}
-[data-theme="dark"] .ml-walk-milestone-track,
-[data-theme="dark"] .ml-walk-day-bar {{
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-walk-milestone-track,
+.ml-walk-day-bar {{
   background: #334155;
+}}
 }}
 
 /* Live Multilingual Audio Transcriber & Conversation Summary */
@@ -4115,9 +4186,15 @@ input[type="file"] {{
   font-size: 12px;
   color: var(--color-text-secondary);
 }}
-[data-theme="dark"] .ml-tx-turn--doctor .ml-tx-role-pill {{ color: #93C5FD; }}
-[data-theme="dark"] .ml-tx-turn--patient .ml-tx-role-pill {{ color: #5EEAD4; }}
-[data-theme="dark"] .ml-tx-summary-card {{ background: rgba(30, 58, 138, 0.18); border-color: rgba(147, 197, 253, 0.22); }}
+@media (prefers-color-scheme: dark) {{
+.ml-tx-turn--doctor .ml-tx-role-pill {{ color: #93C5FD; }}
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-tx-turn--patient .ml-tx-role-pill {{ color: #5EEAD4; }}
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-tx-summary-card {{ background: rgba(30, 58, 138, 0.18); border-color: rgba(147, 197, 253, 0.22); }}
+}}
 
 /* Pull-to-refresh Indicator */
 .ml-ptr-indicator {{
@@ -4431,9 +4508,15 @@ input[type="file"] {{
 .ml-onboarding-shell.is-slide-0 {{ background: #F2F7FC; }}
 .ml-onboarding-shell.is-slide-1 {{ background: #FDF6F2; }}
 .ml-onboarding-shell.is-slide-2 {{ background: #F3F3FD; }}
-[data-theme="dark"] .ml-onboarding-shell.is-slide-0 {{ background: #0E1729; }}
-[data-theme="dark"] .ml-onboarding-shell.is-slide-1 {{ background: #16141F; }}
-[data-theme="dark"] .ml-onboarding-shell.is-slide-2 {{ background: #11152A; }}
+@media (prefers-color-scheme: dark) {{
+.ml-onboarding-shell.is-slide-0 {{ background: #0E1729; }}
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-onboarding-shell.is-slide-1 {{ background: #16141F; }}
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-onboarding-shell.is-slide-2 {{ background: #11152A; }}
+}}
 .ml-onboarding-navrow {{
   display: flex;
   align-items: center;
@@ -4479,8 +4562,10 @@ input[type="file"] {{
   letter-spacing: -0.025em;
   color: var(--color-clinical-indigo);
 }}
-[data-theme="dark"] .ml-onboarding-brandname {{
+@media (prefers-color-scheme: dark) {{
+.ml-onboarding-brandname {{
   color: #E2E8F0;
+}}
 }}
 .ml-onboarding-artstage {{
   width: 100%;
@@ -4585,9 +4670,11 @@ input[type="file"] {{
   background: var(--color-clinical-indigo);
   color: #FFFFFF;
 }}
-[data-theme="dark"] .ml-onboarding-cta {{
+@media (prefers-color-scheme: dark) {{
+.ml-onboarding-cta {{
   background: var(--color-clinical-indigo);
   color: #FFFFFF;
+}}
 }}
 
 .ml-onboarding-header {{

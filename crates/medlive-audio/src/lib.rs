@@ -150,6 +150,9 @@ pub fn launch_audio_client(
                     let value = event.get("status").and_then(Value::as_str).unwrap_or("ended");
                     status.set(value.to_string());
                     muted.set(false);
+                    // The JavaScript call loop has completed. Drop the Eval
+                    // receiver so the per-call Rust task and JS context can end.
+                    break;
                 }
                 "ready" => status.set("audio engine ready".to_string()),
                 _ => {}

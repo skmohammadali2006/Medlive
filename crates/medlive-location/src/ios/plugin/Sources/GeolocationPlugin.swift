@@ -7,6 +7,44 @@ import Foundation
 import Security
 import Dispatch
 
+private final class LocationRequestResult: @unchecked Sendable {
+  let semaphore = DispatchSemaphore(value: 0)
+  private let lock = NSLock()
+  private var completed = false
+  private var value: String?
+  private var managerID: ObjectIdentifier?
+
+  func setManagerID(_ id: ObjectIdentifier) {
+    lock.lock()
+    managerID = id
+    lock.unlock()
+  }
+
+  func getManagerID() -> ObjectIdentifier? {
+    lock.lock()
+    defer { lock.unlock() }
+    return managerID
+  }
+
+  func finish(_ result: String) {
+    lock.lock()
+    guard !completed else {
+      lock.unlock()
+      return
+    }
+    completed = true
+    value = result
+    lock.unlock()
+    semaphore.signal()
+  }
+
+  func getValue() -> String? {
+    lock.lock()
+    defer { lock.unlock() }
+    return value
+  }
+}
+
 /**
  * Simplified GeolocationPlugin for Dioxus that works without Tauri dependencies.
  * This can be shared with Tauri plugins with minimal changes.
@@ -17,7 +55,10 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
   // bridge waits on a worker thread, while this object receives native callbacks
   // on the main queue.
   private var locationManager: CLLocationManager?
-  private var positionCallbacks: [String: (String) -> Void] = [:]
+  // A dedicated one-shot manager and callback per request prevent one
+  // CLLocationManager update from being broadcast to concurrent callers.
+  private var positionManagers: [ObjectIdentifier: CLLocationManager] = [:]
+  private var positionCallbacks: [ObjectIdentifier: (String) -> Void] = [:]
 
   override init() {
     super.init()
@@ -59,9 +100,20 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
       kSecAttrService as String: "com.medlive.auth.session.v1",
       kSecAttrAccount as String: "session"
     ]
-    SecItemDelete(query as CFDictionary)
+    let newData = Data(sessionJson.utf8)
+    let updated = SecItemUpdate(
+      query as CFDictionary,
+      [kSecValueData as String: newData] as CFDictionary
+    )
+    if updated == errSecSuccess {
+      return 1
+    }
+    guard updated == errSecItemNotFound else {
+      return 0
+    }
+
     var attributes = query
-    attributes[kSecValueData as String] = Data(sessionJson.utf8)
+    attributes[kSecValueData as String] = newData
     attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess ? 1 : 0
   }
@@ -92,59 +144,61 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
     let timeoutMs = optionsDict["timeout"] as? Double ?? 10000
     let maximumAgeMs = optionsDict["maximumAge"] as? Double ?? 0
     let timeoutSeconds = min(max(timeoutMs / 1000.0, 1.0), 60.0)
-
-    let callbackId = UUID().uuidString
-    let semaphore = DispatchSemaphore(value: 0)
-    var responseJson: String?
+    let requestResult = LocationRequestResult()
 
     DispatchQueue.main.async {
       guard CLLocationManager.locationServicesEnabled() else {
-        responseJson = self.jsonError("Location services are disabled.")
-        semaphore.signal()
+        requestResult.finish(self.jsonError("Location services are disabled."))
         return
       }
 
-      let manager = self.locationManagerOnMainThread()
       let authorization = CLLocationManager.authorizationStatus()
       guard authorization == .authorizedAlways || authorization == .authorizedWhenInUse else {
-        responseJson = self.jsonError("Location permission is not granted. Allow location access in Settings and try again.")
-        semaphore.signal()
+        requestResult.finish(self.jsonError("Location permission is not granted. Allow location access in Settings and try again."))
         return
       }
 
-      if let lastLocation = manager.location {
-        let ageMs = Date().timeIntervalSince(lastLocation.timestamp) * 1000
+      // Cached readings are immutable snapshots and can be reused safely.
+      if let cachedLocation = self.locationManagerOnMainThread().location {
+        let ageMs = Date().timeIntervalSince(cachedLocation.timestamp) * 1000
         if maximumAgeMs > 0 && ageMs <= maximumAgeMs {
-          responseJson = self.convertLocationToJson(lastLocation)
-          semaphore.signal()
+          requestResult.finish(self.convertLocationToJson(cachedLocation))
           return
         }
       }
 
-      self.positionCallbacks[callbackId] = { result in
-        responseJson = result
-        semaphore.signal()
-      }
-
+      let manager = CLLocationManager()
+      manager.delegate = self
       manager.desiredAccuracy = enableHighAccuracy ? kCLLocationAccuracyBest : kCLLocationAccuracyKilometer
+      let key = ObjectIdentifier(manager)
+      requestResult.setManagerID(key)
+      self.positionManagers[key] = manager
+      self.positionCallbacks[key] = { result in
+        requestResult.finish(result)
+      }
       manager.requestLocation()
 
       DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds + 0.25) {
-        if let callback = self.positionCallbacks.removeValue(forKey: callbackId) {
-          callback(self.jsonError("Location timed out. Check GPS and try again."))
+        guard let callback = self.positionCallbacks.removeValue(forKey: key) else {
+          return
         }
+        self.positionManagers.removeValue(forKey: key)?.delegate = nil
+        callback(self.jsonError("Location timed out. Check GPS and try again."))
       }
     }
 
-    let waitResult = semaphore.wait(timeout: .now() + timeoutSeconds + 2.0)
+    let waitResult = requestResult.semaphore.wait(timeout: .now() + timeoutSeconds + 2.0)
     if waitResult == .timedOut {
       DispatchQueue.main.sync {
-        if let callback = self.positionCallbacks.removeValue(forKey: callbackId) {
+        if let key = requestResult.getManagerID(),
+           let callback = self.positionCallbacks.removeValue(forKey: key) {
+          self.positionManagers.removeValue(forKey: key)?.delegate = nil
           callback(self.jsonError("Location timed out. Check GPS and try again."))
         }
+        requestResult.finish(self.jsonError("Location timed out. Check GPS and try again."))
       }
     }
-    return responseJson ?? self.jsonError("The location request did not return a result.")
+    return requestResult.getValue() ?? self.jsonError("The location request did not return a result.")
   }
   /**
    * Check permissions and return JSON string (called from ObjC/Rust)
@@ -190,40 +244,33 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
   //
 
   public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-    let errorMessage = error.localizedDescription
-
-    // Notify all position callbacks with valid JSON, even when the
-    // native error message contains quotes or other escaped characters.
-    for (_, callback) in self.positionCallbacks {
-      callback(self.jsonError(errorMessage))
-    }
-    self.positionCallbacks.removeAll()
-
+    let key = ObjectIdentifier(manager)
+    let callback = self.positionCallbacks.removeValue(forKey: key)
+    self.positionManagers.removeValue(forKey: key)?.delegate = nil
+    callback?(self.jsonError(error.localizedDescription))
   }
 
   public func locationManager(
     _ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]
   ) {
+    let key = ObjectIdentifier(manager)
+    let callback = self.positionCallbacks.removeValue(forKey: key)
+    self.positionManagers.removeValue(forKey: key)?.delegate = nil
+    guard let callback else { return }
     guard let location = locations.last else {
+      callback(self.jsonError("The location service returned no coordinates."))
       return
     }
-
-    let resultJson = self.convertLocationToJson(location)
-
-    // Notify all position callbacks
-    for (_, callback) in self.positionCallbacks {
-      callback(resultJson)
-    }
-    self.positionCallbacks.removeAll()
-
+    callback(self.convertLocationToJson(location))
   }
 
   public func locationManager(
     _ manager: CLLocationManager, didChangeAuthorization status: CLAuthorizationStatus
   ) {
-    if !self.positionCallbacks.isEmpty,
-       status == .authorizedAlways || status == .authorizedWhenInUse {
-      self.locationManagerOnMainThread().requestLocation()
+    guard status == .authorizedAlways || status == .authorizedWhenInUse else { return }
+    // Retry only managers that were created for an individual pending request.
+    for requestManager in self.positionManagers.values {
+      requestManager.requestLocation()
     }
   }
 

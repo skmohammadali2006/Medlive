@@ -14,6 +14,20 @@ import java.util.Locale
 class MedliveWalkReminderReceiver : BroadcastReceiver() {
 
   override fun onReceive(context: Context, intent: Intent?) {
+    val pendingResult = goAsync()
+    val appContext = context.applicationContext
+    Thread({
+      try {
+        handleReceive(appContext, intent)
+      } catch (_: Exception) {
+        // Broadcast failures must not crash the receiver or strand the pending result.
+      } finally {
+        pendingResult.finish()
+      }
+    }, "MedliveWalkReminderReceiver").start()
+  }
+
+  private fun handleReceive(context: Context, intent: Intent?) {
     val pushPrefs = context.getSharedPreferences(MedliveNotificationTapActivity.PREFS_NAME, Context.MODE_PRIVATE)
     val enabled = pushPrefs.getBoolean(KEY_WALK_REMINDER_ENABLED, true)
     val dailyGoal = pushPrefs.getInt(KEY_WALK_DAILY_GOAL, 6000).coerceIn(1000, 50000)
@@ -71,7 +85,7 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
       deepLink = "walk_earn"
     )
 
-    // Re-arm this exact slot for tomorrow.
+    // Re-arm the user's configured reminder time for tomorrow.
     scheduleSlotAlarm(context, effectiveSlot)
   }
 
@@ -80,8 +94,8 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
     const val KEY_WALK_REMINDER_HOUR = "walk_reminder_hour"
     const val KEY_WALK_REMINDER_MINUTE = "walk_reminder_minute"
     const val KEY_WALK_DAILY_GOAL = "walk_reminder_goal"
-    const val DEFAULT_HOUR = 9
-    const val DEFAULT_MINUTE = 0
+    const val DEFAULT_HOUR = 18
+    const val DEFAULT_MINUTE = 30
     private const val ACTION_WALK_REMINDER = "com.medlive.location.ACTION_WALK_REMINDER"
     private const val ACTION_STEP_MIDNIGHT_SNAPSHOT = "com.medlive.location.ACTION_STEP_MIDNIGHT_SNAPSHOT"
     private const val EXTRA_SLOT_INDEX = "slot_index"
@@ -89,14 +103,9 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
     private const val REQUEST_CODE_BASE = 9421
     private const val REQUEST_CODE_MIDNIGHT_SNAPSHOT = 9440
 
-    // Five high-engagement daily slots spaced cleanly across the day.
-    private val SLOTS = listOf(
-      9 to 0,    // Slot 0: 09:00 AM morning kickoff
-      13 to 15,  // Slot 1: 01:15 PM post-lunch slump
-      17 to 30,  // Slot 2: 05:30 PM chai-break walk
-      20 to 15,  // Slot 3: 08:15 PM dinner digest / prime evening
-      22 to 30,  // Slot 4: 10:30 PM midnight last-call
-    )
+    // One user-configured daily reminder. The configured time is the source of
+    // truth, not five fixed internal notification slots.
+    private val SLOTS = listOf(DEFAULT_HOUR to DEFAULT_MINUTE)
 
     private fun inferClosestSlotIndex(): Int {
       val nowMin = Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
@@ -192,7 +201,9 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
     private fun scheduleSlotAlarm(context: Context, slotIndex: Int) {
       val pushPrefs = context.getSharedPreferences(MedliveNotificationTapActivity.PREFS_NAME, Context.MODE_PRIVATE)
       if (!pushPrefs.getBoolean(KEY_WALK_REMINDER_ENABLED, true)) return
-      val (hour, minute) = SLOTS.getOrNull(slotIndex) ?: return
+      if (slotIndex !in SLOTS.indices) return
+      val hour = pushPrefs.getInt(KEY_WALK_REMINDER_HOUR, DEFAULT_HOUR).coerceIn(0, 23)
+      val minute = pushPrefs.getInt(KEY_WALK_REMINDER_MINUTE, DEFAULT_MINUTE).coerceIn(0, 59)
 
       val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
       val alarmIntent = Intent(context, MedliveWalkReminderReceiver::class.java).apply {

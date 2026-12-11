@@ -1079,7 +1079,7 @@ analyticsRoutes.get("/", async (c) => {
 function safeCsvCell(value: unknown): string {
   let text = value == null ? "" : String(value);
   // Spreadsheet programs may execute formulas in cells beginning with these characters.
-  if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+  if (/^[\u0000-\u0020\uFEFF]*[=+@-]/.test(text)) text = "'" + text;
   return `"${text.replace(/"/g, '""')}"`;
 }
 
@@ -1155,8 +1155,7 @@ async function syncAppConfigToDoctor(
         app_target: `eq.${appTarget}`,
         select: "config",
         limit: "1",
-      })
-      .catch(() => []);
+      });
     preservedNotifications = existingRows[0]?.config?.recent_notifications;
   }
   const safeNotification = (item: unknown): item is Record<string, unknown> =>
@@ -1190,8 +1189,63 @@ async function syncAppConfigToDoctor(
         updated_at: new Date().toISOString(),
       },
       "app_target",
-    )
-    .catch(() => []);
+    );
+}
+
+async function syncAppConfigOrRestore(
+  ctx: {
+    clients: {
+      admin: {
+        rpc: <T>(functionName: string, args: Record<string, unknown>) => Promise<T>;
+      };
+      doctor: {
+        select?: <T>(table: string, query?: Record<string, string>) => Promise<T[]>;
+        upsert: <T>(table: string, payload: Record<string, unknown>, onConflict?: string) => Promise<T[]>;
+      };
+    };
+  },
+  appTarget: string,
+  nextVersion: number,
+  nextConfig: Record<string, unknown>,
+  previous: { version_num: number; config: Record<string, unknown> } | null,
+): Promise<void> {
+  try {
+    await syncAppConfigToDoctor(ctx, appTarget, nextConfig);
+    return;
+  } catch (syncError) {
+    if (!previous) {
+      throw new Error(
+        `Configuration v${nextVersion} was activated in Admin, but Doctor remote configuration sync failed and there was no previous active version to restore. Manual reconciliation is required. ${syncError instanceof Error ? syncError.message : "Unknown sync failure"}`,
+      );
+    }
+
+    try {
+      const restoredRaw = await ctx.clients.admin.rpc<Record<string, unknown> | Record<string, unknown>[]>(
+        "admin_activate_app_config_version",
+        { p_app_target: appTarget, p_version_num: previous.version_num },
+      );
+      const restored = Array.isArray(restoredRaw) ? restoredRaw[0] : restoredRaw;
+      if (!restored || typeof restored.version_num !== "number") {
+        throw new Error("The previous Admin configuration version was not restored.");
+      }
+    } catch (restoreError) {
+      throw new Error(
+        `Doctor remote configuration sync failed for v${nextVersion}, and restoring Admin's previous active version also failed. Manual reconciliation is required. ${restoreError instanceof Error ? restoreError.message : "Unknown restore failure"}`,
+      );
+    }
+
+    try {
+      await syncAppConfigToDoctor(ctx, appTarget, previous.config);
+    } catch (restoreSyncError) {
+      throw new Error(
+        `Admin was rolled back to configuration v${previous.version_num}, but restoring the Doctor remote configuration also failed. Manual reconciliation is required. ${restoreSyncError instanceof Error ? restoreSyncError.message : "Unknown restore sync failure"}`,
+      );
+    }
+
+    throw new Error(
+      `Doctor remote configuration sync failed. Admin was restored to the previous active version v${previous.version_num}; the change was not published. ${syncError instanceof Error ? syncError.message : "Unknown sync failure"}`,
+    );
+  }
 }
 
 configRoutes.get("/", async (c) => {
@@ -1265,33 +1319,43 @@ configRoutes.post("/update", async (c) => {
     targetId: body.app_target,
   });
 
-  const nextVersion = (existing[0]?.version_num ?? 0) + 1;
-  await ctx.clients.admin.update("admin_app_configs", { app_target: `eq.${body.app_target}`, is_active: "eq.true" }, { is_active: false });
-  const inserted = await ctx.clients.admin.insert("admin_app_configs", {
-    app_target: body.app_target,
-    version_num: nextVersion,
-    config: body.config,
-    is_active: true,
-    change_summary: summary,
-    created_by: ctx.identity.admin.id,
-  });
+  const createdRaw = await ctx.clients.admin.rpc<Record<string, unknown> | Record<string, unknown>[]>(
+    "admin_create_active_app_config_version",
+    {
+      p_app_target: body.app_target,
+      p_config: body.config,
+      p_change_summary: summary,
+      p_approval_id: null,
+      p_created_by: ctx.identity.admin.id,
+    },
+  );
+  const created = Array.isArray(createdRaw) ? createdRaw[0] : createdRaw;
+  if (!created || !created.config || typeof created.version_num !== "number") {
+    return c.json({ error: "The configuration could not be activated. The previous active version was preserved." }, 409);
+  }
 
-  await syncAppConfigToDoctor(ctx, body.app_target, body.config);
+  await syncAppConfigOrRestore(
+    ctx,
+    body.app_target,
+    created.version_num,
+    created.config as Record<string, unknown>,
+    active ? { version_num: active.version_num, config: active.config } : null,
+  );
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
     action: "config.version_published",
     moduleKey: "app_config",
     targetProject: "admin",
-    targetId: `${body.app_target}@v${nextVersion}`,
+    targetId: `${body.app_target}@v${created.version_num}`,
     previousValue: active?.config ?? null,
-    newValue: body.config,
+    newValue: created.config as Record<string, unknown>,
     reason: summary,
     ipAddress: ctx.ipAddress,
     result: "success",
   });
 
-  return c.json({ ok: true, version: inserted[0] ?? null });
+  return c.json({ ok: true, version: created });
 });
 
 const PRICING_CONFIG_KEYS = [
@@ -1369,17 +1433,21 @@ configRoutes.post("/rollback", async (c) => {
     targetProject: "admin",
     targetId: body.app_target,
   });
-  const updated = await ctx.clients.admin.update<{ config?: Record<string, unknown> }>(
-    "admin_app_configs",
-    { app_target: `eq.${body.app_target}`, version_num: `eq.${target.version_num}` },
-    { is_active: true },
+  const activatedRaw = await ctx.clients.admin.rpc<Record<string, unknown> | Record<string, unknown>[]>(
+    "admin_activate_app_config_version",
+    { p_app_target: body.app_target, p_version_num: target.version_num },
   );
-  await ctx.clients.admin.update(
-    "admin_app_configs",
-    { app_target: `eq.${body.app_target}`, version_num: `neq.${target.version_num}`, is_active: "eq.true" },
-    { is_active: false },
+  const activated = Array.isArray(activatedRaw) ? activatedRaw[0] : activatedRaw;
+  if (!activated || !activated.config || typeof activated.version_num !== "number") {
+    return c.json({ error: "The requested configuration version could not be activated. The existing active version was preserved." }, 409);
+  }
+  await syncAppConfigOrRestore(
+    ctx,
+    body.app_target,
+    activated.version_num,
+    activated.config as Record<string, unknown>,
+    active ? { version_num: active.version_num, config: active.config } : null,
   );
-  if (updated[0]?.config) await syncAppConfigToDoctor(ctx, body.app_target, updated[0].config);
 
   await recordAuditLog(ctx.clients, {
     admin: ctx.identity.admin,
@@ -1388,13 +1456,13 @@ configRoutes.post("/rollback", async (c) => {
     targetProject: "admin",
     targetId: `${body.app_target}@v${target.version_num}`,
     previousValue: active?.config ?? null,
-    newValue: updated[0]?.config ?? null,
+    newValue: activated.config as Record<string, unknown>,
     reason,
     ipAddress: ctx.ipAddress,
     result: "success",
   });
 
-  return c.json({ ok: true, active: updated[0] ?? null });
+  return c.json({ ok: true, active: activated });
 });
 
 /* ============================================================================
@@ -1849,6 +1917,26 @@ securityRoutes.post("/users/:id/revoke-sessions", async (c) => {
   return c.json({ ok: true, revoked_at: nowIso });
 });
 
+async function assertNotAdminBeneficiary(
+  ctx: AdminRequestContext,
+  project: "patient" | "doctor",
+  beneficiaryId: string,
+  actionLabel: string,
+): Promise<void> {
+  const adminEmail = ctx.identity.admin.email.trim().toLowerCase();
+  if (beneficiaryId === ctx.identity.admin.id) {
+    throw new AuthorizationError(403, `An administrator cannot approve an action that benefits their own ${actionLabel}.`);
+  }
+  const beneficiaryAuth = await ctx.clients[project].getAuthUser(beneficiaryId);
+  const beneficiaryEmail = beneficiaryAuth?.email?.trim().toLowerCase() ?? "";
+  if (!beneficiaryEmail) {
+    throw new AuthorizationError(503, `Could not verify the ${actionLabel} beneficiary identity. The approval was not executed.`);
+  }
+  if (beneficiaryEmail === adminEmail) {
+    throw new AuthorizationError(403, `An administrator cannot approve an action that benefits their own ${actionLabel}.`);
+  }
+}
+
 async function executeApprovedAction(
   ctx: AdminRequestContext,
   approval: ApprovalRequestRecord,
@@ -1896,8 +1984,8 @@ async function executeApprovedAction(
       if (!/^[0-9a-f-]{36}$/i.test(targetId) || !Number.isSafeInteger(signedPaise) || signedPaise === 0) {
         throw new AuthorizationError(400, "A valid target UUID and non-zero integer paise adjustment are required.");
       }
-
       if (ledgerType === "patient_wallet") {
+        await assertNotAdminBeneficiary(ctx, "patient", targetId, "patient wallet");
         const rows = await ctx.clients.doctor.rpc<Array<{
           previous_balance_paise: number;
           balance_after_paise: number;
@@ -1921,6 +2009,7 @@ async function executeApprovedAction(
       if (ledgerType !== "doctor_ledger") {
         throw new AuthorizationError(400, "Unsupported ledger type.");
       }
+      await assertNotAdminBeneficiary(ctx, "doctor", targetId, "doctor ledger");
       const rows = await ctx.clients.doctor.rpc<Array<{
         transaction_id: string;
         doctor_id: string;
@@ -1955,6 +2044,19 @@ async function executeApprovedAction(
       }
 
       if (source === "walk_withdrawal") {
+        const payoutRows = await ctx.clients.patient.select<{
+          id: string;
+          patient_id: string;
+          status: string;
+        }>("patient_walk_withdrawals", {
+          id: `eq.${payoutId}`,
+          select: "id,patient_id,status",
+          limit: "1",
+        });
+        const payout = payoutRows[0];
+        if (!payout) throw new AuthorizationError(404, "Walk & Earn withdrawal was not found.");
+        await assertNotAdminBeneficiary(ctx, "patient", payout.patient_id, "Walk & Earn withdrawal");
+
         const updatedWalk = await ctx.clients.patient.rpc<Record<string, unknown>>(
           "admin_review_patient_walk_withdrawal",
           {
@@ -1985,6 +2087,19 @@ async function executeApprovedAction(
         }
         return { payout_id: payoutId, status: nextStatus, coins_refunded: decision === "reject" };
       }
+
+      const doctorPayoutRows = await ctx.clients.doctor.select<{
+        id: string;
+        doctor_id: string;
+        status: string;
+      }>("doctor_withdrawal_requests", {
+        id: `eq.${payoutId}`,
+        select: "id,doctor_id,status",
+        limit: "1",
+      });
+      const doctorPayout = doctorPayoutRows[0];
+      if (!doctorPayout) throw new AuthorizationError(404, "Doctor withdrawal was not found.");
+      await assertNotAdminBeneficiary(ctx, "doctor", doctorPayout.doctor_id, "doctor withdrawal");
 
       const updatedDoc = await ctx.clients.doctor.rpc<Record<string, unknown>>(
         "admin_review_doctor_withdrawal",
@@ -2158,29 +2273,61 @@ async function executeApprovedAction(
       }
       if (!config) throw new AuthorizationError(400, "Approved pricing configuration is missing.");
 
-      const latest = await ctx.clients.admin.select<{ version_num: number }>("admin_app_configs", {
+      const previousRows = await ctx.clients.admin.select<{
+        version_num: number;
+        config: Record<string, unknown>;
+      }>("admin_app_configs", {
         app_target: `eq.${appTarget}`,
-        select: "version_num",
-        order: "version_num.desc",
+        is_active: "eq.true",
+        select: "version_num,config",
         limit: "1",
       });
-      const nextVer = (latest[0]?.version_num ?? 0) + 1;
-      await ctx.clients.admin.update("admin_app_configs", { app_target: `eq.${appTarget}`, is_active: "eq.true" }, { is_active: false });
-      await ctx.clients.admin.insert("admin_app_configs", {
+      const previousActive = previousRows[0] ?? null;
+
+      const createdRaw = await ctx.clients.admin.rpc<Record<string, unknown> | Record<string, unknown>[]>(
+        "admin_create_active_app_config_version",
+        {
+          p_app_target: appTarget,
+          p_config: config,
+          p_change_summary: changeSummary,
+          p_approval_id: approval.id,
+          p_created_by: approval.requested_by,
+        },
+      );
+      const created = Array.isArray(createdRaw) ? createdRaw[0] : createdRaw;
+      if (!created || !created.config || typeof created.version_num !== "number") {
+        throw new Error("The approved configuration version was not activated.");
+      }
+      await syncAppConfigOrRestore(
+        ctx,
+        appTarget,
+        created.version_num,
+        created.config as Record<string, unknown>,
+        previousActive,
+      );
+      return {
         app_target: appTarget,
-        version_num: nextVer,
-        config,
-        is_active: true,
-        change_summary: changeSummary,
-        approval_id: approval.id,
-        created_by: approval.requested_by,
-      });
-      await syncAppConfigToDoctor(ctx, appTarget, config);
-      return { app_target: appTarget, version_num: nextVer, rolled_back_from_version: p.rollback_version_num ?? null };
+        version_num: created.version_num,
+        rolled_back_from_version: p.rollback_version_num ?? null,
+      };
     }
 
     case "security.team_manage": {
-      const targetAdminId = String(p.target_admin_id ?? approval.target_id);
+      const requestedTargetId = String(p.target_admin_id ?? approval.target_id);
+      const targetAdminId = approval.target_id;
+      if (requestedTargetId !== targetAdminId || approval.target_project !== "admin") {
+        throw new Error("Approved administrator target does not match the approval record.");
+      }
+      const targetRows = await ctx.clients.admin.select<{ id: string; role_key: string }>("admin_users", {
+        id: `eq.${targetAdminId}`,
+        select: "id,role_key",
+        limit: "1",
+      });
+      const targetAdmin = targetRows[0];
+      if (!targetAdmin) throw new Error("The target administrator no longer exists.");
+      if (targetAdmin.role_key === "owner_root") {
+        throw new Error("The Owner / Root Admin account is protected and cannot be demoted, suspended or revoked through staff management.");
+      }
       const nextRoleKey = String(p.new_role_key);
       if (!ADMIN_ROLES.some((role) => role.key === nextRoleKey) || nextRoleKey === "owner_root") {
         throw new Error("Approved staff role is invalid. owner_root cannot be assigned through the staff role workflow.");
@@ -2286,6 +2433,22 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
   }
 
   assertCanDecideApproval(approval, ctx.identity.admin.id);
+  if (approval.target_id === ctx.identity.admin.id) {
+    throw new AuthorizationError(403, "An administrator cannot decide an approval that directly targets their own account.");
+  }
+
+  const approvalPayload = approval.payload && typeof approval.payload === "object"
+    ? approval.payload as Record<string, unknown>
+    : {};
+  const approvalTargetAdminId = typeof approvalPayload.target_admin_id === "string"
+    ? approvalPayload.target_admin_id
+    : approval.target_id;
+  if (
+    ["security.team_manage", "security.override_manage"].includes(approval.action_key) &&
+    approvalTargetAdminId === ctx.identity.admin.id
+  ) {
+    throw new AuthorizationError(403, "An administrator cannot approve an action that changes their own account or permissions.");
+  }
 
   // Verify the co-approver also holds domain authority if action requires specific domain permission (or is owner_root / security_admin for security).
   const actionPerm = approval.action_key as PermissionKey;
@@ -2310,6 +2473,7 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
     {
       id: `eq.${approvalId}`,
       status: "eq.pending",
+      expires_at: `gt.${nowIso}`,
       requested_by: `neq.${ctx.identity.admin.id}`,
     },
     {

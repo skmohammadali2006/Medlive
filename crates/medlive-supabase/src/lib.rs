@@ -7,6 +7,7 @@
 use reqwest::{header, Client, Response, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -34,6 +35,7 @@ pub struct SupabaseClient {
     http: Client,
     base_url: String,
     publishable_key: String,
+    refresh_state: Arc<tokio::sync::Mutex<Option<(String, AuthSession)>>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -349,6 +351,21 @@ pub struct Prescription {
     pub pdf_sha256: Option<String>,
 }
 
+fn deserialize_pdf_availability<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(match value {
+        Value::Bool(available) => available,
+        // Older my-consultations responses returned the private object key.
+        // Treat a non-empty key as availability, but never retain or expose it.
+        Value::String(storage_path) => !storage_path.trim().is_empty(),
+        Value::Null => false,
+        _ => false,
+    })
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatientPrescription {
     pub id: String,
@@ -360,7 +377,12 @@ pub struct PatientPrescription {
     pub status: String,
     pub signed_at: Option<String>,
     pub created_at: Option<String>,
-    pub pdf_storage_path: Option<String>,
+    #[serde(
+        default,
+        alias = "pdf_storage_path",
+        deserialize_with = "deserialize_pdf_availability"
+    )]
+    pub has_pdf: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1169,6 +1191,7 @@ impl SupabaseClient {
             http,
             base_url: base_url.trim().trim_end_matches('/').to_string(),
             publishable_key: publishable_key.trim().to_string(),
+            refresh_state: Arc::new(tokio::sync::Mutex::new(None)),
         })
     }
 
@@ -1412,11 +1435,23 @@ impl SupabaseClient {
 
         // Refresh when expiry is missing or close. A persisted session should
         // never be treated as valid forever just because its expiry was omitted.
-        if session.expires_at.is_none_or(|expiry| expiry <= now + 90) {
-            self.refresh_session(session).await
-        } else {
-            Ok(session.clone())
+        if !session.expires_at.is_none_or(|expiry| expiry <= now + 90) {
+            return Ok(session.clone());
         }
+
+        // Supabase rotates refresh tokens. Concurrent API calls often share the
+        // same expiring session, so they must share one refresh request and its
+        // replacement token rather than racing the one-time refresh token.
+        let mut refresh_state = self.refresh_state.lock().await;
+        if let Some((previous_refresh_token, refreshed_session)) = refresh_state.as_ref() {
+            if previous_refresh_token == &session.refresh_token {
+                return Ok(refreshed_session.clone());
+            }
+        }
+
+        let refreshed_session = self.refresh_session(session).await?;
+        *refresh_state = Some((session.refresh_token.clone(), refreshed_session.clone()));
+        Ok(refreshed_session)
     }
 
     pub async fn request_password_reset(&self, email: &str) -> Result<(), SupabaseError> {
@@ -1567,7 +1602,7 @@ impl SupabaseClient {
         let locality = locality.trim();
         let city = city.trim();
         let state = state.trim();
-        if locality.len() < 2 || city.len() < 2 || state.len() < 2 {
+        if locality.chars().count() < 2 || city.chars().count() < 2 || state.chars().count() < 2 {
             return Err(SupabaseError::Api("Enter a valid locality, city and state.".into()));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
@@ -1592,7 +1627,7 @@ impl SupabaseClient {
         specialty: &str,
     ) -> Result<AuthSession, SupabaseError> {
         let specialty = specialty.trim();
-        if specialty.len() < 2 || specialty.len() > 80 {
+        if specialty.chars().count() < 2 || specialty.chars().count() > 80 {
             return Err(SupabaseError::Api("Enter a valid medical speciality.".into()));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
@@ -3692,7 +3727,7 @@ impl SupabaseClient {
         history: &[CareCoreAiLog],
     ) -> Result<(AuthSession, CareCoreAiLog, bool), SupabaseError> {
         let cleaned = user_prompt.trim();
-        if cleaned.is_empty() || cleaned.len() > 2000 {
+        if cleaned.is_empty() || cleaned.chars().count() > 2000 {
             return Err(SupabaseError::Api("Enter a health question up to 2000 characters.".into()));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
@@ -3782,7 +3817,7 @@ impl SupabaseClient {
         question: &str,
     ) -> Result<CommunityQaQuestion, SupabaseError> {
         let clean_q = question.trim();
-        if clean_q.len() < 10 || clean_q.len() > 600 {
+        if clean_q.chars().count() < 10 || clean_q.chars().count() > 600 {
             return Err(SupabaseError::Api("Question must be between 10 and 600 characters.".into()));
         }
         let valid_session = self.refresh_if_expiring(
@@ -3817,7 +3852,7 @@ impl SupabaseClient {
         answer: &str,
     ) -> Result<(AuthSession, CommunityQaAnswer), SupabaseError> {
         let clean_a = answer.trim();
-        if clean_a.len() < 10 || clean_a.len() > 2500 {
+        if clean_a.chars().count() < 10 || clean_a.chars().count() > 2500 {
             return Err(SupabaseError::Api("Answer must be between 10 and 2500 characters.".into()));
         }
         let valid_session = self.refresh_if_expiring(session).await?;
@@ -3848,14 +3883,23 @@ impl SupabaseClient {
         Ok((valid_session, parsed))
     }
 
-    pub async fn increment_community_qa_view(&self, question_id: &str) -> Result<(), SupabaseError> {
+    pub async fn increment_community_qa_view(
+        &self,
+        session: &AuthSession,
+        question_id: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
         let response = self
-            .public_headers(self.http.post(self.rpc_url("increment_community_qa_view")))
+            .authenticated_headers(
+                self.http.post(self.rpc_url("increment_community_qa_view")),
+                &valid_session,
+            )
             .json(&json!({ "p_question_id": question_id }))
             .send()
             .await
             .map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(response).await
+        Self::expect_success(response).await?;
+        Ok(valid_session)
     }
 
     /// Invokes the `delete_my_account()` PostgreSQL RPC on the authenticated Supabase project
@@ -4227,3 +4271,57 @@ mod tests {
     }
 }
 
+
+
+#[cfg(test)]
+mod patient_prescription_compat_tests {
+    use super::PatientPrescription;
+    use serde_json::json;
+
+    #[test]
+    fn patient_prescription_reads_legacy_storage_path_as_pdf_availability() {
+        let prescription: PatientPrescription = serde_json::from_value(json!({
+            "id": "rx-legacy",
+            "consultation_id": "consultation-1",
+            "diagnosis": null,
+            "medicines": [],
+            "instructions": null,
+            "follow_up_on": null,
+            "status": "signed",
+            "signed_at": null,
+            "created_at": null,
+            "pdf_storage_path": "prescriptions/patient/rx-legacy.pdf"
+        })).expect("legacy prescription payload should deserialize");
+        assert!(prescription.has_pdf);
+    }
+
+    #[test]
+    fn patient_prescription_reads_new_boolean_and_missing_pdf_as_expected() {
+        let with_pdf: PatientPrescription = serde_json::from_value(json!({
+            "id": "rx-current",
+            "consultation_id": "consultation-1",
+            "diagnosis": null,
+            "medicines": [],
+            "instructions": null,
+            "follow_up_on": null,
+            "status": "signed",
+            "signed_at": null,
+            "created_at": null,
+            "has_pdf": true
+        })).expect("current prescription payload should deserialize");
+        assert!(with_pdf.has_pdf);
+
+        let without_pdf: PatientPrescription = serde_json::from_value(json!({
+            "id": "rx-none",
+            "consultation_id": "consultation-1",
+            "diagnosis": null,
+            "medicines": [],
+            "instructions": null,
+            "follow_up_on": null,
+            "status": "signed",
+            "signed_at": null,
+            "created_at": null
+        })).expect("payload without a PDF should deserialize");
+        assert!(!without_pdf.has_pdf);
+    }
+}

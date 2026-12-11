@@ -2,16 +2,47 @@
 
 pub fn normalize_email(value: &str) -> Option<String> {
     let email = value.trim().to_ascii_lowercase();
-    let (local, domain) = email.split_once('@')?;
-    if local.is_empty()
+    if email.is_empty() || email.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    let mut parts = email.split('@');
+    let local = parts.next()?;
+    let domain = parts.next()?;
+    if parts.next().is_some()
+        || local.is_empty()
+        || local.chars().count() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
         || domain.is_empty()
-        || domain.starts_with('.')
-        || domain.ends_with('.')
-        || !domain.contains('.')
-        || email.chars().any(char::is_whitespace)
+        || domain.len() > 253
     {
         return None;
     }
+
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2
+        || labels.iter().any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+        })
+    {
+        return None;
+    }
+
+    // Allow common RFC-style separators in the local part. Unicode letters
+    // and numbers remain valid for internationalized email addresses.
+    if local.chars().any(|ch| {
+        !(ch.is_alphanumeric()
+            || matches!(ch, '.' | '!' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '=' | '?' | '^' | '_' | '`' | '{' | '|' | '}' | '~' | '-'))
+    }) {
+        return None;
+    }
+
     Some(email)
 }
 
@@ -35,9 +66,7 @@ pub fn normalize_phone(value: &str) -> Option<String> {
     let digits: String = input.chars().filter(char::is_ascii_digit).collect();
     match digits.len() {
         10 if !has_plus => Some(format!("+91{digits}")),
-        11 if !has_plus && digits.starts_with('0') => {
-            Some(format!("+91{}", &digits[1..]))
-        }
+        11 if !has_plus && digits.starts_with('0') => Some(format!("+91{}", &digits[1..])),
         8..=15 if has_plus => Some(format!("+{digits}")),
         _ => None,
     }
@@ -103,6 +132,12 @@ mod tests {
     fn rejects_invalid_email() {
         assert_eq!(normalize_email("user@localhost"), None);
         assert_eq!(normalize_email("not-an-email"), None);
+        assert_eq!(normalize_email("a@b@c.com"), None);
+        assert_eq!(normalize_email("a@b..com"), None);
+        assert_eq!(normalize_email("a..b@example.com"), None);
+        assert_eq!(normalize_email(".a@example.com"), None);
+        assert_eq!(normalize_email("a@example-.com"), None);
+        assert_eq!(normalize_email("a@-example.com"), None);
     }
 
     #[test]

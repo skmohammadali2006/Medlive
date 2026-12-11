@@ -27,6 +27,13 @@ const MIME_LIMITS: Record<string, number> = {
   "image/png": 20 * 1024 * 1024,
 };
 const CHAT_LIMIT = 15 * 1024 * 1024;
+
+class ClientRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ClientRequestError";
+  }
+}
 const MEDLIVE_LOGO_PNG_BASE64 = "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";
 
 type Participant = { id: string; role: "patient" | "doctor" };
@@ -193,7 +200,7 @@ function isPatientVaultObjectKey(key: string, patientId: string) {
 
 async function verifyActiveConsultationForDoctor(consultationId: string, doctorId: string) {
   if (!/^[0-9a-f-]{36}$/i.test(consultationId)) {
-    throw new Error("A valid consultation ID is required.");
+    throw new ClientRequestError("A valid consultation ID is required.", 400);
   }
   const rows = await doctorRows("consultation_requests", {
     id: `eq.${consultationId}`,
@@ -203,7 +210,7 @@ async function verifyActiveConsultationForDoctor(consultationId: string, doctorI
   });
   const consultation = rows?.[0];
   if (!consultation) {
-    throw new Error("Consultation not found for this clinician.");
+    throw new ClientRequestError("Consultation not found for this clinician.", 404);
   }
 
   // Access is granted only while this clinician's exact patient call is connected.
@@ -277,18 +284,18 @@ async function patientRows(token: string, method: string, path: string, body?: u
 }
 
 async function requireConsultation(consultationId: string, participant: Participant, allowedStatuses: string[]) {
-  if (!/^[0-9a-f-]{36}$/i.test(consultationId)) throw new Error("A valid consultation ID is required.");
+  if (!/^[0-9a-f-]{36}$/i.test(consultationId)) throw new ClientRequestError("A valid consultation ID is required.", 400);
   const rows = await doctorRows("consultation_requests", {
     select: "id,patient_id,doctor_id,patient_display_name,status,specialty",
     id: `eq.${consultationId}`,
     limit: "1",
   });
   const consultation = rows?.[0];
-  if (!consultation) throw new Error("Consultation not found.");
+  if (!consultation) throw new ClientRequestError("Consultation not found.", 404);
   const isPatient = participant.role === "patient" && consultation.patient_id === participant.id;
   const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
-  if (!isPatient && !isDoctor) throw new Error("You are not a participant in this consultation.");
-  if (!allowedStatuses.includes(consultation.status)) throw new Error("This operation is not available for the consultation's current status.");
+  if (!isPatient && !isDoctor) throw new ClientRequestError("You are not a participant in this consultation.", 403);
+  if (!allowedStatuses.includes(consultation.status)) throw new ClientRequestError("This operation is not available for the consultation's current status.", 409);
   return consultation;
 }
 
@@ -303,8 +310,9 @@ async function signGet(r2: ReturnType<typeof getR2>, key: string) {
 async function verifyUploadedObject(r2: ReturnType<typeof getR2>, key: string, mime: string, maxBytes: number) {
   const head = await r2.client.send(new HeadObjectCommand({ Bucket: r2.bucket, Key: key }));
   const size = head.ContentLength ?? 0;
-  if (size <= 0 || size > maxBytes) throw new Error("The uploaded object is empty or exceeds the allowed size.");
-  if (head.ContentType !== mime) throw new Error("Uploaded content type does not match the requested type.");
+  if (size <= 0) throw new ClientRequestError("The uploaded object is empty.", 400);
+  if (size > maxBytes) throw new ClientRequestError("The uploaded object exceeds the allowed size.", 413);
+  if (head.ContentType !== mime) throw new ClientRequestError("Uploaded content type does not match the requested type.", 415);
   const sample = await r2.client.send(new GetObjectCommand({
     Bucket: r2.bucket,
     Key: key,
@@ -312,7 +320,7 @@ async function verifyUploadedObject(r2: ReturnType<typeof getR2>, key: string, m
   }));
   const bytes = await sample.Body?.transformToByteArray();
   if (!bytes || !fileSignatureMatches(mime, bytes)) {
-    throw new Error("The uploaded file signature does not match PDF, JPEG or PNG.");
+    throw new ClientRequestError("The uploaded file signature does not match PDF, JPEG or PNG.", 415);
   }
   return { size, etag: head.ETag ?? null };
 }
@@ -364,7 +372,7 @@ async function deleteLegacyStorageObject(
 }
 
 async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Participant, prescriptionId: string) {
-  if (participant.role !== "doctor") throw new Error("Only the assigned doctor can issue a prescription.");
+  if (participant.role !== "doctor") throw new ClientRequestError("Only the assigned doctor can issue a prescription.", 403);
   if (!/^[0-9a-f-]{36}$/i.test(prescriptionId)) throw new Error("A valid prescription ID is required.");
 
   const rows = await doctorRows("prescriptions", {
@@ -374,9 +382,9 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     limit: "1",
   });
   const prescription = rows?.[0];
-  if (!prescription) throw new Error("Prescription not found for this doctor.");
+  if (!prescription) throw new ClientRequestError("Prescription not found for this doctor.", 404);
   if (prescription.status === "signed") return prescription;
-  if (prescription.status !== "draft") throw new Error("Only a draft prescription can be issued.");
+  if (prescription.status !== "draft") throw new ClientRequestError("Only a draft prescription can be issued.", 409);
 
   const consultationRows = await doctorRows("consultation_requests", {
     select: "id,patient_id,doctor_id,patient_display_name,patient_locality,status,specialty,symptoms_summary,created_at",
@@ -387,7 +395,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   if (!consultation || consultation.doctor_id !== participant.id ||
       consultation.patient_id !== prescription.patient_id ||
       !["in_progress", "completed"].includes(consultation.status)) {
-    throw new Error("Prescription does not belong to your active or completed consultation.");
+    throw new ClientRequestError("Prescription does not belong to your active or completed consultation.", 403);
   }
 
   // Fetch patient demographics only after confirming this doctor owns the consultation.
@@ -400,15 +408,15 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   });
   const doctor = doctorRowsData?.[0];
   if (!doctor || doctor.verification_status !== "verified") {
-    throw new Error("A verified doctor profile is required to issue a prescription.");
+    throw new ClientRequestError("A verified doctor profile is required to issue a prescription.", 403);
   }
   const signatureKey = typeof doctor.signature_storage_path === "string" ? doctor.signature_storage_path : "";
   if (!signatureKey.startsWith(`doctors/${participant.id}/signatures/`)) {
-    throw new Error("Upload your own PNG or JPG prescription signature in your doctor profile before issuing a prescription.");
+    throw new ClientRequestError("Upload your own PNG or JPG prescription signature in your doctor profile before issuing a prescription.", 400);
   }
 
   const medicines = Array.isArray(prescription.medicines) ? prescription.medicines : [];
-  if (medicines.length === 0) throw new Error("A prescription must contain at least one medicine.");
+  if (medicines.length === 0) throw new ClientRequestError("A prescription must contain at least one medicine.", 400);
 
   const pdf = await PDFDocument.create();
   const prescriptionTextForFonts = [
@@ -425,7 +433,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     prescription.diagnosis,
     prescription.instructions,
     ...medicines.flatMap((item: Record<string, unknown>) => [
-      item.name, item.dose, item.frequency, item.duration,
+      item.name, item.dose, item.route, item.frequency, item.duration, item.instructions,
     ]),
   ].map((value) => String(value ?? "")).join(" ");
   const needsDevanagari = /[\u0900-\u097F]/u.test(prescriptionTextForFonts);
@@ -443,11 +451,11 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     const signatureObject = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: signatureKey }));
     const signatureBytes = await signatureObject.Body?.transformToByteArray();
     if (!signatureBytes || signatureBytes.length === 0 || signatureBytes.length > 2 * 1024 * 1024) {
-      throw new Error("The saved doctor signature image is missing or invalid. Upload it again in your profile.");
+      throw new ClientRequestError("The saved doctor signature image is missing or invalid. Upload it again in your profile.", 400);
     }
     const signatureMime = signatureObject.ContentType ?? "";
     if (!["image/png", "image/jpeg"].includes(signatureMime)) {
-      throw new Error("The saved doctor signature must be a PNG or JPG image.");
+      throw new ClientRequestError("The saved doctor signature must be a PNG or JPG image.", 400);
     }
     signatureImage = signatureMime === "image/png"
       ? await pdf.embedPng(signatureBytes)
@@ -607,7 +615,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       y: 151.25,
       width: watermarkWidth,
       height: watermarkHeight,
-      opacity: 0.13,
+      opacity: 0.045,
     });
 
     // Only the wordmark appears in the top-left, with no icon or website text.
@@ -638,60 +646,27 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
       color: indigo100,
     });
 
-    // Patient demographics are resolved from Patient Supabase at issue time.
-    drawUnicodeText(target, "Patient's Name:", {
-      x: 31, y: pageHeight - 229, size: 11.5, font: bold, color: crimson,
+    // Patient details follow a simple prescription-style reading order.
+    // Keep these as plain text lines rather than a grid or bordered data table.
+    drawUnicodeText(target, `Patient: ${patientName}`, {
+      x: 36, y: pageHeight - 148, size: 10.5, font: bold, color: slate900,
     });
-    drawUnicodeText(target, patientName, {
-      x: 122, y: pageHeight - 229, size: 10.5, font: bold, color: slate900,
+    drawUnicodeText(target, `Date: ${issuedDateLabel}`, {
+      x: 36, y: pageHeight - 166, size: 9, font, color: slate900,
     });
-    target.drawLine({
-      start: { x: 120, y: pageHeight - 237 },
-      end: { x: 405, y: pageHeight - 237 },
-      thickness: 0.65,
-      color: indigo100,
+    drawUnicodeText(target, `Age / DOB: ${patientAgeText}`, {
+      x: 36, y: pageHeight - 183, size: 8.6, font, color: slate900,
     });
-    drawUnicodeText(target, "Date:", {
-      x: 415, y: pageHeight - 229, size: 11.5, font: bold, color: crimson,
-    });
-    drawUnicodeText(target, issuedDateLabel, {
-      x: 463, y: pageHeight - 229, size: 9.3, font: bold, color: slate900,
-    });
-    target.drawLine({
-      start: { x: 462, y: pageHeight - 237 },
-      end: { x: pageWidth - 24, y: pageHeight - 237 },
-      thickness: 0.65,
-      color: indigo100,
-    });
-
-    drawUnicodeText(target, "Address:", {
-      x: 31, y: pageHeight - 265, size: 11.5, font: bold, color: crimson,
-    });
-    drawUnicodeText(target, patientAddress.slice(0, 58), {
-      x: 92, y: pageHeight - 265, size: 8.6, font, color: slate900,
-    });
-    target.drawLine({
-      start: { x: 90, y: pageHeight - 273 },
-      end: { x: 388, y: pageHeight - 273 },
-      thickness: 0.65,
-      color: indigo100,
-    });
-    drawUnicodeText(target, "Age:", {
-      x: 393, y: pageHeight - 265, size: 11.5, font: bold, color: crimson,
-    });
-    drawUnicodeText(target, patientAgeText.slice(0, 29), {
-      x: 433, y: pageHeight - 265, size: 7.3, font, color: slate900,
-    });
-    target.drawLine({
-      start: { x: 432, y: pageHeight - 273 },
-      end: { x: pageWidth - 24, y: pageHeight - 273 },
-      thickness: 0.65,
-      color: indigo100,
+    const addressLines = wrapLines(`Address: ${patientAddress}`, 8.2, pageWidth - 72, false).slice(0, 2);
+    addressLines.forEach((line, index) => {
+      drawUnicodeText(target, line, {
+        x: 36, y: pageHeight - 200 - index * 12, size: 8.2, font, color: slate900,
+      });
     });
 
     if (isContinuation) {
-      drawUnicodeText(target, `CONTINUED PRESCRIPTION | RX-${rxShortId} | ${patientName}`, {
-        x: margin, y: pageHeight - 300, size: 7.2, font: bold, color: crimson,
+      drawUnicodeText(target, `Continued prescription · RX-${rxShortId} · ${patientName}`, {
+        x: margin, y: pageHeight - 240, size: 7.8, font: bold, color: crimson,
       });
     }
   };
@@ -699,155 +674,109 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
 
   const addPage = () => {
     page = pdf.addPage([pageWidth, pageHeight]);
-    y = pageHeight - 156;
     drawPageFrameAndHeader(page, true);
+    y = pageHeight - 258;
   };
 
-  const sectionHeader = (title: string, badge = "", accent = indigo700, pillBg = indigo50) => {
-    if (y < 130) addPage();
-    page.drawRectangle({
-      x: margin, y: y - 7, width: contentWidth, height: 22,
-      color: pillBg, borderColor: border, borderWidth: 0.5,
-    });
-    page.drawRectangle({ x: margin, y: y - 7, width: 4, height: 22, color: accent });
-    drawUnicodeText(page, clean(title).toUpperCase(), { x: margin + 12, y: y + 1, size: 8.2, font: bold, color: accent });
-    if (badge) {
-      const bText = clean(badge);
-      const bWidth = bold.widthOfTextAtSize(bText, 7.2) + 14;
-      page.drawRectangle({
-        x: pageWidth - margin - bWidth - 6, y: y - 3, width: bWidth, height: 14,
-        color: white, borderColor: accent, borderWidth: 0.6,
+  // Render the prescription as a conventional single-column clinical document.
+  // There are no medicine tables, boxed panels, section cards or multi-column content.
+  y = pageHeight - 258;
+
+  const ensureRoom = (height = 16) => {
+    if (y - height < 170) addPage();
+  };
+
+  const drawPlainLines = (
+    value: string,
+    options: { size?: number; strong?: boolean; indent?: number; lineGap?: number; color?: typeof slate900 } = {},
+  ) => {
+    const size = options.size ?? 9.2;
+    const strong = options.strong ?? false;
+    const indent = options.indent ?? 0;
+    const lineGap = options.lineGap ?? 13.5;
+    const color = options.color ?? slate900;
+    const wrapped = wrapLines(value, size, contentWidth - indent, strong);
+    for (const line of wrapped) {
+      ensureRoom(lineGap);
+      drawUnicodeText(page, line, {
+        x: margin + indent,
+        y,
+        size,
+        font: strong ? bold : font,
+        color,
       });
-      drawUnicodeText(page, bText, {
-        x: pageWidth - margin - bWidth + 1, y: y + 1.5, size: 7.2, font: bold, color: accent,
-      });
+      y -= lineGap;
     }
-    y -= 28;
   };
 
-  // Start clinical content beneath the patient name, address, date and age rows.
-  y = pageHeight - 292;
-
-  // Presenting Symptoms + Clinical Diagnosis Card
-  sectionHeader("Clinical Assessment & Diagnosis", "VERIFIED CONSULTATION", crimson, crimson50);
-  const symText = clean(consultation.symptoms_summary || "").trim();
-  const diagLines = wrapLines(prescription.diagnosis || "General Clinical Consultation", 11, contentWidth - 28, true);
-  const symLines = symText ? wrapLines(`Chief Concern: ${symText}`, 8.6, contentWidth - 28, false) : [];
-  const diagBoxH = Math.max(38, diagLines.length * 14.5 + (symLines.length ? symLines.length * 12 + 8 : 0) + 16);
-  if (y - diagBoxH < 92) addPage();
-  page.drawRectangle({
-    x: margin, y: y - diagBoxH + 10, width: contentWidth, height: diagBoxH,
-    color: white, borderColor: border, borderWidth: 0.8,
-  });
-  page.drawRectangle({
-    x: margin, y: y - diagBoxH + 10, width: 3.5, height: diagBoxH, color: crimson,
-  });
-  let diagY = y - 6;
-  for (const dl of diagLines) {
-    drawUnicodeText(page, dl, { x: margin + 14, y: diagY, size: 11, font: bold, color: slate900 });
-    diagY -= 14.5;
-  }
-  if (symLines.length > 0) {
-    diagY -= 4;
-    for (const sl of symLines) {
-      drawUnicodeText(page, sl, { x: margin + 14, y: diagY, size: 8.6, font: italic, color: muted });
-      diagY -= 12;
-    }
-  }
-  y -= diagBoxH + 10;
-
-  // Structured Medication Table with Rx badge
-  sectionHeader(
-    "Rx - Prescribed Medications",
-    `${medicines.length} ${medicines.length === 1 ? "MEDICINE" : "MEDICINES"}`,
-    indigo700,
-    indigo50,
-  );
-  const colIdx = margin + 10;
-  const colMed = margin + 34;
-  const colDose = margin + 216;
-  const colFreq = margin + 314;
-  const colDur = margin + 436;
-  const medW = 174;
-  const doseW = 90;
-  const freqW = 114;
-  const durW = contentWidth - 442;
-
-  const drawMedTableHeader = () => {
-    page.drawRectangle({ x: margin, y: y - 7, width: contentWidth, height: 22, color: slate900 });
-    drawUnicodeText(page, "#", { x: colIdx + 2, y: y + 0.5, size: 7.4, font: bold, color: white });
-    drawUnicodeText(page, "MEDICINE / FORMULATION", { x: colMed, y: y + 0.5, size: 7.4, font: bold, color: white });
-    drawUnicodeText(page, "DOSAGE", { x: colDose, y: y + 0.5, size: 7.4, font: bold, color: white });
-    drawUnicodeText(page, "FREQUENCY / TIMING", { x: colFreq, y: y + 0.5, size: 7.4, font: bold, color: white });
-    drawUnicodeText(page, "DURATION", { x: colDur, y: y + 0.5, size: 7.4, font: bold, color: white });
-    y -= 9;
+  const drawLabeledText = (label: string, value: string, size = 9.2) => {
+    const safeValue = clean(value).trim();
+    if (!safeValue) return;
+    drawPlainLines(`${label}: ${safeValue}`, { size, lineGap: 14 });
   };
 
-  if (y < 120) addPage();
-  drawMedTableHeader();
+  const diagnosis = clean(prescription.diagnosis || "General Clinical Consultation").trim();
+  drawLabeledText("Diagnosis", diagnosis, 10.2);
+  const symptoms = clean(consultation.symptoms_summary || "").trim();
+  if (symptoms) drawLabeledText("Presenting concern", symptoms, 8.8);
+  y -= 12;
+
+  ensureRoom(26);
+  drawUnicodeText(page, "Rx", {
+    x: margin,
+    y,
+    size: 17,
+    font: bold,
+    color: crimson,
+  });
+  y -= 27;
+
+  if (medicines.length === 0) {
+    drawPlainLines("No medicines specified.", { size: 9.4 });
+  }
 
   for (let i = 0; i < medicines.length; i++) {
     const item = medicines[i] ?? {};
-    const nameLines = wrapLines(item.name || "Medicine", 9.6, medW, true);
-    const doseLines = wrapLines(item.dose || "-", 8.8, doseW, false);
-    const freqLines = wrapLines(item.frequency || "-", 8.8, freqW, false);
-    const durLines = wrapLines(item.duration || "-", 8.8, Math.max(55, durW), false);
-    const maxRows = Math.max(nameLines.length, doseLines.length, freqLines.length, durLines.length);
-    const rowHeight = Math.max(32, 16 + maxRows * 12.5);
-    if (y - rowHeight < 92) {
-      addPage();
-      drawMedTableHeader();
+    const name = clean(item.name || "Medicine").trim();
+    const detailParts = [
+      item.dose ? `Dose: ${clean(item.dose)}` : "",
+      item.route ? `Route: ${clean(item.route)}` : "",
+      item.frequency ? `Frequency: ${clean(item.frequency)}` : "",
+      item.duration ? `Duration: ${clean(item.duration)}` : "",
+    ].filter(Boolean);
+    const additional = item.instructions ? clean(item.instructions).trim() : "";
+
+    drawPlainLines(`${i + 1}. ${name}`, {
+      size: 10,
+      strong: true,
+      lineGap: 14,
+    });
+    if (detailParts.length > 0) {
+      drawPlainLines(detailParts.join(" · "), {
+        size: 8.8,
+        indent: 16,
+        lineGap: 12.5,
+      });
     }
-
-    page.drawRectangle({
-      x: margin, y: y - rowHeight, width: contentWidth, height: rowHeight,
-      color: i % 2 === 0 ? white : zebra,
-      borderColor: border, borderWidth: 0.6,
-    });
-    page.drawCircle({ x: colIdx + 6, y: y - 16, size: 7.5, color: indigo700 });
-    drawUnicodeText(page, String(i + 1), {
-      x: colIdx + (i + 1 >= 10 ? 2.2 : 3.8), y: y - 18.5, size: 7, font: bold, color: white,
-    });
-
-    const ry = y - 16;
-    nameLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colMed, y: ry - idx * 12.2, size: 9.6, font: bold, color: slate900 }));
-    doseLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colDose, y: ry - idx * 12.2, size: 8.8, font, color: slate900 }));
-    freqLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colFreq, y: ry - idx * 12.2, size: 8.8, font, color: slate900 }));
-    durLines.forEach((ln, idx) => drawUnicodeText(page, ln, { x: colDur, y: ry - idx * 12.2, size: 8.8, font: bold, color: indigo700 }));
-
-    y -= rowHeight;
+    if (additional) {
+      drawPlainLines(additional, {
+        size: 8.6,
+        indent: 16,
+        lineGap: 12.5,
+      });
+    }
+    y -= 7;
   }
-  y -= 18;
 
   if (prescription.instructions) {
-    sectionHeader("Clinical Advice & Care Instructions", "PATIENT GUIDANCE", teal700, teal50);
-    const instLines = wrapLines(prescription.instructions, 9.4, contentWidth - 26, false);
-    const instH = Math.max(34, instLines.length * 13.5 + 16);
-    if (y - instH < 92) addPage();
-    page.drawRectangle({
-      x: margin, y: y - instH + 10, width: contentWidth, height: instH,
-      color: paperSoft, borderColor: border, borderWidth: 0.7,
-    });
-    let iy = y - 6;
-    for (const il of instLines) {
-      drawUnicodeText(page, il, { x: margin + 12, y: iy, size: 9.4, font, color: slate900 });
-      iy -= 13.5;
-    }
-    y -= instH + 8;
+    y -= 3;
+    drawLabeledText("Advice", String(prescription.instructions), 9);
+    y -= 7;
   }
 
   if (prescription.follow_up_on) {
-    if (y < 130) addPage();
-    page.drawRectangle({
-      x: margin, y: y - 34, width: contentWidth, height: 34,
-      color: amber50, borderColor: rgb(0.95, 0.78, 0.45), borderWidth: 0.8,
-    });
-    page.drawRectangle({ x: margin, y: y - 34, width: 4, height: 34, color: amber700 });
-    drawUnicodeText(page, "SCHEDULED FOLLOW-UP REVIEW", { x: margin + 14, y: y - 14, size: 7.2, font: bold, color: amber700 });
-    drawUnicodeText(page, `Recommended follow-up consultation on: ${clean(prescription.follow_up_on)}`, {
-      x: margin + 14, y: y - 27, size: 9.8, font: bold, color: slate900,
-    });
-    y -= 48;
+    drawLabeledText("Follow-up", String(prescription.follow_up_on), 9);
+    y -= 7;
   }
 
   // Keep the signature in the lower-right template position on the final page.
@@ -1065,7 +994,7 @@ Deno.serve(async (req: Request) => {
         });
         if (!currentRows?.[0]) {
           await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
-          throw new Error("Complete your professional profile before uploading a prescription signature.");
+          throw new ClientRequestError("Complete your professional profile before uploading a prescription signature.", 409);
         }
         const previousKey = currentRows[0].signature_storage_path as string | null;
         const result = await fetch(
@@ -1723,13 +1652,16 @@ Deno.serve(async (req: Request) => {
         error: "Doctor project server credentials are not available.",
       });
     }
-    console.error("r2-files request failed", {
+    if (error instanceof ClientRequestError) {
+      return response(error.status, { error: error.message });
+    }
+    console.error("r2-files internal failure", {
+      error_name: error instanceof Error ? error.name : "UnknownError",
       message,
     });
-    const clientValidation =
-      /required|invalid|not found|not allowed|Only the assigned|Only a draft|must contain|must be|must have|does not belong|already|expired|not available|upload your own/i.test(message);
-    return response(clientValidation ? 400 : 500, {
-      error: clientValidation ? message : "Private file service is temporarily unavailable.",
+    return response(500, {
+      code: "PRIVATE_FILE_SERVICE_UNAVAILABLE",
+      error: "Private file service is temporarily unavailable.",
     });
   }
 });

@@ -7,9 +7,11 @@ The **Medlive Admin Control Center** sits behind **Cloudflare Access (Zero-Trust
 ## 1. Admin Control Plane Supabase Setup (3rd Project)
 
 1. Create a new Supabase project dedicated strictly to platform governance (separate from Patient `psfbuzkgbvusqmiogrmt` and Doctor `tmnweivuerlpjypoddsd`).
-2. Open the **SQL Editor** in the new Admin Supabase project and run:
+2. Open the **SQL Editor** in the new Admin Supabase project and run these files in order:
    - `supabase/admin-sql/001_admin_control_plane.sql` (schema, two-person no-self-approve constraint, append-only audit log trigger, strict RLS revoking `anon` & `authenticated`).
    - `supabase/admin-sql/002_admin_seed_roles_and_config.sql` (all 11 roles, 34 permissions, default matrix, initial versioned remote configs, Walk&Earn v1 rules, and CareCore AI v1 prompt).
+   - `supabase/admin-sql/003_admin_auth_security_hardening.sql` (Admin Auth and session hardening).
+   - `supabase/admin-sql/004_admin_atomic_config_activation.sql` (transaction-locked configuration version publish and rollback RPCs. Required by the updated Admin API Worker before configuration changes or rollbacks can run).
 3. Bootstrap the first `owner_root` administrator row (replacing `<OWNER_EMAIL>` and `<OWNER_NAME>`):
 
 ```sql
@@ -18,6 +20,16 @@ values ('<OWNER_EMAIL>', '<OWNER_NAME>', 'owner_root', 'active', true, true);
 ```
 
 ---
+
+## 1A. Doctor Supabase hardening migrations required by current workflows
+
+Apply these migrations to the dedicated **Medlive Doctor Supabase project**, after the existing migrations through `050_doctor_consultation_admin_finance_hardening.sql`, in numeric order:
+
+- `051_public_config_and_declined_refund_guard.sql` removes targeted notifications from anonymously readable remote configuration and expires stale declined prepaid consultations so the existing idempotent refund trigger can return the exact debit.
+- `052_community_qa_view_rate_limit.sql` changes Community Q&A view counting to authenticated, once-per-user-per-question-per-day increments.
+- `053_filter_deactivated_doctors_from_search.sql` excludes deactivated doctor accounts from nearby patient search.
+
+These migrations are source files in the repository. A GitHub commit does not apply them to the hosted Supabase project. Run them in the Doctor project's SQL Editor, inspect the results, and verify the affected RPCs before deploying the updated Worker or mobile apps.
 
 ## 2. Cloudflare Access & Passkey Policy
 

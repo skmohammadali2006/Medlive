@@ -341,16 +341,33 @@ fn open_patient_consultation_detail(
                 .await
             {
                 Ok((updated_session, detail)) => {
+                    if selected_detail_id.peek().as_deref() != Some(consultation_id.as_str()) {
+                        return;
+                    }
                     session.set(Some(updated_session));
                     consultation_detail.set(Some(detail));
                 }
-                Err(err) => detail_error.set(Some(err.to_string())),
+                Err(err) => {
+                    if selected_detail_id.peek().as_deref() != Some(consultation_id.as_str()) {
+                        return;
+                    }
+                    detail_error.set(Some(err.to_string()));
+                }
             }
         } else {
             detail_error.set(Some("Sign in again to view full consultation records.".to_string()));
         }
         detail_loading.set(false);
     });
+}
+
+fn open_patient_document_url(url: &str) {
+    if medlive_location::open_document(url) {
+        return;
+    }
+    if let Ok(url_literal) = serde_json::to_string(url) {
+        document::eval(&format!("window.location.assign({url_literal});"));
+    }
 }
 
 fn format_doctor_ringing_label(doctor: Option<&MatchedDoctorSummary>) -> String {
@@ -651,7 +668,14 @@ fn App() -> Element {
     let mut concern_group = use_signal(|| "general".to_string());
     let mut health_section = use_signal(|| "records".to_string());
     let mut home_banner_idx = use_signal(|| 0usize);
+    let mut patient_remote_poll_user_id = use_signal(|| None::<String>);
+    let mut patient_remote_poll_generation = use_signal(|| 0u64);
+    let mut patient_activity_poll_user_id = use_signal(|| None::<String>);
+    let mut patient_activity_poll_generation = use_signal(|| 0u64);
+    let mut patient_walk_poll_generation = use_signal(|| 0u64);
+    let mut patient_transcript_poll_call_id = use_signal(|| None::<String>);
     let mut live_call_request_id = use_signal(|| None::<String>);
+    let mut live_call_cancelling = use_signal(|| false);
     let mut live_call_stage = use_signal(|| None::<String>);
     let mut matched_doctor_preview = use_signal(|| None::<MatchedDoctorSummary>);
     let mut health_record_title = use_signal(String::new);
@@ -684,6 +708,9 @@ fn App() -> Element {
     let mut consultation_detail_loading = use_signal(|| false);
     let mut consultation_detail_error = use_signal(|| None::<String>);
     let mut detail_pdf_url = use_signal(|| None::<String>);
+    let mut consultation_detail_prescription_opening_ids = use_signal(Vec::<String>::new);
+    let mut health_vault_prescription_opening_ids = use_signal(Vec::<String>::new);
+    let mut patient_completed_celebration = use_signal(|| None::<String>);
     let mut chat_messages = use_signal(Vec::<ConsultationMessage>::new);
     let mut chat_input = use_signal(String::new);
     let mut chat_loading = use_signal(|| false);
@@ -779,11 +806,23 @@ fn App() -> Element {
                             screen.set(Screen::CompleteProfile);
                         }
                         Err(err) => {
-                            if !has_cached_profile || is_patient_auth_invalid(&err) {
+                            if is_patient_auth_invalid(&err) {
                                 profile.set(None);
                                 session.set(None);
                                 screen.set(Screen::Welcome);
                                 let _ = SecureSessionStore::clear_async().await;
+                            } else {
+                                // Network, DNS, and transient server failures are not
+                                // evidence that the refresh token is invalid. Preserve the
+                                // persisted session and any cached profile for a retry.
+                                session.set(Some(saved_session.clone()));
+                                if has_cached_profile {
+                                    screen.set(Screen::Main);
+                                    selected.set(UserTab::Home);
+                                } else {
+                                    screen.set(Screen::CompleteProfile);
+                                }
+                                error.set(Some(format!("Could not refresh your saved session. Check your connection and retry. {err}")));
                             }
                         }
                     }
@@ -940,20 +979,38 @@ fn App() -> Element {
     // Periodic remote config + custom admin notification polling every 20s while patient workspace is active.
     use_effect(move || {
         if screen() != Screen::Main {
+            let generation = (*patient_remote_poll_generation.peek()).wrapping_add(1);
+            patient_remote_poll_generation.set(generation);
+            patient_remote_poll_user_id.set(None);
             return;
         }
         let Some(active_session) = session() else {
-            return;
-        };
-        let Some(client) = api.read().as_ref().ok().cloned() else {
+            let generation = (*patient_remote_poll_generation.peek()).wrapping_add(1);
+            patient_remote_poll_generation.set(generation);
+            patient_remote_poll_user_id.set(None);
             return;
         };
         let user_id = active_session.user.id.clone();
+        // A token refresh for the same user must not invalidate the running
+        // poll loop. Only user or workspace changes create a new generation.
+        if patient_remote_poll_user_id.peek().as_deref() == Some(user_id.as_str()) {
+            return;
+        }
+        let generation = (*patient_remote_poll_generation.peek()).wrapping_add(1);
+        patient_remote_poll_generation.set(generation);
+        patient_remote_poll_user_id.set(Some(user_id.clone()));
+        let Some(client) = api.read().as_ref().ok().cloned() else {
+            patient_remote_poll_user_id.set(None);
+            return;
+        };
         let (doctor_url, doctor_key) = doctor_endpoint_config();
         spawn(async move {
             loop {
                 futures_timer::Delay::new(std::time::Duration::from_secs(20)).await;
-                if screen() != Screen::Main {
+                if *patient_remote_poll_generation.peek() != generation
+                    || screen() != Screen::Main
+                    || session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(user_id.as_str())
+                {
                     break;
                 }
                 if let Some(cfg) = client.get_app_remote_config(&doctor_url, &doctor_key, "medlive_patient").await {
@@ -1043,6 +1100,8 @@ fn App() -> Element {
 
     // Continuous hardware step reading & silent automatic Walk&Earn sync while workspace is open.
     use_effect(move || {
+        let generation = (*patient_walk_poll_generation.peek()).wrapping_add(1);
+        patient_walk_poll_generation.set(generation);
         if screen() != Screen::Main {
             return;
         }
@@ -1081,7 +1140,7 @@ fn App() -> Element {
             let mut tick = 0u32;
             loop {
                 futures_timer::Delay::new(std::time::Duration::from_millis(2500)).await;
-                if *screen.peek() != Screen::Main {
+                if *patient_walk_poll_generation.peek() != generation || *screen.peek() != Screen::Main {
                     break;
                 }
                 tick = tick.wrapping_add(1);
@@ -1154,16 +1213,39 @@ fn App() -> Element {
     });
 
     use_effect(move || {
-        if selected() != UserTab::Activity { return; }
+        if selected() != UserTab::Activity {
+            let generation = (*patient_activity_poll_generation.peek()).wrapping_add(1);
+            patient_activity_poll_generation.set(generation);
+            patient_activity_poll_user_id.set(None);
+            return;
+        }
+        let Some(current_session) = session() else {
+            let generation = (*patient_activity_poll_generation.peek()).wrapping_add(1);
+            patient_activity_poll_generation.set(generation);
+            patient_activity_poll_user_id.set(None);
+            return;
+        };
+        let user_id = current_session.user.id.clone();
+        // Keep the existing activity loop alive when only auth tokens rotate.
+        if patient_activity_poll_user_id.peek().as_deref() == Some(user_id.as_str()) {
+            return;
+        }
+        let generation = (*patient_activity_poll_generation.peek()).wrapping_add(1);
+        patient_activity_poll_generation.set(generation);
+        patient_activity_poll_user_id.set(Some(user_id.clone()));
         let patient_client = api.read().as_ref().ok().cloned();
-        let current_session = session();
         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
         let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-        if let (Some(client), Some(mut active_session)) = (patient_client,current_session) {
+        if let (Some(client), Some(mut active_session)) = (patient_client, Some(current_session)) {
             spawn(async move {
                 loop {
                     futures_timer::Delay::new(std::time::Duration::from_secs(3)).await;
-                    if selected() != UserTab::Activity { break; }
+                    if *patient_activity_poll_generation.peek() != generation
+                        || selected() != UserTab::Activity
+                        || session.peek().as_ref().map(|current| current.user.id.as_str()) != Some(user_id.as_str())
+                    {
+                        break;
+                    }
                     match client.list_patient_consultations(&active_session,&doctor_url,&doctor_key).await {
                         Ok((updated_session,rows)) => {
                             if updated_session.access_token != active_session.access_token {
@@ -1182,6 +1264,7 @@ fn App() -> Element {
 
     use_effect(move || {
         let Some(call) = active_audio_call() else {
+            patient_transcript_poll_call_id.set(None);
             return;
         };
         let cid = call.consultation_id.clone();
@@ -1197,10 +1280,14 @@ fn App() -> Element {
             if enabled { "true" } else { "false" },
             if enabled { "true" } else { "false" }
         ));
+        let call_id = call.id.clone();
+        if patient_transcript_poll_call_id.peek().as_deref() == Some(call_id.as_str()) {
+            return;
+        }
+        patient_transcript_poll_call_id.set(Some(call_id.clone()));
         let patient_client = api.read().as_ref().ok().cloned();
         let current_session = session();
         let (doctor_url, doctor_key) = doctor_endpoint_config();
-        let call_id = call.id.clone();
         if let (Some(client), Some(mut active_session)) = (patient_client, current_session) {
             spawn(async move {
                 let mut loc_tick: u32 = 0;
@@ -1242,7 +1329,7 @@ fn App() -> Element {
                     if active_audio_call
                         .peek()
                         .as_ref()
-                        .is_none_or(|c| c.consultation_id != cid)
+                        .is_none_or(|c| c.consultation_id != cid || c.id != call_id)
                     {
                         break;
                     }
@@ -1385,6 +1472,9 @@ fn App() -> Element {
                             }
 
                             let cid = push.consultation_id.trim().to_string();
+                            if push.notification_type == "consultation_completed" && !cid.is_empty() {
+                                patient_completed_celebration.set(Some(cid.clone()));
+                            }
                             let active_chat = selected_chat_id.peek().clone();
                             let should_navigate = push.tapped || push.notification_type == "incoming_call";
                             if !cid.is_empty() {
@@ -2588,31 +2678,64 @@ fn App() -> Element {
                     button {
                         class: "ml-call-control ml-call-control--soft-danger",
                         style: "width:100%;",
+                        disabled: live_call_cancelling(),
                         onclick: move |_| {
                             let client = api.peek().as_ref().ok().cloned();
                             let active_session = session.peek().clone();
                             let consultation_id = active_req_id.clone();
                             let (doctor_url, doctor_key) = doctor_endpoint_config();
-                            let cancelled_msg = crate::i18n::tr(&language(), "Live call request cancelled. ₹200 refunded to your MedLive Wallet.").to_string();
-                            live_call_request_id.set(None);
-                            live_call_stage.set(None);
-                            matched_doctor_preview.set(None);
+                            live_call_cancelling.set(true);
+                            error.set(None);
                             spawn(async move {
-                                if let (Some(client), Some(active_session)) = (client, active_session) {
-                                    if let Ok((updated_session, _refunded_bal)) = client.cancel_consultation_request(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                let Some(client) = client else {
+                                    error.set(Some("The consultation service is not configured.".to_string()));
+                                    live_call_cancelling.set(false);
+                                    return;
+                                };
+                                let Some(active_session) = active_session else {
+                                    error.set(Some("Sign in again before cancelling this consultation.".to_string()));
+                                    live_call_cancelling.set(false);
+                                    return;
+                                };
+
+                                match client.cancel_consultation_request(
+                                    &active_session,
+                                    &doctor_url,
+                                    &doctor_key,
+                                    &consultation_id,
+                                ).await {
+                                    Ok((updated_session, wallet_balance_paise)) => {
                                         let mut cur_session = updated_session;
-                                        if let Ok((next_session, rows)) = client.list_patient_consultations(&cur_session, &doctor_url, &doctor_key).await {
-                                            cur_session = next_session;
-                                            consultations.set(rows);
-                                        }
-                                        if let Ok((next_session, summary)) = client.get_patient_wallet_summary(&cur_session, &doctor_url, &doctor_key).await {
-                                            cur_session = next_session;
-                                            patient_wallet.set(Some(summary));
+                                        live_call_request_id.set(None);
+                                        live_call_stage.set(None);
+                                        matched_doctor_preview.set(None);
+                                        if let Some(refresh_client) = api.peek().as_ref().ok().cloned() {
+                                            let (refresh_doctor_url, refresh_doctor_key) = doctor_endpoint_config();
+                                            if let Ok((next_session, rows)) = refresh_client.list_patient_consultations(&cur_session, &refresh_doctor_url, &refresh_doctor_key).await {
+                                                cur_session = next_session;
+                                                consultations.set(rows);
+                                            }
+                                            if let Ok((next_session, summary)) = refresh_client.get_patient_wallet_summary(&cur_session, &refresh_doctor_url, &refresh_doctor_key).await {
+                                                cur_session = next_session;
+                                                patient_wallet.set(Some(summary));
+                                            }
                                         }
                                         session.set(Some(cur_session));
+                                        request_notice.set(Some(
+                                            if wallet_balance_paise.is_some() {
+                                                crate::i18n::tr(&language(), "Consultation cancelled. Wallet balance refreshed.").to_string()
+                                            } else {
+                                                crate::i18n::tr(&language(), "Consultation cancelled.").to_string()
+                                            }
+                                        ));
+                                    }
+                                    Err(err) => {
+                                        // Do not clear the active request until the server confirms
+                                        // cancellation. A 409 can mean a doctor already accepted it.
+                                        error.set(Some(err.to_string()));
                                     }
                                 }
-                                request_notice.set(Some(cancelled_msg));
+                                live_call_cancelling.set(false);
                             });
                         },
                         SvgIcon { icon: ClinicalIcon::PhoneOff, size: 15 }
@@ -2791,7 +2914,9 @@ fn App() -> Element {
                         let template = default_slides.get(i % default_slides.len());
                         PeekBannerItem {
                             title: b.title,
-                            cta_label: if b.cta_label.trim().is_empty() { "Open".to_string() } else { b.cta_label },
+                            // The config schema contains copy, not a validated action.
+                            // Show an informational CTA and never map its index to a privileged action.
+                            cta_label: "Information".to_string(),
                             footer: b.footer,
                             tone,
                             is_live: b.is_live,
@@ -3114,6 +3239,13 @@ fn App() -> Element {
                     active_index: home_banner_idx(),
                     on_select: move |idx| home_banner_idx.set(idx),
                     on_cta: move |idx| {
+                        let remote_banner_mode = remote_app_config()
+                            .is_some_and(|cfg| !cfg.live_banners.is_empty()
+                                && active_audio_call().is_none()
+                                && live_call_request_id().is_none());
+                        if remote_banner_mode {
+                            return;
+                        }
                         match idx {
                             0 => {
                                 if active_audio_call().is_some() || live_call_request_id().is_some() {
@@ -3346,9 +3478,19 @@ fn App() -> Element {
                                             class: "ml-qa-card",
                                             onclick: move |_| {
                                                 if is_real_id {
-                                                    if let Some(dir_client) = doctor_directory_client.read().as_ref().ok().cloned() {
+                                                    if let (Some(dir_client), Some(active_session)) = (
+                                                        doctor_directory_client.read().as_ref().ok().cloned(),
+                                                        session.peek().clone(),
+                                                    ) {
                                                         let id_copy = q_id.clone();
-                                                        spawn(async move { let _ = dir_client.increment_community_qa_view(&id_copy).await; });
+                                                        spawn(async move {
+                                                            if let Ok(updated_session) = dir_client
+                                                                .increment_community_qa_view(&active_session, &id_copy)
+                                                                .await
+                                                            {
+                                                                session.set(Some(updated_session));
+                                                            }
+                                                        });
                                                     }
                                                 }
                                                 qa_open.set(true);
@@ -3814,44 +3956,44 @@ fn App() -> Element {
                                                         if let Some(fu) = rx.follow_up_on.as_ref().filter(|s| !s.trim().is_empty()) {
                                                             p { class: "ml-small ml-muted", {format!("{}: {fu}", crate::i18n::tr(&language(), "Follow-up"))} }
                                                         }
-                                                        if rx.pdf_storage_path.is_some() {
+                                                        if rx.has_pdf {
                                                             button {
                                                                 class: "ml-button ml-button--primary ml-button--block",
+                                                                disabled: consultation_detail_prescription_opening_ids().contains(&rx_id),
                                                                 onclick: move |_| {
                                                                     let client = api.read().as_ref().ok().cloned();
                                                                     let active_session = session();
                                                                     let (doctor_url, doctor_key) = doctor_endpoint_config();
                                                                     let pid = rx_id.clone();
                                                                     consultation_detail_error.set(None);
+                                                                    let mut opening_ids = consultation_detail_prescription_opening_ids();
+                                                                    if !opening_ids.contains(&pid) {
+                                                                        opening_ids.push(pid.clone());
+                                                                    }
+                                                                    consultation_detail_prescription_opening_ids.set(opening_ids);
                                                                     spawn(async move {
                                                                         if let (Some(client), Some(active_session)) = (client, active_session) {
                                                                             match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &pid).await {
                                                                                 Ok((updated_session, url)) => {
                                                                                     session.set(Some(updated_session));
-                                                                                    detail_pdf_url.set(Some(url));
+                                                                                    open_patient_document_url(&url);
                                                                                 }
                                                                                 Err(err) => consultation_detail_error.set(Some(err.to_string())),
                                                                             }
                                                                         }
+                                                                        let mut opening_ids = consultation_detail_prescription_opening_ids();
+                                                                        opening_ids.retain(|opening_id| opening_id != &pid);
+                                                                        consultation_detail_prescription_opening_ids.set(opening_ids);
                                                                     });
                                                                 },
-                                                                {crate::i18n::tr(&language(), "Open Prescription PDF")}
+                                                                if consultation_detail_prescription_opening_ids().contains(&rx_id) {
+                                                                    {crate::i18n::tr(&language(), "Opening prescription…")}
+                                                                } else {
+                                                                    {crate::i18n::tr(&language(), "Open Prescription PDF")}
+                                                                }
                                                             }
                                                         }
                                                     }
-                                                }
-                                            }
-                                        }
-                                        if let Some(pdf_url) = detail_pdf_url() {
-                                            div { class: "ml-wallet-bar",
-                                                span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Signed prescription link ready (5 min)")} }
-                                                a {
-                                                    class: "ml-button ml-button--secondary",
-                                                    style: "width:auto;padding:0 14px;",
-                                                    href: "{pdf_url}",
-                                                    target: "_blank",
-                                                    rel: "noopener",
-                                                    {crate::i18n::tr(&language(), "Download / Open PDF")}
                                                 }
                                             }
                                         }
@@ -4556,6 +4698,7 @@ fn App() -> Element {
                                     health_uploading.set(true);
                                     spawn(async move {
                                         if let (Some(client), Some(active_session)) = (client, active_session) {
+                                            let mut latest_session = active_session;
                                             for file in files {
                                                 if file.size() == 0 || file.size() > 20 * 1024 * 1024 {
                                                     health_error.set(Some("Files must be smaller than 20 MB.".to_string()));
@@ -4583,9 +4726,10 @@ fn App() -> Element {
                                                     bytes: bytes.to_vec(),
                                                     recorded_on: None,
                                                 };
-                                                match client.upload_patient_health_record(&active_session, &doctor_url, &doctor_key, &input).await {
+                                                match client.upload_patient_health_record(&latest_session, &doctor_url, &doctor_key, &input).await {
                                                     Ok((updated_session, saved)) => {
-                                                        session.set(Some(updated_session));
+                                                        latest_session = updated_session;
+                                                        session.set(Some(latest_session.clone()));
                                                         let mut records = health_records();
                                                         records.insert(0, saved);
                                                         health_records.set(records);
@@ -4731,24 +4875,38 @@ fn App() -> Element {
                                 }
                                 button {
                                     class: "ml-button ml-button--primary ml-button--block",
+                                    disabled: health_vault_prescription_opening_ids().contains(&prescription_id),
                                     onclick: move |_| {
                                         let client = api.read().as_ref().ok().cloned();
                                         let active_session = session();
-                                        let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
-                                        let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                        let (doctor_url, doctor_key) = doctor_endpoint_config();
                                         let id = prescription_id.clone();
+                                        health_error.set(None);
+                                        let mut opening_ids = health_vault_prescription_opening_ids();
+                                        if !opening_ids.contains(&id) {
+                                            opening_ids.push(id.clone());
+                                        }
+                                        health_vault_prescription_opening_ids.set(opening_ids);
                                         spawn(async move {
                                             if let (Some(client), Some(active_session)) = (client, active_session) {
                                                 match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &id).await {
                                                     Ok((updated_session, url)) => {
                                                         session.set(Some(updated_session));
-                                                        health_document_url.set(Some(url));
+                                                        open_patient_document_url(&url);
                                                     }
                                                     Err(err) => health_error.set(Some(err.to_string())),
                                                 }
                                             }
+                                            let mut opening_ids = health_vault_prescription_opening_ids();
+                                            opening_ids.retain(|opening_id| opening_id != &id);
+                                            health_vault_prescription_opening_ids.set(opening_ids);
                                         });
-                                    }, {crate::i18n::tr(&language(), "Open prescription PDF")}
+                                    },
+                                    if health_vault_prescription_opening_ids().contains(&prescription_id) {
+                                        {crate::i18n::tr(&language(), "Opening prescription…")}
+                                    } else {
+                                        {crate::i18n::tr(&language(), "Open prescription PDF")}
+                                    }
                                 }
                             }
                             }
@@ -4964,6 +5122,13 @@ fn App() -> Element {
                                 registered_fcm_token.set(None);
                                 session.set(None);
                                 profile.set(None);
+                                full_name.set(String::new());
+                                email.set(String::new());
+                                phone.set(String::new());
+                                date_of_birth.set(String::new());
+                                locality.set(String::new());
+                                terms_accepted.set(false);
+                                is_new_profile.set(true);
                                 password.set(String::new());
                                 confirm_password.set(String::new());
                                 consultations.set(Vec::new());
@@ -4984,12 +5149,22 @@ fn App() -> Element {
                                 chat_messages.set(Vec::new());
                                 chat_input.set(String::new());
                                 health_document_url.set(None);
+                                health_record_title.set(String::new());
+                                health_record_type.set("lab_report".to_string());
+                                health_uploading.set(false);
+                                live_call_request_id.set(None);
+                                live_call_stage.set(None);
+                                live_call_cancelling.set(false);
+                                matched_doctor_preview.set(None);
+                                patient_completed_celebration.set(None);
+                                request_notice.set(None);
                                 selected.set(UserTab::Home);
                                 error.set(None);
                                 consultation_error.set(None);
                                 health_error.set(None);
                                 notice.set(Some("You have been signed out on this device.".into()));
                                 screen.set(Screen::Welcome);
+                                language.set("en".to_string());
                                 is_loading.set(false);
                             });
                         },
@@ -6609,6 +6784,103 @@ fn App() -> Element {
                 }
             } else {
                 {auth_page}
+            }
+            if let Some(completed_cid) = patient_completed_celebration() {
+                {
+                    let payment_summary = consultations()
+                        .into_iter()
+                        .find(|row| row.id == completed_cid)
+                        .map(|row| {
+                            if row.payment_status == "refunded" {
+                                format!(
+                                    "{} ₹{:.2} {}",
+                                    crate::i18n::tr(&language(), "Refund amount"),
+                                    f64::from(row.patient_price_paise) / 100.0,
+                                    crate::i18n::tr(&language(), "credited to your MedLive Wallet")
+                                )
+                            } else if row.payment_status == "paid" {
+                                format!(
+                                    "{} · ₹{:.2}",
+                                    crate::i18n::tr(&language(), "Consultation payment"),
+                                    f64::from(row.patient_price_paise) / 100.0
+                                )
+                            } else {
+                                format!(
+                                    "{} · {}",
+                                    crate::i18n::tr(&language(), "Payment status"),
+                                    crate::i18n::tr(&language(), row.payment_status.replace('_', " ").as_str())
+                                )
+                            }
+                        })
+                        .unwrap_or_else(|| crate::i18n::tr(&language(), "Your consultation has been completed.").to_string());
+                    let target_cid = completed_cid.clone();
+                    rsx! {
+                        div {
+                            class: "ml-celebrate-overlay",
+                            role: "dialog",
+                            "aria-modal": "true",
+                            div { class: "ml-celebrate-card",
+                                div { class: "ml-celebrate-head",
+                                    div { class: "ml-celebrate-badge",
+                                        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+                                            path {
+                                                class: "ml-celebrate-check",
+                                                d: "M5 12.5L9.5 17L19 7.5",
+                                                stroke: "currentColor",
+                                                stroke_width: "2.6",
+                                                stroke_linecap: "round",
+                                                stroke_linejoin: "round",
+                                            }
+                                        }
+                                    }
+                                    div { style: "min-width:0;flex:1;",
+                                        h2 { class: "ml-celebrate-title", {crate::i18n::tr(&language(), "Consultation completed")} }
+                                        p { class: "ml-celebrate-sub", {crate::i18n::tr(&language(), "Your doctor has completed your consultation.")} }
+                                    }
+                                }
+                                div { class: "ml-celebrate-receipt",
+                                    div { class: "ml-celebrate-row",
+                                        span { class: "ml-celebrate-label", {crate::i18n::tr(&language(), "Consultation status")} }
+                                        span { class: "ml-celebrate-balance", {crate::i18n::tr(&language(), "Completed")} }
+                                    }
+                                    div { class: "ml-celebrate-divider" }
+                                    div { class: "ml-celebrate-row",
+                                        span { class: "ml-celebrate-label", {crate::i18n::tr(&language(), "Payment")} }
+                                        span { class: "ml-celebrate-balance", "{payment_summary}" }
+                                    }
+                                    p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your consultation summary, doctor's notes and any issued prescription are available in Consultant Activity.")} }
+                                }
+                                div { class: "ml-celebrate-actions",
+                                    button {
+                                        class: "ml-button ml-button--secondary",
+                                        onclick: move |_| patient_completed_celebration.set(None),
+                                        {crate::i18n::tr(&language(), "Done")}
+                                    }
+                                    button {
+                                        class: "ml-button ml-button--primary",
+                                        onclick: move |_| {
+                                            patient_completed_celebration.set(None);
+                                            open_patient_consultation_detail(
+                                                api.read().as_ref().ok().cloned(),
+                                                session(),
+                                                target_cid.clone(),
+                                                selected,
+                                                selected_chat_id,
+                                                selected_detail_id,
+                                                consultation_detail,
+                                                consultation_detail_loading,
+                                                consultation_detail_error,
+                                                detail_pdf_url,
+                                                session,
+                                            );
+                                        },
+                                        {crate::i18n::tr(&language(), "View consultation")}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if delete_modal_open() {
                 div {

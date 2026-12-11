@@ -248,6 +248,11 @@ pub fn format_short_datetime(iso: &str) -> String {
     if trimmed.len() < 16 {
         return trimmed.to_string();
     }
+    // The fixed-position ISO date parser below slices at byte offsets. Reject
+    // malformed non-ASCII input before slicing so UTF-8 boundaries cannot panic.
+    if !trimmed.is_ascii() {
+        return trimmed.to_string();
+    }
     let bytes = trimmed.as_bytes();
     if bytes.get(4) != Some(&b'-')
         || bytes.get(7) != Some(&b'-')
@@ -326,6 +331,11 @@ mod tests {
             format_short_datetime("2026-12-31T20:00:00Z"),
             "01 Jan 2027 · 01:30 AM"
         );
+    }
+
+    #[test]
+    fn malformed_non_ascii_datetime_is_returned_without_panicking() {
+        assert_eq!(format_short_datetime("2026-12-11T0বাংলা"), "2026-12-11T0বাংলা");
     }
 
     #[test]
