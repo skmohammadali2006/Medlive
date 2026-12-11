@@ -511,6 +511,19 @@ Deno.serve(async (req: Request) => {
     }
   }
 
+  const declinedSweepResponse = await fetch(`${doctorUrl}/rest/v1/rpc/expire_stale_declined_consultations`, {
+    method: "POST",
+    headers: adminHeaders(serviceRoleKey),
+    body: JSON.stringify({ p_patient_id: user.id, p_stale_minutes: 10 }),
+  });
+  if (!declinedSweepResponse.ok) {
+    const detail = await declinedSweepResponse.text().catch(() => "");
+    console.error("declined consultation refund sweep failed", detail.slice(0, 300));
+    return reply(503, {
+      error: "Consultation billing safety checks are temporarily unavailable. Please try again shortly.",
+    });
+  }
+
   const rpcResponse = await fetch(`${doctorUrl}/rest/v1/rpc/create_matched_consultation_request`, {
     method: "POST",
     headers: adminHeaders(serviceRoleKey),
