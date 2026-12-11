@@ -734,6 +734,16 @@ pub struct LiveCoordinateSample {
     pub accuracy_meters: Option<f64>,
 }
 
+impl LiveCoordinateSample {
+    pub fn is_valid(&self) -> bool {
+        self.latitude.is_finite()
+            && (-90.0..=90.0).contains(&self.latitude)
+            && self.longitude.is_finite()
+            && (-180.0..=180.0).contains(&self.longitude)
+            && self.accuracy_meters.is_none_or(|accuracy| accuracy.is_finite() && accuracy >= 0.0)
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct ConsultationRequestInput {
     pub request_type: String,
@@ -1993,6 +2003,10 @@ impl SupabaseClient {
         consultation_id: &str,
         location: Option<LiveCoordinateSample>,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        if location.as_ref().is_some_and(|location| !location.is_valid()) {
+            return Err(SupabaseError::Api("Live location coordinates are invalid.".into()));
+        }
+
         let mut payload = json!({"action":"start","consultation_id":consultation_id});
         if let Some(loc) = location {
             payload["location"] = json!(loc);
@@ -2044,6 +2058,10 @@ impl SupabaseClient {
         call: &AudioCallSession,
         location: Option<LiveCoordinateSample>,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        if location.as_ref().is_some_and(|location| !location.is_valid()) {
+            return Err(SupabaseError::Api("Live location coordinates are invalid.".into()));
+        }
+
         let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
         let mut payload = json!({"action":"accept","session_id":call.id,"room_id":room_id});
         if let Some(loc) = location {
@@ -2182,6 +2200,10 @@ impl SupabaseClient {
         failed: bool,
         location: Option<LiveCoordinateSample>,
     ) -> Result<(AuthSession, AudioCallSession), SupabaseError> {
+        if location.as_ref().is_some_and(|location| !location.is_valid()) {
+            return Err(SupabaseError::Api("Live location coordinates are invalid.".into()));
+        }
+
         let room_id = call.room_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
         let mut payload = json!({
             "action": if failed { "fail" } else { "end" },
@@ -2209,6 +2231,10 @@ impl SupabaseClient {
         event_stage: &str,
         location: LiveCoordinateSample,
     ) -> Result<AuthSession, SupabaseError> {
+        if location.as_ref().is_some_and(|location| !location.is_valid()) {
+            return Err(SupabaseError::Api("Live location coordinates are invalid.".into()));
+        }
+
         let mut payload = json!({
             "action": "log-location",
             "consultation_id": consultation_id,
@@ -2464,6 +2490,15 @@ impl SupabaseClient {
     ) -> Result<(AuthSession, ConsultationRequestCreated), SupabaseError> {
         if !matches!(input.request_type.as_str(), "standard" | "emergency") {
             return Err(SupabaseError::Api("Invalid consultation type.".into()));
+        }
+        match (input.patient_latitude, input.patient_longitude) {
+            (Some(latitude), Some(longitude))
+                if latitude.is_finite()
+                    && (-90.0..=90.0).contains(&latitude)
+                    && longitude.is_finite()
+                    && (-180.0..=180.0).contains(&longitude) => {}
+            (None, None) => {}
+            _ => return Err(SupabaseError::Api("Patient location coordinates are invalid or incomplete.".into())),
         }
         let valid_session = self.refresh_if_expiring(session).await?;
         let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "request-consultation")?;
