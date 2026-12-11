@@ -311,6 +311,19 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       const url = requestUrl(input);
       const method = init?.method ?? "GET";
 
+      if (url.includes("/auth/v1/admin/users/11111111-1111-4111-8111-111111111111")) {
+        return Response.json({
+          id: "11111111-1111-4111-8111-111111111111",
+          email: "doctor-beneficiary@medlive.in",
+          phone: null,
+          created_at: new Date().toISOString(),
+          email_confirmed_at: new Date().toISOString(),
+          phone_confirmed_at: null,
+          last_sign_in_at: null,
+          banned_until: null,
+        });
+      }
+
       if (url.includes("/rest/v1/admin_users")) {
         return Response.json([
           {
