@@ -1641,7 +1641,6 @@ fn App() -> Element {
         let Some(client) = api.read().as_ref().ok().cloned() else {
             return;
         };
-        registered_push_user.set(Some(user_id.clone()));
         let (doctor_url, doctor_key) = doctor_endpoint_config();
         let project_id = option_env!("MEDLIVE_FIREBASE_PROJECT_ID").unwrap_or("");
         let api_key = option_env!("MEDLIVE_FIREBASE_API_KEY").unwrap_or("");
@@ -1667,6 +1666,7 @@ fn App() -> Element {
                     )
                     .await
                 {
+                    registered_push_user.set(Some(user_id.clone()));
                     session.set(Some(updated));
                 }
             }
