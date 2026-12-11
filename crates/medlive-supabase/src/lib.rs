@@ -1056,6 +1056,9 @@ pub struct LiveBannerConfig {
     pub title: String,
     #[serde(default)]
     pub cta_label: String,
+    /// Closed, allow-listed in-app action key. Unknown values are ignored by clients.
+    #[serde(default)]
+    pub cta_action: String,
     #[serde(default)]
     pub footer: String,
     #[serde(default)]
