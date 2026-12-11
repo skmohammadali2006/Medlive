@@ -1295,7 +1295,7 @@ impl SupabaseClient {
             "Account deletion is not set up on this Supabase project yet. Run the account deletion SQL migration."
         } else if status == StatusCode::PAYMENT_REQUIRED || lower.contains("insufficient wallet balance") {
             return SupabaseError::Api(
-                "Insufficient wallet balance. Add at least ₹200 to your MedLive Wallet before placing a call.".to_string(),
+                "Insufficient wallet balance. Refresh your MedLive Wallet to check the current consultation fee before placing a call.".to_string(),
             );
         } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             "Your session could not be verified. Sign in again."
@@ -4253,6 +4253,8 @@ mod tests {
         assert_eq!(compute_walk_coins(999), 19);
         assert_eq!(compute_walk_coins(1000), 20);
         assert_eq!(compute_walk_coins(5000), 100);
+        assert_eq!(compute_walk_coins(50_000), 1000);
+        assert_eq!(compute_walk_coins(100_000), 1000);
         assert_eq!(compute_walk_coins(-100), 0);
     }
 
