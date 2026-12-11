@@ -2032,6 +2032,9 @@ async function executeApprovedAction(
 
     case "finance.payout_approve": {
       const source = String(p.payout_source ?? "doctor_withdrawal");
+      if (source !== "doctor_withdrawal" && source !== "walk_withdrawal") {
+        throw new AuthorizationError(400, "Unsupported payout source.");
+      }
       const payoutId = String(p.payout_id ?? approval.target_id);
       const decision = String(p.decision);
       if (!["approve", "paid", "reject"].includes(decision)) {
