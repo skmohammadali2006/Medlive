@@ -266,6 +266,9 @@ pub fn infer_specialty_for_query(query: &str) -> Option<&'static str> {
 fn palette_vars(p: &ClinicalPalette) -> String {
     format!(
         "  --color-accent: {accent};
+  --color-primary: {accent};
+  --color-background-subtle: {background_muted};
+  --color-background-canvas: {background_body};
   --color-accent-hover: {accent_hover};
   --color-accent-muted: {accent_muted};
   --color-on-accent: {on_accent};
@@ -1025,18 +1028,26 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   letter-spacing: -0.01em;
   color: #64748B;
 }}
-[data-theme="dark"] .ml-brand-footer-canvas {{
+@media (prefers-color-scheme: dark) {{
+  .ml-brand-footer-canvas {{
   background: linear-gradient(180deg, #101827 0%, #0B1220 100%);
   border-top-color: rgba(148, 163, 184, 0.14);
+  }}
 }}
-[data-theme="dark"] .ml-footer-bg-art {{
+@media (prefers-color-scheme: dark) {{
+  .ml-footer-bg-art {{
   opacity: 0.14;
+  }}
 }}
-[data-theme="dark"] .ml-footer-hashtag {{
+@media (prefers-color-scheme: dark) {{
+  .ml-footer-hashtag {{
   color: #64748B;
+  }}
 }}
-[data-theme="dark"] .ml-footer-origin-txt {{
+@media (prefers-color-scheme: dark) {{
+  .ml-footer-origin-txt {{
   color: #94A3B8;
+  }}
 }}
 
 /* Ask CareCore AI Topbar Pill & Doctor Tactile Duty Toggle */
