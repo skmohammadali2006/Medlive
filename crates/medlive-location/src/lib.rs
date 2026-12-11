@@ -989,7 +989,6 @@ pub fn move_task_to_back() -> bool {
     }
 }
 
-#[cfg(target_os = "android")]
 fn parse_device_step_snapshot(raw: &str) -> Result<DeviceStepSnapshot> {
     Ok(serde_json::from_str::<DeviceStepSnapshot>(raw)?)
 }
