@@ -58,47 +58,53 @@ class MedliveFilePickerActivity : Activity() {
 
     val uri: Uri = data.data!!
     val maxBytes = intent.getIntExtra(EXTRA_MAX_BYTES, DEFAULT_MAX_BYTES).coerceAtLeast(1024)
-    try {
-      val displayName = resolveDisplayName(uri)
-      val mimeType = resolveMimeType(uri, displayName)
-      val inputStream = contentResolver.openInputStream(uri)
-        ?: run {
-          finishWithPayload(JSONObject(mapOf("error" to "The selected file could not be opened.")).toString())
-          return
-        }
 
-      val buffer = ByteArray(16 * 1024)
-      val out = ByteArrayOutputStream()
-      var total = 0
-      inputStream.use { stream ->
-        while (true) {
-          val read = stream.read(buffer)
-          if (read <= 0) break
-          total += read
-          if (total > maxBytes) {
-            val mb = maxBytes / (1024 * 1024)
-            finishWithPayload(JSONObject(mapOf("error" to "Files must be smaller than $mb MB.")).toString())
-            return
+    // ContentResolver reads and Base64 encoding can take several seconds for a
+    // 20 MB document. Never perform either operation in onActivityResult's UI thread.
+    Thread({
+      val payload = try {
+        val displayName = resolveDisplayName(uri)
+        val mimeType = resolveMimeType(uri, displayName)
+        val inputStream = contentResolver.openInputStream(uri)
+          ?: throw IllegalStateException("The selected file could not be opened.")
+
+        val buffer = ByteArray(16 * 1024)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        var tooLarge = false
+        inputStream.use { stream ->
+          while (true) {
+            val read = stream.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+              tooLarge = true
+              break
+            }
+            out.write(buffer, 0, read)
           }
-          out.write(buffer, 0, read)
         }
-      }
 
-      if (total == 0) {
-        finishWithPayload(JSONObject(mapOf("error" to "The selected file is empty.")).toString())
-        return
+        when {
+          tooLarge -> {
+            val mb = maxBytes / (1024 * 1024)
+            JSONObject(mapOf("error" to "Files must be smaller than $mb MB.")).toString()
+          }
+          total == 0 -> JSONObject(mapOf("error" to "The selected file is empty.")).toString()
+          else -> {
+            val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            JSONObject().apply {
+              put("name", displayName)
+              put("mimeType", mimeType)
+              put("base64", encoded)
+            }.toString()
+          }
+        }
+      } catch (_: Exception) {
+        JSONObject(mapOf("error" to "The selected file could not be read.")).toString()
       }
-
-      val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-      val json = JSONObject().apply {
-        put("name", displayName)
-        put("mimeType", mimeType)
-        put("base64", encoded)
-      }.toString()
-      finishWithPayload(json)
-    } catch (_: Exception) {
-      finishWithPayload(JSONObject(mapOf("error" to "The selected file could not be read.")).toString())
-    }
+      finishWithPayload(payload)
+    }, "MedliveFilePickerRead").start()
   }
 
   override fun onDestroy() {
@@ -109,10 +115,12 @@ class MedliveFilePickerActivity : Activity() {
   }
 
   private fun finishWithPayload(payload: String) {
-    if (handled.compareAndSet(false, true)) {
-      activeRequest.getAndSet(null)?.complete(payload)
+    runOnUiThread {
+      if (handled.compareAndSet(false, true)) {
+        activeRequest.getAndSet(null)?.complete(payload)
+      }
+      if (!isFinishing) finish()
     }
-    finish()
   }
 
   private fun resolveDisplayName(uri: Uri): String {
