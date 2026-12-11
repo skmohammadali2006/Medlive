@@ -185,20 +185,34 @@ async function updateTerminalRequestState(
   const attemptUrl = new URL(`${doctorUrl}/rest/v1/doctor_offer_attempts`);
   attemptUrl.searchParams.set("consultation_id", `eq.${requestId}`);
   attemptUrl.searchParams.set("state", "eq.offered");
-  await fetch(attemptUrl, {
+  const attemptResponse = await fetch(attemptUrl, {
     method: "PATCH",
-    headers: adminHeaders(serviceRoleKey),
+    headers: { ...adminHeaders(serviceRoleKey), Prefer: "return=minimal" },
     body: JSON.stringify({ state: targetStatus, responded_at: now }),
   });
+  if (!attemptResponse.ok) {
+    throw new Error(`Could not close the outstanding doctor offer (HTTP ${attemptResponse.status}).`);
+  }
 
   const url = new URL(`${doctorUrl}/rest/v1/consultation_requests`);
   url.searchParams.set("id", `eq.${requestId}`);
   url.searchParams.set("status", "in.(payment_pending,pending,offered,declined)");
-  await fetch(url, {
+  const terminalResponse = await fetch(url, {
     method: "PATCH",
-    headers: adminHeaders(serviceRoleKey),
+    headers: { ...adminHeaders(serviceRoleKey), Prefer: "return=representation" },
     body: JSON.stringify({ status: targetStatus, offer_expires_at: null }),
   });
+  if (!terminalResponse.ok) {
+    const detail = await terminalResponse.text().catch(() => "");
+    throw new Error(`Consultation ${targetStatus} transition failed (HTTP ${terminalResponse.status})${detail ? `: ${detail.slice(0, 160)}` : ""}.`);
+  }
+  const transitionedRows = await terminalResponse.json().catch(() => []);
+  if (!Array.isArray(transitionedRows) || transitionedRows.length === 0) {
+    const latest = await readConsultation(doctorUrl, serviceRoleKey, requestId);
+    if (!latest || latest.status !== targetStatus) {
+      throw new Error("Consultation state changed before the cancellation or expiry could be applied. Refresh the request and check its payment status.");
+    }
+  }
 
   if (targetStatus === "expired") {
     const expiredRow = await readConsultation(doctorUrl, serviceRoleKey, requestId);
