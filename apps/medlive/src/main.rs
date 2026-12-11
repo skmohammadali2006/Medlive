@@ -978,20 +978,26 @@ fn App() -> Element {
 
     // Periodic remote config + custom admin notification polling every 20s while patient workspace is active.
     use_effect(move || {
-        let generation = (*patient_remote_poll_generation.peek()).wrapping_add(1);
-        patient_remote_poll_generation.set(generation);
         if screen() != Screen::Main {
+            let generation = (*patient_remote_poll_generation.peek()).wrapping_add(1);
+            patient_remote_poll_generation.set(generation);
             patient_remote_poll_user_id.set(None);
             return;
         }
         let Some(active_session) = session() else {
+            let generation = (*patient_remote_poll_generation.peek()).wrapping_add(1);
+            patient_remote_poll_generation.set(generation);
             patient_remote_poll_user_id.set(None);
             return;
         };
         let user_id = active_session.user.id.clone();
+        // A token refresh for the same user must not invalidate the running
+        // poll loop. Only user or workspace changes create a new generation.
         if patient_remote_poll_user_id.peek().as_deref() == Some(user_id.as_str()) {
             return;
         }
+        let generation = (*patient_remote_poll_generation.peek()).wrapping_add(1);
+        patient_remote_poll_generation.set(generation);
         patient_remote_poll_user_id.set(Some(user_id.clone()));
         let Some(client) = api.read().as_ref().ok().cloned() else {
             patient_remote_poll_user_id.set(None);
@@ -1207,20 +1213,25 @@ fn App() -> Element {
     });
 
     use_effect(move || {
-        let generation = (*patient_activity_poll_generation.peek()).wrapping_add(1);
-        patient_activity_poll_generation.set(generation);
         if selected() != UserTab::Activity {
+            let generation = (*patient_activity_poll_generation.peek()).wrapping_add(1);
+            patient_activity_poll_generation.set(generation);
             patient_activity_poll_user_id.set(None);
             return;
         }
         let Some(current_session) = session() else {
+            let generation = (*patient_activity_poll_generation.peek()).wrapping_add(1);
+            patient_activity_poll_generation.set(generation);
             patient_activity_poll_user_id.set(None);
             return;
         };
         let user_id = current_session.user.id.clone();
+        // Keep the existing activity loop alive when only auth tokens rotate.
         if patient_activity_poll_user_id.peek().as_deref() == Some(user_id.as_str()) {
             return;
         }
+        let generation = (*patient_activity_poll_generation.peek()).wrapping_add(1);
+        patient_activity_poll_generation.set(generation);
         patient_activity_poll_user_id.set(Some(user_id.clone()));
         let patient_client = api.read().as_ref().ok().cloned();
         let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
