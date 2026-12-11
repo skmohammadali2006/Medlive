@@ -2659,6 +2659,7 @@ impl SupabaseClient {
             paise_per_coin: head.paise_per_coin,
             newly_earned_coins: 0,
             credited_paise: 0,
+            redemption_already_completed: false,
             wallet: None,
             daily_logs,
             transactions,
