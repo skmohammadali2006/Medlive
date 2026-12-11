@@ -1917,6 +1917,26 @@ securityRoutes.post("/users/:id/revoke-sessions", async (c) => {
   return c.json({ ok: true, revoked_at: nowIso });
 });
 
+async function assertNotAdminBeneficiary(
+  ctx: AdminRequestContext,
+  project: "patient" | "doctor",
+  beneficiaryId: string,
+  actionLabel: string,
+): Promise<void> {
+  const adminEmail = ctx.identity.admin.email.trim().toLowerCase();
+  if (beneficiaryId === ctx.identity.admin.id) {
+    throw new AuthorizationError(403, `An administrator cannot approve an action that benefits their own ${actionLabel}.`);
+  }
+  const beneficiaryAuth = await ctx.clients[project].getAuthUser(beneficiaryId);
+  const beneficiaryEmail = beneficiaryAuth?.email?.trim().toLowerCase() ?? "";
+  if (!beneficiaryEmail) {
+    throw new AuthorizationError(503, `Could not verify the ${actionLabel} beneficiary identity. The approval was not executed.`);
+  }
+  if (beneficiaryEmail === adminEmail) {
+    throw new AuthorizationError(403, `An administrator cannot approve an action that benefits their own ${actionLabel}.`);
+  }
+}
+
 async function executeApprovedAction(
   ctx: AdminRequestContext,
   approval: ApprovalRequestRecord,
@@ -1964,11 +1984,8 @@ async function executeApprovedAction(
       if (!/^[0-9a-f-]{36}$/i.test(targetId) || !Number.isSafeInteger(signedPaise) || signedPaise === 0) {
         throw new AuthorizationError(400, "A valid target UUID and non-zero integer paise adjustment are required.");
       }
-      if (targetId === ctx.identity.admin.id) {
-        throw new AuthorizationError(403, "An administrator cannot approve a wallet or ledger adjustment that benefits their own account.");
-      }
-
       if (ledgerType === "patient_wallet") {
+        await assertNotAdminBeneficiary(ctx, "patient", targetId, "patient wallet");
         const rows = await ctx.clients.doctor.rpc<Array<{
           previous_balance_paise: number;
           balance_after_paise: number;
@@ -1992,6 +2009,7 @@ async function executeApprovedAction(
       if (ledgerType !== "doctor_ledger") {
         throw new AuthorizationError(400, "Unsupported ledger type.");
       }
+      await assertNotAdminBeneficiary(ctx, "doctor", targetId, "doctor ledger");
       const rows = await ctx.clients.doctor.rpc<Array<{
         transaction_id: string;
         doctor_id: string;
@@ -2037,9 +2055,7 @@ async function executeApprovedAction(
         });
         const payout = payoutRows[0];
         if (!payout) throw new AuthorizationError(404, "Walk & Earn withdrawal was not found.");
-        if (payout.patient_id === ctx.identity.admin.id) {
-          throw new AuthorizationError(403, "An administrator cannot approve, reject or settle their own Walk & Earn withdrawal.");
-        }
+        await assertNotAdminBeneficiary(ctx, "patient", payout.patient_id, "Walk & Earn withdrawal");
 
         const updatedWalk = await ctx.clients.patient.rpc<Record<string, unknown>>(
           "admin_review_patient_walk_withdrawal",
@@ -2083,9 +2099,7 @@ async function executeApprovedAction(
       });
       const doctorPayout = doctorPayoutRows[0];
       if (!doctorPayout) throw new AuthorizationError(404, "Doctor withdrawal was not found.");
-      if (doctorPayout.doctor_id === ctx.identity.admin.id) {
-        throw new AuthorizationError(403, "An administrator cannot approve, reject or settle their own doctor withdrawal.");
-      }
+      await assertNotAdminBeneficiary(ctx, "doctor", doctorPayout.doctor_id, "doctor withdrawal");
 
       const updatedDoc = await ctx.clients.doctor.rpc<Record<string, unknown>>(
         "admin_review_doctor_withdrawal",
