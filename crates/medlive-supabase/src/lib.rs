@@ -457,6 +457,19 @@ pub struct PatientWalletSummary {
     pub transactions: Vec<PatientWalletTransaction>,
 }
 
+impl PatientWalletSummary {
+    /// Older patient-wallet responses omit the fee field. Treat missing and
+    /// zero values as the established ₹200 standard consultation fee rather
+    /// than disabling or blocking every call during an app/backend rollout.
+    pub fn effective_consultation_fee_paise(&self) -> i64 {
+        if self.consultation_fee_paise > 0 {
+            self.consultation_fee_paise
+        } else {
+            20_000
+        }
+    }
+}
+
 /// Computes earned coins at 20 coins per 1,000 steps (integer floor).
 pub fn compute_walk_coins(steps: i64) -> i64 {
     steps.clamp(0, 100_000) * 20 / 1000
@@ -956,15 +969,6 @@ pub struct DoctorPatientContextResponse {
 #[derive(Deserialize)]
 struct PatientConsultationsEnvelope {
     consultations: Vec<PatientConsultation>,
-}
-
-#[derive(Serialize)]
-struct DoctorServiceAreaInsert<'a> {
-    doctor_id: &'a str,
-    locality: &'a str,
-    city: &'a str,
-    state: &'a str,
-    country_code: &'a str,
 }
 
 #[derive(Serialize)]
@@ -1591,35 +1595,6 @@ impl SupabaseClient {
 
 
 
-
-    pub async fn add_doctor_service_area(
-        &self,
-        session: &AuthSession,
-        locality: &str,
-        city: &str,
-        state: &str,
-    ) -> Result<AuthSession, SupabaseError> {
-        let locality = locality.trim();
-        let city = city.trim();
-        let state = state.trim();
-        if locality.chars().count() < 2 || city.chars().count() < 2 || state.chars().count() < 2 {
-            return Err(SupabaseError::Api("Enter a valid locality, city and state.".into()));
-        }
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let response = self.authenticated_headers(
-            self.http.post(self.rest_url("doctor_service_areas"))
-                .header("Prefer", "return=minimal"),
-            &valid_session,
-        ).json(&[DoctorServiceAreaInsert {
-            doctor_id: &valid_session.user.id,
-            locality,
-            city,
-            state,
-            country_code: "IN",
-        }]).send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(response).await?;
-        Ok(valid_session)
-    }
 
     pub async fn add_doctor_specialty(
         &self,
@@ -4165,6 +4140,23 @@ mod tests {
         assert_eq!(summary.consultation_fee_paise, 20_000);
         assert_eq!(summary.transactions.len(), 2);
         assert_eq!(summary.transactions[0].amount_paise, -20_000);
+        assert_eq!(summary.effective_consultation_fee_paise(), 20_000);
+    }
+
+    #[test]
+    fn legacy_wallet_summary_uses_safe_standard_fee_fallback() {
+        let missing: PatientWalletSummary =
+            serde_json::from_str(r#"{"balance_paise": 25000, "currency": "INR"}"#).unwrap();
+        assert_eq!(missing.consultation_fee_paise, 0);
+        assert_eq!(missing.effective_consultation_fee_paise(), 20_000);
+
+        let zero: PatientWalletSummary =
+            serde_json::from_str(r#"{"balance_paise": 25000, "consultation_fee_paise": 0}"#).unwrap();
+        assert_eq!(zero.effective_consultation_fee_paise(), 20_000);
+
+        let configured: PatientWalletSummary =
+            serde_json::from_str(r#"{"balance_paise": 25000, "consultation_fee_paise": 15000}"#).unwrap();
+        assert_eq!(configured.effective_consultation_fee_paise(), 15_000);
     }
 
     #[test]
