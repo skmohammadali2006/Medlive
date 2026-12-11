@@ -525,6 +525,8 @@ pub struct WalkSummary {
     #[serde(default)]
     pub credited_paise: i64,
     #[serde(default)]
+    pub redemption_already_completed: bool,
+    #[serde(default)]
     pub wallet: Option<PatientWalletSummary>,
     #[serde(default)]
     pub daily_logs: Vec<WalkDayLog>,
@@ -2722,12 +2724,16 @@ impl SupabaseClient {
             amount_paise: i64,
             #[serde(default)]
             coin_balance: i64,
+            #[serde(default)]
+            already_completed: bool,
         }
         #[derive(Deserialize)]
         struct BridgeWalletResponse {
             wallet: PatientWalletSummary,
             #[serde(default)]
             credited_paise: i64,
+            #[serde(default)]
+            already_completed: bool,
         }
 
         if !(50..=100_000).contains(&coins) {
@@ -2841,6 +2847,7 @@ impl SupabaseClient {
         } else {
             claimed.amount_paise
         };
+        summary.redemption_already_completed = claimed.already_completed || bridge.already_completed;
         let _ = claimed.coins_spent;
         Ok((valid_session, summary))
     }
