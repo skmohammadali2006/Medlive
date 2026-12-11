@@ -1816,7 +1816,6 @@ fn App() -> Element {
         let Some(c) = client.read().as_ref().cloned() else {
             return;
         };
-        registered_push_user.set(Some(user_id.clone()));
         let (doctor_url, doctor_key) = doctor_endpoint_config();
         let project_id = option_env!("MEDLIVE_FIREBASE_PROJECT_ID").unwrap_or("");
         let api_key = option_env!("MEDLIVE_FIREBASE_API_KEY").unwrap_or("");
@@ -1842,6 +1841,7 @@ fn App() -> Element {
                     )
                     .await
                 {
+                    registered_push_user.set(Some(user_id.clone()));
                     session.set(Some(updated));
                 }
             }
@@ -2941,16 +2941,29 @@ fn App() -> Element {
                     active_index: doctor_banner_idx(),
                     on_select: move |idx| doctor_banner_idx.set(idx),
                     on_cta: move |idx| {
-                        match idx {
-                            0 => {
+                        let action = remote_app_config()
+                            .and_then(|cfg| cfg.live_banners.get(idx).map(|banner| banner.cta_action.trim().to_ascii_lowercase()))
+                            .filter(|action| !action.is_empty())
+                            .unwrap_or_else(|| match idx {
+                                0 => "open_queue".to_string(),
+                                1 => "open_consultations".to_string(),
+                                _ => "open_earnings".to_string(),
+                            });
+                        match action.as_str() {
+                            "open_queue" => {
                                 if service_areas().is_empty() {
                                     selected.set(DoctorTab::Profile);
                                 } else {
                                     selected.set(DoctorTab::Requests);
                                 }
                             }
-                            1 => selected.set(DoctorTab::Consultations),
-                            _ => selected.set(DoctorTab::Earnings),
+                            "open_consultations" => selected.set(DoctorTab::Consultations),
+                            "open_earnings" => selected.set(DoctorTab::Earnings),
+                            _ => match idx {
+                                0 => selected.set(if service_areas().is_empty() { DoctorTab::Profile } else { DoctorTab::Requests }),
+                                1 => selected.set(DoctorTab::Consultations),
+                                _ => selected.set(DoctorTab::Earnings),
+                            },
                         }
                     },
                 }
