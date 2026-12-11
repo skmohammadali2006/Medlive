@@ -229,7 +229,7 @@ async fn auto_sync_walk_steps_if_needed(
     session_signal: &mut Signal<Option<AuthSession>>,
     walk_summary: &mut Signal<Option<medlive_supabase::WalkSummary>>,
     walk_auto_syncing: &mut Signal<bool>,
-    walk_last_synced_steps: &mut Signal<i64>,
+    walk_last_synced_steps: &mut Signal<(String, i64)>,
     walk_notice: &mut Signal<Option<String>>,
     force_any_increase: bool,
     step_count: i64,
