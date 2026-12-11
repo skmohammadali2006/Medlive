@@ -223,7 +223,6 @@ pub fn scroll_carousel_to_js(index: usize, force: bool) -> String {
         if (!cloneSlide) return;
         const secondClone = rail.children[rc + 1];
         const firstCloneReached = rail.scrollLeft >= cloneSlide.offsetLeft - 6;
-        const secondCloneReached = secondClone && rail.scrollLeft >= secondClone.offsetLeft - 6;
         if (firstCloneReached) {{
           clearTimeout(manualWrapTimer);
           manualWrapTimer = setTimeout(() => {{

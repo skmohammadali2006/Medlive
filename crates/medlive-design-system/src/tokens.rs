@@ -4765,6 +4765,275 @@ input[type="file"] {{
   color: #059669;
 }}
 
+/* Mobbin-inspired Clinical Queue & Workspace Grouped Surfaces */
+.ml-care-group-head {{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 2px 0;
+}}
+.ml-care-group-title {{
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}}
+.ml-care-group-count {{
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}}
+.ml-care-offer-card {{
+  border-radius: 20px;
+  padding: 16px;
+  background: var(--color-background-surface);
+  border: 1.5px solid color-mix(in srgb, var(--color-clinical-indigo) 32%, var(--color-border));
+  box-shadow: 0 8px 24px rgba(35, 51, 142, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}}
+.ml-care-offer-top {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.ml-care-live-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 800;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 10%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+}}
+.ml-care-live-pill.is-ringing {{
+  background: #ECFDF5;
+  color: #047857;
+}}
+.ml-care-live-dot {{
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}}
+.ml-care-symptoms-chip {{
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--color-background-subtle);
+  border: 1px solid var(--color-border);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--color-text-primary);
+}}
+.ml-care-list {{
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.035);
+  overflow: hidden;
+}}
+.ml-care-row {{
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  transition: background-color 140ms ease;
+}}
+button.ml-care-row {{
+  cursor: pointer;
+}}
+button.ml-care-row:active {{
+  background: var(--color-background-subtle);
+}}
+.ml-care-row + .ml-care-row {{
+  border-top: 1px solid var(--color-border);
+}}
+.ml-care-avatar {{
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  font-size: 15.5px;
+  font-weight: 800;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 10%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+}}
+.ml-care-avatar.is-completed {{
+  background: #ECFDF5;
+  color: #059669;
+}}
+.ml-care-avatar.is-closed {{
+  background: var(--color-background-subtle);
+  color: var(--color-text-secondary);
+}}
+.ml-care-row-body {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}}
+.ml-care-row-top {{
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}}
+.ml-care-row-name {{
+  font-size: 14.5px;
+  font-weight: 750;
+  color: var(--color-text-primary);
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+.ml-care-row-sub {{
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+.ml-care-row-meta {{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+}}
+.ml-care-status-badge {{
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}}
+.ml-care-status-badge.is-completed {{
+  background: #ECFDF5;
+  color: #047857;
+}}
+.ml-care-status-badge.is-live {{
+  background: color-mix(in srgb, var(--color-clinical-indigo) 11%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+}}
+.ml-care-status-badge.is-closed {{
+  background: var(--color-background-subtle);
+  color: var(--color-text-secondary);
+}}
+.ml-care-row-end {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}}
+.ml-care-fee {{
+  font-size: 14.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+  letter-spacing: -0.015em;
+}}
+.ml-care-fee.is-paid {{
+  color: #059669;
+}}
+.ml-care-fee.is-muted {{
+  color: var(--color-text-secondary);
+  font-weight: 700;
+}}
+.ml-care-row-chev {{
+  color: var(--color-text-secondary);
+  opacity: 0.65;
+  display: grid;
+  place-items: center;
+}}
+.ml-care-empty {{
+  border-radius: 20px;
+  padding: 26px 18px;
+  background: var(--color-background-surface);
+  border: 1px dashed var(--color-border);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}}
+.ml-care-empty-icon {{
+  width: 46px;
+  height: 46px;
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 9%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+  display: grid;
+  place-items: center;
+}}
+.ml-care-empty-title {{
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--color-text-primary);
+}}
+.ml-care-empty-sub {{
+  margin: 0;
+  max-width: 30ch;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-care-offer-card {{
+  border-color: rgba(147, 197, 253, 0.28);
+  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.42);
+}}
+.ml-care-live-pill {{
+  background: rgba(59, 130, 246, 0.16);
+  color: #93C5FD;
+}}
+.ml-care-live-pill.is-ringing {{
+  background: rgba(16, 185, 129, 0.16);
+  color: #34D399;
+}}
+.ml-care-avatar.is-completed {{
+  background: rgba(16, 185, 129, 0.16);
+  color: #34D399;
+}}
+.ml-care-status-badge.is-completed {{
+  background: rgba(16, 185, 129, 0.16);
+  color: #34D399;
+}}
+.ml-care-status-badge.is-live {{
+  background: rgba(59, 130, 246, 0.18);
+  color: #93C5FD;
+}}
+.ml-care-fee.is-paid {{
+  color: #34D399;
+}}
+}}
+
 /* Mobbin / Apple-Fitness-Inspired Walk & Earn Summary & Bento Grid */
 .ml-walk-header {{
   display: flex;

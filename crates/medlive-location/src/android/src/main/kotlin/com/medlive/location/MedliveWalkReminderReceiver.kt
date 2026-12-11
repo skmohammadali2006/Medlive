@@ -10,6 +10,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 class MedliveWalkReminderReceiver : BroadcastReceiver() {
 
@@ -64,12 +65,14 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
 
     if (!enabled) return
 
-    val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+      timeZone = IST_TIME_ZONE
+    }.format(Date())
     val stepPrefs = context.getSharedPreferences("medlive_walk_steps_v1", Context.MODE_PRIVATE)
     val todaySteps = maxOf(liveSteps, stepPrefs.getLong("today_steps_$todayKey", 0L).coerceAtLeast(0L))
 
     val effectiveSlot = if (slotIndex in SLOTS.indices) slotIndex else inferClosestSlotIndex()
-    val daySeed = Calendar.getInstance().get(Calendar.DAY_OF_YEAR)
+    val daySeed = Calendar.getInstance(IST_TIME_ZONE).get(Calendar.DAY_OF_YEAR)
     val (title, body) = buildGenZReminderCopy(
       slotIndex = effectiveSlot,
       daySeed = daySeed,
@@ -94,8 +97,9 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
     const val KEY_WALK_REMINDER_HOUR = "walk_reminder_hour"
     const val KEY_WALK_REMINDER_MINUTE = "walk_reminder_minute"
     const val KEY_WALK_DAILY_GOAL = "walk_reminder_goal"
-    const val DEFAULT_HOUR = 18
-    const val DEFAULT_MINUTE = 30
+    const val DEFAULT_HOUR = 8
+    const val DEFAULT_MINUTE = 0
+    private val IST_TIME_ZONE: TimeZone = TimeZone.getTimeZone("Asia/Kolkata")
     private const val ACTION_WALK_REMINDER = "com.medlive.location.ACTION_WALK_REMINDER"
     private const val ACTION_STEP_MIDNIGHT_SNAPSHOT = "com.medlive.location.ACTION_STEP_MIDNIGHT_SNAPSHOT"
     private const val EXTRA_SLOT_INDEX = "slot_index"
@@ -103,12 +107,18 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
     private const val REQUEST_CODE_BASE = 9421
     private const val REQUEST_CODE_MIDNIGHT_SNAPSHOT = 9440
 
-    // One user-configured daily reminder. The configured time is the source of
-    // truth, not five fixed internal notification slots.
-    private val SLOTS = listOf(DEFAULT_HOUR to DEFAULT_MINUTE)
+    // Five daily reminders in Indian Standard Time (Asia/Kolkata).
+    // Morning, mid-morning, noon, afternoon/evening, and night.
+    private val SLOTS = listOf(
+      8 to 0,
+      10 to 15,
+      13 to 0,
+      17 to 30,
+      21 to 0,
+    )
 
     private fun inferClosestSlotIndex(): Int {
-      val nowMin = Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
+      val nowMin = Calendar.getInstance(IST_TIME_ZONE).let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
       var bestIdx = 0
       var bestDiff = Int.MAX_VALUE
       SLOTS.forEachIndexed { idx, (h, m) ->
@@ -158,23 +168,23 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
 
         1 -> if (todaySteps < 1500L) {
           if (variant == 0) {
-            "Post-lunch coma vs. Free ₹ coins ⚔️" to
-              "A quick 10-min walk beats scrolling reels AND auto-syncs coins to your MedLive Wallet 🚶⚡"
+            "10:15 check-in: take a quick movement break ☀️" to
+              "A short mid-morning walk adds steps automatically. $toNext1k more to your next +20 coins."
           } else {
-            "Delivery riders cover 15k steps; aap 500 bhi nahi? 🫠" to
-              "Stand up for a 5-min stroll — $toNext1k steps away from +20 instant coins 🪙"
+            "Your 10 AM reminder to move, not scroll 👟" to
+              "Stretch your legs for five minutes. Every 1,000 steps earns 20 MedLive coins."
           }
         } else {
-          "Smooth afternoon hustle: $todaySteps steps logged ⚡" to
+          "Mid-morning progress: $todaySteps steps logged ⚡" to
             "Just $toNext1k steps left to cross $nextMilestone and unlock +20 coins!"
         }
 
         2 -> if (variant == 0) {
-          "Chai break? Make it a 500-step plot twist ☕✨" to
-            "Rapido nahi, apni legs book karo! You're at $todaySteps steps — just $toNext1k away from +20c."
+          "Lunch break walk? Small steps, real rewards 🍽️" to
+            "Take a short post-lunch walk. You're at $todaySteps steps, just $toNext1k away from +20 coins."
         } else {
-          "Couch era ends at 5:30 PM 🏃‍♂️🪙" to
-            "$remainingGoal steps to hit your $dailyGoal daily target. Steps auto-sync silently while you walk!"
+          "Noon check-in: keep your daily goal moving 🪙" to
+            "$remainingGoal steps to hit your $dailyGoal daily target. Steps auto-sync while you walk!"
         }
 
         3 -> if (todaySteps == 0L) {
@@ -189,11 +199,11 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
         }
 
         else -> if (variant == 0) {
-          "11:59 PM reset loading… don't fumble the bag 🚨" to
-            "You're ONLY $toNext1k steps away from +20 coins before midnight resets today's step counter!"
+          "Night check-in: finish the day with a walk 🌙" to
+            "A relaxed evening walk can add $toNext1k steps toward your next +20 coins. No rush."
         } else {
-          "Night-owl quick lap? $toNext1k steps to +20c 🌙👟" to
-            "$todaySteps steps saved cleanly for today. Cross $nextMilestone before midnight to level up!"
+          "One last walk before you wind down ✨" to
+            "$todaySteps steps saved today. Keep moving safely and work toward your $dailyGoal step goal."
         }
       }
     }
@@ -202,8 +212,7 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
       val pushPrefs = context.getSharedPreferences(MedliveNotificationTapActivity.PREFS_NAME, Context.MODE_PRIVATE)
       if (!pushPrefs.getBoolean(KEY_WALK_REMINDER_ENABLED, true)) return
       if (slotIndex !in SLOTS.indices) return
-      val hour = pushPrefs.getInt(KEY_WALK_REMINDER_HOUR, DEFAULT_HOUR).coerceIn(0, 23)
-      val minute = pushPrefs.getInt(KEY_WALK_REMINDER_MINUTE, DEFAULT_MINUTE).coerceIn(0, 59)
+      val (hour, minute) = SLOTS[slotIndex]
 
       val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
       val alarmIntent = Intent(context, MedliveWalkReminderReceiver::class.java).apply {
@@ -214,7 +223,7 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
       val pendingIntent = PendingIntent.getBroadcast(context, REQUEST_CODE_BASE + slotIndex, alarmIntent, flags)
       alarmManager.cancel(pendingIntent)
 
-      val next = Calendar.getInstance().apply {
+      val next = Calendar.getInstance(IST_TIME_ZONE).apply {
         set(Calendar.HOUR_OF_DAY, hour)
         set(Calendar.MINUTE, minute)
         set(Calendar.SECOND, 0)
@@ -249,7 +258,7 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
       )
       alarmManager.cancel(pendingIntent)
 
-      val next = Calendar.getInstance().apply {
+      val next = Calendar.getInstance(IST_TIME_ZONE).apply {
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 2)
         set(Calendar.SECOND, 0)
@@ -314,6 +323,8 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
       obj.put("enabled", prefs.getBoolean(KEY_WALK_REMINDER_ENABLED, true))
       obj.put("hour", prefs.getInt(KEY_WALK_REMINDER_HOUR, DEFAULT_HOUR))
       obj.put("minute", prefs.getInt(KEY_WALK_REMINDER_MINUTE, DEFAULT_MINUTE))
+      obj.put("timezone", "Asia/Kolkata")
+      obj.put("dailyReminderCount", SLOTS.size)
       return obj.toString()
     }
   }
