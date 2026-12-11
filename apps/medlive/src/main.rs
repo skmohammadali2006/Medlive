@@ -5284,9 +5284,9 @@ fn App() -> Element {
                     next_label: crate::i18n::tr(&language(), "Continue").to_string(),
                     done_label: crate::i18n::tr(&language(), "Get Started").to_string(),
                     on_finish: move |_| {
-                        onboarding_open.set(false);
                         spawn(async move {
-                            medlive_location::mark_completed_onboarding_async().await;
+                            let persisted = medlive_location::mark_completed_onboarding_async().await;
+                            onboarding_open.set(!persisted);
                         });
                     },
                 }
