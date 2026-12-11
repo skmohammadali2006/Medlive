@@ -1964,6 +1964,9 @@ async function executeApprovedAction(
       if (!/^[0-9a-f-]{36}$/i.test(targetId) || !Number.isSafeInteger(signedPaise) || signedPaise === 0) {
         throw new AuthorizationError(400, "A valid target UUID and non-zero integer paise adjustment are required.");
       }
+      if (targetId === ctx.identity.admin.id) {
+        throw new AuthorizationError(403, "An administrator cannot approve a wallet or ledger adjustment that benefits their own account.");
+      }
 
       if (ledgerType === "patient_wallet") {
         const rows = await ctx.clients.doctor.rpc<Array<{
@@ -2023,6 +2026,21 @@ async function executeApprovedAction(
       }
 
       if (source === "walk_withdrawal") {
+        const payoutRows = await ctx.clients.patient.select<{
+          id: string;
+          patient_id: string;
+          status: string;
+        }>("patient_walk_withdrawals", {
+          id: `eq.${payoutId}`,
+          select: "id,patient_id,status",
+          limit: "1",
+        });
+        const payout = payoutRows[0];
+        if (!payout) throw new AuthorizationError(404, "Walk & Earn withdrawal was not found.");
+        if (payout.patient_id === ctx.identity.admin.id) {
+          throw new AuthorizationError(403, "An administrator cannot approve, reject or settle their own Walk & Earn withdrawal.");
+        }
+
         const updatedWalk = await ctx.clients.patient.rpc<Record<string, unknown>>(
           "admin_review_patient_walk_withdrawal",
           {
@@ -2052,6 +2070,21 @@ async function executeApprovedAction(
           }).catch(() => undefined);
         }
         return { payout_id: payoutId, status: nextStatus, coins_refunded: decision === "reject" };
+      }
+
+      const doctorPayoutRows = await ctx.clients.doctor.select<{
+        id: string;
+        doctor_id: string;
+        status: string;
+      }>("doctor_withdrawal_requests", {
+        id: `eq.${payoutId}`,
+        select: "id,doctor_id,status",
+        limit: "1",
+      });
+      const doctorPayout = doctorPayoutRows[0];
+      if (!doctorPayout) throw new AuthorizationError(404, "Doctor withdrawal was not found.");
+      if (doctorPayout.doctor_id === ctx.identity.admin.id) {
+        throw new AuthorizationError(403, "An administrator cannot approve, reject or settle their own doctor withdrawal.");
       }
 
       const updatedDoc = await ctx.clients.doctor.rpc<Record<string, unknown>>(
@@ -2386,8 +2419,8 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
   }
 
   assertCanDecideApproval(approval, ctx.identity.admin.id);
-  if (approval.target_project === "admin" && approval.target_id === ctx.identity.admin.id) {
-    throw new AuthorizationError(403, "An administrator who is the target of an approval cannot decide that approval.");
+  if (approval.target_id === ctx.identity.admin.id) {
+    throw new AuthorizationError(403, "An administrator cannot decide an approval that directly targets their own account.");
   }
 
   const approvalPayload = approval.payload && typeof approval.payload === "object"
