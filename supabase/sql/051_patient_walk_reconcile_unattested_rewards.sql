@@ -32,13 +32,15 @@ begin
       b.patient_id,
       b.coin_balance,
       b.lifetime_coins_earned,
-      coalesce(sum(d.coins_awarded), 0)::bigint as unverified_coins
+      legacy.unverified_coins
     from public.patient_walk_balances b
-    join public.patient_walk_daily_logs d
-      on d.patient_id = b.patient_id
-     and d.source <> 'attested_device'
-    group by b.patient_id, b.coin_balance, b.lifetime_coins_earned
-    having coalesce(sum(d.coins_awarded), 0) > 0
+    join (
+      select patient_id, sum(coins_awarded)::bigint as unverified_coins
+      from public.patient_walk_daily_logs
+      where source <> 'attested_device'
+      group by patient_id
+      having sum(coins_awarded) > 0
+    ) legacy on legacy.patient_id = b.patient_id
     order by b.patient_id
     for update of b
   loop
