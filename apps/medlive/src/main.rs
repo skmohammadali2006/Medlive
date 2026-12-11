@@ -836,7 +836,7 @@ fn App() -> Element {
         if !session_restore_complete() { return; }
         let current = session();
         let current_user_id = current.as_ref().map(|active| active.user.id.clone());
-        if *walk_session_user_id.peek() != current_user_id {
+        if walk_session_user_id.peek().as_ref() != current_user_id.as_ref() {
             walk_session_user_id.set(current_user_id);
             walk_summary.set(None);
             walk_last_synced_steps.set((String::new(), 0));
@@ -6016,10 +6016,9 @@ fn App() -> Element {
                                     } else {
                                         found.map(|l| l.steps).unwrap_or(0)
                                     };
-                                    let coins = found
-                                        .map(|l| l.coins_awarded)
-                                        .unwrap_or_else(|| medlive_supabase::compute_walk_coins(steps))
-                                        .max(medlive_supabase::compute_walk_coins(steps));
+                                    // Coin totals are read from the server ledger only.
+                                    // Device steps are display/sync data and must not imply minted rewards.
+                                    let coins = found.map(|l| l.coins_awarded).unwrap_or(0);
                                     let km = found
                                         .map(|l| l.distance_meters as f64 / 1000.0)
                                         .unwrap_or_else(|| steps as f64 * 0.00076);
