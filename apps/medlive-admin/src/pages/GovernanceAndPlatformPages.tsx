@@ -786,10 +786,20 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [modModal, setModModal] = useState<{ id: string; status: "warned" | "blocked" | "dismissed" } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = async () => {
-    const res = await apiRequest<typeof data>("/api/communications");
-    setData(res);
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await apiRequest<NonNullable<typeof data>>("/api/communications");
+      setData(res);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Communications could not be loaded.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -805,6 +815,8 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
         `/api/communications/lookup-users?audience=${encodeURIComponent(audience)}&q=${q}`,
       );
       setLookupResults(res.users ?? []);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Target users could not be searched.");
     } finally {
       setLookupBusy(false);
     }
@@ -889,7 +901,11 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
     await load();
   };
 
-  if (!data) return <div className="card">Loading communications &amp; moderation...</div>;
+  if (!data) return (
+    <div className="card">
+      {loadError ? <><div className="banner danger">{loadError}</div><button type="button" className="btn" onClick={load}>Retry loading</button></> : loading ? "Loading communications & moderation..." : "Communications data is unavailable."}
+    </div>
+  );
   const canSend = identity.effectivePermissions.includes("comms.send");
   const canModerate = identity.effectivePermissions.includes("comms.moderate");
   const stats = data.push_stats;
@@ -903,6 +919,7 @@ export function CommunicationsPage({ identity }: { identity: AdminIdentity }) {
         </div>
       </div>
       {notice ? <div className="banner success">{notice}</div> : null}
+      {loadError ? <div className="banner danger">{loadError}</div> : null}
 
       {stats ? (
         <div className="card" style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
@@ -1178,18 +1195,35 @@ export function SupportPage({ identity }: { identity: AdminIdentity }) {
   const [escalation, setEscalation] = useState<"none" | "operations" | "finance" | "clinical" | "security">("none");
   const [ticketStatus, setTicketStatus] = useState("in_review");
   const [noteText, setNoteText] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [caseError, setCaseError] = useState<string | null>(null);
 
   const canRespond = identity.effectivePermissions.includes("support.respond");
 
   const load = async () => {
-    const res = await apiRequest<typeof data>("/api/support");
-    setData(res);
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await apiRequest<NonNullable<typeof data>>("/api/support");
+      setData(res);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Support tickets could not be loaded.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const loadCase = async (source: "patient" | "doctor", id: string) => {
     setSelectedTicket({ source, id });
-    const res = await apiRequest<typeof caseDetail>(`/api/support/${source}/${id}`);
-    setCaseDetail(res);
+    setCaseError(null);
+    try {
+      const res = await apiRequest<NonNullable<typeof caseDetail>>(`/api/support/${source}/${id}`);
+      setCaseDetail(res);
+    } catch (err) {
+      setCaseDetail(null);
+      setCaseError(err instanceof Error ? err.message : "The selected support case could not be loaded.");
+    }
   };
 
   useEffect(() => {
@@ -1212,7 +1246,11 @@ export function SupportPage({ identity }: { identity: AdminIdentity }) {
     await Promise.all([load(), loadCase(selectedTicket.source, selectedTicket.id)]);
   };
 
-  if (!data) return <div className="card">Loading unified support centre...</div>;
+  if (!data) return (
+    <div className="card">
+      {loadError ? <><div className="banner danger">{loadError}</div><button type="button" className="btn" onClick={load}>Retry loading</button></> : loading ? "Loading unified support centre..." : "Support data is unavailable."}
+    </div>
+  );
 
   return (
     <>
@@ -1223,6 +1261,8 @@ export function SupportPage({ identity }: { identity: AdminIdentity }) {
         </div>
         <button type="button" className="btn" onClick={load}><RefreshCw size={14} /> Refresh</button>
       </div>
+      {loadError ? <div className="banner danger">{loadError}</div> : null}
+      {caseError ? <div className="banner danger">{caseError}</div> : null}
 
       <div className="card table-wrap">
         <table>
@@ -1473,11 +1513,15 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
   const [rollbackVer, setRollbackVer] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const load = async () => {
-    const res = await apiRequest<typeof data>("/api/config");
-    setData(res);
-    const list = res?.[targetApp] ?? [];
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await apiRequest<NonNullable<typeof data>>("/api/config");
+      setData(res);
+      const list = res?.[targetApp] ?? [];
     const active = list.find((v) => Boolean(v.is_active)) ?? list[0];
     const cfg = (active?.config ?? {}) as Record<string, unknown>;
     setMaintenanceMode(Boolean(cfg.maintenance_mode));
@@ -1505,6 +1549,12 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
       );
     } else {
       setLiveBanners(defaultLiveBannersForTarget(targetApp));
+    }
+    } catch (err) {
+      setData(null);
+      setError(err instanceof Error ? err.message : "App configuration could not be loaded.");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -1581,6 +1631,8 @@ export function AppConfigPage({ identity }: { identity: AdminIdentity }) {
       </div>
       {error ? <div className="banner danger">{error}</div> : null}
       {notice ? <div className="banner success">{notice}</div> : null}
+      {!data && loading ? <div className="card">Loading app configuration…</div> : null}
+      {!data && !loading ? <button type="button" className="btn" onClick={load}>Retry loading configuration</button> : null}
 
       <div className="grid-2">
         <div className="card">
@@ -1760,10 +1812,20 @@ export function InfrastructurePage() {
   const [comp, setComp] = useState("supabase_doctor");
   const [title, setTitle] = useState("");
   const [detail, setDetail] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = async () => {
-    const res = await apiRequest<typeof data>("/api/infrastructure/health");
-    setData(res);
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await apiRequest<NonNullable<typeof data>>("/api/infrastructure/health");
+      setData(res);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Infrastructure health probes failed.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -1789,7 +1851,11 @@ export function InfrastructurePage() {
     await load();
   };
 
-  if (!data) return <div className="card">Running live cross-cloud infrastructure probes...</div>;
+  if (!data) return (
+    <div className="card">
+      {loadError ? <><div className="banner danger">{loadError}</div><button type="button" className="btn" onClick={load}>Retry live probes</button></> : loading ? "Running live cross-cloud infrastructure probes..." : "Infrastructure data is unavailable."}
+    </div>
+  );
 
   return (
     <>
@@ -1800,6 +1866,7 @@ export function InfrastructurePage() {
         </div>
         <button type="button" className="btn" onClick={load}><RefreshCw size={14} /> Run Live Probe</button>
       </div>
+      {loadError ? <div className="banner danger">{loadError}</div> : null}
 
       <div className="kpi-grid">
         {data.services.map((svc) => (
