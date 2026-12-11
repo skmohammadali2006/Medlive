@@ -3017,7 +3017,6 @@ fn App() -> Element {
                             },
                         }
                     },
-                    },
                 }
                 if !has_geolocated_service_areas {
                     div { class: "ml-alert ml-alert--warning",
