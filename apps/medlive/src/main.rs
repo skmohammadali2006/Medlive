@@ -6558,9 +6558,14 @@ fn App() -> Element {
                                                                     if let Some(updated_wallet) = updated.wallet.clone() {
                                                                         patient_wallet.set(Some(updated_wallet));
                                                                     }
-                                                                    let rs = format!("₹{:.2}", (updated.credited_paise.max(coins * 10) as f64) / 100.0);
+                                                                    let rs = format!("₹{:.2}", (updated.credited_paise.max(0) as f64) / 100.0);
+                                                                    let already_completed = updated.redemption_already_completed;
                                                                     walk_summary.set(Some(updated));
-                                                                    walk_notice.set(Some(format!("Transferred {coins} coins ({rs}) to your MedLive Wallet!")));
+                                                                    if already_completed {
+                                                                        walk_notice.set(Some(format!("Your previous {coins}-coin transfer was already completed. No additional coins were deducted.")));
+                                                                    } else {
+                                                                        walk_notice.set(Some(format!("Transferred {coins} coins ({rs}) to your MedLive Wallet!")));
+                                                                    }
                                                                 }
                                                                 Err(err) => walk_error.set(Some(err.to_string())),
                                                             }
