@@ -253,6 +253,7 @@ Deno.serve(async (req: Request) => {
       return reply(200, {
         wallet,
         credited_paise: amountPaise,
+        already_completed: false,
       });
     }
 

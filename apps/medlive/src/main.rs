@@ -229,7 +229,8 @@ async fn auto_sync_walk_steps_if_needed(
     session_signal: &mut Signal<Option<AuthSession>>,
     walk_summary: &mut Signal<Option<medlive_supabase::WalkSummary>>,
     walk_auto_syncing: &mut Signal<bool>,
-    walk_last_synced_steps: &mut Signal<i64>,
+    walk_last_synced_steps: &mut Signal<(String, i64)>,
+    walk_sync_generation: &mut Signal<u64>,
     walk_notice: &mut Signal<Option<String>>,
     force_any_increase: bool,
     step_count: i64,
@@ -240,9 +241,16 @@ async fn auto_sync_walk_steps_if_needed(
     let Some(mut active_session) = (*session_signal.peek()).clone() else {
         return;
     };
+    let active_user_id = active_session.user.id.clone();
+    let request_generation = *walk_sync_generation.peek();
     let today_iso = ist_date_iso_days_ago(0);
     if walk_summary.peek().is_none() {
         if let Ok((updated_session, summary)) = client.get_walk_summary(&active_session).await {
+            let still_same_account = session_signal.peek().as_ref()
+                .is_some_and(|current| current.user.id == active_user_id);
+            if *walk_sync_generation.peek() != request_generation || !still_same_account {
+                return;
+            }
             if updated_session.access_token != active_session.access_token {
                 session_signal.set(Some(updated_session.clone()));
             }
@@ -256,35 +264,41 @@ async fn auto_sync_walk_steps_if_needed(
         .and_then(|s| s.daily_logs.iter().find(|l| l.activity_date == today_iso))
         .map(|l| l.steps)
         .unwrap_or(0);
-    let already_synced = server_today_steps.max(*walk_last_synced_steps.peek());
-    let delta = step_count - already_synced;
-    let crossed_coin_tier = (step_count / 1000) > (server_today_steps / 1000);
-    if delta <= 0 || (!force_any_increase && delta < 10 && !crossed_coin_tier) {
+    let (last_sync_day, last_sync_steps) = (*walk_last_synced_steps.peek()).clone();
+    let last_synced_today = if last_sync_day == today_iso {
+        last_sync_steps
+    } else {
+        walk_last_synced_steps.set((today_iso.clone(), 0));
+        0
+    };
+    let already_synced = server_today_steps.max(last_synced_today);
+    let sync_steps = step_count.clamp(0, 50_000);
+    let delta = sync_steps - already_synced;
+    if delta <= 0 || (!force_any_increase && delta < 10) {
+        return;
+    }
+    if *walk_sync_generation.peek() != request_generation
+        || !session_signal.peek().as_ref().is_some_and(|current| current.user.id == active_user_id)
+    {
         return;
     }
     walk_auto_syncing.set(true);
     if let Ok((updated_session, updated)) = client
-        .sync_walk_steps(&active_session, &today_iso, step_count, "device_sensor", None)
+        .sync_walk_steps(&active_session, &today_iso, sync_steps, "device_sensor", None)
         .await
     {
-        let gained = updated.newly_earned_coins;
-        session_signal.set(Some(updated_session));
-        walk_summary.set(Some(updated));
-        walk_last_synced_steps.set(step_count);
-        if gained > 0 {
-            walk_notice.set(Some(format!(
-                "Auto-synced {step_count} steps (+{gained} coins credited!)"
-            )));
-            let _ = medlive_location::show_local_notification_async(
-                "walk_reward",
-                "Walk & Earn Coins Credited! 🪙",
-                &format!("Auto-synced {step_count} steps — +{gained} coins added to your Walk & Earn balance."),
-                "walk_earn",
-            )
-            .await;
+        let still_same_account = session_signal.peek().as_ref()
+            .is_some_and(|current| current.user.id == active_user_id);
+        if *walk_sync_generation.peek() == request_generation && still_same_account {
+            session_signal.set(Some(updated_session));
+            walk_summary.set(Some(updated));
+            walk_last_synced_steps.set((today_iso, sync_steps));
+            walk_notice.set(Some(format!("Today's steps synced: {sync_steps}.")));
         }
     }
-    walk_auto_syncing.set(false);
+    if *walk_sync_generation.peek() == request_generation {
+        walk_auto_syncing.set(false);
+    }
 }
 
 fn short_date_label(iso: &str) -> String {
@@ -629,6 +643,7 @@ fn App() -> Element {
     let mut verified_doctors = use_signal(Vec::<VerifiedDoctor>::new);
     let mut doctor_search_results = use_signal(Vec::<VerifiedDoctor>::new);
     let mut doctor_search_busy = use_signal(|| false);
+    let mut doctor_search_generation = use_signal(|| 0u64);
     let mut detected_locality = use_signal(|| None::<String>);
     let mut detecting_location = use_signal(|| false);
     let mut support_busy = use_signal(|| false);
@@ -651,7 +666,9 @@ fn App() -> Element {
     let mut walk_device = use_signal(medlive_location::DeviceStepSnapshot::default);
     let mut walk_busy = use_signal(|| false);
     let mut walk_auto_syncing = use_signal(|| false);
-    let mut walk_last_synced_steps = use_signal(|| 0i64);
+    let mut walk_last_synced_steps = use_signal(|| (String::new(), 0i64));
+    let mut walk_session_user_id = use_signal(|| None::<String>);
+    let mut walk_sync_generation = use_signal(|| 0u64);
     let mut walk_error = use_signal(|| None::<String>);
     let mut walk_notice = use_signal(|| None::<String>);
     let mut walk_chart_days = use_signal(|| 7usize);
@@ -767,8 +784,8 @@ fn App() -> Element {
                 if !medlive_location::has_completed_onboarding_async().await {
                     onboarding_open.set(true);
                 }
-            } else {
-                medlive_location::mark_completed_onboarding_async().await;
+            } else if !medlive_location::mark_completed_onboarding_async().await {
+                onboarding_open.set(true);
             }
             if let (Some(client), Some(serialized)) = (client, stored) {
                 if let Some((saved_session, cached_profile)) = decode_stored_patient_bundle(&serialized) {
@@ -838,6 +855,16 @@ fn App() -> Element {
     use_effect(move || {
         if !session_restore_complete() { return; }
         let current = session();
+        let current_user_id = current.as_ref().map(|active| active.user.id.clone());
+        if walk_session_user_id.peek().as_ref() != current_user_id.as_ref() {
+            walk_session_user_id.set(current_user_id);
+            let next_walk_sync_generation = walk_sync_generation.peek().wrapping_add(1);
+            walk_sync_generation.set(next_walk_sync_generation);
+            walk_summary.set(None);
+            walk_last_synced_steps.set((String::new(), 0));
+            walk_auto_syncing.set(false);
+            walk_notice.set(None);
+        }
         let current_profile = profile();
         spawn(async move {
             match current {
@@ -1112,6 +1139,7 @@ fn App() -> Element {
         let mut w_sum_sig = walk_summary;
         let mut w_sync_sig = walk_auto_syncing;
         let mut w_last_sig = walk_last_synced_steps;
+        let mut w_generation_sig = walk_sync_generation;
         let mut w_notice_sig = walk_notice;
         spawn(async move {
             // Immediate initial warmup + sync on workspace open.
@@ -1128,6 +1156,7 @@ fn App() -> Element {
                             &mut w_sum_sig,
                             &mut w_sync_sig,
                             &mut w_last_sig,
+                            &mut w_generation_sig,
                             &mut w_notice_sig,
                             true,
                             steps,
@@ -1160,6 +1189,7 @@ fn App() -> Element {
                                 &mut w_sum_sig,
                                 &mut w_sync_sig,
                                 &mut w_last_sig,
+                                &mut w_generation_sig,
                                 &mut w_notice_sig,
                                 is_walk_screen,
                                 steps,
@@ -1186,6 +1216,7 @@ fn App() -> Element {
         let mut w_sum_sig = walk_summary;
         let mut w_sync_sig = walk_auto_syncing;
         let mut w_last_sig = walk_last_synced_steps;
+        let mut w_generation_sig = walk_sync_generation;
         let mut w_notice_sig = walk_notice;
         spawn(async move {
             if let Ok(snap) = medlive_location::check_activity_permission_async().await {
@@ -1199,6 +1230,7 @@ fn App() -> Element {
                             &mut w_sum_sig,
                             &mut w_sync_sig,
                             &mut w_last_sig,
+                            &mut w_generation_sig,
                             &mut w_notice_sig,
                             true,
                             steps,
@@ -1371,6 +1403,13 @@ fn App() -> Element {
                         } else if matches!(*screen.peek(), Screen::ForgotPassword | Screen::EmailConfirmation) {
                             error.set(None);
                             screen.set(Screen::SignIn);
+                        } else if *screen.peek() == Screen::CompleteProfile {
+                            error.set(None);
+                            if is_new_profile() {
+                                screen.set(Screen::SignIn);
+                            } else {
+                                screen.set(Screen::Main);
+                            }
                         } else if *screen.peek() == Screen::Main && *selected.peek() != UserTab::Home {
                             selected.set(UserTab::Home);
                         } else {
@@ -1812,7 +1851,7 @@ fn App() -> Element {
                                     session.set(Some(next_s));
                                     patient_wallet.set(Some(summary));
                                 }
-                                error.set(Some("No nearby online doctor answered in time. ₹200 was refunded to your MedLive Wallet.".to_string()));
+                                error.set(Some("No nearby online doctor answered in time. The consultation fee was refunded to your MedLive Wallet.".to_string()));
                                 break;
                             }
                             "cancelled" | "completed" => {
@@ -2808,6 +2847,9 @@ fn App() -> Element {
         }
     };
     let wallet_balance_paise = patient_wallet().as_ref().map(|w| w.balance_paise).unwrap_or(0);
+    let consultation_fee_paise = patient_wallet().as_ref().map(|w| w.consultation_fee_paise).unwrap_or(0).max(0);
+    let consultation_fee_display = format!("₹{:.2}", consultation_fee_paise as f64 / 100.0);
+    let wallet_below_consultation_fee = consultation_fee_paise <= 0 || wallet_balance_paise < consultation_fee_paise;
     let wallet_balance_display = format!("₹{:.2}", wallet_balance_paise as f64 / 100.0);
     let active_consultation_badge = consultations()
         .iter()
@@ -3661,16 +3703,18 @@ fn App() -> Element {
                         placeholder: {crate::i18n::tr(&language(), "Briefly describe how you are feeling (duration, fever, pain, allergies)…")},
                         oninput: move |e| symptom_query.set(e.value()),
                     }
-                    div { class: if wallet_balance_paise < 20_000 { "ml-wallet-bar is-low" } else { "ml-wallet-bar" },
+                    div { class: if wallet_below_consultation_fee { "ml-wallet-bar is-low" } else { "ml-wallet-bar" },
                         div { style: "display:flex;align-items:center;gap:10px;min-width:0;",
                             div { class: "ml-acct-row-icon", SvgIcon { icon: ClinicalIcon::Wallet, size: 18 } }
                             div { style: "min-width:0;",
                                 strong { class: "ml-small", {format!("{}: {wallet_balance_display}", crate::i18n::tr(&language(), "MedLive Wallet"))} }
                                 p { class: "ml-small ml-muted",
-                                    if wallet_balance_paise < 20_000 {
-                                        {crate::i18n::tr(&language(), "Add at least ₹200 to place a paid doctor call")}
+                                    if consultation_fee_paise <= 0 {
+                                        "Refresh your wallet to load the consultation fee."
+                                    } else if wallet_balance_paise < consultation_fee_paise {
+                                        {format!("Add at least {consultation_fee_display} to place a paid doctor call")}
                                     } else {
-                                        {crate::i18n::tr(&language(), "Flat ₹200 consultation · Auto-refunded if unanswered")}
+                                        {format!("Consultation fee {consultation_fee_display} · Auto-refunded if unanswered")}
                                     }
                                 }
                             }
@@ -3682,7 +3726,7 @@ fn App() -> Element {
                                 wallet_notice.set(None);
                                 wallet_open.set(true);
                             },
-                            if wallet_balance_paise < 20_000 {
+                            if wallet_below_consultation_fee {
                                 {crate::i18n::tr(&language(), "Add money >")}
                             } else {
                                 {crate::i18n::tr(&language(), "Wallet >")}
@@ -3710,9 +3754,12 @@ fn App() -> Element {
                                 audio_call_error, audio_call_muted, audio_call_diag,
                             );
                         },
-                        if wallet_balance_paise < 20_000 && patient_wallet().is_some() {
+                        if consultation_fee_paise <= 0 {
                             SvgIcon { icon: ClinicalIcon::Wallet, size: 18 }
-                            span { {crate::i18n::tr(&language(), "Add money to Wallet to Call (₹200)")} }
+                            span { "Refresh wallet to load the consultation fee" }
+                        } else if wallet_below_consultation_fee && patient_wallet().is_some() {
+                            SvgIcon { icon: ClinicalIcon::Wallet, size: 18 }
+                            span { {format!("Add money to Wallet to Call ({consultation_fee_display})")} }
                         } else {
                             SvgIcon { icon: ClinicalIcon::PhoneCall, size: 18 }
                             span { {if consultation_request_busy() { crate::i18n::tr(&language(), "Contacting available doctors…") } else { crate::i18n::tr(&language(), "Start Audio Consultation") }} }
@@ -3795,10 +3842,11 @@ fn App() -> Element {
                                 .or_else(|| req.accepted_at.clone())
                                 .or_else(|| req.created_at.clone())
                                 .unwrap_or_default();
+                            let consultation_price_display = format!("₹{:.2}", req.patient_price_paise.max(0) as f64 / 100.0);
                             let paid_note = if req.payment_status == "refunded" {
-                                crate::i18n::tr(&language(), "₹200 refunded to your MedLive Wallet").to_string()
+                                format!("{consultation_price_display} refunded to your MedLive Wallet")
                             } else if req.payment_status == "paid" {
-                                crate::i18n::tr(&language(), "Paid via MedLive Wallet (₹200)").to_string()
+                                format!("Paid via MedLive Wallet ({consultation_price_display})")
                             } else {
                                 crate::i18n::tr(&language(), "MedLive Wallet consultation").to_string()
                             };
@@ -4133,10 +4181,11 @@ fn App() -> Element {
                                         }
                                         p { class: "ml-small", style: "margin:0;",
                                             {
+                                                let consultation_price_display = format!("₹{:.2}", item.patient_price_paise.max(0) as f64 / 100.0);
                                                 if item.payment_status == "refunded" {
-                                                    crate::i18n::tr(&language(), "₹200 refunded to your MedLive Wallet").to_string()
+                                                    format!("{consultation_price_display} refunded to your MedLive Wallet")
                                                 } else if item.payment_status == "paid" && item.status == "completed" {
-                                                    crate::i18n::tr(&language(), "Paid via MedLive Wallet (₹200)").to_string()
+                                                    format!("Paid via MedLive Wallet ({consultation_price_display})")
                                                 } else if item.payment_status == "paid" && matches!(item.status.as_str(), "accepted" | "in_progress") {
                                                     crate::i18n::tr(&language(), "Doctor connected · Audio & chat ready").to_string()
                                                 } else if item.payment_status == "paid" {
@@ -5051,6 +5100,11 @@ fn App() -> Element {
                                                 onclick: move |_| {
                                                     let next_language = crate::i18n::Language::from_code(&code_str).code().to_string();
                                                     language.set(next_language.clone());
+                                                    let profile_snapshot = (*profile.peek()).clone();
+                                                    if let Some(mut current_profile) = profile_snapshot {
+                                                        current_profile.preferred_language = next_language.clone();
+                                                        profile.set(Some(current_profile));
+                                                    }
                                                     let client = api.read().as_ref().ok().cloned();
                                                     let active_session = session();
                                                     if let (Some(client), Some(active_session)) = (client, active_session) {
@@ -5232,9 +5286,9 @@ fn App() -> Element {
                     next_label: crate::i18n::tr(&language(), "Continue").to_string(),
                     done_label: crate::i18n::tr(&language(), "Get Started").to_string(),
                     on_finish: move |_| {
-                        onboarding_open.set(false);
                         spawn(async move {
-                            medlive_location::mark_completed_onboarding_async().await;
+                            let persisted = medlive_location::mark_completed_onboarding_async().await;
+                            onboarding_open.set(!persisted);
                         });
                     },
                 }
@@ -5332,20 +5386,25 @@ fn App() -> Element {
                                     oninput: move |event| {
                                         let next_q = event.value();
                                         symptom_query.set(next_q.clone());
+                                        doctor_search_results.set(Vec::new());
                                         let trimmed = next_q.trim().to_string();
+                                        let generation = doctor_search_generation.peek().wrapping_add(1);
+                                        doctor_search_generation.set(generation);
                                         if trimmed.is_empty() {
-                                            doctor_search_results.set(Vec::new());
                                             doctor_search_busy.set(false);
                                         } else if let Some(dir_client) = doctor_directory_client.read().as_ref().ok().cloned() {
                                             doctor_search_busy.set(true);
                                             spawn(async move {
-                                                if let Ok(docs) = dir_client.search_verified_doctors(&trimmed, 12).await {
-                                                    if symptom_query.peek().trim() == trimmed {
+                                                let result = dir_client.search_verified_doctors(&trimmed, 12).await;
+                                                if *doctor_search_generation.peek() == generation {
+                                                    if let Ok(docs) = result {
                                                         doctor_search_results.set(docs);
                                                     }
+                                                    doctor_search_busy.set(false);
                                                 }
-                                                doctor_search_busy.set(false);
                                             });
+                                        } else {
+                                            doctor_search_busy.set(false);
                                         }
                                     },
                                 }
@@ -5353,8 +5412,11 @@ fn App() -> Element {
                                     button {
                                         class: "ml-search-clear",
                                         onclick: move |_| {
+                                            let next_doctor_search_generation = doctor_search_generation.peek().wrapping_add(1);
+                                            doctor_search_generation.set(next_doctor_search_generation);
                                             symptom_query.set(String::new());
                                             doctor_search_results.set(Vec::new());
+                                            doctor_search_busy.set(false);
                                         },
                                         "×"
                                     }
@@ -5502,7 +5564,7 @@ fn App() -> Element {
                                         {format!("{} ₹{} {}", crate::i18n::tr(&language(), "Add"), wallet_amount_input().trim(), crate::i18n::tr(&language(), "to Wallet"))}
                                     }
                                 }
-                                if wallet_balance_paise >= 20_000 {
+                                if !wallet_below_consultation_fee {
                                     button {
                                         class: "ml-button ml-button--secondary ml-button--block",
                                         onclick: move |_| {
@@ -5510,7 +5572,7 @@ fn App() -> Element {
                                             selected.set(UserTab::Call);
                                         },
                                         SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 }
-                                        span { {crate::i18n::tr(&language(), "Call a Doctor Now (₹200)")} }
+                                        span { {format!("Call a Doctor Now ({consultation_fee_display})")} }
                                     }
                                 }
                             }
@@ -5940,12 +6002,13 @@ fn App() -> Element {
                             let display_today_steps = server_today_steps.max(dev_snap.today_steps);
                             let unsynced_steps = (dev_snap.today_steps - server_today_steps).max(0);
                             let daily_goal = w_sum.as_ref().map(|s| s.daily_step_goal).filter(|g| *g >= 1000).unwrap_or(6000);
-                            let today_coins = medlive_supabase::compute_walk_coins(display_today_steps);
+                            let today_coins = logs.iter().find(|l| l.activity_date == today_iso).map(|l| l.coins_awarded).unwrap_or(0);
                             let coin_balance = w_sum.as_ref().map(|s| s.coin_balance).unwrap_or(0);
                             let lifetime_coins = w_sum.as_ref().map(|s| s.lifetime_coins_earned).unwrap_or(0);
                             let lifetime_steps = w_sum.as_ref().map(|s| s.lifetime_steps).unwrap_or(0) + unsynced_steps;
-                            let rupees_str = format!("₹{:.2}", (coin_balance as f64) * 0.10);
-                            let lifetime_rupees_str = format!("₹{:.2}", (lifetime_coins as f64) * 0.10);
+                            let paise_per_coin = w_sum.as_ref().map(|s| s.paise_per_coin).unwrap_or(0).max(0);
+                            let rupees_str = format!("₹{:.2}", (coin_balance.saturating_mul(paise_per_coin) as f64) / 100.0);
+                            let lifetime_rupees_str = format!("₹{:.2}", (lifetime_coins.saturating_mul(paise_per_coin) as f64) / 100.0);
                             let today_km = (display_today_steps as f64) * 0.00076;
                             let today_kcal = (display_today_steps as f64 * 0.04).round() as i64;
                             let progress_pct = ((display_today_steps as f64) / (daily_goal.max(1) as f64)).clamp(0.0, 1.0);
@@ -5982,10 +6045,9 @@ fn App() -> Element {
                                     } else {
                                         found.map(|l| l.steps).unwrap_or(0)
                                     };
-                                    let coins = found
-                                        .map(|l| l.coins_awarded)
-                                        .unwrap_or_else(|| medlive_supabase::compute_walk_coins(steps))
-                                        .max(medlive_supabase::compute_walk_coins(steps));
+                                    // Coin totals are read from the server ledger only.
+                                    // Device steps are display/sync data and must not imply minted rewards.
+                                    let coins = found.map(|l| l.coins_awarded).unwrap_or(0);
                                     let km = found
                                         .map(|l| l.distance_meters as f64 / 1000.0)
                                         .unwrap_or_else(|| steps as f64 * 0.00076);
@@ -6069,7 +6131,7 @@ fn App() -> Element {
                             let walk_txs = w_sum.as_ref().map(|s| s.transactions.clone()).unwrap_or_default();
                             let walk_withdraws = w_sum.as_ref().map(|s| s.withdrawals.clone()).unwrap_or_default();
                             let redeem_preview_coins = walk_coins_input().trim().parse::<i64>().unwrap_or(0).max(0);
-                            let redeem_preview_rupees = format!("₹{:.2}", (redeem_preview_coins as f64) * 0.10);
+                            let redeem_preview_rupees = format!("₹{:.2}", (redeem_preview_coins.saturating_mul(paise_per_coin) as f64) / 100.0);
                             let today_sync_iso = today_iso.clone();
 
                             rsx! {
@@ -6217,6 +6279,7 @@ fn App() -> Element {
                                                         let mut w_sum_sig = walk_summary;
                                                         let mut w_sync_sig = walk_auto_syncing;
                                                         let mut w_last_sig = walk_last_synced_steps;
+                                                        let mut w_generation_sig = walk_sync_generation;
                                                         let mut w_notice_sig = walk_notice;
                                                         spawn(async move {
                                                             match medlive_location::request_activity_permission_async().await {
@@ -6233,6 +6296,7 @@ fn App() -> Element {
                                                                                     &mut w_sum_sig,
                                                                                     &mut w_sync_sig,
                                                                                     &mut w_last_sig,
+                                                                                    &mut w_generation_sig,
                                                                                     &mut w_notice_sig,
                                                                                     true,
                                                                                     steps,
@@ -6525,9 +6589,14 @@ fn App() -> Element {
                                                                     if let Some(updated_wallet) = updated.wallet.clone() {
                                                                         patient_wallet.set(Some(updated_wallet));
                                                                     }
-                                                                    let rs = format!("₹{:.2}", (updated.credited_paise.max(coins * 10) as f64) / 100.0);
+                                                                    let rs = format!("₹{:.2}", (updated.credited_paise.max(0) as f64) / 100.0);
+                                                                    let already_completed = updated.redemption_already_completed;
                                                                     walk_summary.set(Some(updated));
-                                                                    walk_notice.set(Some(format!("Transferred {coins} coins ({rs}) to your MedLive Wallet!")));
+                                                                    if already_completed {
+                                                                        walk_notice.set(Some(format!("Your previous {coins}-coin transfer was already completed. No additional coins were deducted.")));
+                                                                    } else {
+                                                                        walk_notice.set(Some(format!("Transferred {coins} coins ({rs}) to your MedLive Wallet!")));
+                                                                    }
                                                                 }
                                                                 Err(err) => walk_error.set(Some(err.to_string())),
                                                             }
@@ -6537,7 +6606,8 @@ fn App() -> Element {
                                                                     session.set(Some(updated_session));
                                                                     walk_summary.set(Some(updated));
                                                                     walk_withdraw_dest.set(String::new());
-                                                                    let rs = format!("₹{:.2}", (coins as f64) * 0.10);
+                                                                    let paise_per_coin = walk_summary.peek().as_ref().map(|summary| summary.paise_per_coin).unwrap_or(0).max(0);
+                                                                    let rs = format!("₹{:.2}", (coins.saturating_mul(paise_per_coin) as f64) / 100.0);
                                                                     walk_notice.set(Some(format!("Withdrawal request for {rs} ({coins} coins) submitted.")));
                                                                     let _ = medlive_location::show_local_notification_async(
                                                                         "walk_reward",
@@ -7106,12 +7176,18 @@ fn request_direct_doctor_call(
                 },
             };
 
-            if wallet_summary.balance_paise < 20_000 {
+            let consultation_fee_paise = wallet_summary.consultation_fee_paise.max(0);
+            if consultation_fee_paise <= 0 || wallet_summary.balance_paise < consultation_fee_paise {
                 live_call_stage.set(None);
-                let msg = format!(
-                    "Insufficient MedLive Wallet balance (₹{:.2}). Add at least ₹200 before calling a doctor.",
-                    wallet_summary.balance_paise as f64 / 100.0
-                );
+                let msg = if consultation_fee_paise <= 0 {
+                    "The consultation fee is not available yet. Refresh your wallet and try again.".to_string()
+                } else {
+                    format!(
+                        "Insufficient MedLive Wallet balance (₹{:.2}). Add at least ₹{:.2} before calling a doctor.",
+                        wallet_summary.balance_paise as f64 / 100.0,
+                        consultation_fee_paise as f64 / 100.0
+                    )
+                };
                 wallet_error_signal.set(Some(msg.clone()));
                 wallet_notice_signal.set(None);
                 wallet_open_signal.set(true);
@@ -7177,7 +7253,7 @@ fn request_direct_doctor_call(
                         matched_doctor_preview.set(None);
                         live_call_stage.set(None);
                         error_signal.set(Some(created.message.unwrap_or_else(|| {
-                            "No verified doctor is currently online nearby right now. ₹200 was refunded to your MedLive Wallet.".to_string()
+                            "No verified doctor is currently online nearby right now. The consultation fee was refunded to your MedLive Wallet.".to_string()
                         })));
                     } else {
                         matched_doctor_preview.set(created.matched_doctor.clone());

@@ -759,6 +759,9 @@ financeRoutes.post("/payouts/:id/decision", async (c) => {
   });
 
   const payoutSource = body.payout_source ?? "doctor_withdrawal";
+  if (payoutSource !== "doctor_withdrawal" && payoutSource !== "walk_withdrawal") {
+    return c.json({ error: "Unsupported payout source." }, 400);
+  }
   const decision = body.decision;
   const reason = (body.reason ?? "").trim();
   if (decision !== "approve" && decision !== "paid" && decision !== "reject") {
@@ -767,9 +770,6 @@ financeRoutes.post("/payouts/:id/decision", async (c) => {
   const transferReference = (body.transfer_reference ?? "").trim();
   if (decision === "paid" && (payoutSource === "doctor_withdrawal" || payoutSource === "walk_withdrawal") && transferReference.length < 6) {
     return c.json({ error: "A transfer reference of at least 6 characters is required to mark a payout paid." }, 400);
-  }
-  if (decision === "paid" && payoutSource !== "doctor_withdrawal" && payoutSource !== "walk_withdrawal") {
-    return c.json({ error: "Unsupported payout source." }, 400);
   }
   if (reason.length < 6) {
     return c.json({ error: "Reason (>= 6 chars) is required." }, 400);

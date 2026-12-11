@@ -216,11 +216,40 @@ fn doctor_ringtone_eval(start: bool) -> String {
 }
 
 fn format_transcript_time_label(created_at: &str) -> String {
-    created_at
-        .get(11..16)
-        .filter(|s| s.contains(':'))
-        .unwrap_or("")
-        .to_string()
+    let time = match created_at.get(11..19) {
+        Some(time) => time,
+        None => return String::new(),
+    };
+    let mut parts = time.split(':');
+    let hour = parts.next().and_then(|v| v.parse::<i64>().ok());
+    let minute = parts.next().and_then(|v| v.parse::<i64>().ok());
+    if parts.next().is_none() || hour.is_none() || minute.is_none() {
+        return String::new();
+    }
+    let (hour, minute) = (hour.unwrap_or(0), minute.unwrap_or(0));
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+        return String::new();
+    }
+
+    // Database timestamps are UTC unless an explicit RFC3339 offset is present.
+    let source_offset_minutes = created_at.get(19..).and_then(|suffix| {
+        let offset_index = suffix.find(|ch| ch == '+' || ch == '-')?;
+        let offset = suffix.get(offset_index..)?;
+        let sign = if offset.starts_with('-') { -1 } else { 1 };
+        let raw = offset.get(1..)?;
+        let offset_hour = raw.get(..2)?.parse::<i64>().ok()?;
+        let offset_minute = if raw.as_bytes().get(2) == Some(&b':') {
+            raw.get(3..5)?.parse::<i64>().ok()?
+        } else {
+            raw.get(2..4)?.parse::<i64>().ok()?
+        };
+        if offset_hour > 23 || offset_minute > 59 {
+            return None;
+        }
+        Some(sign * (offset_hour * 60 + offset_minute))
+    }).unwrap_or(0);
+    let ist_minutes = (hour * 60 + minute - source_offset_minutes + 330).rem_euclid(1440);
+    format!("{:02}:{:02}", ist_minutes / 60, ist_minutes % 60)
 }
 
 fn to_transcript_turns(segments: &[TranscriptSegment]) -> Vec<TranscriptTurnView> {
@@ -248,23 +277,44 @@ fn to_transcript_summary_view(
     })
 }
 
+#[cfg(test)]
+mod transcript_time_tests {
+    use super::format_transcript_time_label;
+
+    #[test]
+    fn transcript_timestamps_are_shown_in_ist() {
+        assert_eq!(format_transcript_time_label("2026-12-11T18:30:00Z"), "00:00");
+        assert_eq!(format_transcript_time_label("2026-12-11T10:15:00+05:30"), "10:15");
+        assert_eq!(format_transcript_time_label("2026-12-11T10:15:00+00:00"), "15:45");
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 const TERMS_VERSION: &str = "medlive-doctor-terms-draft-v1";
 const PRIVACY_VERSION: &str = "medlive-doctor-privacy-draft-v1";
 
 async fn capture_silent_live_sample() -> Option<LiveCoordinateSample> {
-    medlive_location::Geolocation::get_current_position_silent_async(PositionOptions {
+    let position = medlive_location::Geolocation::get_current_position_silent_async(PositionOptions {
         enable_high_accuracy: false,
         timeout: 4000,
         maximum_age: 15000,
     })
     .await
-    .ok()
-    .map(|pos| LiveCoordinateSample {
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-        accuracy_meters: if pos.coords.accuracy.is_finite() && pos.coords.accuracy >= 0.0 {
-            Some(pos.coords.accuracy)
+    .ok()?;
+    let latitude = position.coords.latitude;
+    let longitude = position.coords.longitude;
+    if !latitude.is_finite()
+        || !(-90.0..=90.0).contains(&latitude)
+        || !longitude.is_finite()
+        || !(-180.0..=180.0).contains(&longitude)
+    {
+        return None;
+    }
+    Some(LiveCoordinateSample {
+        latitude,
+        longitude,
+        accuracy_meters: if position.coords.accuracy.is_finite() && position.coords.accuracy >= 0.0 {
+            Some(position.coords.accuracy)
         } else {
             None
         },
@@ -491,11 +541,16 @@ async fn accept_and_answer_offer(
     request_action_busy.set(false);
 }
 
+fn split_medicine_entry(line: &str) -> Vec<&str> {
+    let delimiter = if line.contains(';') { ';' } else { '|' };
+    line.splitn(4, delimiter).map(str::trim).collect()
+}
+
 fn medicine_payload(lines: &str) -> serde_json::Value {
     let medicines: Vec<serde_json::Value> = lines
         .lines()
         .filter_map(|line| {
-            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+            let parts: Vec<&str> = split_medicine_entry(line);
             if parts.first().is_none_or(|name| name.is_empty()) {
                 return None;
             }
@@ -871,8 +926,8 @@ fn App() -> Element {
                 if !medlive_location::has_completed_onboarding_async().await {
                     onboarding_open.set(true);
                 }
-            } else {
-                medlive_location::mark_completed_onboarding_async().await;
+            } else if !medlive_location::mark_completed_onboarding_async().await {
+                onboarding_open.set(true);
             }
             if let (Some(auth_client), Some(serialized)) = (auth_client, stored) {
                 if let Some((saved_session, cached_profile)) = decode_stored_doctor_bundle(&serialized) {
@@ -1887,9 +1942,9 @@ fn App() -> Element {
                         ],
                         doctor_variant: true,
                         on_finish: move |_| {
-                            onboarding_open.set(false);
                             spawn(async move {
-                                medlive_location::mark_completed_onboarding_async().await;
+                                let persisted = medlive_location::mark_completed_onboarding_async().await;
+                                onboarding_open.set(!persisted);
                             });
                         },
                     }
@@ -2144,9 +2199,9 @@ fn App() -> Element {
                         ],
                         doctor_variant: true,
                         on_finish: move |_| {
-                            onboarding_open.set(false);
                             spawn(async move {
-                                medlive_location::mark_completed_onboarding_async().await;
+                                let persisted = medlive_location::mark_completed_onboarding_async().await;
+                                onboarding_open.set(!persisted);
                             });
                         },
                     }
@@ -2176,12 +2231,7 @@ fn App() -> Element {
                     input { value: "{registration_council}", placeholder: "State Medical Council / NMC", oninput: move |e| registration_council.set(e.value()) }
                     label { "Primary speciality" }
                     input { value: "{specialty}", placeholder: "General Medicine", oninput: move |e| specialty.set(e.value()) }
-                    label { "Service locality" }
-                    input { value: "{service_locality_input}", placeholder: "Neighbourhood or locality", oninput: move |e| service_locality_input.set(e.value()) }
-                    label { "City" }
-                    input { value: "{service_city_input}", placeholder: "City", oninput: move |e| service_city_input.set(e.value()) }
-                    label { "State" }
-                    input { value: "{service_state_input}", placeholder: "State", oninput: move |e| service_state_input.set(e.value()) }
+                    p { class: "ml-small ml-muted", "After creating your profile, add a GPS-verified clinic service area from Profile. Text-only areas cannot receive nearby patient matches." }
                     label { "Years of experience" }
                     input { r#type: "number", value: "{years_experience}", oninput: move |e| years_experience.set(e.value()) }
                     label { "Professional biography" }
@@ -2314,17 +2364,14 @@ fn App() -> Element {
                                 registration_council: registration_council().trim().to_string(),
                             };
                             let chosen_specialty = specialty().trim().to_string();
-                            let chosen_locality = service_locality_input().trim().to_string();
-                            let chosen_city = service_city_input().trim().to_string();
-                            let chosen_state = service_state_input().trim().to_string();
                             let accepted_consent = consent_accepted();
                             let selected_signature = prescription_signature_file();
                             loading.set(true); error.set(String::new());
                             spawn(async move {
                                 if !accepted_consent {
                                     error.set("Read and accept the Terms and Privacy Policy before continuing.".to_string());
-                                } else if input.full_name.len() < 2 || input.registration_number.is_empty() || input.registration_council.is_empty() || chosen_specialty.len() < 2 || chosen_locality.len() < 2 || chosen_city.len() < 2 || chosen_state.len() < 2 {
-                                    error.set("Enter your name, registration number, registration council, speciality, locality, city and state.".to_string());
+                                } else if input.full_name.len() < 2 || input.registration_number.is_empty() || input.registration_council.is_empty() || chosen_specialty.len() < 2 {
+                                    error.set("Enter your name, registration number, registration council and speciality.".to_string());
                                 } else if selected_signature.is_none() {
                                     error.set("Upload your prescription signature before submitting your doctor profile.".to_string());
                                 } else if let (Some(c), Some(s)) = (c, s) {
@@ -2349,11 +2396,8 @@ fn App() -> Element {
                                                         Ok(s) => s,
                                                         Err(err) => { session.set(Some(signature_session)); error.set(format!("Profile and signature saved, but speciality submission failed: {err}")); loading.set(false); return; }
                                                     };
-                                                    match c.add_doctor_service_area(&s, &chosen_locality, &chosen_city, &chosen_state).await {
-                                                        Ok(s) => session.set(Some(s)),
-                                                        Err(err) => { session.set(Some(s)); error.set(format!("Profile, signature and speciality saved, but service area submission failed: {err}")); loading.set(false); return; }
-                                                    }
-                                                    notice.set("Profile submitted with your prescription signature. Verification is pending.".to_string());
+                                                    session.set(Some(s));
+                                                    notice.set("Profile submitted with your prescription signature. Verification is pending. Add a GPS-verified clinic area from Profile to receive nearby matches.".to_string());
                                                 }
                                                 Err(err) => {
                                                     session.set(Some(created_session));
@@ -2388,7 +2432,18 @@ fn App() -> Element {
     let chat_message_rows = chat_messages();
     let withdrawal_rows = withdrawals();
     let credential_rows = credentials();
-    let service_area_rows = service_areas();
+    let service_area_rows: Vec<_> = service_areas().into_iter().filter(|area| {
+        let (Some(latitude), Some(longitude)) = (area.latitude, area.longitude) else {
+            return false;
+        };
+        latitude.is_finite()
+            && (-90.0..=90.0).contains(&latitude)
+            && longitude.is_finite()
+            && (-180.0..=180.0).contains(&longitude)
+            && area.radius_km.is_finite()
+            && (1.0..=100.0).contains(&area.radius_km)
+    }).collect();
+    let has_geolocated_service_areas = !service_area_rows.is_empty();
     let is_online = current_profile.is_accepting_requests;
     let pending_count = request_rows.iter().filter(|r| r.status == "pending" || r.status == "offered").count();
     let completed_count = request_rows.iter().filter(|r| r.status == "completed").count();
@@ -2610,7 +2665,7 @@ fn App() -> Element {
     let clinic_locality = detected_locality()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {
-            service_areas()
+            service_area_rows
                 .first()
                 .map(|a| format!("{}, {}", a.locality, a.city))
         })
@@ -2641,8 +2696,8 @@ fn App() -> Element {
                 } else {
                     "Go Online to\nReceive Offers".to_string()
                 },
-                cta_label: if service_areas().is_empty() { "Set clinic".to_string() } else { "Open Queue".to_string() },
-                footer: if service_areas().is_empty() {
+                cta_label: if !has_geolocated_service_areas { "Set clinic".to_string() } else { "Open Queue".to_string() },
+                footer: if !has_geolocated_service_areas {
                     "Save clinic location in Profile".to_string()
                 } else {
                     "Ready for nearby patient requests".to_string()
@@ -2867,7 +2922,7 @@ fn App() -> Element {
                     on_cta: move |idx| {
                         match idx {
                             0 => {
-                                if service_areas().is_empty() {
+                                if !has_geolocated_service_areas {
                                     selected.set(DoctorTab::Profile);
                                 } else {
                                     selected.set(DoctorTab::Requests);
@@ -2878,7 +2933,7 @@ fn App() -> Element {
                         }
                     },
                 }
-                if service_areas().is_empty() {
+                if !has_geolocated_service_areas {
                     div { class: "ml-alert ml-alert--warning",
                         p { class: "ml-small", strong { "Clinic location missing: " } "Save your clinic address and radius in Profile to receive nearby patient calls." }
                         button { class: "ml-section-link", onclick: move |_| selected.set(DoctorTab::Profile), "Set clinic location →" }
@@ -3100,6 +3155,7 @@ fn App() -> Element {
                     sorted_reqs.into_iter().map(|item| {
                         let accept_request_id = item.id.clone();
                         let decline_request_id = item.id.clone();
+                        let open_consultation_id = item.id.clone();
                         let accept_doctor_id = current_profile.id.clone();
                         let specialty_label = item.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
                         let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
@@ -3206,7 +3262,7 @@ fn App() -> Element {
                                     }
                                 }
                                 if item.status == "accepted" {
-                                    button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| selected.set(DoctorTab::Consultations), "Open consultation workspace" }
+                                    button { class: "ml-button ml-button--primary ml-button--block", onclick: move |_| { active_consultation_id.set(Some(open_consultation_id.clone())); selected.set(DoctorTab::Consultations); }, "Open consultation workspace" }
                                 }
                             }
                         }
@@ -3241,7 +3297,7 @@ fn App() -> Element {
                         .lines()
                         .enumerate()
                         .filter_map(|(idx, line)| {
-                            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+                            let parts: Vec<&str> = split_medicine_entry(line);
                             let name = parts.first().copied().unwrap_or("");
                             if name.is_empty() {
                                 return None;
@@ -4291,7 +4347,7 @@ fn App() -> Element {
                                     let dose = rx_med_dose().trim().to_string();
                                     let freq = rx_med_freq().trim().to_string();
                                     let dur = rx_med_duration().trim().to_string();
-                                    let entry = format!("{name} | {dose} | {freq} | {dur}");
+                                    let entry = format!("{name}; {dose}; {freq}; {dur}");
                                     let mut next = prescription_medicines();
                                     if !next.trim().is_empty() && !next.ends_with('\n') {
                                         next.push('\n');
@@ -4802,7 +4858,7 @@ fn App() -> Element {
             let sig_open = active_section.as_deref() == Some("signature");
             let creds_open = active_section.as_deref() == Some("credentials");
             let has_signature = current_profile.signature_storage_path.is_some();
-            let gps_subtitle = if service_areas().is_empty() {
+            let gps_subtitle = if !has_geolocated_service_areas {
                 "Tap to set clinic coordinates for nearby patient matching".to_string()
             } else {
                 clinic_locality.clone()
@@ -4905,7 +4961,7 @@ fn App() -> Element {
                             icon: ClinicalIcon::Location,
                             title: "Clinic GPS".to_string(),
                             subtitle: Some(gps_subtitle),
-                            trailing_badge: if service_areas().is_empty() { Some("Setup".to_string()) } else { Some(format!("{} km", service_areas().first().map(|a| a.radius_km.round() as i32).unwrap_or(15))) },
+                            trailing_badge: if !has_geolocated_service_areas { Some("Setup".to_string()) } else { Some(format!("{} km", service_area_rows.first().map(|a| a.radius_km.round() as i32).unwrap_or(15))) },
                             expanded: gps_open,
                             on_click: move |_| {
                                 if profile_section().as_deref() == Some("gps") {
@@ -4989,7 +5045,7 @@ fn App() -> Element {
                                     },
                                     if service_area_saving() { "Saving service area…" } else { "Save clinic service area" }
                                 }
-                                if service_areas().is_empty() {
+                                if !has_geolocated_service_areas {
                                     p { class: "ml-small ml-muted", "No geolocated clinic areas saved yet." }
                                 } else {
                                     for area in service_area_rows.iter() {

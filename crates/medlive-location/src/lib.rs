@@ -752,6 +752,13 @@ mod android_bridge {
     }
 }
 
+fn coordinates_are_valid(latitude: f64, longitude: f64) -> bool {
+    latitude.is_finite()
+        && (-90.0..=90.0).contains(&latitude)
+        && longitude.is_finite()
+        && (-180.0..=180.0).contains(&longitude)
+}
+
 /// Live GPS position with human-readable locality label.
 #[derive(Debug, Clone)]
 pub struct DetectedLocality {
@@ -790,6 +797,9 @@ pub async fn detect_current_locality_async(options: PositionOptions) -> Result<D
                     }
                     let lat = val.get("latitude").and_then(serde_json::Value::as_f64).ok_or_else(|| LocationError::LocationUnavailable("Missing latitude.".into()))?;
                     let lng = val.get("longitude").and_then(serde_json::Value::as_f64).ok_or_else(|| LocationError::LocationUnavailable("Missing longitude.".into()))?;
+                    if !coordinates_are_valid(lat, lng) {
+                        return Err(LocationError::LocationUnavailable("GPS returned invalid latitude or longitude.".into()));
+                    }
                     let label = val.get("label").and_then(serde_json::Value::as_str).unwrap_or("Live GPS").to_string();
                     Ok(DetectedLocality {
                         latitude: lat,
@@ -808,6 +818,9 @@ pub async fn detect_current_locality_async(options: PositionOptions) -> Result<D
     #[cfg(not(target_os = "android"))]
     {
         let pos = Geolocation::get_current_position_with_permission_request_async(options).await?;
+        if !coordinates_are_valid(pos.coords.latitude, pos.coords.longitude) {
+            return Err(LocationError::LocationUnavailable("GPS returned invalid latitude or longitude.".into()));
+        }
         let label = format!("{:.4}, {:.4}", pos.coords.latitude, pos.coords.longitude);
         Ok(DetectedLocality {
             latitude: pos.coords.latitude,
@@ -1326,7 +1339,7 @@ pub async fn has_completed_onboarding_async() -> bool {
 }
 
 /// Persists completion of the 3-slide first-time onboarding flow on this device.
-pub async fn mark_completed_onboarding_async() {
+pub async fn mark_completed_onboarding_async() -> bool {
     #[cfg(target_os = "android")]
     {
         let (sender, receiver) = futures_channel::oneshot::channel();
@@ -1341,12 +1354,14 @@ pub async fn mark_completed_onboarding_async() {
             })
             .is_ok()
         {
-            let _ = receiver.await;
+            return receiver.await.unwrap_or(false);
         }
+        false
     }
     #[cfg(not(target_os = "android"))]
     {
         ONBOARDING_COMPLETED_FALLBACK.store(true, std::sync::atomic::Ordering::Relaxed);
+        true
     }
 }
 
@@ -1681,6 +1696,17 @@ fn clearStoredSession(_: &GeolocationPlugin) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locality_coordinates_reject_non_finite_and_out_of_range_values() {
+        assert!(coordinates_are_valid(0.0, 0.0));
+        assert!(coordinates_are_valid(90.0, 180.0));
+        assert!(coordinates_are_valid(-90.0, -180.0));
+        assert!(!coordinates_are_valid(90.0001, 0.0));
+        assert!(!coordinates_are_valid(0.0, -180.0001));
+        assert!(!coordinates_are_valid(f64::NAN, 0.0));
+        assert!(!coordinates_are_valid(0.0, f64::INFINITY));
+    }
 
     #[test]
     fn converts_android_bridge_error_string() {
