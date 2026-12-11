@@ -4,7 +4,9 @@
 -- The old sync_my_walk_steps RPC treated client-reported "device_sensor" and
 -- "manual_sync" steps as authoritative. Migration 049 stops new rewards, but
 -- existing coin balances and daily logs also need reconciliation. Keep only
--- awards backed by an explicit attested_device source.
+-- awards backed by an explicit attested_device source. This reverses only the
+-- unverified portion still spendable in the coin balance. It does not debit
+-- INR already transferred out through previously settled redemptions.
 
 alter table public.patient_walk_transactions
   drop constraint if exists patient_walk_transactions_entry_type_check;
@@ -70,7 +72,11 @@ begin
         -v_reversal,
         v_balance_after,
         -(v_reversal * 10)::integer,
-        'Reversed unverified Walk & Earn rewards. New rewards require server-verified device attestation.'
+        format(
+          'Reversed %s remaining coins from %s unverified Walk & Earn coins. Already-spent value is excluded from automatic reversal.',
+          v_reversal,
+          v_unverified_coins
+        )
       );
     end if;
   end loop;
