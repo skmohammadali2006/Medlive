@@ -4952,7 +4952,7 @@ fn App() -> Element {
                             icon: ClinicalIcon::Location,
                             title: "Clinic GPS".to_string(),
                             subtitle: Some(gps_subtitle),
-                            trailing_badge: if !has_geolocated_service_areas { Some("Setup".to_string()) } else { Some(format!("{} km", service_areas().first().map(|a| a.radius_km.round() as i32).unwrap_or(15))) },
+                            trailing_badge: if !has_geolocated_service_areas { Some("Setup".to_string()) } else { Some(format!("{} km", service_area_rows.first().map(|a| a.radius_km.round() as i32).unwrap_or(15))) },
                             expanded: gps_open,
                             on_click: move |_| {
                                 if profile_section().as_deref() == Some("gps") {
