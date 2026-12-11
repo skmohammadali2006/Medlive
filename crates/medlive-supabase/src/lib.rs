@@ -457,9 +457,9 @@ pub struct PatientWalletSummary {
     pub transactions: Vec<PatientWalletTransaction>,
 }
 
-/// Computes earned coins at 20 coins per 1,000 steps (integer floor).
+/// Computes the display-only walk coin estimate, respecting the server's 50,000-step daily cap.
 pub fn compute_walk_coins(steps: i64) -> i64 {
-    steps.clamp(0, 100_000) * 20 / 1000
+    steps.clamp(0, 50_000) * 20 / 1000
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1049,6 +1049,7 @@ struct R2PatientPrescriptionsEnvelope {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveBannerConfig {
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub cta_label: String,
