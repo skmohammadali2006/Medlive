@@ -59,9 +59,20 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
       kSecAttrService as String: "com.medlive.auth.session.v1",
       kSecAttrAccount as String: "session"
     ]
-    SecItemDelete(query as CFDictionary)
+    let newData = Data(sessionJson.utf8)
+    let updated = SecItemUpdate(
+      query as CFDictionary,
+      [kSecValueData as String: newData] as CFDictionary
+    )
+    if updated == errSecSuccess {
+      return 1
+    }
+    guard updated == errSecItemNotFound else {
+      return 0
+    }
+
     var attributes = query
-    attributes[kSecValueData as String] = Data(sessionJson.utf8)
+    attributes[kSecValueData as String] = newData
     attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess ? 1 : 0
   }
