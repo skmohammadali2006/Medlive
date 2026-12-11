@@ -958,14 +958,6 @@ struct PatientConsultationsEnvelope {
     consultations: Vec<PatientConsultation>,
 }
 
-#[derive(Serialize)]
-struct DoctorServiceAreaInsert<'a> {
-    doctor_id: &'a str,
-    locality: &'a str,
-    city: &'a str,
-    state: &'a str,
-    country_code: &'a str,
-}
 
 #[derive(Serialize)]
 struct DoctorSpecialtyInsert<'a> {
@@ -1593,33 +1585,17 @@ impl SupabaseClient {
 
 
 
+    /// Refuses legacy text-only service areas. Nearby matching requires validated coordinates.
     pub async fn add_doctor_service_area(
         &self,
-        session: &AuthSession,
-        locality: &str,
-        city: &str,
-        state: &str,
+        _session: &AuthSession,
+        _locality: &str,
+        _city: &str,
+        _state: &str,
     ) -> Result<AuthSession, SupabaseError> {
-        let locality = locality.trim();
-        let city = city.trim();
-        let state = state.trim();
-        if locality.chars().count() < 2 || city.chars().count() < 2 || state.chars().count() < 2 {
-            return Err(SupabaseError::Api("Enter a valid locality, city and state.".into()));
-        }
-        let valid_session = self.refresh_if_expiring(session).await?;
-        let response = self.authenticated_headers(
-            self.http.post(self.rest_url("doctor_service_areas"))
-                .header("Prefer", "return=minimal"),
-            &valid_session,
-        ).json(&[DoctorServiceAreaInsert {
-            doctor_id: &valid_session.user.id,
-            locality,
-            city,
-            state,
-            country_code: "IN",
-        }]).send().await.map_err(|_| SupabaseError::Network)?;
-        Self::expect_success(response).await?;
-        Ok(valid_session)
+        Err(SupabaseError::Api(
+            "A GPS-verified clinic location is required. Add the service area from the Doctor Profile screen.".into(),
+        ))
     }
 
     pub async fn add_doctor_specialty(
