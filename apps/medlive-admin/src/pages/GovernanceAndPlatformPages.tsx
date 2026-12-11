@@ -2307,17 +2307,27 @@ export function AuditLogsPage() {
   const [resultFilter, setResultFilter] = useState("all");
   const [logs, setLogs] = useState<Array<Record<string, unknown>>>([]);
   const [diffRow, setDiffRow] = useState<Record<string, unknown> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = async () => {
-    const params = new URLSearchParams();
-    if (moduleKey !== "all") params.set("module_key", moduleKey);
-    if (resultFilter !== "all") params.set("result", resultFilter);
-    const res = await apiRequest<{ logs: Array<Record<string, unknown>> }>(`/api/audit?${params.toString()}`);
-    setLogs(res.logs ?? []);
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const params = new URLSearchParams();
+      if (moduleKey !== "all") params.set("module_key", moduleKey);
+      if (resultFilter !== "all") params.set("result", resultFilter);
+      const res = await apiRequest<{ logs: Array<Record<string, unknown>> }>(`/api/audit?${params.toString()}`);
+      setLogs(res.logs ?? []);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Audit logs could not be loaded.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
-    load();
+    void load();
   }, [moduleKey, resultFilter]);
 
   return (
@@ -2349,26 +2359,36 @@ export function AuditLogsPage() {
         </div>
       </div>
 
-      <div className="card table-wrap">
-        <table>
-          <thead><tr><th>Timestamp</th><th>Administrator</th><th>Action</th><th>Module</th><th>Target</th><th>Result</th><th>Changes</th></tr></thead>
-          <tbody>
-            {logs.map((l) => (
-              <tr key={String(l.id)}>
-                <td className="num">{formatDateTime(String(l.created_at))}</td>
-                <td>{String(l.admin_email)} <span className="kpi-meta">({String(l.admin_role)})</span></td>
-                <td className="mono">{String(l.action)}</td>
-                <td>{String(l.module_key)}</td>
-                <td className="mono">{shortId(String(l.target_id || "—"))}</td>
-                <td><span className={`badge ${badgeTone(String(l.result))}`}>{String(l.result)}</span></td>
-                <td>
-                  <button type="button" className="btn btn-sm" onClick={() => setDiffRow(l)}>Inspect</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {loading ? (
+        <div className="card" role="status">Loading audit logs…</div>
+      ) : loadError ? (
+        <div className="card" role="alert">
+          <strong>Audit logs could not be loaded.</strong>
+          <p className="kpi-meta">{loadError}</p>
+          <button type="button" className="btn btn-primary" onClick={() => void load()}>Retry</button>
+        </div>
+      ) : (
+        <div className="card table-wrap">
+          <table>
+            <thead><tr><th>Timestamp</th><th>Administrator</th><th>Action</th><th>Module</th><th>Target</th><th>Result</th><th>Changes</th></tr></thead>
+            <tbody>
+              {logs.map((l) => (
+                <tr key={String(l.id)}>
+                  <td className="num">{formatDateTime(String(l.created_at))}</td>
+                  <td>{String(l.admin_email)} <span className="kpi-meta">({String(l.admin_role)})</span></td>
+                  <td className="mono">{String(l.action)}</td>
+                  <td>{String(l.module_key)}</td>
+                  <td className="mono">{shortId(String(l.target_id || "—"))}</td>
+                  <td><span className={`badge ${badgeTone(String(l.result))}`}>{String(l.result)}</span></td>
+                  <td>
+                    <button type="button" className="btn btn-sm" onClick={() => setDiffRow(l)}>Inspect</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {diffRow ? (
         <div className="modal-backdrop" onClick={() => setDiffRow(null)}>
