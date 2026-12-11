@@ -586,7 +586,6 @@ async fn connect_consultation_audio_call(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
-    Welcome,
     SignIn,
     SignUp,
     EmailConfirmation,
@@ -622,7 +621,7 @@ fn App() -> Element {
         let (doctor_url, doctor_key) = doctor_endpoint_config();
         SupabaseClient::new(&doctor_url, &doctor_key)
     });
-    let mut screen = use_signal(|| Screen::Welcome);
+    let mut screen = use_signal(|| Screen::SignIn);
     let mut onboarding_open = use_signal(|| false);
     let mut selected = use_signal(|| UserTab::Home);
     let mut language = use_signal(|| "en".to_string());
@@ -826,7 +825,7 @@ fn App() -> Element {
                             if is_patient_auth_invalid(&err) {
                                 profile.set(None);
                                 session.set(None);
-                                screen.set(Screen::Welcome);
+                                screen.set(Screen::SignIn);
                                 let _ = SecureSessionStore::clear_async().await;
                             } else {
                                 // Network, DNS, and transient server failures are not
@@ -1397,9 +1396,9 @@ fn App() -> Element {
                             selected_detail_id.set(None);
                             consultation_detail.set(None);
                             detail_pdf_url.set(None);
-                        } else if matches!(*screen.peek(), Screen::SignUp | Screen::SignIn) {
+                        } else if *screen.peek() == Screen::SignUp {
                             error.set(None);
-                            screen.set(Screen::Welcome);
+                            screen.set(Screen::SignIn);
                         } else if matches!(*screen.peek(), Screen::ForgotPassword | Screen::EmailConfirmation) {
                             error.set(None);
                             screen.set(Screen::SignIn);
@@ -1957,82 +1956,10 @@ fn App() -> Element {
     let pw_len = password().chars().count();
     let patient_profile_screen_key = if is_new_profile() { "patient-profile-create" } else { "patient-profile-edit" };
     let auth_page = match screen() {
-        Screen::Welcome => rsx! {
-            div { class: "ml-auth-shell",
-                section { class: "ml-auth-main", key: "{101}",
-                    div { class: "ml-auth-hero",
-                        div { class: "ml-auth-brand is-centered",
-                            img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
-                            span { class: "ml-auth-brand-name", "MedLive" }
-                        }
-                        h1 { class: "ml-auth-title", {crate::i18n::tr(&language(), "Good care starts with a conversation.")} }
-                        p { class: "ml-auth-subtitle", {crate::i18n::tr(&language(), "Keep prescriptions and consultation history organised.")} }
-                    }
-                    div { class: "ml-auth-bento-strip",
-                        div { class: "ml-auth-bento-pill",
-                            span { class: "ml-auth-feature-icon", SvgIcon { icon: ClinicalIcon::ShieldCheck, size: 17 } }
-                            strong { {crate::i18n::tr(&language(), "Verified MDs")} }
-                            span { {crate::i18n::tr(&language(), "Instant matching")} }
-                        }
-                        div { class: "ml-auth-bento-pill",
-                            span { class: "ml-auth-feature-icon", SvgIcon { icon: ClinicalIcon::PhoneCall, size: 17 } }
-                            strong { {crate::i18n::tr(&language(), "Audio Consults")} }
-                            span { {crate::i18n::tr(&language(), "Private & encrypted")} }
-                        }
-                        div { class: "ml-auth-bento-pill",
-                            span { class: "ml-auth-feature-icon", SvgIcon { icon: ClinicalIcon::Records, size: 17 } }
-                            strong { {crate::i18n::tr(&language(), "Medical Vault")} }
-                            span { {crate::i18n::tr(&language(), "Prescriptions & labs")} }
-                        }
-                    }
-                    if let Some(message) = config_error {
-                        div { class: "ml-alert ml-alert--warning", role: "status",
-                            strong { {crate::i18n::tr(&language(), "Backend configuration required")} }
-                            p { "{message}" }
-                            p { {crate::i18n::tr(&language(), "Copy .env.example to .env, add your dedicated Medlive Supabase project URL and publishable key, then rebuild.")} }
-                        }
-                    }
-                    div { class: "ml-auth-card",
-                        button {
-                            class: "ml-button ml-button--primary ml-button--block",
-                            onclick: move |_| {
-                                error.set(None);
-                                notice.set(None);
-                                screen.set(Screen::SignUp);
-                            },
-                            {crate::i18n::tr(&language(), "Create your account")}
-                        }
-                        button {
-                            class: "ml-button ml-button--secondary ml-button--block ml-auth-secondary",
-                            onclick: move |_| {
-                                error.set(None);
-                                notice.set(None);
-                                screen.set(Screen::SignIn);
-                            },
-                            {crate::i18n::tr(&language(), "I already have an account")}
-                        }
-                    }
-                    p { class: "ml-auth-footnote",
-                        {crate::i18n::tr(&language(), "Medlive is not an emergency response service. For a life-threatening emergency in India, call 112.")}
-                    }
-                    a {
-                        class: "ml-auth-emergency",
-                        href: "tel:112",
-                        onclick: move |evt| {
-                            if medlive_location::open_dialer("112") {
-                                evt.prevent_default();
-                            }
-                        },
-                        SvgIcon { icon: ClinicalIcon::Emergency, size: 15 }
-                        span { {crate::i18n::tr(&language(), "Call emergency services · 112")} }
-                    }
-                }
-            }
-        },
         Screen::SignUp => rsx! {
             div { class: "ml-auth-shell",
                 section { class: "ml-auth-main", key: "{102}",
-                    AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
+                    AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::SignIn); } }
                     div { class: "ml-auth-hero",
                         div { class: "ml-auth-brand is-centered",
                             img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
@@ -2266,13 +2193,18 @@ fn App() -> Element {
         Screen::SignIn => rsx! {
             div { class: "ml-auth-shell",
                 section { class: "ml-auth-main", key: "{103}",
-                    AuthBackButton { language: language(), on_click: move |_| { error.set(None); screen.set(Screen::Welcome); } }
                     div { class: "ml-auth-hero",
                         div { class: "ml-auth-brand is-centered",
                             img { class: "ml-auth-brand-image", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
                         }
                         h1 { class: "ml-page-heading", {crate::i18n::tr(&language(), "Sign in to MedLive")} }
                         p { class: "ml-auth-subtitle", {crate::i18n::tr(&language(), "Enter your registered email and password.")} }
+                    }
+                    if let Some(message) = config_error {
+                        div { class: "ml-alert ml-alert--warning", role: "status",
+                            strong { {crate::i18n::tr(&language(), "Backend configuration required")} }
+                            p { "{message}" }
+                        }
                     }
                     AuthMessages { error: error(), notice: notice() }
                     div { class: "ml-auth-card",
@@ -2395,6 +2327,17 @@ fn App() -> Element {
                     p { class: "ml-auth-switch",
                         {crate::i18n::tr(&language(), "New to Medlive? ")}
                         button { class: "ml-inline-button", onclick: move |_| { error.set(None); screen.set(Screen::SignUp); }, {crate::i18n::tr(&language(), "Create account")} }
+                    }
+                    a {
+                        class: "ml-auth-emergency",
+                        href: "tel:112",
+                        onclick: move |evt| {
+                            if medlive_location::open_dialer("112") {
+                                evt.prevent_default();
+                            }
+                        },
+                        SvgIcon { icon: ClinicalIcon::Emergency, size: 15 }
+                        span { {crate::i18n::tr(&language(), "Call emergency services · 112")} }
                     }
                 }
             }
@@ -2787,7 +2730,13 @@ fn App() -> Element {
     };
 
     use_effect(move || {
-        let is_home = screen() == Screen::Main && selected() == UserTab::Home;
+        let is_home = screen() == Screen::Main
+            && selected() == UserTab::Home
+            && info_page().is_none()
+            && !carecore_open()
+            && !qa_open()
+            && !wallet_open()
+            && !walk_open();
         let my_epoch = PATIENT_BANNER_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if !is_home {
             return;
@@ -2799,7 +2748,14 @@ fn App() -> Element {
                 if PATIENT_BANNER_EPOCH.load(std::sync::atomic::Ordering::Relaxed) != my_epoch {
                     break;
                 }
-                if *screen.peek() != Screen::Main || *selected.peek() != UserTab::Home {
+                if *screen.peek() != Screen::Main
+                    || *selected.peek() != UserTab::Home
+                    || info_page.peek().is_some()
+                    || *carecore_open.peek()
+                    || *qa_open.peek()
+                    || *wallet_open.peek()
+                    || *walk_open.peek()
+                {
                     break;
                 }
                 let slide_count = remote_app_config
@@ -5269,7 +5225,7 @@ fn App() -> Element {
                                 consultation_error.set(None);
                                 health_error.set(None);
                                 notice.set(Some("You have been signed out on this device.".into()));
-                                screen.set(Screen::Welcome);
+                                screen.set(Screen::SignIn);
                                 language.set("en".to_string());
                                 is_loading.set(false);
                             });
@@ -6184,89 +6140,143 @@ fn App() -> Element {
                             let walk_withdraws = w_sum.as_ref().map(|s| s.withdrawals.clone()).unwrap_or_default();
                             let redeem_preview_coins = walk_coins_input().trim().parse::<i64>().unwrap_or(0).max(0);
                             let redeem_preview_rupees = format!("₹{:.2}", (redeem_preview_coins.saturating_mul(paise_per_coin) as f64) / 100.0);
-                            let today_sync_iso = today_iso.clone();
+                            let hero_dash_offset = format!("{:.2}", 326.73 * (1.0 - progress_pct));
+                            let week_rings: Vec<(String, String, String, bool)> = (0..7)
+                                .rev()
+                                .map(|days_ago| {
+                                    let iso = ist_date_iso_days_ago(days_ago as i64);
+                                    let steps = if days_ago == 0 {
+                                        display_today_steps
+                                    } else {
+                                        logs.iter().find(|l| l.activity_date == iso).map(|l| l.steps).unwrap_or(0)
+                                    };
+                                    let ratio = (steps as f64 / daily_goal.max(1) as f64).clamp(0.0, 1.0);
+                                    let ring_offset = format!("{:.2}", 69.12 * (1.0 - ratio));
+                                    let short_day = if days_ago == 0 {
+                                        "Today".to_string()
+                                    } else {
+                                        short_date_label(&iso).split_whitespace().next().unwrap_or("").to_string()
+                                    };
+                                    (iso, short_day, ring_offset, steps >= daily_goal)
+                                })
+                                .collect();
+                            let sensor_granted = dev_snap.permission == medlive_location::PermissionState::Granted || !cfg!(target_os = "android");
 
                             rsx! {
                                 section { class: "ml-main is-subtab", key: "{123}",
-                                    // Top Navigation & Sensor Health Bar
-                                    div { class: "ml-walk-topbar",
-                                        button {
-                                            r#type: "button",
-                                            class: "ml-auth-back",
-                                            aria_label: crate::i18n::tr(&language(), "Back"),
-                                            onclick: move |_| walk_open.set(false),
-                                            SvgIcon { icon: ClinicalIcon::Back, size: 18 }
+                                    // Clean Top Header & Auto-Sync Status Pill
+                                    div { class: "ml-walk-header",
+                                        div { class: "ml-walk-header-left",
+                                            button {
+                                                r#type: "button",
+                                                class: "ml-auth-back",
+                                                aria_label: crate::i18n::tr(&language(), "Back"),
+                                                onclick: move |_| walk_open.set(false),
+                                                SvgIcon { icon: ClinicalIcon::Back, size: 18 }
+                                            }
+                                            div { class: "ml-walk-header-copy",
+                                                h1 { class: "ml-walk-header-title", {crate::i18n::tr(&language(), "Walk & Earn")} }
+                                                span { class: "ml-walk-header-sub",
+                                                    {format!("{lifetime_steps} {} · {streak_days}d streak", crate::i18n::tr(&language(), "all-time"))}
+                                                }
+                                            }
+                                        }
+                                        span {
+                                            class: if sensor_granted { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
+                                            span { class: "ml-walk-sensor-dot" }
+                                            if walk_auto_syncing() || walk_busy() {
+                                                {crate::i18n::tr(&language(), "Syncing…")}
+                                            } else if sensor_granted {
+                                                {crate::i18n::tr(&language(), "Auto-sync")}
+                                            } else {
+                                                {crate::i18n::tr(&language(), "Sync paused")}
+                                            }
                                         }
                                     }
 
-                                    // Flagship Clinical Fintech Hero Card
-                                    div { class: "ml-walk-hero",
-                                        div { class: "ml-walk-hero-row",
-                                            div { class: "ml-walk-ring-wrap",
+                                    // 7-Day Weekly Mini Activity Rings Strip (Apple Fitness Mobbin pattern)
+                                    div { class: "ml-walk-week-strip",
+                                        for (w_iso, w_lbl, w_offset, w_goal_hit) in week_rings.iter() {
+                                            {
+                                                let clicked_iso = w_iso.clone();
+                                                let is_sel = *w_iso == selected_day.0;
+                                                rsx! {
+                                                    button {
+                                                        key: "wk-{w_iso}",
+                                                        r#type: "button",
+                                                        class: if is_sel { "ml-walk-week-day is-active" } else { "ml-walk-week-day" },
+                                                        onclick: move |_| walk_selected_date.set(Some(clicked_iso.clone())),
+                                                        span { class: "ml-walk-week-label", "{w_lbl}" }
+                                                        svg {
+                                                            class: "ml-walk-mini-ring",
+                                                            view_box: "0 0 28 28",
+                                                            "aria-hidden": "true",
+                                                            circle {
+                                                                cx: "14", cy: "14", r: "11",
+                                                                fill: "none",
+                                                                stroke: "rgba(148, 163, 184, 0.25)",
+                                                                stroke_width: "3.2",
+                                                            }
+                                                            circle {
+                                                                cx: "14", cy: "14", r: "11",
+                                                                fill: "none",
+                                                                stroke: if *w_goal_hit { "#10B981" } else { "#1976D2" },
+                                                                stroke_width: "3.2",
+                                                                stroke_linecap: "round",
+                                                                stroke_dasharray: "69.12",
+                                                                stroke_dashoffset: "{w_offset}",
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Centerpiece Radial Ring Summary Card
+                                    div { class: "ml-walk-summary-card",
+                                        div { class: "ml-walk-ring-hero",
+                                            div { class: "ml-walk-ring-stage",
                                                 svg {
-                                                    class: "ml-walk-ring-svg",
-                                                    view_box: "0 0 116 116",
+                                                    style: "width:128px;height:128px;transform:rotate(-90deg);",
+                                                    view_box: "0 0 128 128",
                                                     "aria-hidden": "true",
                                                     defs {
                                                         linearGradient { id: "ml-walk-ring-grad", x1: "0%", y1: "0%", x2: "100%", y2: "100%",
-                                                            stop { offset: "0%", stop_color: "#101E5A" }
-                                                            stop { offset: "65%", stop_color: "#1976D2" }
-                                                            stop { offset: "100%", stop_color: "#0AA6D8" }
+                                                            stop { offset: "0%", stop_color: "#23338E" }
+                                                            stop { offset: "55%", stop_color: "#1976D2" }
+                                                            stop { offset: "100%", stop_color: "#14BEF0" }
                                                         }
                                                     }
-                                                    // Outer precision watch-dial ticks
                                                     circle {
-                                                        cx: "58", cy: "58", r: "53",
+                                                        cx: "64", cy: "64", r: "52",
                                                         fill: "none",
-                                                        stroke: "#CBD5E1",
-                                                        stroke_width: "1.6",
-                                                        stroke_dasharray: "1.5 12.37",
+                                                        stroke: "rgba(148, 163, 184, 0.22)",
+                                                        stroke_width: "10",
                                                     }
                                                     circle {
-                                                        cx: "58", cy: "58", r: "46",
-                                                        fill: "none",
-                                                        stroke: "#E2E8F0",
-                                                        stroke_width: "8.5",
-                                                    }
-                                                    circle {
-                                                        cx: "58", cy: "58", r: "46",
+                                                        cx: "64", cy: "64", r: "52",
                                                         fill: "none",
                                                         stroke: "url(#ml-walk-ring-grad)",
-                                                        stroke_width: "8.5",
+                                                        stroke_width: "10",
                                                         stroke_linecap: "round",
-                                                        stroke_dasharray: "289.03",
-                                                        stroke_dashoffset: "{dash_offset}",
+                                                        stroke_dasharray: "326.73",
+                                                        stroke_dashoffset: "{hero_dash_offset}",
                                                     }
                                                 }
                                                 div { class: "ml-walk-ring-center",
-                                                    span { class: "ml-walk-ring-val", "{display_today_steps}" }
-                                                    span { class: "ml-walk-ring-cap", "{goal_pct_int}% · {daily_goal}" }
+                                                    span { class: "ml-walk-ring-val", "{goal_pct_int}%" }
+                                                    span { class: "ml-walk-ring-cap", {crate::i18n::tr(&language(), "Goal")} }
                                                 }
                                             }
-                                            div { class: "ml-walk-stats-col",
-                                                div { class: "ml-walk-eyebrow-row",
-                                                    span { {format!("{rupees_str} {}", crate::i18n::tr(&language(), "redeemable value"))} }
-                                                }
-                                                div { class: "ml-walk-coin-row",
-                                                    svg {
-                                                        width: "28", height: "28", view_box: "0 0 28 28",
-                                                        "aria-hidden": "true",
-                                                        defs {
-                                                            linearGradient { id: "ml-coin-gold", x1: "0", y1: "0", x2: "1", y2: "1",
-                                                                stop { offset: "0%", stop_color: "#FBBF24" }
-                                                                stop { offset: "100%", stop_color: "#D97706" }
-                                                            }
-                                                        }
-                                                        circle { cx: "14", cy: "14", r: "13", fill: "url(#ml-coin-gold)" }
-                                                        circle { cx: "14", cy: "14", r: "9.5", fill: "none", stroke: "rgba(255,255,255,0.45)", stroke_width: "1.2" }
-                                                        path { d: "M14 8.5v11M10.5 12h7M10.5 16h7", stroke: "#FFFBEB", stroke_width: "1.7", stroke_linecap: "round" }
-                                                    }
-                                                    h1 { class: "ml-walk-coin-val", {format!("{coin_balance} {}", crate::i18n::tr(&language(), "Coins"))} }
-                                                }
+                                            div { class: "ml-walk-ring-summary",
+                                                span { class: "ml-walk-eyebrow-pill", {crate::i18n::tr(&language(), "Today's steps")} }
+                                                h2 { class: "ml-walk-steps-big", "{display_today_steps}" }
+                                                span { class: "ml-walk-goal-sub", {format!("of {} daily goal", daily_goal)} }
                                                 div { class: "ml-walk-milestone-wrap",
                                                     div { style: "display:flex;align-items:center;justify-content:space-between;gap:6px;",
-                                                        span { class: "ml-walk-coin-sub", {format!("{milestone_steps} {}", crate::i18n::tr(&language(), "/ 1,000 steps"))} }
-                                                        span { style: "font-size:11.5px;font-weight:750;color:#1976D2;", "+20c in {next_thousand_left}" }
+                                                        span { class: "ml-walk-coin-sub", "{milestone_steps} / 1,000" }
+                                                        span { style: "font-size:11px;font-weight:800;color:#1976D2;", "+20c in {next_thousand_left}" }
                                                     }
                                                     div { class: "ml-walk-milestone-track",
                                                         div {
@@ -6277,22 +6287,40 @@ fn App() -> Element {
                                                 }
                                             }
                                         }
-                                        div { class: "ml-walk-kpi-row",
-                                            div { class: "ml-walk-kpi-cell",
-                                                strong { "{today_km:.2} km" }
-                                                span { {crate::i18n::tr(&language(), "Distance")} }
+                                    }
+
+                                    // 2-Column Bento Summary Tiles (Apple Fitness Summary aesthetic)
+                                    div { class: "ml-walk-bento-grid",
+                                        div { class: "ml-walk-bento-tile",
+                                            div { class: "ml-walk-bento-top",
+                                                span { class: "ml-walk-bento-label", {crate::i18n::tr(&language(), "Coin Wallet")} }
+                                                svg {
+                                                    width: "22", height: "22", view_box: "0 0 28 28",
+                                                    "aria-hidden": "true",
+                                                    defs {
+                                                        linearGradient { id: "ml-coin-gold", x1: "0", y1: "0", x2: "1", y2: "1",
+                                                            stop { offset: "0%", stop_color: "#FBBF24" }
+                                                            stop { offset: "100%", stop_color: "#D97706" }
+                                                        }
+                                                    }
+                                                    circle { cx: "14", cy: "14", r: "13", fill: "url(#ml-coin-gold)" }
+                                                    circle { cx: "14", cy: "14", r: "9.5", fill: "none", stroke: "rgba(255,255,255,0.45)", stroke_width: "1.2" }
+                                                    path { d: "M14 8.5v11M10.5 12h7M10.5 16h7", stroke: "#FFFBEB", stroke_width: "1.7", stroke_linecap: "round" }
+                                                }
                                             }
-                                            div { class: "ml-walk-kpi-cell",
-                                                strong { "{today_kcal}" }
-                                                span { {crate::i18n::tr(&language(), "Kcal Burn")} }
+                                            strong { class: "ml-walk-bento-val", "{coin_balance}" }
+                                            span { class: "ml-walk-bento-meta is-accent",
+                                                {format!("{rupees_str} · +{today_coins}c {}", crate::i18n::tr(&language(), "Today"))}
                                             }
-                                            div { class: "ml-walk-kpi-cell",
-                                                strong { "+{today_coins}c" }
-                                                span { {crate::i18n::tr(&language(), "Today")} }
+                                        }
+                                        div { class: "ml-walk-bento-tile",
+                                            div { class: "ml-walk-bento-top",
+                                                span { class: "ml-walk-bento-label", {crate::i18n::tr(&language(), "Distance & Burn")} }
+                                                SvgIcon { icon: ClinicalIcon::Footprints, size: 17 }
                                             }
-                                            div { class: "ml-walk-kpi-cell",
-                                                strong { "{streak_days}d" }
-                                                span { {crate::i18n::tr(&language(), "Streak")} }
+                                            strong { class: "ml-walk-bento-val", "{today_km:.2} km" }
+                                            span { class: "ml-walk-bento-meta",
+                                                {format!("{today_kcal} kcal · {streak_days}d {}", crate::i18n::tr(&language(), "Streak"))}
                                             }
                                         }
                                     }
@@ -6304,17 +6332,10 @@ fn App() -> Element {
                                         div { class: "ml-alert ml-alert--success", role: "status", "{msg}" }
                                     }
 
-                                    // Automatic Step Sensor Card (Zero manual sync button required)
-                                    div { class: "ml-card ml-list",
-                                        div { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
-                                            div { style: "display:flex;align-items:center;gap:8px;",
-                                                SvgIcon { icon: ClinicalIcon::Footprints, size: 18 }
-                                                h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Step Counter & Sync")} }
-                                            }
-                                            span { class: "ml-small ml-muted", {format!("{lifetime_steps} {}", crate::i18n::tr(&language(), "all-time"))} }
-                                        }
-                                        if dev_snap.permission != medlive_location::PermissionState::Granted && cfg!(target_os = "android") {
-                                            div { class: "ml-wallet-bar is-low",
+                                    // Show step sensor prompt only when permission is required on Android
+                                    if dev_snap.permission != medlive_location::PermissionState::Granted && cfg!(target_os = "android") {
+                                        div { class: "ml-card ml-list",
+                                            div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
                                                 div { style: "display:grid;gap:2px;",
                                                     strong { class: "ml-small", {crate::i18n::tr(&language(), "Physical Activity permission needed")} }
                                                     span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Allow step access so MedLive can count daily walking automatically.")} }
@@ -6367,34 +6388,6 @@ fn App() -> Element {
                                                     },
                                                     {crate::i18n::tr(&language(), "Grant Access")}
                                                 }
-                                            }
-                                        }
-                                        div {
-                                            class: "ml-wallet-bar",
-                                            style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
-                                            div { style: "display:grid;gap:3px;",
-                                                strong { class: "ml-small", style: "display:flex;align-items:center;gap:6px;",
-                                                    span {
-                                                        style: if dev_snap.permission == medlive_location::PermissionState::Granted {
-                                                            "width:8px;height:8px;border-radius:999px;background:#10B981;display:inline-block;"
-                                                        } else {
-                                                            "width:8px;height:8px;border-radius:999px;background:#F59E0B;display:inline-block;"
-                                                        },
-                                                    }
-                                                    if walk_auto_syncing() || walk_busy() {
-                                                        {crate::i18n::tr(&language(), "Auto-syncing device steps…")}
-                                                    } else if dev_snap.permission == medlive_location::PermissionState::Granted || !cfg!(target_os = "android") {
-                                                        {format!("{} · {} {}", crate::i18n::tr(&language(), "Auto-sync active"), display_today_steps, crate::i18n::tr(&language(), "steps"))}
-                                                    } else {
-                                                        {crate::i18n::tr(&language(), "Enable step access above to start automatic syncing.")}
-                                                    }
-                                                }
-                                                span { class: "ml-small ml-muted",
-                                                    {crate::i18n::tr(&language(), "Coins auto-credit every 1,000 steps")}
-                                                }
-                                            }
-                                            if unsynced_steps > 0 {
-                                                span { class: "ml-wallet-tx-credit", "+{unsynced_steps}" }
                                             }
                                         }
                                     }
@@ -6710,53 +6703,57 @@ fn App() -> Element {
                                             if logs.is_empty() {
                                                 p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Sync your daily steps above to build your verified walking calendar.")} }
                                             } else {
-                                                for day in logs.iter().take(15) {
-                                                    div { key: "wlog-{day.activity_date}", class: "ml-wallet-bar",
-                                                        div { style: "display:grid;gap:2px;",
-                                                            strong { class: "ml-small", {format!("{} · {} {}", short_date_label(&day.activity_date), day.steps, crate::i18n::tr(&language(), "steps"))} }
-                                                            span { class: "ml-small ml-muted",
-                                                                "{(day.distance_meters as f64) / 1000.0:.2} km · {day.calories} kcal"
+                                                div { class: "ml-walk-ledger-list",
+                                                    for day in logs.iter().take(15) {
+                                                        div { key: "wlog-{day.activity_date}", class: "ml-walk-ledger-row",
+                                                            div { style: "display:grid;gap:2px;min-width:0;",
+                                                                strong { class: "ml-small", {format!("{} · {} {}", short_date_label(&day.activity_date), day.steps, crate::i18n::tr(&language(), "steps"))} }
+                                                                span { class: "ml-small ml-muted",
+                                                                    "{(day.distance_meters as f64) / 1000.0:.2} km · {day.calories} kcal"
+                                                                }
                                                             }
+                                                            span { class: "ml-wallet-tx-credit", {format!("+{}c", day.coins_awarded)} }
                                                         }
-                                                        span { class: "ml-wallet-tx-credit", {format!("+{} {}", day.coins_awarded, crate::i18n::tr(&language(), "coins"))} }
                                                     }
                                                 }
                                             }
                                         } else if walk_withdraws.is_empty() && walk_txs.is_empty() {
                                             p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Your earned coins, wallet transfers and payouts will appear here.")} }
                                         } else {
-                                            for w in walk_withdraws.iter().take(10) {
-                                                div { key: "wwd-{w.id}", class: "ml-wallet-bar",
-                                                    div { style: "display:grid;gap:2px;",
-                                                        strong { class: "ml-small", "{w.destination_label} · ₹{w.amount_paise / 100}.{w.amount_paise % 100:02}" }
-                                                        span { class: "ml-small ml-muted",
-                                                            {format!("{} {} · {}", w.coins_spent, crate::i18n::tr(&language(), "coins"), w.created_at.as_deref().unwrap_or("").get(..10).unwrap_or(""))}
+                                            div { class: "ml-walk-ledger-list",
+                                                for w in walk_withdraws.iter().take(10) {
+                                                    div { key: "wwd-{w.id}", class: "ml-walk-ledger-row",
+                                                        div { style: "display:grid;gap:2px;min-width:0;",
+                                                            strong { class: "ml-small", "{w.destination_label} · ₹{w.amount_paise / 100}.{w.amount_paise % 100:02}" }
+                                                            span { class: "ml-small ml-muted",
+                                                                {format!("{} {} · {}", w.coins_spent, crate::i18n::tr(&language(), "coins"), medlive_design_system::format_short_datetime(w.created_at.as_deref().unwrap_or("")))}
+                                                            }
                                                         }
-                                                    }
-                                                    StatusPill {
-                                                        label: match w.status.as_str() {
-                                                            "completed" | "paid" => crate::i18n::tr(&language(), "Completed").to_string(),
-                                                            "pending_review" => crate::i18n::tr(&language(), "Processing").to_string(),
-                                                            _ => w.status.clone(),
-                                                        },
-                                                        tone: Some(if w.status == "completed" || w.status == "paid" { "success".to_string() } else { "info".to_string() }),
+                                                        StatusPill {
+                                                            label: match w.status.as_str() {
+                                                                "completed" | "paid" => crate::i18n::tr(&language(), "Completed").to_string(),
+                                                                "pending_review" => crate::i18n::tr(&language(), "Processing").to_string(),
+                                                                _ => w.status.clone(),
+                                                            },
+                                                            tone: Some(if w.status == "completed" || w.status == "paid" { "success".to_string() } else { "info".to_string() }),
+                                                        }
                                                     }
                                                 }
-                                            }
-                                            for tx in walk_txs.iter().take(12) {
-                                                div { key: "wtx-{tx.id}", class: "ml-wallet-bar",
-                                                    div { style: "display:grid;gap:2px;",
-                                                        strong { class: "ml-small", {tx.description.as_deref().unwrap_or_else(|| crate::i18n::tr(&language(), "Walk&Earn activity"))} }
-                                                        span { class: "ml-small ml-muted",
-                                                            {format!("{} · {}: {} {}", tx.created_at.as_deref().unwrap_or("").get(..10).unwrap_or(""), crate::i18n::tr(&language(), "Bal"), tx.coins_after, crate::i18n::tr(&language(), "coins"))}
+                                                for tx in walk_txs.iter().take(12) {
+                                                    div { key: "wtx-{tx.id}", class: "ml-walk-ledger-row",
+                                                        div { style: "display:grid;gap:2px;min-width:0;",
+                                                            strong { class: "ml-small", {tx.description.as_deref().unwrap_or_else(|| crate::i18n::tr(&language(), "Walk&Earn activity"))} }
+                                                            span { class: "ml-small ml-muted",
+                                                                {format!("{} · {}: {} {}", medlive_design_system::format_short_datetime(tx.created_at.as_deref().unwrap_or("")), crate::i18n::tr(&language(), "Bal"), tx.coins_after, crate::i18n::tr(&language(), "coins"))}
+                                                            }
                                                         }
-                                                    }
-                                                    span {
-                                                        class: if tx.coins_delta >= 0 { "ml-wallet-tx-credit" } else { "ml-wallet-tx-debit" },
-                                                        if tx.coins_delta >= 0 {
-                                                            "+{tx.coins_delta}c"
-                                                        } else {
-                                                            "{tx.coins_delta}c"
+                                                        span {
+                                                            class: if tx.coins_delta >= 0 { "ml-wallet-tx-credit" } else { "ml-wallet-tx-debit" },
+                                                            if tx.coins_delta >= 0 {
+                                                                "+{tx.coins_delta}c"
+                                                            } else {
+                                                                "{tx.coins_delta}c"
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -7099,7 +7096,7 @@ fn App() -> Element {
                                                 selected.set(UserTab::Home);
                                                 error.set(None);
                                                 notice.set(Some("Your account has been permanently deleted.".into()));
-                                                screen.set(Screen::Welcome);
+                                                screen.set(Screen::SignIn);
                                             }
                                             Err(err) => {
                                                 error.set(Some(format!("Could not delete account: {err}")));

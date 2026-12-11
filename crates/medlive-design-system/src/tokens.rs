@@ -4765,6 +4765,216 @@ input[type="file"] {{
   color: #059669;
 }}
 
+/* Mobbin / Apple-Fitness-Inspired Walk & Earn Summary & Bento Grid */
+.ml-walk-header {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.ml-walk-header-left {{
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}}
+.ml-walk-header-copy {{
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}}
+.ml-walk-header-title {{
+  margin: 0;
+  font-size: 20px;
+  font-weight: 850;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--color-text-primary);
+}}
+.ml-walk-header-sub {{
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}}
+.ml-walk-week-strip {{
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  padding: 10px 8px;
+  border-radius: 18px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.035);
+}}
+.ml-walk-week-day {{
+  border: 0;
+  background: transparent;
+  padding: 6px 2px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: var(--color-text-secondary);
+  transition: background-color 140ms ease;
+}}
+.ml-walk-week-day.is-active {{
+  background: color-mix(in srgb, var(--color-clinical-indigo) 9%, var(--color-background-subtle));
+  color: var(--color-text-primary);
+}}
+.ml-walk-week-label {{
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+}}
+.ml-walk-mini-ring {{
+  width: 28px;
+  height: 28px;
+  transform: rotate(-90deg);
+}}
+.ml-walk-summary-card {{
+  border-radius: 24px;
+  padding: 18px;
+  background: linear-gradient(160deg, #FFFFFF 0%, #F5F8FF 100%);
+  border: 1px solid #DFE7F5;
+  box-shadow: 0 10px 28px rgba(16, 30, 90, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}}
+.ml-walk-ring-hero {{
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}}
+.ml-walk-ring-stage {{
+  position: relative;
+  width: 128px;
+  height: 128px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: #FFFFFF;
+  box-shadow: 0 8px 20px rgba(16, 30, 90, 0.08), inset 0 0 0 1px #E6EEF8;
+}}
+.ml-walk-ring-summary {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}}
+.ml-walk-eyebrow-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(25, 118, 210, 0.09);
+  color: var(--color-clinical-indigo);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}}
+.ml-walk-steps-big {{
+  margin: 0;
+  font-size: 30px;
+  font-weight: 850;
+  letter-spacing: -0.03em;
+  line-height: 1.04;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}}
+.ml-walk-goal-sub {{
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}}
+.ml-walk-bento-grid {{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}}
+.ml-walk-bento-tile {{
+  border-radius: 20px;
+  padding: 14px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.035);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}}
+.ml-walk-bento-top {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}}
+.ml-walk-bento-label {{
+  font-size: 11.5px;
+  font-weight: 750;
+  color: var(--color-text-secondary);
+}}
+.ml-walk-bento-val {{
+  font-size: 21px;
+  font-weight: 850;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}}
+.ml-walk-bento-meta {{
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--color-text-secondary);
+}}
+.ml-walk-bento-meta.is-accent {{
+  color: #059669;
+  font-weight: 750;
+}}
+.ml-walk-ledger-list {{
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--color-background-subtle);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+}}
+.ml-walk-ledger-row {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--color-background-surface);
+}}
+.ml-walk-ledger-row + .ml-walk-ledger-row {{
+  border-top: 1px solid var(--color-border);
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-walk-summary-card {{
+  background: linear-gradient(160deg, #162033 0%, #111827 100%);
+  border-color: rgba(148, 163, 184, 0.18);
+}}
+.ml-walk-ring-stage {{
+  background: #0F172A;
+  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.45), inset 0 0 0 1px rgba(148, 163, 184, 0.16);
+}}
+.ml-walk-eyebrow-pill {{
+  background: rgba(59, 130, 246, 0.18);
+  color: #93C5FD;
+}}
+.ml-walk-bento-meta.is-accent {{
+  color: #34D399;
+}}
+}}
+
 @media (prefers-reduced-motion: reduce) {{
   .ml-main, .ml-care-main, .ml-auth-main, .ml-call-panel--ringing, .ml-call-wave span,
   .ml-onboarding-artimg, .ml-onboarding-artsvg, .ml-onboarding-title {{ animation: none !important; }}

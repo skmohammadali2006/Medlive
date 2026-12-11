@@ -196,12 +196,45 @@ pub fn scroll_carousel_to_js(index: usize, force: bool) -> String {
     format!(
         r#"(() => {{
   const rails = document.querySelectorAll('.ml-live-carousel .ml-peek-rail');
+  const instantReset = (rail, targetLeft) => {{
+    rail.style.scrollBehavior = 'auto';
+    rail.style.scrollSnapType = 'none';
+    rail.scrollLeft = targetLeft;
+    void rail.offsetHeight;
+    requestAnimationFrame(() => {{
+      rail.style.scrollBehavior = '';
+      rail.style.scrollSnapType = '';
+    }});
+  }};
   rails.forEach((rail) => {{
+    const slides = rail.children;
+    if (!slides || slides.length === 0) return;
+    const realCount = Number(rail.dataset.realCount || slides.length);
     if (!rail.dataset.touchBound) {{
       rail.dataset.touchBound = '1';
       const pauseAuto = () => {{ rail.dataset.userTouchedUntil = String(Date.now() + 6500); }};
       rail.addEventListener('touchstart', pauseAuto, {{ passive: true }});
       rail.addEventListener('wheel', pauseAuto, {{ passive: true }});
+      let manualWrapTimer = null;
+      rail.addEventListener('scroll', () => {{
+        const rc = Number(rail.dataset.realCount || rail.children.length);
+        if (rc <= 1 || rail.children.length <= rc) return;
+        const cloneSlide = rail.children[rc];
+        if (!cloneSlide) return;
+        if (rail.scrollLeft >= cloneSlide.offsetLeft - 6) {{
+          clearTimeout(manualWrapTimer);
+          manualWrapTimer = setTimeout(() => {{
+            const curClone = rail.children[rc];
+            if (!curClone) return;
+            if (rail.scrollLeft >= curClone.offsetLeft - 6) {{
+              instantReset(rail, 0);
+              rail.dataset.lastIdx = '0';
+            }}
+          }}, 240);
+        }} else {{
+          clearTimeout(manualWrapTimer);
+        }}
+      }}, {{ passive: true }});
     }}
     if (!{force} && rail.dataset.userTouchedUntil && Date.now() < Number(rail.dataset.userTouchedUntil)) {{
       return;
@@ -209,9 +242,6 @@ pub fn scroll_carousel_to_js(index: usize, force: bool) -> String {
     if ({force}) {{
       rail.dataset.userTouchedUntil = '0';
     }}
-    const slides = rail.children;
-    if (!slides || slides.length === 0) return;
-    const realCount = Number(rail.dataset.realCount || slides.length);
     const prevIdx = Number(rail.dataset.lastIdx ?? -1);
     const idx = {index} % realCount;
     const isForwardWrap = !{force} && realCount > 1 && prevIdx === realCount - 1 && idx === 0 && slides.length > realCount;
@@ -223,17 +253,27 @@ pub fn scroll_carousel_to_js(index: usize, force: bool) -> String {
       clearTimeout(rail.__wrapResetTimer);
       rail.__wrapResetTimer = null;
     }}
+    if ({force} && prevIdx === -1) {{
+      instantReset(rail, left);
+      rail.dataset.lastIdx = String(idx);
+      return;
+    }}
     rail.scrollTo({{ left, behavior: 'smooth' }});
     rail.dataset.lastIdx = String(idx);
     if (isForwardWrap) {{
-      rail.__wrapResetTimer = setTimeout(() => {{
-        rail.__wrapResetTimer = null;
+      let done = false;
+      const finishWrap = () => {{
+        if (done) return;
+        done = true;
+        if (rail.__wrapResetTimer) {{
+          clearTimeout(rail.__wrapResetTimer);
+          rail.__wrapResetTimer = null;
+        }}
         if (rail.dataset.userTouchedUntil && Date.now() < Number(rail.dataset.userTouchedUntil)) return;
-        const prevSnap = rail.style.scrollSnapType;
-        rail.style.scrollSnapType = 'none';
-        rail.scrollLeft = 0;
-        requestAnimationFrame(() => {{ rail.style.scrollSnapType = prevSnap || ''; }});
-      }}, 460);
+        instantReset(rail, 0);
+      }};
+      rail.addEventListener('scrollend', finishWrap, {{ once: true }});
+      rail.__wrapResetTimer = setTimeout(finishWrap, 720);
     }}
   }});
 }})();"#,
