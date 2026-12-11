@@ -3415,9 +3415,19 @@ fn App() -> Element {
                                             class: "ml-qa-card",
                                             onclick: move |_| {
                                                 if is_real_id {
-                                                    if let Some(dir_client) = doctor_directory_client.read().as_ref().ok().cloned() {
+                                                    if let (Some(dir_client), Some(active_session)) = (
+                                                        doctor_directory_client.read().as_ref().ok().cloned(),
+                                                        session.peek().clone(),
+                                                    ) {
                                                         let id_copy = q_id.clone();
-                                                        spawn(async move { let _ = dir_client.increment_community_qa_view(&id_copy).await; });
+                                                        spawn(async move {
+                                                            if let Ok(updated_session) = dir_client
+                                                                .increment_community_qa_view(&active_session, &id_copy)
+                                                                .await
+                                                            {
+                                                                session.set(Some(updated_session));
+                                                            }
+                                                        });
                                                     }
                                                 }
                                                 qa_open.set(true);
