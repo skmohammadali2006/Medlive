@@ -27,6 +27,13 @@ const MIME_LIMITS: Record<string, number> = {
   "image/png": 20 * 1024 * 1024,
 };
 const CHAT_LIMIT = 15 * 1024 * 1024;
+
+class ClientRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ClientRequestError";
+  }
+}
 const MEDLIVE_LOGO_PNG_BASE64 = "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";
 
 type Participant = { id: string; role: "patient" | "doctor" };
@@ -193,7 +200,7 @@ function isPatientVaultObjectKey(key: string, patientId: string) {
 
 async function verifyActiveConsultationForDoctor(consultationId: string, doctorId: string) {
   if (!/^[0-9a-f-]{36}$/i.test(consultationId)) {
-    throw new Error("A valid consultation ID is required.");
+    throw new ClientRequestError("A valid consultation ID is required.", 400);
   }
   const rows = await doctorRows("consultation_requests", {
     id: `eq.${consultationId}`,
@@ -203,7 +210,7 @@ async function verifyActiveConsultationForDoctor(consultationId: string, doctorI
   });
   const consultation = rows?.[0];
   if (!consultation) {
-    throw new Error("Consultation not found for this clinician.");
+    throw new ClientRequestError("Consultation not found for this clinician.", 404);
   }
 
   // Access is granted only while this clinician's exact patient call is connected.
@@ -277,18 +284,18 @@ async function patientRows(token: string, method: string, path: string, body?: u
 }
 
 async function requireConsultation(consultationId: string, participant: Participant, allowedStatuses: string[]) {
-  if (!/^[0-9a-f-]{36}$/i.test(consultationId)) throw new Error("A valid consultation ID is required.");
+  if (!/^[0-9a-f-]{36}$/i.test(consultationId)) throw new ClientRequestError("A valid consultation ID is required.", 400);
   const rows = await doctorRows("consultation_requests", {
     select: "id,patient_id,doctor_id,patient_display_name,status,specialty",
     id: `eq.${consultationId}`,
     limit: "1",
   });
   const consultation = rows?.[0];
-  if (!consultation) throw new Error("Consultation not found.");
+  if (!consultation) throw new ClientRequestError("Consultation not found.", 404);
   const isPatient = participant.role === "patient" && consultation.patient_id === participant.id;
   const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
-  if (!isPatient && !isDoctor) throw new Error("You are not a participant in this consultation.");
-  if (!allowedStatuses.includes(consultation.status)) throw new Error("This operation is not available for the consultation's current status.");
+  if (!isPatient && !isDoctor) throw new ClientRequestError("You are not a participant in this consultation.", 403);
+  if (!allowedStatuses.includes(consultation.status)) throw new ClientRequestError("This operation is not available for the consultation's current status.", 409);
   return consultation;
 }
 
@@ -303,8 +310,9 @@ async function signGet(r2: ReturnType<typeof getR2>, key: string) {
 async function verifyUploadedObject(r2: ReturnType<typeof getR2>, key: string, mime: string, maxBytes: number) {
   const head = await r2.client.send(new HeadObjectCommand({ Bucket: r2.bucket, Key: key }));
   const size = head.ContentLength ?? 0;
-  if (size <= 0 || size > maxBytes) throw new Error("The uploaded object is empty or exceeds the allowed size.");
-  if (head.ContentType !== mime) throw new Error("Uploaded content type does not match the requested type.");
+  if (size <= 0) throw new ClientRequestError("The uploaded object is empty.", 400);
+  if (size > maxBytes) throw new ClientRequestError("The uploaded object exceeds the allowed size.", 413);
+  if (head.ContentType !== mime) throw new ClientRequestError("Uploaded content type does not match the requested type.", 415);
   const sample = await r2.client.send(new GetObjectCommand({
     Bucket: r2.bucket,
     Key: key,
@@ -312,7 +320,7 @@ async function verifyUploadedObject(r2: ReturnType<typeof getR2>, key: string, m
   }));
   const bytes = await sample.Body?.transformToByteArray();
   if (!bytes || !fileSignatureMatches(mime, bytes)) {
-    throw new Error("The uploaded file signature does not match PDF, JPEG or PNG.");
+    throw new ClientRequestError("The uploaded file signature does not match PDF, JPEG or PNG.", 415);
   }
   return { size, etag: head.ETag ?? null };
 }
@@ -364,7 +372,7 @@ async function deleteLegacyStorageObject(
 }
 
 async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Participant, prescriptionId: string) {
-  if (participant.role !== "doctor") throw new Error("Only the assigned doctor can issue a prescription.");
+  if (participant.role !== "doctor") throw new ClientRequestError("Only the assigned doctor can issue a prescription.", 403);
   if (!/^[0-9a-f-]{36}$/i.test(prescriptionId)) throw new Error("A valid prescription ID is required.");
 
   const rows = await doctorRows("prescriptions", {
@@ -374,9 +382,9 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     limit: "1",
   });
   const prescription = rows?.[0];
-  if (!prescription) throw new Error("Prescription not found for this doctor.");
+  if (!prescription) throw new ClientRequestError("Prescription not found for this doctor.", 404);
   if (prescription.status === "signed") return prescription;
-  if (prescription.status !== "draft") throw new Error("Only a draft prescription can be issued.");
+  if (prescription.status !== "draft") throw new ClientRequestError("Only a draft prescription can be issued.", 409);
 
   const consultationRows = await doctorRows("consultation_requests", {
     select: "id,patient_id,doctor_id,patient_display_name,patient_locality,status,specialty,symptoms_summary,created_at",
@@ -387,7 +395,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   if (!consultation || consultation.doctor_id !== participant.id ||
       consultation.patient_id !== prescription.patient_id ||
       !["in_progress", "completed"].includes(consultation.status)) {
-    throw new Error("Prescription does not belong to your active or completed consultation.");
+    throw new ClientRequestError("Prescription does not belong to your active or completed consultation.", 403);
   }
 
   // Fetch patient demographics only after confirming this doctor owns the consultation.
@@ -400,15 +408,15 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   });
   const doctor = doctorRowsData?.[0];
   if (!doctor || doctor.verification_status !== "verified") {
-    throw new Error("A verified doctor profile is required to issue a prescription.");
+    throw new ClientRequestError("A verified doctor profile is required to issue a prescription.", 403);
   }
   const signatureKey = typeof doctor.signature_storage_path === "string" ? doctor.signature_storage_path : "";
   if (!signatureKey.startsWith(`doctors/${participant.id}/signatures/`)) {
-    throw new Error("Upload your own PNG or JPG prescription signature in your doctor profile before issuing a prescription.");
+    throw new ClientRequestError("Upload your own PNG or JPG prescription signature in your doctor profile before issuing a prescription.", 400);
   }
 
   const medicines = Array.isArray(prescription.medicines) ? prescription.medicines : [];
-  if (medicines.length === 0) throw new Error("A prescription must contain at least one medicine.");
+  if (medicines.length === 0) throw new ClientRequestError("A prescription must contain at least one medicine.", 400);
 
   const pdf = await PDFDocument.create();
   const prescriptionTextForFonts = [
@@ -443,11 +451,11 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     const signatureObject = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: signatureKey }));
     const signatureBytes = await signatureObject.Body?.transformToByteArray();
     if (!signatureBytes || signatureBytes.length === 0 || signatureBytes.length > 2 * 1024 * 1024) {
-      throw new Error("The saved doctor signature image is missing or invalid. Upload it again in your profile.");
+      throw new ClientRequestError("The saved doctor signature image is missing or invalid. Upload it again in your profile.", 400);
     }
     const signatureMime = signatureObject.ContentType ?? "";
     if (!["image/png", "image/jpeg"].includes(signatureMime)) {
-      throw new Error("The saved doctor signature must be a PNG or JPG image.");
+      throw new ClientRequestError("The saved doctor signature must be a PNG or JPG image.", 400);
     }
     signatureImage = signatureMime === "image/png"
       ? await pdf.embedPng(signatureBytes)
@@ -986,7 +994,7 @@ Deno.serve(async (req: Request) => {
         });
         if (!currentRows?.[0]) {
           await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
-          throw new Error("Complete your professional profile before uploading a prescription signature.");
+          throw new ClientRequestError("Complete your professional profile before uploading a prescription signature.", 409);
         }
         const previousKey = currentRows[0].signature_storage_path as string | null;
         const result = await fetch(
@@ -1644,13 +1652,16 @@ Deno.serve(async (req: Request) => {
         error: "Doctor project server credentials are not available.",
       });
     }
-    console.error("r2-files request failed", {
+    if (error instanceof ClientRequestError) {
+      return response(error.status, { error: error.message });
+    }
+    console.error("r2-files internal failure", {
+      error_name: error instanceof Error ? error.name : "UnknownError",
       message,
     });
-    const clientValidation =
-      /required|invalid|not found|not allowed|Only the assigned|Only a draft|must contain|must be|must have|does not belong|already|expired|not available|upload your own/i.test(message);
-    return response(clientValidation ? 400 : 500, {
-      error: clientValidation ? message : "Private file service is temporarily unavailable.",
+    return response(500, {
+      code: "PRIVATE_FILE_SERVICE_UNAVAILABLE",
+      error: "Private file service is temporarily unavailable.",
     });
   }
 });
