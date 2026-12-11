@@ -94,8 +94,8 @@ class MedliveWalkReminderReceiver : BroadcastReceiver() {
     const val KEY_WALK_REMINDER_HOUR = "walk_reminder_hour"
     const val KEY_WALK_REMINDER_MINUTE = "walk_reminder_minute"
     const val KEY_WALK_DAILY_GOAL = "walk_reminder_goal"
-    const val DEFAULT_HOUR = 9
-    const val DEFAULT_MINUTE = 0
+    const val DEFAULT_HOUR = 18
+    const val DEFAULT_MINUTE = 30
     private const val ACTION_WALK_REMINDER = "com.medlive.location.ACTION_WALK_REMINDER"
     private const val ACTION_STEP_MIDNIGHT_SNAPSHOT = "com.medlive.location.ACTION_STEP_MIDNIGHT_SNAPSHOT"
     private const val EXTRA_SLOT_INDEX = "slot_index"
