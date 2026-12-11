@@ -2473,6 +2473,7 @@ securityRoutes.post("/approvals/:id/decide", async (c) => {
     {
       id: `eq.${approvalId}`,
       status: "eq.pending",
+      expires_at: `gt.${nowIso}`,
       requested_by: `neq.${ctx.identity.admin.id}`,
     },
     {
