@@ -1274,15 +1274,19 @@ fn App() -> Element {
     });
 
     use_effect(move || {
-        let generation = (*doctor_request_poll_generation.peek()).wrapping_add(1);
-        doctor_request_poll_generation.set(generation);
         let Some(verified_doctor_id) = poll_doctor_id() else {
+            let generation = (*doctor_request_poll_generation.peek()).wrapping_add(1);
+            doctor_request_poll_generation.set(generation);
             doctor_request_poll_owner.set(None);
             return;
         };
+        // Do not advance the generation for a token refresh that keeps the
+        // same clinician signed in. The existing polling task owns that user.
         if doctor_request_poll_owner.peek().as_deref() == Some(verified_doctor_id.as_str()) {
             return;
         }
+        let generation = (*doctor_request_poll_generation.peek()).wrapping_add(1);
+        doctor_request_poll_generation.set(generation);
         doctor_request_poll_owner.set(Some(verified_doctor_id.clone()));
         spawn(async move {
             loop {
