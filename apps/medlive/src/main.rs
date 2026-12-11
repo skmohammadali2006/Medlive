@@ -661,6 +661,7 @@ fn App() -> Element {
     let mut health_section = use_signal(|| "records".to_string());
     let mut home_banner_idx = use_signal(|| 0usize);
     let mut live_call_request_id = use_signal(|| None::<String>);
+    let mut live_call_cancelling = use_signal(|| false);
     let mut live_call_stage = use_signal(|| None::<String>);
     let mut matched_doctor_preview = use_signal(|| None::<MatchedDoctorSummary>);
     let mut health_record_title = use_signal(String::new);
@@ -791,11 +792,23 @@ fn App() -> Element {
                             screen.set(Screen::CompleteProfile);
                         }
                         Err(err) => {
-                            if !has_cached_profile || is_patient_auth_invalid(&err) {
+                            if is_patient_auth_invalid(&err) {
                                 profile.set(None);
                                 session.set(None);
                                 screen.set(Screen::Welcome);
                                 let _ = SecureSessionStore::clear_async().await;
+                            } else {
+                                // Network, DNS, and transient server failures are not
+                                // evidence that the refresh token is invalid. Preserve the
+                                // persisted session and any cached profile for a retry.
+                                session.set(Some(saved_session.clone()));
+                                if has_cached_profile {
+                                    screen.set(Screen::Main);
+                                    selected.set(UserTab::Home);
+                                } else {
+                                    screen.set(Screen::CompleteProfile);
+                                }
+                                error.set(Some(format!("Could not refresh your saved session. Check your connection and retry. {err}")));
                             }
                         }
                     }
@@ -2603,31 +2616,64 @@ fn App() -> Element {
                     button {
                         class: "ml-call-control ml-call-control--soft-danger",
                         style: "width:100%;",
+                        disabled: live_call_cancelling(),
                         onclick: move |_| {
                             let client = api.peek().as_ref().ok().cloned();
                             let active_session = session.peek().clone();
                             let consultation_id = active_req_id.clone();
                             let (doctor_url, doctor_key) = doctor_endpoint_config();
-                            let cancelled_msg = crate::i18n::tr(&language(), "Live call request cancelled. ₹200 refunded to your MedLive Wallet.").to_string();
-                            live_call_request_id.set(None);
-                            live_call_stage.set(None);
-                            matched_doctor_preview.set(None);
+                            live_call_cancelling.set(true);
+                            error.set(None);
                             spawn(async move {
-                                if let (Some(client), Some(active_session)) = (client, active_session) {
-                                    if let Ok((updated_session, _refunded_bal)) = client.cancel_consultation_request(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                let Some(client) = client else {
+                                    error.set(Some("The consultation service is not configured.".to_string()));
+                                    live_call_cancelling.set(false);
+                                    return;
+                                };
+                                let Some(active_session) = active_session else {
+                                    error.set(Some("Sign in again before cancelling this consultation.".to_string()));
+                                    live_call_cancelling.set(false);
+                                    return;
+                                };
+
+                                match client.cancel_consultation_request(
+                                    &active_session,
+                                    &doctor_url,
+                                    &doctor_key,
+                                    &consultation_id,
+                                ).await {
+                                    Ok((updated_session, wallet_balance_paise)) => {
                                         let mut cur_session = updated_session;
-                                        if let Ok((next_session, rows)) = client.list_patient_consultations(&cur_session, &doctor_url, &doctor_key).await {
-                                            cur_session = next_session;
-                                            consultations.set(rows);
-                                        }
-                                        if let Ok((next_session, summary)) = client.get_patient_wallet_summary(&cur_session, &doctor_url, &doctor_key).await {
-                                            cur_session = next_session;
-                                            patient_wallet.set(Some(summary));
+                                        live_call_request_id.set(None);
+                                        live_call_stage.set(None);
+                                        matched_doctor_preview.set(None);
+                                        if let Some(refresh_client) = api.peek().as_ref().ok().cloned() {
+                                            let (refresh_doctor_url, refresh_doctor_key) = doctor_endpoint_config();
+                                            if let Ok((next_session, rows)) = refresh_client.list_patient_consultations(&cur_session, &refresh_doctor_url, &refresh_doctor_key).await {
+                                                cur_session = next_session;
+                                                consultations.set(rows);
+                                            }
+                                            if let Ok((next_session, summary)) = refresh_client.get_patient_wallet_summary(&cur_session, &refresh_doctor_url, &refresh_doctor_key).await {
+                                                cur_session = next_session;
+                                                patient_wallet.set(Some(summary));
+                                            }
                                         }
                                         session.set(Some(cur_session));
+                                        request_notice.set(Some(
+                                            if wallet_balance_paise.is_some() {
+                                                crate::i18n::tr(&language(), "Consultation cancelled. Wallet balance refreshed.").to_string()
+                                            } else {
+                                                crate::i18n::tr(&language(), "Consultation cancelled.").to_string()
+                                            }
+                                        ));
+                                    }
+                                    Err(err) => {
+                                        // Do not clear the active request until the server confirms
+                                        // cancellation. A 409 can mean a doctor already accepted it.
+                                        error.set(Some(err.to_string()));
                                     }
                                 }
-                                request_notice.set(Some(cancelled_msg));
+                                live_call_cancelling.set(false);
                             });
                         },
                         SvgIcon { icon: ClinicalIcon::PhoneOff, size: 15 }
@@ -4571,6 +4617,7 @@ fn App() -> Element {
                                     health_uploading.set(true);
                                     spawn(async move {
                                         if let (Some(client), Some(active_session)) = (client, active_session) {
+                                            let mut latest_session = active_session;
                                             for file in files {
                                                 if file.size() == 0 || file.size() > 20 * 1024 * 1024 {
                                                     health_error.set(Some("Files must be smaller than 20 MB.".to_string()));
@@ -4598,9 +4645,10 @@ fn App() -> Element {
                                                     bytes: bytes.to_vec(),
                                                     recorded_on: None,
                                                 };
-                                                match client.upload_patient_health_record(&active_session, &doctor_url, &doctor_key, &input).await {
+                                                match client.upload_patient_health_record(&latest_session, &doctor_url, &doctor_key, &input).await {
                                                     Ok((updated_session, saved)) => {
-                                                        session.set(Some(updated_session));
+                                                        latest_session = updated_session;
+                                                        session.set(Some(latest_session.clone()));
                                                         let mut records = health_records();
                                                         records.insert(0, saved);
                                                         health_records.set(records);
@@ -4993,6 +5041,13 @@ fn App() -> Element {
                                 registered_fcm_token.set(None);
                                 session.set(None);
                                 profile.set(None);
+                                full_name.set(String::new());
+                                email.set(String::new());
+                                phone.set(String::new());
+                                date_of_birth.set(String::new());
+                                locality.set(String::new());
+                                terms_accepted.set(false);
+                                is_new_profile.set(true);
                                 password.set(String::new());
                                 confirm_password.set(String::new());
                                 consultations.set(Vec::new());
@@ -5013,12 +5068,22 @@ fn App() -> Element {
                                 chat_messages.set(Vec::new());
                                 chat_input.set(String::new());
                                 health_document_url.set(None);
+                                health_record_title.set(String::new());
+                                health_record_type.set("lab_report".to_string());
+                                health_uploading.set(false);
+                                live_call_request_id.set(None);
+                                live_call_stage.set(None);
+                                live_call_cancelling.set(false);
+                                matched_doctor_preview.set(None);
+                                patient_completed_celebration.set(None);
+                                request_notice.set(None);
                                 selected.set(UserTab::Home);
                                 error.set(None);
                                 consultation_error.set(None);
                                 health_error.set(None);
                                 notice.set(Some("You have been signed out on this device.".into()));
                                 screen.set(Screen::Welcome);
+                                language.set("en".to_string());
                                 is_loading.set(false);
                             });
                         },
