@@ -1470,10 +1470,10 @@ impl SupabaseClient {
         // same expiring session, so they must share one refresh request and its
         // replacement token rather than racing the one-time refresh token.
         let mut refresh_state = self.refresh_state.lock().await;
-        if let Some((previous_refresh_token, refreshed_session)) = refresh_state.as_ref() {
-            if previous_refresh_token == &session.refresh_token {
-                return Ok(refreshed_session.clone());
-            }
+        if let Some((previous_refresh_token, refreshed_session)) = refresh_state.as_ref()
+            && previous_refresh_token == &session.refresh_token
+        {
+            return Ok(refreshed_session.clone());
         }
 
         let refreshed_session = self.refresh_session(session).await?;

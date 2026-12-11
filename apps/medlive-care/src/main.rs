@@ -2993,8 +2993,11 @@ fn App() -> Element {
                     active_index: doctor_banner_idx(),
                     on_select: move |idx| doctor_banner_idx.set(idx),
                     on_cta: move |idx| {
-                        let action = remote_app_config()
-                            .and_then(|cfg| cfg.live_banners.get(idx).map(|banner| banner.cta_action.trim().to_ascii_lowercase()))
+                        let remote_config: Option<medlive_supabase::AppRemoteConfig> = remote_app_config();
+                        let action = remote_config
+                            .as_ref()
+                            .and_then(|cfg| cfg.live_banners.get(idx))
+                            .map(|banner| banner.cta_action.trim().to_ascii_lowercase())
                             .filter(|action| !action.is_empty())
                             .unwrap_or_else(|| match idx {
                                 0 => "open_queue".to_string(),

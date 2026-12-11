@@ -3284,7 +3284,7 @@ fn App() -> Element {
                     active_index: home_banner_idx(),
                     on_select: move |idx| home_banner_idx.set(idx),
                     on_cta: move |idx| {
-                        let remote_config = remote_app_config();
+                        let remote_config: Option<medlive_supabase::AppRemoteConfig> = remote_app_config();
                         if let Some(cfg) = remote_config.filter(|cfg| !cfg.live_banners.is_empty()) {
                             let action = cfg.live_banners.get(idx)
                                 .map(|banner| banner.cta_action.trim().to_ascii_lowercase())
