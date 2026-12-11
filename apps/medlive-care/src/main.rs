@@ -2199,9 +2199,9 @@ fn App() -> Element {
                         ],
                         doctor_variant: true,
                         on_finish: move |_| {
-                            onboarding_open.set(false);
                             spawn(async move {
-                                medlive_location::mark_completed_onboarding_async().await;
+                                let persisted = medlive_location::mark_completed_onboarding_async().await;
+                                onboarding_open.set(!persisted);
                             });
                         },
                     }
