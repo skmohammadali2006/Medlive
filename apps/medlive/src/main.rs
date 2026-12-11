@@ -341,10 +341,18 @@ fn open_patient_consultation_detail(
                 .await
             {
                 Ok((updated_session, detail)) => {
+                    if selected_detail_id.peek().as_deref() != Some(consultation_id.as_str()) {
+                        return;
+                    }
                     session.set(Some(updated_session));
                     consultation_detail.set(Some(detail));
                 }
-                Err(err) => detail_error.set(Some(err.to_string())),
+                Err(err) => {
+                    if selected_detail_id.peek().as_deref() != Some(consultation_id.as_str()) {
+                        return;
+                    }
+                    detail_error.set(Some(err.to_string()));
+                }
             }
         } else {
             detail_error.set(Some("Sign in again to view full consultation records.".to_string()));
