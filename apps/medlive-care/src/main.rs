@@ -746,6 +746,7 @@ fn App() -> Element {
     let mut signature_upload_error = use_signal(String::new);
     let mut signature_upload_notice = use_signal(String::new);
     let mut active_consultation_id = use_signal(|| None::<String>);
+    let mut prescription_draft_consultation_id = use_signal(|| None::<String>);
     let mut active_audio_call = use_signal(|| None::<AudioCallSession>);
     let mut audio_call_loading = use_signal(|| false);
     let mut audio_call_status = use_signal(|| "not connected".to_string());
@@ -1014,9 +1015,25 @@ fn App() -> Element {
         error.set(String::new());
     });
 
+    // The unsigned prescription editor belongs to one consultation. Clear it
+    // whenever the clinician changes the patient or exits the active record.
     use_effect(move || {
         let selected_id = active_consultation_id();
-        let active_uid = session().map(|s| s.user.id);
+        if prescription_draft_consultation_id.peek().as_ref() != &selected_id {
+            prescription_diagnosis.set(String::new());
+            prescription_medicines.set(String::new());
+            prescription_instructions.set(String::new());
+            prescription_follow_up.set(String::new());
+            rx_med_name.set(String::new());
+            rx_med_dose.set(String::new());
+            rx_med_freq.set("Twice daily".to_string());
+            rx_med_duration.set("3 days".to_string());
+            prescription_draft_consultation_id.set(selected_id);
+        }
+    });
+
+    use_effect(move || {
+        let selected_id = active_consultation_id();
         let Some(active_session) = (*session.peek()).clone() else {
             loaded_doctor_chat_id.set(None);
             clinical_note.set(None);
@@ -1027,9 +1044,6 @@ fn App() -> Element {
             transcript_summary.set(None);
             return;
         };
-        if active_uid.as_deref() != Some(active_session.user.id.as_str()) {
-            return;
-        }
         let active_request_allows_chat = selected_id.as_ref().is_some_and(|id| {
             requests
                 .peek()
@@ -1051,6 +1065,7 @@ fn App() -> Element {
                 if let Some(client) = client {
                     let mut latest_session = active_session.clone();
                     match client.get_active_audio_call(&latest_session, &doctor_url, &doctor_key, &consultation_id).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, call)) => {
                             latest_session = updated_session;
                             let state = call.as_ref().map(|call| {
@@ -1068,6 +1083,7 @@ fn App() -> Element {
                         Err(err) => error.set(err.to_string()),
                     }
                     match client.get_clinical_note(&latest_session, &consultation_id).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, note)) => {
                             latest_session = updated_session;
                             if let Some(note) = note.clone() {
@@ -1086,11 +1102,13 @@ fn App() -> Element {
                         Err(err) => error.set(err.to_string()),
                     }
                     match client.list_consultation_prescriptions(&latest_session, &consultation_id).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, rows)) => {
                             latest_session = updated_session;
                             prescriptions.set(rows);
                             if active_request_allows_chat {
                                 match client.list_consultation_messages(&latest_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                    _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                                     Ok((updated_session, rows)) => {
                                         latest_session = updated_session;
                                         chat_messages.set(rows);
@@ -1105,6 +1123,7 @@ fn App() -> Element {
                         Err(err) => error.set(err.to_string()),
                     }
                     match client.list_consultation_transcript(&latest_session, &doctor_url, &doctor_key, &consultation_id, None).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, segs, summ)) => {
                             latest_session = updated_session;
                             transcript_consultation_id.set(Some(consultation_id.clone()));
@@ -1114,6 +1133,7 @@ fn App() -> Element {
                         Err(_) => {}
                     }
                     match client.get_doctor_patient_context(&latest_session, &consultation_id).await {
+                        _ if active_consultation_id.peek().as_deref() != Some(consultation_id.as_str()) => return,
                         Ok((updated_session, ctx_res)) => {
                             latest_session = updated_session;
                             if let Some(first) = ctx_res.previous_consultations.first() {
@@ -2286,6 +2306,7 @@ fn App() -> Element {
                                             match c.upload_doctor_signature(&created_session, &signature_input).await {
                                                 Ok((signature_session, signed_profile)) => {
                                                     profile.set(Some(signed_profile));
+                                                    prescription_signature_file.set(None);
                                                     session.set(Some(signature_session.clone()));
                                                     let s = match c.add_doctor_specialty(&signature_session, &chosen_specialty).await {
                                                         Ok(s) => s,
@@ -5349,6 +5370,10 @@ fn App() -> Element {
                                 chat_input.set(String::new());
                                 clinical_note.set(None);
                                 prescriptions.set(Vec::new());
+                                prescription_signature_file.set(None);
+                                signature_upload_busy.set(false);
+                                signature_upload_error.set(String::new());
+                                signature_upload_notice.set(String::new());
                                 note_subjective.set(String::new());
                                 note_objective.set(String::new());
                                 note_assessment.set(String::new());
@@ -5772,6 +5797,10 @@ fn App() -> Element {
                                                 chat_input.set(String::new());
                                                 clinical_note.set(None);
                                                 prescriptions.set(Vec::new());
+                                                prescription_signature_file.set(None);
+                                                signature_upload_busy.set(false);
+                                                signature_upload_error.set(String::new());
+                                                signature_upload_notice.set(String::new());
                                                 note_subjective.set(String::new());
                                                 note_objective.set(String::new());
                                                 note_assessment.set(String::new());
