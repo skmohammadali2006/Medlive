@@ -662,7 +662,7 @@ async function registerEnvelope(
     }
     if (
       input.project === "patient" &&
-      ["carecore_ai_log", "patient_profile", "patient_health_vault_metadata"].includes(input.resourceType)
+      ["carecore_ai_log", "patient_profile", "patient_health_vault_metadata", "patient_health_record"].includes(input.resourceType)
     ) {
       const finalized = await poolClient.query<{ finalized: boolean }>(
         "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid) as finalized",
