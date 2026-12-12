@@ -20,11 +20,28 @@ alter role medlive_key_broker
 grant usage on schema public to medlive_key_broker;
 
 alter table public.doctor_profiles
-  add column if not exists profile_encrypted boolean not null default false;
+  add column if not exists profile_encrypted boolean not null default false,
+  add column if not exists signature_encrypted boolean not null default false;
 
 alter table public.doctor_credentials
   add column if not exists metadata_encrypted boolean not null default false,
   add column if not exists file_encrypted boolean not null default false;
+
+-- 048_live_location_call_logging.sql must be applied before this staged migration.
+-- Location snapshots stay marked as legacy until their exact-resource encryption
+-- and retention path is deployed. The markers prevent a false clean inventory.
+alter table public.consultation_requests
+  add column if not exists live_location_encrypted boolean not null default false;
+
+alter table public.audio_call_sessions
+  add column if not exists location_encrypted boolean not null default false;
+
+alter table public.consultation_location_logs
+  add column if not exists location_encrypted boolean not null default false;
+
+alter table public.consultation_location_logs
+  alter column latitude drop not null,
+  alter column longitude drop not null;
 
 -- The broker envelope table also stores Doctor-owned self-profile envelopes.
 -- Clinical resources continue to require their exact consultation and patient.
