@@ -92,11 +92,14 @@ function validateLegacyPath(doctorId: string, credentialId: string, path: string
   if (!UUID.test(doctorId) || !UUID.test(credentialId) || !safePath(path)) {
     throw new Error("Legacy credential object path or account identifier is invalid.");
   }
-  const r2Prefix = "doctors/" + doctorId + "/credentials/" + credentialId + "/";
+  const r2Prefix = "doctors/" + doctorId + "/credentials/";
   if (path.startsWith(r2Prefix)) {
+    // Older R2 uploads used a separate random object-folder UUID rather than
+    // the database credential UUID. Bind the source namespace to the owner,
+    // then validate that legacy folder and filename structure.
     const rest = path.slice(r2Prefix.length).split("/");
-    if (rest.length !== 1 || rest[0] === "encrypted.bin") {
-      throw new Error("Legacy R2 credential path is not a single source filename.");
+    if (rest.length !== 2 || !UUID.test(rest[0] ?? "") || !rest[1] || rest[1] === "encrypted.bin") {
+      throw new Error("Legacy R2 credential path is not a valid versioned source object.");
     }
     return "r2";
   }
