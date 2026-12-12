@@ -23,6 +23,7 @@ type Purpose =
   | "admin_medical_review"
   | "consultation"
   | "ai_clinical_processing"
+  | "patient_profile_management"
   | "migration"
   | "key_rotation";
 
@@ -77,6 +78,7 @@ const ALLOWED_PURPOSES = new Set<Purpose>([
   "admin_medical_review",
   "consultation",
   "ai_clinical_processing",
+  "patient_profile_management",
   "migration",
   "key_rotation",
 ]);
