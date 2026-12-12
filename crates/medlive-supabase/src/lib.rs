@@ -3424,6 +3424,33 @@ impl SupabaseClient {
         Ok(valid_session)
     }
 
+    async fn doctor_consultation_patient_id(
+        &self,
+        session: &AuthSession,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let consultation_filter = format!("eq.{}", consultation_id.trim());
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("consultation_requests"))
+                .query(&[
+                    ("select", "id,patient_id"),
+                    ("id", consultation_filter.as_str()),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("limit", "1"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        #[derive(Deserialize)]
+        struct ConsultationPatient {
+            patient_id: String,
+        }
+        let mut rows: Vec<ConsultationPatient> = Self::read_json(response).await?;
+        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, row.patient_id))
+    }
+
     pub async fn get_clinical_note(
         &self,
         session: &AuthSession,
@@ -3443,7 +3470,66 @@ impl SupabaseClient {
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
         let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
-        Ok((valid_session, rows.pop()))
+        let Some(mut note) = rows.pop() else {
+            return Ok((valid_session, None));
+        };
+
+        // Existing legacy notes remain readable until their encrypted envelope
+        // is present. Once present, the key broker authorizes this doctor and
+        // the SOAP narrative is decrypted locally on the device.
+        if self.key_broker_url.is_none() {
+            return Ok((valid_session, Some(note)));
+        }
+        let (session_with_patient, patient_id) = self
+            .doctor_consultation_patient_id(&valid_session, consultation_id)
+            .await?;
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "clinical_note",
+            "resource_id": note.id,
+            "patient_id": patient_id,
+            "consultation_id": consultation_id.trim(),
+            "purpose": "doctor_clinical_document",
+        });
+        let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+            &session_with_patient,
+            "/v1/data-keys/unwrap",
+            scope,
+        ).await {
+            Ok(value) => value,
+            Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                return Ok((session_with_patient, Some(note)));
+            }
+            Err(error) => return Err(error),
+        };
+
+        if envelope.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let ciphertext = BASE64.decode(ciphertext_b64).map_err(|_| SupabaseError::InvalidResponse)?;
+        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        envelope.plaintext_key_b64.zeroize();
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version as u8,
+            algorithm: envelope.algorithm,
+            nonce: envelope.nonce_b64,
+            ciphertext: BASE64.encode(ciphertext),
+        };
+        let aad = resource_aad("doctor", "clinical_note", &note.id);
+        let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+            .map_err(|_| SupabaseError::Api("The clinical note could not be authenticated or decrypted.".into()))?;
+        let payload: Value = serde_json::from_slice(&plaintext)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        note.subjective = payload.get("subjective").and_then(Value::as_str).map(str::to_string);
+        note.objective = payload.get("objective").and_then(Value::as_str).map(str::to_string);
+        note.assessment = payload.get("assessment").and_then(Value::as_str).map(str::to_string);
+        note.plan = payload.get("plan").and_then(Value::as_str).map(str::to_string);
+        note.ai_draft = payload.get("ai_draft").and_then(Value::as_str).map(str::to_string);
+
+        Ok((unwrapped_session, Some(note)))
     }
 
     pub async fn save_clinical_note(
@@ -3451,39 +3537,94 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &ClinicalNoteInput,
     ) -> Result<(AuthSession, ClinicalNote), SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "The independent medical key broker is not configured. Clinical notes are not saved as plaintext.".into(),
+            ));
+        }
+
         let (valid_session, existing) = self.get_clinical_note(session, &input.consultation_id).await?;
-        let note_values = json!({
+        let (session_with_patient, patient_id) = self
+            .doctor_consultation_patient_id(&valid_session, &input.consultation_id)
+            .await?;
+        let doctor_id = session_with_patient.user.id.clone();
+
+        let (resource_id, mut note) = if let Some(existing_note) = existing {
+            (existing_note.id.clone(), existing_note)
+        } else {
+            // Create only a metadata shell. The narrative fields are NULL until
+            // the broker atomically commits the envelope and finalizes the row.
+            let response = self.authenticated_headers(
+                self.http.post(self.rest_url("clinical_notes"))
+                    .header("Prefer", "return=representation"),
+                &session_with_patient,
+            ).json(&json!({
+                "consultation_id": input.consultation_id,
+                "doctor_id": doctor_id,
+                "subjective": null,
+                "objective": null,
+                "assessment": null,
+                "plan": null,
+            })).send().await.map_err(|_| SupabaseError::Network)?;
+            let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
+            let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+            (row.id.clone(), row)
+        };
+
+        let payload = json!({
             "subjective": input.subjective,
             "objective": input.objective,
             "assessment": input.assessment,
             "plan": input.plan,
+            "ai_draft": note.ai_draft,
         });
-
-        if let Some(existing_note) = existing {
-            let id_filter = format!("eq.{}", existing_note.id);
-            let doctor_filter = format!("eq.{}", valid_session.user.id);
-            let response = self.authenticated_headers(
-                self.http.patch(self.rest_url("clinical_notes"))
-                    .query(&[("id", id_filter.as_str()), ("doctor_id", doctor_filter.as_str())])
-                    .header("Prefer", "return=minimal"),
-                &valid_session,
-            ).json(&note_values).send().await.map_err(|_| SupabaseError::Network)?;
-            Self::expect_success(response).await?;
-            let (updated_session, updated_note) = self.get_clinical_note(&valid_session, &input.consultation_id).await?;
-            return Ok((updated_session, updated_note.ok_or(SupabaseError::InvalidResponse)?));
+        let plaintext = serde_json::to_vec(&payload).map_err(|_| SupabaseError::InvalidResponse)?;
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "clinical_note",
+            "resource_id": resource_id,
+            "patient_id": patient_id,
+            "consultation_id": input.consultation_id.trim(),
+            "purpose": "doctor_clinical_document",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+            &session_with_patient,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
         }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let aad = resource_aad("doctor", "clinical_note", &resource_id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
 
-        let mut insert_values = note_values;
-        insert_values["consultation_id"] = json!(input.consultation_id);
-        insert_values["doctor_id"] = json!(valid_session.user.id);
-        let response = self.authenticated_headers(
-            self.http.post(self.rest_url("clinical_notes"))
-                .header("Prefer", "return=representation"),
-            &valid_session,
-        ).json(&insert_values).send().await.map_err(|_| SupabaseError::Network)?;
-        let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
-        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
-        Ok((valid_session, row))
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "clinical_note",
+                "resource_id": resource_id,
+                "patient_id": patient_id,
+                "consultation_id": input.consultation_id,
+                "purpose": "doctor_clinical_document",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+
+        note.subjective = input.subjective.clone();
+        note.objective = input.objective.clone();
+        note.assessment = input.assessment.clone();
+        note.plan = input.plan.clone();
+        Ok((registered_session, note))
     }
 
     pub async fn create_prescription_draft(
