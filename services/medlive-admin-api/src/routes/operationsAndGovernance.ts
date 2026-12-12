@@ -377,6 +377,7 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     id: string;
     approval_request_id: string;
     requested_by: string;
+    approved_by: string;
     patient_id: string;
     resource_type: string;
     resource_id: string;
@@ -389,7 +390,7 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     requested_by: `eq.${ctx.identity.admin.id}`,
     status: "eq.active",
     expires_at: `gt.${new Date().toISOString()}`,
-    select: "id,approval_request_id,requested_by,patient_id,resource_type,resource_id,consultation_id,reason,status,expires_at",
+    select: "id,approval_request_id,requested_by,approved_by,patient_id,resource_type,resource_id,consultation_id,reason,status,expires_at",
     limit: "1",
   });
   const grant = grants[0];
@@ -409,12 +410,13 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
       id: `eq.${grant.approval_request_id}`,
       status: "eq.executed",
       requested_by: `eq.${grant.requested_by}`,
-      approved_by: `eq.${grant.requested_by === ctx.identity.admin.id ? "00000000-0000-0000-0000-000000000000" : ctx.identity.admin.id}`,
+      approved_by: `eq.${grant.approved_by}`,
       select: "id,status,requested_by,approved_by,target_id,target_project,action_key",
       limit: "1",
     });
     const approval = approvals[0];
-    if (!approval || approval.action_key !== "records.view_restricted" ||
+    if (!approval || grant.requested_by === grant.approved_by || approval.approved_by !== grant.approved_by ||
+        approval.action_key !== "records.view_restricted" ||
         approval.target_id !== grant.resource_id ||
         approval.target_project !== (["patient_health_record", "carecore_ai_log"].includes(grant.resource_type) ? "patient" : "doctor")) {
       throw new AuthorizationError(403, "The associated two-person approval is not executed or does not match this resource.");
