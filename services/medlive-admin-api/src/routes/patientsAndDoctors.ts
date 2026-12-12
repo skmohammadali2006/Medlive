@@ -560,7 +560,12 @@ doctorRoutes.get("/:id", async (c) => {
       limit: "1",
     }).catch(() => []),
     doctor.select("support_requests", { user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
-    doctor.select("consultation_location_logs", { participant_id: didEq, order: "captured_at.desc", limit: "100" }).catch(() => []),
+    doctor.select("consultation_location_logs", {
+      participant_id: didEq,
+      select: "id,consultation_id,participant_role,event_stage,captured_at",
+      order: "captured_at.desc",
+      limit: "100",
+    }).catch(() => []),
     admin.select("admin_moderation_reports", { target_user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
     admin.select("admin_account_restrictions", { target_project: "eq.doctor", user_id: didEq, limit: "1" }).catch(() => []),
     canViewAudit
