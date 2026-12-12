@@ -205,6 +205,31 @@ export async function medicalKeyBrokerRequest<T>(
   return body as T;
 }
 
+export async function apiRequestBinary(path: string): Promise<{ bytes: ArrayBuffer; headers: Headers }> {
+  const token = await getAccessToken();
+  if (!token) throw new ApiError(401, "Sign in again before accessing an approved medical file.");
+  const headers = new Headers({
+    Authorization: `Bearer ${token}`,
+    Accept: "application/octet-stream",
+  });
+  if (DEV_SWITCHER_ENABLED) headers.set("X-Medlive-Dev-Admin-Email", devAdminEmail);
+  const response = await fetch(`${API_BASE}${path.startsWith("/") ? path : `/${path}`}`, {
+    method: "GET",
+    headers,
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => ({})) as { error?: string };
+    if (response.status === 401 && readSession()?.access_token === token) clearAuthSession();
+    throw new ApiError(response.status, errorBody.error ?? `Binary file request failed (${response.status}).`);
+  }
+  if (!(response.headers.get("Content-Type") ?? "").toLowerCase().includes("application/octet-stream")) {
+    throw new ApiError(502, "The secure file service returned an unexpected content type.");
+  }
+  return { bytes: await response.arrayBuffer(), headers: response.headers };
+}
+
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (!headers.has("Content-Type") && init.body) headers.set("Content-Type", "application/json");
