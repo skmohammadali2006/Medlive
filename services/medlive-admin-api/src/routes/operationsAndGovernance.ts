@@ -404,6 +404,23 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     throw new AuthorizationError(403, "No active, matching, approved medical access grant was found.");
   }
 
+  if (grant) {
+    const approvals = await ctx.clients.admin.select<ApprovalRequestRecord>("admin_approval_requests", {
+      id: `eq.${grant.approval_request_id}`,
+      status: "eq.executed",
+      requested_by: `eq.${grant.requested_by}`,
+      approved_by: `eq.${grant.requested_by === ctx.identity.admin.id ? "00000000-0000-0000-0000-000000000000" : ctx.identity.admin.id}`,
+      select: "id,status,requested_by,approved_by,target_id,target_project,action_key",
+      limit: "1",
+    });
+    const approval = approvals[0];
+    if (!approval || approval.action_key !== "records.view_restricted" ||
+        approval.target_id !== grant.resource_id ||
+        approval.target_project !== (["patient_health_record", "carecore_ai_log"].includes(grant.resource_type) ? "patient" : "doctor")) {
+      throw new AuthorizationError(403, "The associated two-person approval is not executed or does not match this resource.");
+    }
+  }
+
   const idFilter = `eq.${grant.resource_id}`;
   const patientFilter = `eq.${grant.patient_id}`;
   const consultationFilter = grant.consultation_id ? `eq.${grant.consultation_id}` : undefined;
@@ -2764,6 +2781,34 @@ async function executeApprovedAction(
           id: `eq.${consultationId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
         });
         if (!consultRows[0]) throw new AuthorizationError(403, "The consultation no longer matches the requested patient.");
+
+        let resourceExists = false;
+        if (resourceType === "patient_health_vault_record") {
+          resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("patient_health_vault_index", {
+            id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
+          }))[0]);
+        } else if (resourceType === "clinical_note") {
+          resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("clinical_notes", {
+            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id", limit: "1",
+          }))[0]);
+        } else if (resourceType === "prescription" || resourceType === "prescription_pdf") {
+          resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("prescriptions", {
+            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
+          }))[0]);
+        } else if (resourceType === "consultation_message") {
+          resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("consultation_messages", {
+            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id", limit: "1",
+          }))[0]);
+        } else if (resourceType === "transcript_segment") {
+          resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("consultation_transcript_segments", {
+            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id", limit: "1",
+          }))[0]);
+        } else if (resourceType === "transcript_summary") {
+          resourceExists = Boolean((await ctx.clients.doctor.select<{ consultation_id: string }>("consultation_transcript_summaries", {
+            consultation_id: `eq.${resourceId}`, select: "consultation_id", limit: "1",
+          }))[0]);
+        }
+        if (!resourceExists) throw new AuthorizationError(404, "The approved clinical resource no longer exists.");
       }
 
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
