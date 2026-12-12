@@ -24,6 +24,13 @@ function decodeMedicalBase64(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+const ADMIN_ENCRYPTED_BINARY_RESOURCE_TYPES = new Set([
+  "patient_health_record",
+  "doctor_credential_file",
+  "consultation_attachment",
+  "prescription_pdf",
+]);
+
 async function decryptAdminEncryptedContent(
   envelope: {
     plaintext_key_b64: string;
@@ -614,7 +621,7 @@ export function MedicalRecordsPage() {
         `/api/records/access-grants/${encodeURIComponent(grantId.trim())}`,
       );
       let displayResponse = response;
-      if (ENCRYPTED_BINARY_RESOURCE_TYPES.has(String(response.resource_type))) {
+      if (ADMIN_ENCRYPTED_BINARY_RESOURCE_TYPES.has(String(response.resource_type))) {
         const resourceType = String(response.resource_type);
         const resource = response.resource && typeof response.resource === "object"
           ? response.resource as Record<string, unknown>
