@@ -614,35 +614,10 @@ Deno.serve(async (req: Request) => {
   const created = Array.isArray(result) ? result[0] : result;
   if (!created?.request_id) return reply(502, { error: "The consultation request ID was not returned." });
 
-  if (latitude !== null && longitude !== null) {
-    const nowIso = new Date().toISOString();
-    const requestId = String(created.request_id);
-    await Promise.all([
-      fetch(`${doctorUrl}/rest/v1/consultation_requests?id=eq.${encodeURIComponent(requestId)}`, {
-        method: "PATCH",
-        headers: { ...adminHeaders(serviceRoleKey), "Content-Type": "application/json", Prefer: "return=minimal" },
-        body: JSON.stringify({
-          patient_live_latitude: latitude,
-          patient_live_longitude: longitude,
-          patient_location_updated_at: nowIso,
-        }),
-      }).catch(() => undefined),
-      fetch(`${doctorUrl}/rest/v1/consultation_location_logs`, {
-        method: "POST",
-        headers: { ...adminHeaders(serviceRoleKey), "Content-Type": "application/json", Prefer: "return=minimal" },
-        body: JSON.stringify({
-          consultation_id: requestId,
-          participant_id: user.id,
-          participant_role: "patient",
-          event_stage: "request_created",
-          latitude,
-          longitude,
-          locality: patientLocality,
-          captured_at: nowIso,
-        }),
-      }).catch(() => undefined),
-    ]);
-  }
+  // Precise coordinates were already used by the transactional matching RPC,
+  // which places them in the restricted, short-lived PostGIS match table.
+  // Do not duplicate them into long-lived consultation rows or location logs.
+
 
   if (symptomsPresent || !immediateDispatch) {
     const walletBalancePaise = await readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id));
