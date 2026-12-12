@@ -44,15 +44,30 @@ async function recordParticipantLocation(
   location: LocationSample | null,
 ) {
   if (!location || !ALLOWED_LOCATION_STAGES.has(eventStage)) return;
+  const base = Deno.env.get("SUPABASE_URL");
+  if (!base) return;
 
-  // Do not persist precise coordinates in consultation_requests,
-  // audio_call_sessions, or consultation_location_logs. Patient coordinates
-  // are used only by the request RPC's short-lived PostGIS match record.
-  // In-call GPS samples are currently discarded after input validation.
-  void consultationId;
-  void sessionId;
-  void participant;
-  void eventStage;
+  // Preserve a non-sensitive call timeline event only. Precise coordinates,
+  // accuracy and locality are deliberately not persisted by the audio-call API.
+  const result = await fetch(`${base}/rest/v1/consultation_location_logs`, {
+    method: "POST",
+    headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
+    body: JSON.stringify({
+      consultation_id: consultationId,
+      audio_call_session_id: sessionId,
+      participant_id: participant.id,
+      participant_role: participant.role,
+      event_stage: eventStage,
+      latitude: null,
+      longitude: null,
+      accuracy_meters: null,
+      locality: null,
+      captured_at: new Date().toISOString(),
+    }),
+  }).catch(() => null);
+  if (result && !result.ok) {
+    console.warn("Non-sensitive consultation location event could not be recorded.", result.status);
+  }
 }
 function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: CORS });
