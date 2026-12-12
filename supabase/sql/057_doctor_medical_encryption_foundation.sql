@@ -10,9 +10,6 @@ begin
   end if;
 end;
 $;
-
-grant usage on schema public to medlive_key_broker;
-
 grant usage on schema public to medlive_key_broker;
 
 create table if not exists public.medical_encryption_envelopes (
