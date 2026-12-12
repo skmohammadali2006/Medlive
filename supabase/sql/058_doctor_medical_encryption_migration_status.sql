@@ -17,22 +17,30 @@ as $$
   select
     'clinical_note'::text,
     count(*)::bigint,
-    count(*) filter (where exists (
-      select 1 from public.medical_encryption_envelopes e
-      where e.resource_type = 'clinical_note'
-        and e.resource_id = n.id
-        and e.patient_id = r.patient_id
-        and e.consultation_id = n.consultation_id
-        and e.is_current = true
-    ))::bigint,
-    count(*) filter (where not exists (
-      select 1 from public.medical_encryption_envelopes e
-      where e.resource_type = 'clinical_note'
-        and e.resource_id = n.id
-        and e.patient_id = r.patient_id
-        and e.consultation_id = n.consultation_id
-        and e.is_current = true
-    ))::bigint
+    count(*) filter (where
+      n.subjective is null and n.objective is null and n.assessment is null
+      and n.plan is null and n.ai_draft is null
+      and exists (
+        select 1 from public.medical_encryption_envelopes e
+        where e.resource_type = 'clinical_note'
+          and e.resource_id = n.id
+          and e.patient_id = r.patient_id
+          and e.consultation_id = n.consultation_id
+          and e.is_current = true
+      )
+    )::bigint,
+    count(*) filter (where
+      n.subjective is not null or n.objective is not null or n.assessment is not null
+      or n.plan is not null or n.ai_draft is not null
+      or not exists (
+        select 1 from public.medical_encryption_envelopes e
+        where e.resource_type = 'clinical_note'
+          and e.resource_id = n.id
+          and e.patient_id = r.patient_id
+          and e.consultation_id = n.consultation_id
+          and e.is_current = true
+      )
+    )::bigint
   from public.clinical_notes n
   join public.consultation_requests r on r.id = n.consultation_id
   where n.subjective is not null
@@ -40,6 +48,14 @@ as $$
      or n.assessment is not null
      or n.plan is not null
      or n.ai_draft is not null
+     or exists (
+       select 1 from public.medical_encryption_envelopes e
+       where e.resource_type = 'clinical_note'
+         and e.resource_id = n.id
+         and e.patient_id = r.patient_id
+         and e.consultation_id = n.consultation_id
+         and e.is_current = true
+     )
 
   union all
 
@@ -115,14 +131,15 @@ as $$
     ))::bigint
   from public.consultation_messages m
   join public.consultation_requests r on r.id = m.consultation_id
-  where m.body is not null
+  where m.message_type = 'text'
+    and m.body is not null
 
   union all
 
   select
     'consultation_attachment'::text,
     count(*)::bigint,
-    count(*) filter (where exists (
+    count(*) filter (where m.attachment_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'consultation_attachment'
         and e.resource_id = m.id
@@ -130,7 +147,7 @@ as $$
         and e.consultation_id = m.consultation_id
         and e.is_current = true
     ))::bigint,
-    count(*) filter (where not exists (
+    count(*) filter (where m.attachment_encrypted = false or not exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'consultation_attachment'
         and e.resource_id = m.id
@@ -219,7 +236,7 @@ as $$
   select
     'doctor_profile'::text,
     count(*)::bigint,
-    count(*) filter (where exists (
+    count(*) filter (where p.profile_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'doctor_profile'
         and e.resource_id = p.id
@@ -228,16 +245,22 @@ as $$
         and e.consultation_id is null
         and e.is_current = true
     ))::bigint,
-    count(*) filter (where not exists (
-      select 1 from public.medical_encryption_envelopes e
-      where e.resource_type = 'doctor_profile'
-        and e.resource_id = p.id
-        and e.patient_id = p.id
-        and e.doctor_id = p.id
-        and e.consultation_id is null
-        and e.is_current = true
+    count(*) filter (where not (
+      p.profile_encrypted = true and exists (
+        select 1 from public.medical_encryption_envelopes e
+        where e.resource_type = 'doctor_profile'
+          and e.resource_id = p.id
+          and e.patient_id = p.id
+          and e.doctor_id = p.id
+          and e.consultation_id is null
+          and e.is_current = true
+      )
     ))::bigint
   from public.doctor_profiles p
+  where p.profile_encrypted = true
+     or p.phone is not null
+     or p.registration_number is not null
+     or p.registration_council is not null
 
   union all
 
