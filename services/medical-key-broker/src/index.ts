@@ -391,7 +391,7 @@ async function unwrapDataKey(
   wrapped: Buffer,
   input: ReturnType<typeof validateRequest>,
 ): Promise<string> {
-  const keyId = envString(env.MEDLIVE_KMS_KEY_ARN, "MEDLIVE_KMS_KEY_ARN");
+  const keyId = kmsKeyArn(input.project);
   const result = await kms.send(new DecryptCommand({
     KeyId: keyId,
     CiphertextBlob: wrapped,
@@ -477,7 +477,7 @@ async function registerEnvelope(
     }
   }
 
-  const keyId = envString(env.MEDLIVE_KMS_KEY_ARN, "MEDLIVE_KMS_KEY_ARN");
+  const keyId = envString((input.project === "patient" ? env.PATIENT_KMS_KEY_ARN : env.DOCTOR_KMS_KEY_ARN), input.project.toUpperCase() + "_KMS_KEY_ARN");
   const poolClient = await (await pool(input.project)).connect();
   try {
     await poolClient.query("begin");
