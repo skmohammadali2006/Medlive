@@ -5384,8 +5384,8 @@ impl SupabaseClient {
                     "resource_id": credential_id.clone(),
                     "object_key": ticket.object_key.clone(),
                     "mime_type": input.mime_type,
-                    "title": title,
-                    "credential_type": input.credential_type,
+                    "title": "[encrypted]",
+                    "credential_type": "other",
                 }),
             ).await?;
 
