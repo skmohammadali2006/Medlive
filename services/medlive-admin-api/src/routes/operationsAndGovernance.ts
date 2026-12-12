@@ -645,6 +645,9 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
   return c.json({
     grant_id: grant.id,
     expires_at: grant.expires_at,
+    patient_id: grant.patient_id,
+    consultation_id: grant.consultation_id,
+    reason: grant.reason,
     resource_type: grant.resource_type,
     resource: record,
   });
