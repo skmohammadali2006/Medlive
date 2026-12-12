@@ -3117,8 +3117,8 @@ fn App() -> Element {
                                 let request_title = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
                                 let request_spec = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
                                 let request_locality = item.patient_locality.clone().unwrap_or_else(|| "Location not provided".to_string());
-                                let req_status = item.status.to_uppercase();
-                                let tone = if item.status == "completed" || item.status == "in_progress" { "success" } else { "info" };
+                                let req_status = item.status.replace('_', " ").to_uppercase();
+                                let show_req_pill = item.status != "completed";
                                 rsx! {
                                     button {
                                         key: "{item.id}",
@@ -3126,7 +3126,9 @@ fn App() -> Element {
                                         onclick: move |_| selected.set(DoctorTab::Requests),
                                         div { class: "ml-request-head",
                                             strong { class: "ml-small", "{request_title}" }
-                                            StatusPill { label: req_status, tone: Some(tone.to_string()) }
+                                            if show_req_pill {
+                                                StatusPill { label: req_status, tone: Some("info".to_string()) }
+                                            }
                                         }
                                         p { class: "ml-small ml-muted", "{request_spec} · {request_locality}" }
                                         div { class: "ml-divider" }
@@ -3162,9 +3164,11 @@ fn App() -> Element {
                                             div { key: "{qid}", class: "ml-card ml-list",
                                                 div { class: "ml-qa-card-top",
                                                     span { class: "ml-small ml-muted", "{q_item.author_label} · {q_item.specialty}" }
-                                                    StatusPill {
-                                                        label: if answered { "Answered".to_string() } else { "Open".to_string() },
-                                                        tone: Some(if answered { "success" } else { "warning" }.to_string()),
+                                                    if !answered {
+                                                        StatusPill {
+                                                            label: "Open".to_string(),
+                                                            tone: Some("warning".to_string()),
+                                                        }
                                                     }
                                                 }
                                                 p { class: "ml-small", style: "font-weight:700;margin:0;", "{q_item.question}" }
@@ -3321,6 +3325,20 @@ fn App() -> Element {
                         || (rf == "all" && sorted_reqs.is_empty());
                     rsx! {
                         if !sorted_reqs.is_empty() {
+                            div { class: "ml-hallmark-trays",
+                                div { class: "ml-hallmark-tray is-tint-indigo",
+                                    span { class: "ml-hallmark-tray-code", "01 · QUEUE" }
+                                    span { class: "ml-hallmark-tray-val", "{live_cnt}" }
+                                }
+                                div { class: "ml-hallmark-tray is-tint-cyan",
+                                    span { class: "ml-hallmark-tray-code", "02 · COMPLETED" }
+                                    span { class: "ml-hallmark-tray-val", "{completed_cnt}" }
+                                }
+                                div { class: "ml-hallmark-tray",
+                                    span { class: "ml-hallmark-tray-code", "03 · CLOSED" }
+                                    span { class: "ml-hallmark-tray-val", "{closed_cnt}" }
+                                }
+                            }
                             div { class: "ml-filter-bar",
                                 button {
                                     class: if rf == "all" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
@@ -3348,8 +3366,8 @@ fn App() -> Element {
                         }
                         if show_live && !live_reqs.is_empty() {
                             div { class: "ml-care-group-head",
-                                h3 { class: "ml-care-group-title", "Live queue" }
-                                span { class: "ml-care-group-count", "{live_cnt} active" }
+                                h3 { class: "ml-care-group-title", "Live consultation slips" }
+                                span { class: "ml-care-group-count", "{live_cnt} pending" }
                             }
                             {live_reqs.into_iter().map(|item| {
                                 let accept_request_id = item.id.clone();
@@ -3358,30 +3376,26 @@ fn App() -> Element {
                                 let accept_doctor_id = current_profile.id.clone();
                                 let specialty_label = item.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
                                 let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
-                                let patient_initial = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
                                 let patient_locality = item.patient_locality.clone().unwrap_or_else(|| "Nearby".to_string());
                                 let is_offered = item.status == "offered";
                                 let (status_label, _) = doctor_status_presentation(&item.status);
                                 let fee_label = format_doctor_fee(item.doctor_entitlement_paise, false);
                                 let time_label = format_request_timestamp(&item);
                                 rsx! {
-                                    div { key: "{item.id}", class: "ml-care-offer-card",
-                                        div { class: "ml-care-offer-top",
-                                            span { class: if is_offered { "ml-care-live-pill is-ringing" } else { "ml-care-live-pill" },
-                                                span { class: "ml-care-live-dot" }
-                                                "{status_label}"
-                                            }
+                                    div { key: "{item.id}", class: "ml-hallmark-slip",
+                                        div { class: "ml-hallmark-slip-head",
+                                            span { class: "ml-hallmark-slip-tag", "{status_label}" }
                                             if !fee_label.is_empty() {
-                                                span { class: "ml-care-fee is-paid", "{fee_label}" }
+                                                span { class: "ml-hallmark-stamp", "{fee_label}" }
                                             }
                                         }
-                                        div { class: "ml-visit-head",
-                                            div { class: "ml-care-avatar", "{patient_initial}" }
-                                            div { class: "ml-care-row-body",
-                                                div { class: "ml-care-row-name", "{patient_name}" }
-                                                div { class: "ml-care-row-sub", "{specialty_label} · {patient_locality}" }
+                                        div { class: "ml-care-row-body",
+                                            div { class: "ml-hallmark-row-name", style: "font-size:16px;", "{patient_name}" }
+                                            div { class: "ml-hallmark-slip-meta",
+                                                span { "{specialty_label}" }
+                                                span { "{patient_locality}" }
                                                 if !time_label.is_empty() {
-                                                    div { class: "ml-care-row-meta", "{time_label}" }
+                                                    span { "{time_label}" }
                                                 }
                                             }
                                         }
@@ -3480,49 +3494,46 @@ fn App() -> Element {
                         if !history_reqs.is_empty() {
                             div { class: "ml-care-group-head",
                                 h3 { class: "ml-care-group-title",
-                                    if rf == "completed" { "Completed visits" }
+                                    if rf == "completed" { "Consultation register" }
                                     else if rf == "closed" { "Closed requests" }
-                                    else { "Recent history" }
+                                    else { "Consultation register" }
                                 }
-                                span { class: "ml-care-group-count", {format!("{} visits", history_reqs.len())} }
+                                span { class: "ml-care-group-count", {format!("{} entries", history_reqs.len())} }
                             }
-                            div { class: "ml-care-list",
-                                {history_reqs.into_iter().map(|item| {
+                            div { class: "ml-hallmark-register",
+                                {history_reqs.into_iter().enumerate().map(|(row_idx, item)| {
                                     let open_id = item.id.clone();
                                     let is_completed = item.status == "completed";
+                                    let row_num = format!("{:02}", row_idx + 1);
                                     let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
-                                    let patient_initial = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
                                     let specialty_label = item.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
                                     let locality_label = item.patient_locality.clone().unwrap_or_else(|| "Nearby".to_string());
-                                    let (status_label, status_tone) = doctor_status_presentation(&item.status);
-                                    let fee_label = format_doctor_fee(item.doctor_entitlement_paise, is_completed && item.payment_status == "paid");
+                                    let (status_label, _) = doctor_status_presentation(&item.status);
+                                    let fee_label = format_doctor_fee(item.doctor_entitlement_paise, false);
                                     let time_label = format_request_timestamp(&item);
-                                    let avatar_cls = if is_completed { "ml-care-avatar is-completed" } else { "ml-care-avatar is-closed" };
-                                    let badge_cls = format!("ml-care-status-badge {status_tone}");
-                                    let fee_cls = if is_completed && item.payment_status == "paid" { "ml-care-fee is-paid" } else { "ml-care-fee is-muted" };
+                                    let fee_cls = if is_completed { "ml-hallmark-fee" } else { "ml-hallmark-fee is-muted" };
                                     if is_completed {
                                         rsx! {
                                             button {
                                                 key: "{item.id}",
                                                 r#type: "button",
-                                                class: "ml-care-row",
+                                                class: "ml-hallmark-row",
                                                 onclick: move |_| {
                                                     active_consultation_id.set(Some(open_id.clone()));
                                                     selected.set(DoctorTab::Consultations);
                                                     document::eval("window.scrollTo({top:0,behavior:'smooth'});");
                                                 },
-                                                div { class: "{avatar_cls}", "{patient_initial}" }
-                                                div { class: "ml-care-row-body",
-                                                    div { class: "ml-care-row-top",
-                                                        span { class: "ml-care-row-name", "{patient_name}" }
-                                                        span { class: "{badge_cls}", "{status_label}" }
+                                                span { class: "ml-hallmark-idx", "{row_num}" }
+                                                div { class: "ml-hallmark-row-body",
+                                                    div { class: "ml-hallmark-row-top",
+                                                        span { class: "ml-hallmark-row-name", "{patient_name}" }
                                                     }
-                                                    div { class: "ml-care-row-sub", "{specialty_label} · {locality_label}" }
+                                                    div { class: "ml-hallmark-row-sub", "{specialty_label} · {locality_label}" }
                                                     if !time_label.is_empty() {
-                                                        div { class: "ml-care-row-meta", "{time_label}" }
+                                                        div { class: "ml-hallmark-row-meta", "{time_label}" }
                                                     }
                                                 }
-                                                div { class: "ml-care-row-end",
+                                                div { class: "ml-hallmark-row-end",
                                                     if !fee_label.is_empty() {
                                                         span { class: "{fee_cls}", "{fee_label}" }
                                                     }
@@ -3532,20 +3543,19 @@ fn App() -> Element {
                                         }
                                     } else {
                                         rsx! {
-                                            div { key: "{item.id}", class: "ml-care-row",
-                                                div { class: "{avatar_cls}", "{patient_initial}" }
-                                                div { class: "ml-care-row-body",
-                                                    div { class: "ml-care-row-top",
-                                                        span { class: "ml-care-row-name", "{patient_name}" }
-                                                        span { class: "{badge_cls}", "{status_label}" }
+                                            div { key: "{item.id}", class: "ml-hallmark-row",
+                                                span { class: "ml-hallmark-idx", "{row_num}" }
+                                                div { class: "ml-hallmark-row-body",
+                                                    div { class: "ml-hallmark-row-top",
+                                                        span { class: "ml-hallmark-row-name", "{patient_name}" }
                                                     }
-                                                    div { class: "ml-care-row-sub", "{specialty_label} · {locality_label}" }
-                                                    if !time_label.is_empty() {
-                                                        div { class: "ml-care-row-meta", "{time_label}" }
+                                                    div { class: "ml-hallmark-row-sub", "{specialty_label} · {locality_label}" }
+                                                    div { class: "ml-hallmark-row-meta",
+                                                        if time_label.is_empty() { "{status_label}" } else { "{status_label} · {time_label}" }
                                                     }
                                                 }
                                                 if !fee_label.is_empty() {
-                                                    div { class: "ml-care-row-end",
+                                                    div { class: "ml-hallmark-row-end",
                                                         span { class: "{fee_cls}", "{fee_label}" }
                                                     }
                                                 }
@@ -3610,13 +3620,13 @@ fn App() -> Element {
                             .collect();
                     let active_emr_tab = emr_tab();
                     rsx! {
-                    div { class: "ml-emr-header",
-                        div { style: "display:flex;align-items:center;gap:12px;min-width:0;flex:1;",
-                            div { class: "ml-acct-avatar", style: "width:44px;height:44px;font-size:17px;", "{patient_initial}" }
-                            div { style: "min-width:0;flex:1;",
-                                h2 { class: "ml-section-title", "{active_patient_name}" }
-                                p { class: "ml-small ml-muted", "{req_specialty}" }
+                    div { class: "ml-hallmark-emr-bar",
+                        div { style: "min-width:0;flex:1;display:grid;gap:2px;",
+                            span { class: "ml-hallmark-tray-code",
+                                if is_completed_record { "CONSULTATION RECORD" } else { "ACTIVE CONSULTATION" }
                             }
+                            h2 { class: "ml-section-title", style: "margin:0;", "{active_patient_name}" }
+                            p { class: "ml-small ml-muted", style: "margin:0;", "{req_specialty}" }
                         }
                         button {
                             r#type: "button",
@@ -3653,18 +3663,24 @@ fn App() -> Element {
                             }
                         }
                     } else {
-                        div { class: "ml-card ml-list",
-                            div { class: "ml-request-head",
-                                strong { "Completed Consultation Record" }
-                                span { class: "ml-small ml-muted",
-                                    {request.completed_at.as_deref().or(request.created_at.as_deref()).unwrap_or("").get(..16).unwrap_or("").replace('T', " · ")}
+                        div { class: "ml-hallmark-slip",
+                            div { class: "ml-hallmark-slip-head",
+                                span { class: "ml-hallmark-slip-tag",
+                                    {format_request_timestamp(&request)}
+                                }
+                                span { class: "ml-hallmark-stamp",
+                                    {format_doctor_fee(request.doctor_entitlement_paise, false)}
                                 }
                             }
                             if let Some(sym) = request.symptoms_summary.as_ref().filter(|s| !s.trim().is_empty()) {
-                                p { class: "ml-small", "Symptoms: {sym}" }
+                                div { class: "ml-care-symptoms-chip", "{sym}" }
                             }
-                            p { class: "ml-small ml-muted",
-                                {format!("Entitlement: ₹{:.0} · {}", f64::from(request.doctor_entitlement_paise) / 100.0, request.request_type)}
+                            div { class: "ml-hallmark-slip-meta",
+                                span { "{req_specialty}" }
+                                span { {format!("{} consultation", request.request_type)} }
+                                if let Some(loc) = request.patient_locality.as_ref().filter(|s| !s.trim().is_empty()) {
+                                    span { "{loc}" }
+                                }
                             }
                         }
                     }
@@ -3944,7 +3960,7 @@ fn App() -> Element {
                                                 div { key: "{rx.id}", class: "ml-list", style: "padding:10px 12px;border:1px solid var(--color-border);border-radius:14px;",
                                                     div { class: "ml-request-head",
                                                         strong { class: "ml-small", {rx.diagnosis.clone().unwrap_or_else(|| "Prescription".to_string())} }
-                                                        StatusPill { label: rx_status.to_uppercase(), tone: Some(if rx_status == "signed" { "success" } else { "warning" }.to_string()) }
+                                                        StatusPill { label: rx_status.to_uppercase(), tone: Some(if rx_status == "signed" { "neutral" } else { "warning" }.to_string()) }
                                                     }
                                                     if !meds.is_empty() {
                                                         for (m_idx, med) in meds.iter().enumerate() {
@@ -4391,9 +4407,11 @@ fn App() -> Element {
                                                                         span { class: "ml-small ml-muted", "{vdate} · {visit.consultation.request_type}" }
                                                                     }
                                                                     div { style: "display:flex;align-items:center;gap:6px;flex-shrink:0;",
-                                                                        StatusPill {
-                                                                            label: visit.consultation.status.to_uppercase(),
-                                                                            tone: Some(if visit.consultation.status == "completed" { "success" } else { "info" }.to_string()),
+                                                                        if visit.consultation.status != "completed" {
+                                                                            StatusPill {
+                                                                                label: visit.consultation.status.to_uppercase(),
+                                                                                tone: Some("info".to_string()),
+                                                                            }
                                                                         }
                                                                         span { class: "ml-small ml-muted", if is_open { "▲" } else { "▼" } }
                                                                     }
@@ -4738,7 +4756,7 @@ let input = PrescriptionInput {
                                 div { class: "ml-request-card",
                                     div { class: "ml-request-head",
                                         strong { "Prescription Summary" }
-                                        StatusPill { label: prescription_status.to_uppercase(), tone: Some(if prescription_status == "signed" { "success" } else { "warning" }.to_string()) }
+                                        StatusPill { label: prescription_status.to_uppercase(), tone: Some(if prescription_status == "signed" { "neutral" } else { "warning" }.to_string()) }
                                     }
                                     if let Some(diagnosis) = prescription.diagnosis.clone() { p { class: "ml-small", "Diagnosis: {diagnosis}" } }
                                     if prescription.status == "draft" {
@@ -4808,6 +4826,20 @@ let input = PrescriptionInput {
                     let show_active = wf == "all" || wf == "active";
                     let show_completed = wf == "all" || wf == "completed";
                     rsx! {
+                        div { class: "ml-hallmark-trays",
+                            div { class: "ml-hallmark-tray is-tint-indigo",
+                                span { class: "ml-hallmark-tray-code", "01 · ACTIVE" }
+                                span { class: "ml-hallmark-tray-val", "{active_cnt}" }
+                            }
+                            div { class: "ml-hallmark-tray is-tint-cyan",
+                                span { class: "ml-hallmark-tray-code", "02 · CHARTS" }
+                                span { class: "ml-hallmark-tray-val", "{completed_cnt}" }
+                            }
+                            div { class: "ml-hallmark-tray",
+                                span { class: "ml-hallmark-tray-code", "03 · TOTAL" }
+                                span { class: "ml-hallmark-tray-val", "{total_cnt}" }
+                            }
+                        }
                         div { class: "ml-filter-bar",
                             button {
                                 class: if wf == "all" { "ml-filter-chip is-active" } else { "ml-filter-chip" },
@@ -4827,13 +4859,12 @@ let input = PrescriptionInput {
                         }
                         if show_active && !active_items.is_empty() {
                             div { class: "ml-care-group-head",
-                                h3 { class: "ml-care-group-title", "Active calls & charts" }
+                                h3 { class: "ml-care-group-title", "Active consultation slips" }
                                 span { class: "ml-care-group-count", "{active_cnt} live" }
                             }
                             {active_items.into_iter().map(|item| {
                                 let request_id = item.id.clone();
                                 let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
-                                let patient_init = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
                                 let specialty = item.specialty.clone().unwrap_or_else(|| "Consultation".to_string());
                                 let locality = item.patient_locality.clone().unwrap_or_else(|| "Nearby".to_string());
                                 let (status_label, _) = doctor_status_presentation(&item.status);
@@ -4841,23 +4872,20 @@ let input = PrescriptionInput {
                                 let time_label = format_request_timestamp(&item);
                                 let start_id = item.id.clone();
                                 rsx! {
-                                    div { key: "{request_id}", class: "ml-care-offer-card",
-                                        div { class: "ml-care-offer-top",
-                                            span { class: if item.status == "in_progress" { "ml-care-live-pill is-ringing" } else { "ml-care-live-pill" },
-                                                span { class: "ml-care-live-dot" }
-                                                "{status_label}"
-                                            }
+                                    div { key: "{request_id}", class: "ml-hallmark-slip",
+                                        div { class: "ml-hallmark-slip-head",
+                                            span { class: "ml-hallmark-slip-tag", "{status_label}" }
                                             if !fee_label.is_empty() {
-                                                span { class: "ml-care-fee is-paid", "{fee_label}" }
+                                                span { class: "ml-hallmark-stamp", "{fee_label}" }
                                             }
                                         }
-                                        div { class: "ml-visit-head",
-                                            div { class: "ml-care-avatar", "{patient_init}" }
-                                            div { class: "ml-care-row-body",
-                                                div { class: "ml-care-row-name", "{patient_name}" }
-                                                div { class: "ml-care-row-sub", "{specialty} · {locality}" }
+                                        div { class: "ml-care-row-body",
+                                            div { class: "ml-hallmark-row-name", style: "font-size:16px;", "{patient_name}" }
+                                            div { class: "ml-hallmark-slip-meta",
+                                                span { "{specialty}" }
+                                                span { "{locality}" }
                                                 if !time_label.is_empty() {
-                                                    div { class: "ml-care-row-meta", "{time_label}" }
+                                                    span { "{time_label}" }
                                                 }
                                             }
                                         }
@@ -4930,43 +4958,42 @@ let input = PrescriptionInput {
                         }
                         if show_completed && !completed_items.is_empty() {
                             div { class: "ml-care-group-head",
-                                h3 { class: "ml-care-group-title", "Patient records" }
-                                span { class: "ml-care-group-count", "{completed_cnt} completed" }
+                                h3 { class: "ml-care-group-title", "Clinical records register" }
+                                span { class: "ml-care-group-count", "{completed_cnt} charts" }
                             }
-                            div { class: "ml-care-list",
-                                {completed_items.into_iter().map(|item| {
+                            div { class: "ml-hallmark-register",
+                                {completed_items.into_iter().enumerate().map(|(row_idx, item)| {
                                     let request_id = item.id.clone();
+                                    let row_num = format!("{:02}", row_idx + 1);
                                     let patient_name = item.patient_display_name.clone().unwrap_or_else(|| "Patient".to_string());
-                                    let patient_init = patient_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
                                     let specialty = item.specialty.clone().unwrap_or_else(|| "General consultation".to_string());
                                     let locality = item.patient_locality.clone().unwrap_or_else(|| "Nearby".to_string());
                                     let when_label = format_request_timestamp(&item);
-                                    let fee_label = format_doctor_fee(item.doctor_entitlement_paise, item.payment_status == "paid");
+                                    let fee_label = format_doctor_fee(item.doctor_entitlement_paise, false);
                                     rsx! {
                                         button {
                                             key: "{request_id}",
                                             r#type: "button",
-                                            class: "ml-care-row",
+                                            class: "ml-hallmark-row",
                                             onclick: move |_| {
                                                 active_consultation_id.set(Some(request_id.clone()));
                                                 document::eval("window.scrollTo({top:0,behavior:'smooth'});");
                                             },
-                                            div { class: "ml-care-avatar is-completed", "{patient_init}" }
-                                            div { class: "ml-care-row-body",
-                                                div { class: "ml-care-row-top",
-                                                    span { class: "ml-care-row-name", "{patient_name}" }
-                                                    span { class: "ml-care-status-badge is-completed", "Completed" }
+                                            span { class: "ml-hallmark-idx", "{row_num}" }
+                                            div { class: "ml-hallmark-row-body",
+                                                div { class: "ml-hallmark-row-top",
+                                                    span { class: "ml-hallmark-row-name", "{patient_name}" }
                                                 }
-                                                div { class: "ml-care-row-sub", "{specialty} · {locality}" }
+                                                div { class: "ml-hallmark-row-sub", "{specialty} · {locality}" }
                                                 if !when_label.is_empty() {
-                                                    div { class: "ml-care-row-meta", "{when_label} · Transcript & Rx" }
+                                                    div { class: "ml-hallmark-row-meta", "{when_label} · Transcript & Rx" }
                                                 } else {
-                                                    div { class: "ml-care-row-meta", "Transcript & Rx" }
+                                                    div { class: "ml-hallmark-row-meta", "Transcript & Rx" }
                                                 }
                                             }
-                                            div { class: "ml-care-row-end",
+                                            div { class: "ml-hallmark-row-end",
                                                 if !fee_label.is_empty() {
-                                                    span { class: "ml-care-fee is-paid", "{fee_label}" }
+                                                    span { class: "ml-hallmark-fee", "{fee_label}" }
                                                 }
                                                 span { class: "ml-care-row-chev", SvgIcon { icon: ClinicalIcon::ChevronRight, size: 16 } }
                                             }

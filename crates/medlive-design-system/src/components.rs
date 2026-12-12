@@ -19,7 +19,6 @@ pub fn SectionHeading(title: String, subtitle: Option<String>) -> Element {
 #[component]
 pub fn StatusPill(label: String, tone: Option<String>) -> Element {
     let class_name = match tone.as_deref().unwrap_or("neutral") {
-        "success" => "ml-pill ml-pill--success",
         "warning" => "ml-pill ml-pill--warning",
         "danger" => "ml-pill ml-pill--danger",
         "info" => "ml-pill ml-pill--info",
