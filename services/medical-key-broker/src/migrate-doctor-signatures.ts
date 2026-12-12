@@ -244,24 +244,34 @@ async function main(): Promise<void> {
     throw new Error("MEDLIVE_DATA_PROJECT must be doctor.");
   }
   const apply = process.argv.slice(2).includes("--apply");
-  const limitArg = process.argv.slice(2).find((arg) => arg.startsWith("--limit="));
+  const args = process.argv.slice(2);
+  const limitArg = args.find((arg) => arg.startsWith("--limit="));
+  const afterArg = args.find((arg) => arg.startsWith("--after="));
   const limit = limitArg ? Number(limitArg.slice("--limit=".length)) : 50;
+  const afterId = afterArg ? afterArg.slice("--after=".length).trim() : null;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
     throw new Error("--limit must be between 1 and 500.");
   }
+  if (afterId && !UUID.test(afterId)) {
+    throw new Error("--after must be a Doctor UUID.");
+  }
 
-  const region = requiredEnv("AWS_REGION");
-  const keyArn = requiredEnv("EXPECTED_KMS_KEY_ARN");
-  const arnParts = keyArn.split(":");
-  if (
-    arnParts.length !== 6 ||
-    arnParts[0] !== "arn" ||
-    arnParts[2] !== "kms" ||
-    arnParts[3] !== region ||
-    !/^\d{12}$/.test(arnParts[4] ?? "") ||
-    !/^key\/[a-z0-9-]+$/i.test(arnParts[5] ?? "")
-  ) {
-    throw new Error("EXPECTED_KMS_KEY_ARN must be a full regional KMS key ARN in AWS_REGION.");
+  let region = "";
+  let keyArn = "";
+  if (apply) {
+    region = requiredEnv("AWS_REGION");
+    keyArn = requiredEnv("EXPECTED_KMS_KEY_ARN");
+    const arnParts = keyArn.split(":");
+    if (
+      arnParts.length !== 6 ||
+      arnParts[0] !== "arn" ||
+      arnParts[2] !== "kms" ||
+      arnParts[3] !== region ||
+      !/^\d{12}$/.test(arnParts[4] ?? "") ||
+      !/^key\/[a-z0-9-]+$/i.test(arnParts[5] ?? "")
+    ) {
+      throw new Error("EXPECTED_KMS_KEY_ARN must be a full regional KMS key ARN in AWS_REGION.");
+    }
   }
 
   const databaseUrl = requiredEnv("DATABASE_URL");
@@ -291,7 +301,7 @@ async function main(): Promise<void> {
     forcePathStyle: true,
     credentials: { accessKeyId, secretAccessKey },
   });
-  const kms = new KMSClient({ region });
+  const kms = apply ? new KMSClient({ region }) : null;
 
   let candidates = 0;
   let validated = 0;
@@ -305,8 +315,9 @@ async function main(): Promise<void> {
       "select id::text, signature_storage_path, signature_encrypted " +
       "from public.doctor_profiles " +
       "where signature_storage_path is not null and signature_encrypted = false " +
+      "and ($2::uuid is null or id > $2::uuid) " +
       "order by id asc limit $1",
-      [pageSize],
+      [pageSize, afterId],
     );
     candidates = result.rows.length;
 
@@ -314,6 +325,7 @@ async function main(): Promise<void> {
       try {
         if (!UUID.test(row.id)) throw new Error("Invalid Doctor profile ID.");
         if (apply) {
+          if (!kms) throw new Error("KMS client is unavailable in apply mode.");
           const outcome = await migrateOne(pool, s3, kms, bucket, keyArn, row);
           if (outcome === "migrated") migrated += 1;
           else changed += 1;
@@ -330,13 +342,14 @@ async function main(): Promise<void> {
   } finally {
     await pool.end();
     s3.destroy();
-    kms.destroy();
+    kms?.destroy();
   }
 
   process.stdout.write(JSON.stringify({
     project: "doctor",
     mode: apply ? "apply" : "dry_run",
     limit,
+    after_id: afterId,
     candidates,
     validated,
     invalid,
