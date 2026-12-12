@@ -421,15 +421,6 @@ export function MedicalRecordsPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const doctorResource = [
-    "doctor_profile",
-    "consultation_symptoms",
-    "clinical_note",
-    "prescription",
-    "consultation_message",
-    "transcript_segment",
-    "transcript_summary",
-  ].includes(resourceType);
   const doctorConsultationResource = [
     "consultation_symptoms",
     "clinical_note",
