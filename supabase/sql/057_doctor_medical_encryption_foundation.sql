@@ -22,6 +22,9 @@ grant usage on schema public to medlive_key_broker;
 alter table public.doctor_profiles
   add column if not exists profile_encrypted boolean not null default false;
 
+alter table public.doctor_credentials
+  add column if not exists metadata_encrypted boolean not null default false;
+
 -- The broker envelope table also stores Doctor-owned self-profile envelopes.
 -- Clinical resources continue to require their exact consultation and patient.
 create table if not exists public.medical_encryption_envelopes (
@@ -70,7 +73,7 @@ alter table public.medical_encryption_envelopes
 alter table public.medical_encryption_envelopes
   add constraint medical_encryption_envelopes_resource_type_check
   check (resource_type in (
-    'patient_health_vault_record','doctor_profile','consultation_symptoms','clinical_note',
+    'patient_health_vault_record','doctor_profile','doctor_credential_metadata','consultation_symptoms','clinical_note',
     'prescription','prescription_pdf','consultation_message',
     'consultation_attachment','transcript_segment','transcript_summary'
   ));
@@ -105,6 +108,10 @@ revoke insert (phone, registration_number, registration_council, profile_encrypt
   on public.doctor_profiles from public, anon, authenticated;
 revoke update (phone, registration_number, registration_council, profile_encrypted)
   on public.doctor_profiles from public, anon, authenticated;
+revoke insert on public.doctor_credentials from public, anon, authenticated;
+revoke insert (doctor_id, credential_type, title, storage_path)
+  on public.doctor_credentials from public, anon, authenticated;
+grant select on public.doctor_credentials to authenticated;
 grant select on public.doctor_profiles to authenticated;
 grant insert (id, full_name, bio, years_experience, max_concurrent_consultations)
   on public.doctor_profiles to authenticated;
@@ -201,13 +208,19 @@ begin
 
   -- A Doctor may encrypt/decrypt only their own private profile. This branch
   -- intentionally has no consultation ID and cannot authorise patient records.
-  if p_resource_type = 'doctor_profile' then
+  if p_resource_type in ('doctor_profile','doctor_credential_metadata') then
     return p_actor_role = 'doctor'
       and p_actor_id = p_patient_id
-      and p_resource_id = p_actor_id
-      and exists (
-        select 1 from public.doctor_profiles p
-        where p.id = p_actor_id
+      and (
+        (p_resource_type = 'doctor_profile'
+          and p_resource_id = p_actor_id
+          and exists (select 1 from public.doctor_profiles p where p.id = p_actor_id))
+        or
+        (p_resource_type = 'doctor_credential_metadata'
+          and exists (
+            select 1 from public.doctor_credentials c
+            where c.id = p_resource_id and c.doctor_id = p_actor_id
+          ))
       );
   end if;
 
@@ -422,6 +435,29 @@ begin
     return found;
   end if;
 
+  if p_resource_type = 'doctor_credential_metadata' then
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_credential_metadata'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id = p_patient_id
+        and e.consultation_id is null
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.doctor_credentials
+    set credential_type = 'other',
+        title = '[encrypted]',
+        metadata_encrypted = true
+    where id = p_resource_id
+      and doctor_id = p_patient_id;
+    return found;
+  end if;
+
   if p_resource_type not in ('clinical_note','prescription','transcript_segment','transcript_summary','consultation_symptoms') then
     return false;
   end if;
@@ -529,6 +565,10 @@ begin
       delete from public.medical_encryption_envelopes
       where resource_id = v_resource_id
         and resource_type = 'transcript_segment';
+    elsif tg_table_name = 'doctor_credentials' then
+      delete from public.medical_encryption_envelopes
+      where resource_id = v_resource_id
+        and resource_type = 'doctor_credential_metadata';
     end if;
   end if;
   return old;
@@ -560,6 +600,11 @@ create trigger medical_transcript_segment_envelopes_cleanup
 drop trigger if exists medical_transcript_summary_envelopes_cleanup on public.consultation_transcript_summaries;
 create trigger medical_transcript_summary_envelopes_cleanup
   before delete on public.consultation_transcript_summaries
+  for each row execute function public.delete_medical_resource_envelopes();
+
+drop trigger if exists medical_doctor_credential_envelopes_cleanup on public.doctor_credentials;
+create trigger medical_doctor_credential_envelopes_cleanup
+  before delete on public.doctor_credentials
   for each row execute function public.delete_medical_resource_envelopes();
 
 notify pgrst, 'reload schema';
