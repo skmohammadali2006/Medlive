@@ -567,13 +567,16 @@ async function registerEnvelope(
         ],
       );
     }
-    if (input.project === "doctor" && input.resourceType === "clinical_note") {
+    if (
+      input.project === "doctor" &&
+      ["clinical_note", "transcript_segment", "transcript_summary"].includes(input.resourceType)
+    ) {
       const finalized = await poolClient.query<{ finalized: boolean }>(
         "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid,$4::uuid) as finalized",
         [input.resourceType, input.resourceId, input.consultationId, input.patientId],
       );
       if (finalized.rows[0]?.finalized !== true) {
-        throw new Error("Clinical note plaintext could not be cleared after envelope registration.");
+        throw new Error("Clinical or transcript plaintext could not be cleared after envelope registration.");
       }
     }
     if (input.project === "patient" && input.resourceType === "carecore_ai_log") {
