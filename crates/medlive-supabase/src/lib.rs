@@ -175,6 +175,8 @@ pub struct PatientHealthRecord {
     pub created_at: Option<String>,
     #[serde(default)]
     pub metadata_encrypted: bool,
+    #[serde(default)]
+    pub file_encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1972,7 +1974,7 @@ impl SupabaseClient {
         let response = self.authenticated_headers(
             self.http.get(self.rest_url("patient_health_records"))
                 .query(&[
-                    ("select", "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted"),
+                    ("select", "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted,file_encrypted"),
                     ("patient_id", patient_filter.as_str()),
                     ("order", "created_at.desc"),
                     ("limit", "100"),
@@ -2066,6 +2068,7 @@ impl SupabaseClient {
                     "mime_type": if r.metadata_encrypted { Some("application/octet-stream") } else { r.mime_type.as_deref() },
                     "recorded_on": if r.metadata_encrypted { None } else { r.recorded_on.as_deref() },
                     "metadata_encrypted": r.metadata_encrypted,
+                    "file_encrypted": r.file_encrypted,
                     "created_at": r.created_at,
                 })
             })
@@ -2519,6 +2522,7 @@ impl SupabaseClient {
                 // Return this newly entered metadata only to the local Patient UI.
                 // Both Supabase projects persist marker values, not the metadata.
                 record.metadata_encrypted = true;
+                record.file_encrypted = true;
                 record.title = title.to_string();
                 record.record_type = input.record_type.clone();
                 record.mime_type = Some(input.mime_type.clone());
