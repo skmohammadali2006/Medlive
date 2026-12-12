@@ -1487,8 +1487,12 @@ Deno.serve(async (req: Request) => {
       }
 
       if (kind === "doctor_credential") {
-        const title = typeof input.title === "string" ? input.title.trim() : "";
-        const type = typeof input.credential_type === "string" ? input.credential_type : "";
+        // Protected uploads arrive with marker values only. The actual label
+        // and type remain on the Doctor device and are encrypted via the broker.
+        const title = metadataEncrypted ? "[encrypted]" :
+          (typeof input.title === "string" ? input.title.trim() : "");
+        const type = metadataEncrypted ? "other" :
+          (typeof input.credential_type === "string" ? input.credential_type : "");
         if (!title || title.length > 160 ||
             !["medical_registration", "degree", "identity", "specialty_certificate", "other"].includes(type)) {
           await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
