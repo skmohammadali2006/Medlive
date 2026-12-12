@@ -396,15 +396,12 @@ export function WalkEarnPage({ identity }: { identity: AdminIdentity }) {
  * ========================================================================== */
 export function MedicalRecordsPage() {
   type ResourceType =
-    | "patient_health_record"
     | "patient_health_vault_metadata"
     | "patient_profile"
     | "carecore_ai_log"
-    | "patient_health_vault_record"
     | "consultation_symptoms"
     | "clinical_note"
     | "prescription"
-    | "prescription_pdf"
     | "consultation_message"
     | "transcript_segment"
     | "transcript_summary";
@@ -424,11 +421,9 @@ export function MedicalRecordsPage() {
   const [loading, setLoading] = useState(false);
 
   const doctorResource = [
-    "patient_health_vault_record",
     "consultation_symptoms",
     "clinical_note",
     "prescription",
-    "prescription_pdf",
     "consultation_message",
     "transcript_segment",
     "transcript_summary",
@@ -657,15 +652,12 @@ export function MedicalRecordsPage() {
           <label style={{ display: "grid", gap: 6 }}>
             <span className="kpi-meta">Medical resource type</span>
             <select className="input" value={resourceType} onChange={(e) => setResourceType(e.target.value as ResourceType)}>
-              <option value="patient_health_record">Patient Health Vault file</option>
               <option value="patient_health_vault_metadata">Patient Health Vault metadata</option>
               <option value="patient_profile">Patient personal profile</option>
               <option value="carecore_ai_log">CareCore AI interaction log</option>
-              <option value="patient_health_vault_record">Doctor-side Health Vault index</option>
               <option value="consultation_symptoms">Consultation symptoms</option>
               <option value="clinical_note">Clinical SOAP note</option>
               <option value="prescription">Prescription</option>
-              <option value="prescription_pdf">Prescription PDF</option>
               <option value="consultation_message">Consultation message</option>
               <option value="transcript_segment">Transcript segment</option>
               <option value="transcript_summary">Transcript summary</option>
