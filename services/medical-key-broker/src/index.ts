@@ -576,6 +576,15 @@ async function registerEnvelope(
         throw new Error("Clinical note plaintext could not be cleared after envelope registration.");
       }
     }
+    if (input.project === "patient" && input.resourceType === "carecore_ai_log") {
+      const finalized = await poolClient.query<{ finalized: boolean }>(
+        "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid) as finalized",
+        [input.resourceType, input.resourceId, input.patientId],
+      );
+      if (finalized.rows[0]?.finalized !== true) {
+        throw new Error("CareCore prompt/response plaintext could not be cleared after envelope registration.");
+      }
+    }
     await poolClient.query("commit");
     return rows.rows[0] ? rows.rows[0].id : "";
   } catch (error) {
