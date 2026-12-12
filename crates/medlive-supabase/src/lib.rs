@@ -1914,7 +1914,7 @@ impl SupabaseClient {
             )
             .await?;
 
-        if kind != "patient_vault" {
+        if kind != "patient_vault" || self.key_broker_url.is_none() {
             return Ok((valid_session, signed.download_url));
         }
 
@@ -2017,6 +2017,13 @@ impl SupabaseClient {
         // patient_health_records by the R2 completion endpoint.
         let record_id = uuid::Uuid::new_v4().to_string();
         let patient_id = session.user.id.clone();
+        // Until the separate AWS key broker is provisioned, existing legacy
+        // Health Vault files remain available. New uploads are blocked rather
+        // than silently reverting to plaintext.
+        if self.key_broker_url.is_none() {
+            return Ok((valid_session, result.download_url));
+        }
+
         let scope = json!({
             "project": "patient",
             "auth_project": "patient",
