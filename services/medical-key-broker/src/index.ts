@@ -22,7 +22,6 @@ type Purpose =
   | "doctor_clinical_document"
   | "admin_medical_review"
   | "consultation"
-  | "profile_management"
   | "ai_clinical_processing"
   | "migration"
   | "key_rotation";
@@ -77,7 +76,6 @@ const ALLOWED_PURPOSES = new Set<Purpose>([
   "doctor_clinical_document",
   "admin_medical_review",
   "consultation",
-  "profile_management",
   "ai_clinical_processing",
   "migration",
   "key_rotation",
@@ -582,16 +580,13 @@ async function registerEnvelope(
         throw new Error("Clinical or transcript plaintext could not be cleared after envelope registration.");
       }
     }
-    if (
-      input.project === "patient" &&
-      ["carecore_ai_log", "patient_profile"].includes(input.resourceType)
-    ) {
+    if (input.project === "patient" && input.resourceType === "carecore_ai_log") {
       const finalized = await poolClient.query<{ finalized: boolean }>(
         "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid) as finalized",
         [input.resourceType, input.resourceId, input.patientId],
       );
       if (finalized.rows[0]?.finalized !== true) {
-        throw new Error("Patient clinical data plaintext could not be cleared after envelope registration.");
+        throw new Error("CareCore prompt/response plaintext could not be cleared after envelope registration.");
       }
     }
     await poolClient.query("commit");
