@@ -1455,8 +1455,8 @@ Deno.serve(async (req: Request) => {
         if (!key.startsWith(`doctors/${participant.id}/credentials/`) ||
             key.startsWith("/") ||
             key.includes("\\") ||
-            key.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
-          if (key.startsWith("/") || key.includes("\\") || key.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
+            key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
+          if (key.startsWith("/") || key.includes("\\") || key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
             return response(400, { error: "The legacy doctor credential reference is invalid." });
           }
           const downloadUrl = await signLegacyStorageObject(
@@ -1541,7 +1541,7 @@ Deno.serve(async (req: Request) => {
         if (
           key.startsWith("/") ||
           key.includes("\\") ||
-          key.split("/").some((segment) => !segment || segment === "." || segment === "..")
+          key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")
         ) {
           return response(400, { error: "The medical record storage reference is invalid." });
         }
