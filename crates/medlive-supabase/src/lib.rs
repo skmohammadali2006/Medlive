@@ -3203,6 +3203,62 @@ impl SupabaseClient {
         Ok((registered_session, created.message))
     }
 
+    async fn hydrate_patient_consultation_symptoms(
+        &self,
+        session: &AuthSession,
+        request: &mut PatientConsultation,
+    ) -> Result<AuthSession, SupabaseError> {
+        let is_marker = request.symptoms_summary.as_deref() == Some("[encrypted]");
+        if !is_marker {
+            return Ok(session.clone());
+        }
+        if self.key_broker_url.is_none() {
+            request.symptoms_summary = None;
+            return Ok(session.clone());
+        }
+
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "patient",
+            "resource_type": "consultation_symptoms",
+            "resource_id": request.id,
+            "patient_id": session.user.id,
+            "consultation_id": request.id,
+            "purpose": "consultation",
+        });
+        let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+            session,
+            "/v1/data-keys/unwrap",
+            scope,
+        ).await {
+            Ok(value) => value,
+            Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                request.symptoms_summary = None;
+                return Ok(session.clone());
+            }
+            Err(error) => return Err(error),
+        };
+        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        envelope.plaintext_key_b64.zeroize();
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
+            algorithm: envelope.algorithm,
+            nonce: envelope.nonce_b64,
+            ciphertext: ciphertext_b64.to_string(),
+        };
+        let aad = resource_aad("doctor", "consultation_symptoms", &request.id);
+        let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+            .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?;
+        let symptoms = String::from_utf8(plaintext)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        request.symptoms_summary = Some(symptoms);
+        Ok(unwrapped_session)
+    }
+
     pub async fn list_patient_consultations(
         &self,
         session: &AuthSession,
@@ -3221,7 +3277,15 @@ impl SupabaseClient {
             .bearer_auth(&valid_session.access_token)
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: PatientConsultationsEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.consultations))
+        let mut consultations = envelope.consultations;
+        let mut current_session = valid_session;
+        for consultation in consultations.iter_mut() {
+            current_session = self.hydrate_patient_consultation_symptoms(
+                &current_session,
+                consultation,
+            ).await?;
+        }
+        Ok((current_session, consultations))
     }
 
     pub async fn get_patient_consultation_detail(
@@ -3241,6 +3305,10 @@ impl SupabaseClient {
             .send().await.map_err(|_| SupabaseError::Network)?;
         let mut detail: PatientConsultationDetail = Self::read_json(response).await?;
         let mut current_session = valid_session;
+        current_session = self.hydrate_patient_consultation_symptoms(
+            &current_session,
+            &mut detail.consultation,
+        ).await?;
 
         // The Patient app unwraps the Doctor project's encrypted SOAP note
         // directly with the independent broker, then decrypts it on-device.
@@ -3598,8 +3666,12 @@ impl SupabaseClient {
             .bearer_auth(&valid_session.access_token)
             .json(&json!({ "action": "call_status", "request_id": consultation_id }))
             .send().await.map_err(|_| SupabaseError::Network)?;
-        let status: ConsultationCallStatus = Self::read_json(response).await?;
-        Ok((valid_session, status))
+        let mut status: ConsultationCallStatus = Self::read_json(response).await?;
+        let updated_session = self.hydrate_patient_consultation_symptoms(
+            &valid_session,
+            &mut status.request,
+        ).await?;
+        Ok((updated_session, status))
     }
 
     pub async fn cancel_consultation_request(
