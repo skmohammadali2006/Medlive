@@ -220,13 +220,11 @@ recordsRoutes.post("/access-requests", async (c) => {
   const reason = (body.reason ?? "").trim();
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-  const patientTypes = new Set(["patient_health_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
+  const patientTypes = new Set(["patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
   const doctorTypes = new Set([
-    "patient_health_vault_record",
     "consultation_symptoms",
     "clinical_note",
     "prescription",
-    "prescription_pdf",
     "consultation_message",
     "transcript_segment",
     "transcript_summary",
@@ -2876,10 +2874,10 @@ async function executeApprovedAction(
       const patientId = String(p.patient_id ?? "");
       const consultationId = p.consultation_id ? String(p.consultation_id) : null;
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const patientTypes = new Set(["patient_health_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
+      const patientTypes = new Set(["patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
       const doctorTypes = new Set([
-        "patient_health_vault_record", "consultation_symptoms", "clinical_note", "prescription",
-        "prescription_pdf", "consultation_message", "transcript_segment", "transcript_summary",
+        "consultation_symptoms", "clinical_note", "prescription",
+        "consultation_message", "transcript_segment", "transcript_summary",
       ]);
       const expectedProject = patientTypes.has(resourceType) ? "patient" : doctorTypes.has(resourceType) ? "doctor" : null;
       if (!expectedProject || approval.target_project !== expectedProject
