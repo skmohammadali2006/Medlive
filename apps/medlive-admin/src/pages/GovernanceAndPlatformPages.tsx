@@ -180,7 +180,9 @@ async function decryptAdminEncryptedBinary(
     bytes.fill(0);
     throw new Error("The decrypted medical file does not match its recorded PDF/JPEG/PNG type.");
   }
-  return new Blob([bytes], { type: envelope.content_type });
+  const blob = new Blob([bytes], { type: envelope.content_type });
+  bytes.fill(0);
+  return blob;
 }
 
 /* ============================================================================
