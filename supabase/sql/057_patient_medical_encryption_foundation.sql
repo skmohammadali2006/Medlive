@@ -10,7 +10,9 @@ begin
       nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
   end if;
 end;
-$$;
+$;
+
+grant usage on schema public to medlive_key_broker;
 
 create table if not exists public.medical_encryption_envelopes (
   id uuid primary key default gen_random_uuid(),
