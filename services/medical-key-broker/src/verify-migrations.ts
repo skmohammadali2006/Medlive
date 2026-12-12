@@ -99,9 +99,15 @@ function assertSafeObjectPath(project: DataProject, row: EnvelopeRow): string {
   const doctorCredential = project === "doctor" &&
     row.resource_type === "doctor_credential_file" &&
     path === `doctors/${row.patient_id}/credentials/${row.resource_id}/encrypted.bin`;
+  const doctorSignaturePrefix = `doctors/${row.patient_id}/signatures/`;
+  const doctorSignatureParts = path.startsWith(doctorSignaturePrefix)
+    ? path.slice(doctorSignaturePrefix.length).split("/")
+    : [];
   const doctorSignature = project === "doctor" &&
     row.resource_type === "doctor_signature" &&
-    path === `doctors/${row.patient_id}/signatures/${row.resource_id}/encrypted.bin`;
+    doctorSignatureParts.length === 2 &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(doctorSignatureParts[0]) &&
+    doctorSignatureParts[1] === "encrypted.bin";
   const prescriptionPdf = project === "doctor" &&
     row.resource_type === "prescription_pdf" &&
     path.startsWith(`prescriptions/${row.resource_id}/`);
