@@ -1001,20 +1001,26 @@ commsRoutes.get("/lookup-users", async (c) => {
   const isDoctor = audience === "single_doctor";
   const client = isDoctor ? ctx.clients.doctor : ctx.clients.patient;
 
-  // E-mail addresses belong to auth.users, not doctor_profiles or patient_profiles.
-  // Search profile fields that actually exist, then attach the Auth email by user ID.
-  const query: Record<string, string> = {
-    select: isDoctor
-      ? "id,full_name,phone,verification_status,created_at"
-      : "id,full_name,phone,created_at",
-    order: "created_at.desc",
-    limit: "100",
-  };
-  if (q.length > 0) query.or = `(full_name.ilike.*${q}*,phone.ilike.*${q}*)`;
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  // Patient recipients may be looked up only by exact account UUID. Never
+  // enumerate patient names, phone numbers, or emails from this endpoint.
+  if (!isDoctor && !uuidPattern.test(q)) return c.json({ users: [] });
+
+  const query: Record<string, string> = isDoctor
+    ? {
+        select: "id,full_name,verification_status,created_at",
+        order: "created_at.desc",
+        limit: "100",
+      }
+    : {
+        id: `eq.${q}`,
+        select: "id,preferred_language,profile_encrypted,created_at",
+        limit: "1",
+      };
+  if (isDoctor && q.length > 0) query.full_name = `ilike.*${q}*`;
   const profiles = await client.select<{
     id: string;
     full_name?: string;
-    phone?: string | null;
     verification_status?: string;
   }>(isDoctor ? "doctor_profiles" : "patient_profiles", query);
 
@@ -1022,9 +1028,9 @@ commsRoutes.get("/lookup-users", async (c) => {
     const auth = await client.getAuthUser(profile.id);
     return {
       id: profile.id,
-      full_name: profile.full_name ?? null,
+      full_name: isDoctor ? profile.full_name ?? null : "Patient",
       email: auth?.email ?? null,
-      phone: profile.phone ?? auth?.phone ?? null,
+      phone: null,
       ...(isDoctor ? { verification_status: profile.verification_status ?? null } : {}),
     };
   }));
@@ -1381,9 +1387,10 @@ supportRoutes.get("/", async (c) => {
   await enforcePermission(ctx, "support.view", { action: "support.list", moduleKey: "support" });
 
   const { patient, doctor, admin } = ctx.clients;
+  const safeSupportSelect = "id,user_id,category,status,created_at,updated_at";
   const [patientTickets, doctorTickets, caseNotes] = await Promise.all([
-    patient.select<Record<string, unknown>>("support_requests", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
-    doctor.select<Record<string, unknown>>("support_requests", { select: "*", order: "created_at.desc", limit: "60" }).catch(() => []),
+    patient.select<Record<string, unknown>>("support_requests", { select: safeSupportSelect, order: "created_at.desc", limit: "60" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("support_requests", { select: safeSupportSelect, order: "created_at.desc", limit: "60" }).catch(() => []),
     admin.select("admin_support_case_notes", { select: "*", order: "created_at.desc", limit: "100" }).catch(() => []),
   ]);
 
@@ -1412,7 +1419,11 @@ supportRoutes.get("/:source/:id", async (c) => {
 
   const client = source === "doctor" ? ctx.clients.doctor : ctx.clients.patient;
   const ticketRows = await client
-    .select<Record<string, unknown>>("support_requests", { id: `eq.${ticketId}`, limit: "1" })
+    .select<Record<string, unknown>>("support_requests", {
+      id: `eq.${ticketId}`,
+      select: "id,user_id,category,status,created_at,updated_at",
+      limit: "1",
+    })
     .catch(() => []);
   const ticket = ticketRows[0] ?? null;
   if (!ticket) {
@@ -1423,13 +1434,23 @@ supportRoutes.get("/:source/:id", async (c) => {
   const [userProfileRows, consultations, walletTxs, caseNotes] = await Promise.all([
     userId
       ? client
-          .select(source === "doctor" ? "doctor_profiles" : "patient_profiles", { id: `eq.${userId}`, limit: "1" })
+          .select(
+            source === "doctor" ? "doctor_profiles" : "patient_profiles",
+            {
+              id: `eq.${userId}`,
+              select: source === "doctor"
+                ? "id,full_name,verification_status,created_at"
+                : "id,preferred_language,profile_encrypted,created_at",
+              limit: "1",
+            },
+          )
           .catch(() => [])
       : Promise.resolve([]),
     userId
       ? ctx.clients.doctor
           .select("consultation_requests", {
             [source === "doctor" ? "doctor_id" : "patient_id"]: `eq.${userId}`,
+            select: "id,doctor_id,specialty,request_type,status,payment_status,created_at,accepted_at,completed_at",
             order: "created_at.desc",
             limit: "10",
           })
@@ -1448,7 +1469,17 @@ supportRoutes.get("/:source/:id", async (c) => {
   return c.json({
     ticket,
     source_project: source,
-    user_profile: userProfileRows[0] ?? null,
+    user_profile: userProfileRows[0]
+      ? source === "patient"
+        ? {
+            ...(userProfileRows[0] as Record<string, unknown>),
+            full_name: "Patient",
+            phone: null,
+            date_of_birth: null,
+            locality: null,
+          }
+        : userProfileRows[0]
+      : null,
     recent_consultations: consultations,
     recent_wallet_transactions: walletTxs,
     case_notes: caseNotes,
