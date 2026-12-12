@@ -4186,8 +4186,8 @@ impl SupabaseClient {
                     Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
                         // Do not fail the whole history page for a marker-only row
                         // left behind when envelope registration did not complete.
-                        row.user_prompt.clear();
-                        row.ai_response.clear();
+                        // This metadata-only prescription row has no committed envelope.
+                        // Do not expose it as an issued prescription.
                         continue;
                     }
                     Err(error) => return Err(error),
