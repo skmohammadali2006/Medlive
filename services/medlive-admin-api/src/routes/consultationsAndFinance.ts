@@ -108,6 +108,7 @@ consultationRoutes.get("/:id", async (c) => {
 
   const { doctor, patient, admin } = ctx.clients;
   const canViewAudit = ctx.identity.effectivePermissions.includes("audit.view");
+  const canViewFinance = ctx.identity.effectivePermissions.includes("finance.view");
   const cidEq = `eq.${consultationId}`;
   const includeClinicalRecords = c.req.query("unlock_records") === "true";
   const reason = (c.req.query("reason") ?? "").trim();
@@ -160,7 +161,11 @@ consultationRoutes.get("/:id", async (c) => {
       doctor_id?: string | null;
       status: string;
       [k: string]: unknown;
-    }>("consultation_requests", { id: cidEq, select: "*", limit: "1" })
+    }>("consultation_requests", {
+      id: cidEq,
+      select: "id,patient_id,doctor_id,specialty,request_type,status,payment_status,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at,patient_location_updated_at,doctor_location_updated_at",
+      limit: "1",
+    })
     .catch(() => []);
 
   const request = rows[0] ?? null;
@@ -192,14 +197,28 @@ consultationRoutes.get("/:id", async (c) => {
           .catch(() => [])
       : Promise.resolve([]),
     doctor.select("doctor_offer_attempts", { consultation_id: cidEq, select: "id,consultation_id,doctor_id,attempt_number,state,offered_at,expires_at,responded_at,created_at", order: "attempt_number.desc", limit: "30" }).catch(() => []),
-    doctor.select("doctor_ledger_entries", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
-    doctor.select("patient_wallet_transactions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
+    canViewFinance
+      ? doctor.select("doctor_ledger_entries", {
+          consultation_id: cidEq,
+          select: "id,doctor_id,consultation_id,entry_type,amount_paise,currency,description,created_at,admin_approval_id,withdrawal_request_id",
+          order: "created_at.desc",
+          limit: "20",
+        }).catch(() => [])
+      : Promise.resolve([]),
+    canViewFinance
+      ? doctor.select("patient_wallet_transactions", {
+          consultation_id: cidEq,
+          select: "id,patient_id,consultation_id,entry_type,amount_paise,balance_after_paise,currency,description,created_at,walk_withdrawal_id,admin_approval_id",
+          order: "created_at.desc",
+          limit: "20",
+        }).catch(() => [])
+      : Promise.resolve([]),
     doctor.select<Record<string, unknown>>("audio_call_sessions", { consultation_id: cidEq, select: "id,consultation_id,patient_id,doctor_id,status,created_at,started_at,ended_at,duration_seconds", order: "created_at.desc", limit: "10" }).catch(() => []),
     doctor.select("audio_call_signals", { consultation_id: cidEq, select: "id,audio_call_session_id,room_id,consultation_id,sender_id,recipient_id,signal_type,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
     doctor.select("consultation_messages", { consultation_id: cidEq, select: "id,consultation_id,sender_id,message_type,created_at", order: "created_at.asc", limit: "100" }).catch(() => []),
     doctor.select<Record<string, unknown>>("consultation_location_logs", { consultation_id: cidEq, select: "id,consultation_id,participant_id,participant_role,event_stage,captured_at", order: "captured_at.desc", limit: "120" }).catch(() => []),
     request.doctor_id
-      ? doctor.select<Record<string, unknown>>("doctor_service_areas", { doctor_id: `eq.${request.doctor_id}`, select: "id,locality,city,state,radius_km,latitude,longitude,created_at", limit: "5" }).catch(() => [])
+      ? doctor.select<Record<string, unknown>>("doctor_service_areas", { doctor_id: `eq.${request.doctor_id}`, select: "id,locality,city,state,country_code,radius_km,created_at", limit: "5" }).catch(() => [])
       : Promise.resolve([]),
     canViewAudit
       ? admin.select("admin_audit_logs", { target_id: cidEq, select: "id,admin_email,admin_role,action,reason,result,created_at", order: "created_at.desc", limit: "30" })
