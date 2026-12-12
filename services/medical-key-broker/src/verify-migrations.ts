@@ -341,7 +341,7 @@ async function main(): Promise<void> {
     legacyRecords = inventory.reduce((sum, row) => sum + BigInt(row.legacy_records), 0n);
 
     for (;;) {
-      const page = await pool.query<EnvelopeRow>(
+      const batch: { rows: EnvelopeRow[] } = await pool.query<EnvelopeRow>(
         `select
            id, resource_type, resource_id, patient_id, consultation_id,
            envelope_version, algorithm, kms_key_id, wrapped_dek_b64,
@@ -353,9 +353,9 @@ async function main(): Promise<void> {
          limit $2`,
         [lastId, pageSize],
       );
-      if (!page.rows.length) break;
+      if (!batch.rows.length) break;
 
-      for (const row of page.rows) {
+      for (const row of batch.rows) {
         total += 1;
         const result = await verifyEnvelope(row, project, expectedKeyArn, kms, s3, bucket);
         const status = result.failureCode ? "failed" : "verified";
@@ -377,8 +377,8 @@ async function main(): Promise<void> {
         else verified += 1;
       }
 
-      lastId = page.rows[page.rows.length - 1]?.id ?? lastId;
-      if (page.rows.length < pageSize) break;
+      lastId = batch.rows[batch.rows.length - 1]?.id ?? lastId;
+      if (batch.rows.length < pageSize) break;
     }
   } finally {
     await pool.end();
