@@ -47,6 +47,18 @@ create table if not exists public.medical_encryption_envelopes (
   )
 );
 
+-- Refresh the resource allowlist if an earlier draft of this staged migration
+-- created the table before all encrypted resource types were added.
+alter table public.medical_encryption_envelopes
+  drop constraint if exists medical_encryption_envelopes_resource_type_check;
+alter table public.medical_encryption_envelopes
+  add constraint medical_encryption_envelopes_resource_type_check
+  check (resource_type in (
+    'patient_health_vault_record','consultation_symptoms','clinical_note',
+    'prescription','prescription_pdf','consultation_message',
+    'consultation_attachment','transcript_segment','transcript_summary'
+  ));
+
 create unique index if not exists medical_encryption_envelopes_current_uidx
   on public.medical_encryption_envelopes(resource_type, resource_id)
   where is_current;
