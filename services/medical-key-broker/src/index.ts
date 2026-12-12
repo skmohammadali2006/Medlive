@@ -642,7 +642,7 @@ async function registerEnvelope(
     }
     if (
       input.project === "doctor" &&
-      ["doctor_profile", "doctor_credential_metadata", "doctor_credential_file", "doctor_signature", "consultation_location", "consultation_location_state", "audio_call_location_state", "clinical_note", "prescription", "transcript_segment", "transcript_summary", "consultation_symptoms"].includes(input.resourceType)
+      ["doctor_profile", "doctor_credential_metadata", "doctor_credential_file", "doctor_signature", "consultation_location", "consultation_location_state", "audio_call_location_state", "consultation_attachment", "clinical_note", "prescription", "transcript_segment", "transcript_summary", "consultation_symptoms"].includes(input.resourceType)
     ) {
       const finalized = await poolClient.query<{ finalized: boolean }>(
         "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid,$4::uuid) as finalized",
@@ -655,9 +655,11 @@ async function registerEnvelope(
             ? "Doctor signature profile pointer could not be updated after envelope registration."
             : input.resourceType === "doctor_credential_file"
               ? "Doctor credential file pointer could not be updated after envelope registration."
-              : input.resourceType.includes("location")
-                ? "Legacy Doctor location values could not be cleared after envelope registration."
-                : "Clinical or transcript plaintext could not be cleared after envelope registration.");
+              : input.resourceType === "consultation_attachment"
+                ? "The encrypted consultation attachment pointer could not be finalised."
+                : input.resourceType.includes("location")
+                  ? "Legacy Doctor location values could not be cleared after envelope registration."
+                  : "Clinical or transcript plaintext could not be cleared after envelope registration.");
       }
     }
     if (
