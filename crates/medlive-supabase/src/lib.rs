@@ -1688,6 +1688,25 @@ impl SupabaseClient {
             return Ok((unwrapped_session, Some(profile)));
         }
 
+        // Migrate a legacy plaintext profile on the authenticated device as
+        // soon as the KMS broker is configured. No service-role export or
+        // server-side plaintext migration is used.
+        if !profile.profile_encrypted
+            && self.key_broker_url.is_some()
+            && !profile.full_name.trim().is_empty()
+        {
+            let migration_input = PatientProfileInput {
+                full_name: profile.full_name.clone(),
+                phone: profile.phone.clone(),
+                date_of_birth: profile.date_of_birth.clone(),
+                locality: profile.locality.clone(),
+                preferred_language: profile.preferred_language.clone(),
+            };
+            let (migrated_session, encrypted_profile) =
+                self.upsert_patient_profile(&valid_session, &migration_input).await?;
+            return Ok((migrated_session, Some(encrypted_profile)));
+        }
+
         Ok((valid_session, Some(profile)))
     }
 
