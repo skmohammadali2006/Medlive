@@ -197,7 +197,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $medlive$
 begin
   if p_resource_type <> 'carecore_ai_log' then
     return false;
@@ -223,7 +223,7 @@ begin
 
   return found;
 end;
-$;
+$medlive$;
 
 revoke all on function public.medlive_finalize_medical_encryption(text,uuid,uuid) from public, anon, authenticated;
 grant execute on function public.medlive_finalize_medical_encryption(text,uuid,uuid) to medlive_key_broker;
