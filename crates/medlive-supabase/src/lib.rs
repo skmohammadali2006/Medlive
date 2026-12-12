@@ -2161,7 +2161,7 @@ impl SupabaseClient {
             "consultation_id": null,
             "purpose": "patient_vault_view",
         });
-        let (unwrapped_session, envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+        let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
             &valid_session,
             "/v1/data-keys/unwrap",
             scope,
