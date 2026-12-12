@@ -931,6 +931,22 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
     throw new AuthorizationError(409, "The encrypted medical object path is invalid.");
   }
 
+  const envelopeFilters: Record<string, string> = {
+    resource_type: "eq." + grant.resource_type,
+    resource_id: "eq." + grant.resource_id,
+    patient_id: "eq." + grant.patient_id,
+    storage_path: "eq." + objectKey,
+    is_current: "eq.true",
+    select: "algorithm,envelope_version,storage_path,ciphertext_sha256,content_type,is_current",
+    limit: "1",
+  };
+  // The Patient project envelope table is owner-scoped and has no consultation_id
+  // column. The Doctor project includes it and must retain exact consultation scope.
+  if (project === "doctor") {
+    envelopeFilters.consultation_id = grant.consultation_id
+      ? "eq." + grant.consultation_id
+      : "is.null";
+  }
   const envelopeRows = await (project === "patient" ? ctx.clients.patient : ctx.clients.doctor)
     .select<{
       algorithm: string;
@@ -939,16 +955,7 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
       ciphertext_sha256: string | null;
       content_type: string | null;
       is_current: boolean;
-    }>("medical_encryption_envelopes", {
-      resource_type: "eq." + grant.resource_type,
-      resource_id: "eq." + grant.resource_id,
-      patient_id: "eq." + grant.patient_id,
-      ...(grant.consultation_id ? { consultation_id: "eq." + grant.consultation_id } : { consultation_id: "is.null" }),
-      storage_path: "eq." + objectKey,
-      is_current: "eq.true",
-      select: "algorithm,envelope_version,storage_path,ciphertext_sha256,content_type,is_current",
-      limit: "1",
-    });
+    }>("medical_encryption_envelopes", envelopeFilters);
   const envelope = envelopeRows[0];
   const allowedMimeTypes = new Set(["application/pdf", "image/png", "image/jpeg"]);
   if (
