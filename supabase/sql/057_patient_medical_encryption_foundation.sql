@@ -38,12 +38,61 @@ grant select on table public.patient_profiles to authenticated;
 grant update (preferred_language) on table public.patient_profiles to authenticated;
 
 alter table public.patient_health_records
-  add column if not exists metadata_encrypted boolean not null default false;
+  add column if not exists metadata_encrypted boolean not null default false,
+  add column if not exists file_encrypted boolean not null default false;
+
+alter table public.carecore_ai_logs
+  add column if not exists content_encrypted boolean not null default false;
 
 -- Patient records are read through the owner-scoped API and created/deleted by
 -- the authenticated R2 service. Direct client writes must not bypass envelopes.
 revoke insert, update on public.patient_health_records from public, anon, authenticated;
 grant select, delete on public.patient_health_records to authenticated;
+
+-- The restricted broker can migrate legacy file and metadata objects, but only
+-- through these exact owner rows and only with marker/pointer columns exposed.
+grant select (
+  id, patient_id, record_type, title, storage_path, mime_type, recorded_on,
+  created_at, metadata_encrypted, file_encrypted
+) on public.patient_health_records to medlive_key_broker;
+grant update (storage_path, metadata_encrypted, file_encrypted)
+  on public.patient_health_records to medlive_key_broker;
+drop policy if exists medlive_key_broker_patient_health_records_select on public.patient_health_records;
+create policy medlive_key_broker_patient_health_records_select
+  on public.patient_health_records for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_patient_health_records_update on public.patient_health_records;
+create policy medlive_key_broker_patient_health_records_update
+  on public.patient_health_records for update to medlive_key_broker
+  using (true) with check (true);
+
+-- Only the original profile fields needed by the migration are visible to the
+-- broker. It cannot read account credentials, consent evidence or auth metadata.
+grant select (id, full_name, phone, date_of_birth, locality, profile_encrypted)
+  on public.patient_profiles to medlive_key_broker;
+grant update (profile_encrypted) on public.patient_profiles to medlive_key_broker;
+drop policy if exists medlive_key_broker_patient_profile_select on public.patient_profiles;
+create policy medlive_key_broker_patient_profile_select
+  on public.patient_profiles for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_patient_profile_update on public.patient_profiles;
+create policy medlive_key_broker_patient_profile_update
+  on public.patient_profiles for update to medlive_key_broker
+  using (true) with check (true);
+
+-- CareCore rows expose only the original prompt/response and the migration
+-- completion marker. The broker cannot read other Patient account tables.
+grant select (id, patient_id, user_prompt, ai_response, content_encrypted)
+  on public.carecore_ai_logs to medlive_key_broker;
+grant update (content_encrypted) on public.carecore_ai_logs to medlive_key_broker;
+drop policy if exists medlive_key_broker_carecore_select on public.carecore_ai_logs;
+create policy medlive_key_broker_carecore_select
+  on public.carecore_ai_logs for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_carecore_update on public.carecore_ai_logs;
+create policy medlive_key_broker_carecore_update
+  on public.carecore_ai_logs for update to medlive_key_broker
+  using (true) with check (true);
 
 create table if not exists public.medical_encryption_envelopes (
   id uuid primary key default gen_random_uuid(),
@@ -330,6 +379,37 @@ begin
     return false;
   end if;
 
+  if p_resource_type = 'patient_health_record' then
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_health_record'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.storage_path = 'patients/' || p_patient_id::text || '/records/' || p_resource_id::text || '/encrypted.bin'
+        and e.ciphertext_sha256 is not null
+        and e.content_type in ('application/pdf','image/png','image/jpeg')
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.patient_health_records r
+    set storage_path = e.storage_path,
+        file_encrypted = true
+    from public.medical_encryption_envelopes e
+    where r.id = p_resource_id
+      and r.patient_id = p_patient_id
+      and e.resource_type = 'patient_health_record'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.storage_path = 'patients/' || p_patient_id::text || '/records/' || p_resource_id::text || '/encrypted.bin'
+      and e.ciphertext_sha256 is not null
+      and e.content_type in ('application/pdf','image/png','image/jpeg')
+      and e.is_current = true;
+    return found;
+  end if;
+
   if p_resource_type = 'patient_health_vault_metadata' then
     update public.patient_health_records
     set record_type = 'other',
@@ -363,6 +443,7 @@ begin
   update public.carecore_ai_logs
   set user_prompt = '[encrypted]',
       ai_response = '[encrypted]',
+      content_encrypted = true,
       metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('envelope_version', 1)
   where id = p_resource_id
     and patient_id = p_patient_id;
@@ -604,6 +685,37 @@ begin
     return false;
   end if;
 
+  if p_resource_type = 'patient_health_record' then
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_health_record'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.storage_path = 'patients/' || p_patient_id::text || '/records/' || p_resource_id::text || '/encrypted.bin'
+        and e.ciphertext_sha256 is not null
+        and e.content_type in ('application/pdf','image/png','image/jpeg')
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.patient_health_records r
+    set storage_path = e.storage_path,
+        file_encrypted = true
+    from public.medical_encryption_envelopes e
+    where r.id = p_resource_id
+      and r.patient_id = p_patient_id
+      and e.resource_type = 'patient_health_record'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.storage_path = 'patients/' || p_patient_id::text || '/records/' || p_resource_id::text || '/encrypted.bin'
+      and e.ciphertext_sha256 is not null
+      and e.content_type in ('application/pdf','image/png','image/jpeg')
+      and e.is_current = true;
+    return found;
+  end if;
+
   if p_resource_type = 'patient_health_vault_metadata' then
     update public.patient_health_records
     set record_type = 'other',
@@ -637,6 +749,7 @@ begin
   update public.carecore_ai_logs
   set user_prompt = '[encrypted]',
       ai_response = '[encrypted]',
+      content_encrypted = true,
       metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('envelope_version', 1)
   where id = p_resource_id
     and patient_id = p_patient_id;
@@ -878,6 +991,37 @@ begin
     return false;
   end if;
 
+  if p_resource_type = 'patient_health_record' then
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_health_record'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.storage_path = 'patients/' || p_patient_id::text || '/records/' || p_resource_id::text || '/encrypted.bin'
+        and e.ciphertext_sha256 is not null
+        and e.content_type in ('application/pdf','image/png','image/jpeg')
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.patient_health_records r
+    set storage_path = e.storage_path,
+        file_encrypted = true
+    from public.medical_encryption_envelopes e
+    where r.id = p_resource_id
+      and r.patient_id = p_patient_id
+      and e.resource_type = 'patient_health_record'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.storage_path = 'patients/' || p_patient_id::text || '/records/' || p_resource_id::text || '/encrypted.bin'
+      and e.ciphertext_sha256 is not null
+      and e.content_type in ('application/pdf','image/png','image/jpeg')
+      and e.is_current = true;
+    return found;
+  end if;
+
   if p_resource_type = 'patient_health_vault_metadata' then
     update public.patient_health_records
     set record_type = 'other',
@@ -911,6 +1055,7 @@ begin
   update public.carecore_ai_logs
   set user_prompt = '[encrypted]',
       ai_response = '[encrypted]',
+      content_encrypted = true,
       metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('envelope_version', 1)
   where id = p_resource_id
     and patient_id = p_patient_id;
@@ -1152,6 +1297,37 @@ begin
     return false;
   end if;
 
+  if p_resource_type = 'patient_health_record' then
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_health_record'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.storage_path = 'patients/' || p_patient_id::text || '/records/' || p_resource_id::text || '/encrypted.bin'
+        and e.ciphertext_sha256 is not null
+        and e.content_type in ('application/pdf','image/png','image/jpeg')
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.patient_health_records r
+    set storage_path = e.storage_path,
+        file_encrypted = true
+    from public.medical_encryption_envelopes e
+    where r.id = p_resource_id
+      and r.patient_id = p_patient_id
+      and e.resource_type = 'patient_health_record'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.storage_path = 'patients/' || p_patient_id::text || '/records/' || p_resource_id::text || '/encrypted.bin'
+      and e.ciphertext_sha256 is not null
+      and e.content_type in ('application/pdf','image/png','image/jpeg')
+      and e.is_current = true;
+    return found;
+  end if;
+
   if p_resource_type = 'patient_health_vault_metadata' then
     update public.patient_health_records
     set record_type = 'other',
@@ -1185,6 +1361,7 @@ begin
   update public.carecore_ai_logs
   set user_prompt = '[encrypted]',
       ai_response = '[encrypted]',
+      content_encrypted = true,
       metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('envelope_version', 1)
   where id = p_resource_id
     and patient_id = p_patient_id;
