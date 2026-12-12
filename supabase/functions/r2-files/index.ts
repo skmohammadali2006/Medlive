@@ -1780,13 +1780,14 @@ Deno.serve(async (req: Request) => {
       const id = typeof input.id === "string" ? input.id : "";
       if (!/^[0-9a-f-]{36}$/i.test(id)) return response(400, { error: "A valid record ID is required." });
       let key = "";
-      let credentialFileEncrypted = false;
+      let fileEncrypted = false;
       let prescriptionPatientId: string | null = null;
       let prescriptionConsultationId: string | null = null;
 
       if (kind === "patient_record" && participant.role === "patient") {
-        const rows = await patientRows(token, "GET", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}&select=id,storage_path`);
+        const rows = await patientRows(token, "GET", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}&select=id,storage_path,file_encrypted`);
         key = rows?.[0]?.storage_path ?? "";
+        fileEncrypted = rows?.[0]?.file_encrypted === true;
         if (!key) return response(404, { error: "Medical record not found." });
         if (!isPatientVaultObjectKey(key, participant.id)) {
           if (key.startsWith("/") || key.includes("\\") || key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
@@ -1806,7 +1807,7 @@ Deno.serve(async (req: Request) => {
           id: `eq.${id}`, doctor_id: `eq.${participant.id}`, select: "id,storage_path,file_encrypted", limit: "1",
         });
         key = rows?.[0]?.storage_path ?? "";
-        credentialFileEncrypted = rows?.[0]?.file_encrypted === true;
+        fileEncrypted = rows?.[0]?.file_encrypted === true;
         if (!key) return response(404, { error: "Doctor credential not found." });
         if (!key.startsWith(`doctors/${participant.id}/credentials/`) ||
             key.startsWith("/") ||
@@ -1826,12 +1827,13 @@ Deno.serve(async (req: Request) => {
         }
       } else if (kind === "consultation_attachment") {
         const rows = await doctorRows("consultation_messages", {
-          id: `eq.${id}`, select: "id,consultation_id,storage_path", limit: "1",
+          id: `eq.${id}`, select: "id,consultation_id,storage_path,attachment_encrypted", limit: "1",
         });
         const message = rows?.[0];
         if (!message?.consultation_id) return response(404, { error: "Attachment not found." });
         await requireConsultation(message.consultation_id, participant, ["in_progress", "completed"]);
         key = typeof message.storage_path === "string" ? message.storage_path : "";
+        fileEncrypted = message.attachment_encrypted === true;
         const r2Prefix = `consultations/${message.consultation_id}/attachments/`;
         if (key.startsWith(r2Prefix)) {
           if (!key.slice(r2Prefix.length) || key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
@@ -1855,7 +1857,7 @@ Deno.serve(async (req: Request) => {
         }
       } else if (kind === "prescription") {
         const rows = await doctorRows("prescriptions", {
-          id: `eq.${id}`, select: "id,consultation_id,patient_id,doctor_id,status,pdf_storage_path", limit: "1",
+          id: `eq.${id}`, select: "id,consultation_id,patient_id,doctor_id,status,pdf_storage_path,pdf_encrypted", limit: "1",
         });
         const prescription = rows?.[0];
         if (!prescription || prescription.status !== "signed") return response(404, { error: "Issued prescription not found." });
@@ -1863,6 +1865,7 @@ Deno.serve(async (req: Request) => {
         const isDoctor = participant.role === "doctor" && prescription.doctor_id === participant.id;
         if (!isPatient && !isDoctor) return response(403, { error: "You are not allowed to open this prescription." });
         key = prescription.pdf_storage_path ?? "";
+        fileEncrypted = prescription.pdf_encrypted === true;
         prescriptionPatientId = String(prescription.patient_id);
         prescriptionConsultationId = String(prescription.consultation_id);
       } else {
@@ -1872,7 +1875,7 @@ Deno.serve(async (req: Request) => {
       return response(200, {
         download_url: await signGet(r2, key),
         expires_in: 300,
-        file_encrypted: credentialFileEncrypted,
+        file_encrypted: fileEncrypted,
         patient_id: prescriptionPatientId,
         consultation_id: prescriptionConsultationId,
       });
