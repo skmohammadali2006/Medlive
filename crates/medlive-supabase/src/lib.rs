@@ -1236,7 +1236,7 @@ impl SupabaseClient {
 
     /// Performs a bounded 4-second connectivity check against the Supabase endpoint.
     pub async fn is_reachable(&self) -> bool {
-        let Ok(parsed) = url::Url::parse(&self.auth_url("health")) else {
+        let Ok(parsed) = reqwest::Url::parse(&self.auth_url("health")) else {
             return false;
         };
         let req = self
