@@ -487,9 +487,10 @@ Deno.serve(async (req: Request) => {
   if (!profile?.id || (!profile.profile_encrypted && !profile.full_name)) {
     return reply(403, { error: "Complete your patient profile before requesting a consultation." });
   }
-  // Never copy encrypted-profile placeholders or demographic fields into a
-  // second clinical table. Dispatch can use GPS and specialty without them.
-  const patientDisplayName = profile.profile_encrypted === true ? "Patient" : profile.full_name;
+  // Do not duplicate a patient's name into the consultation record.
+  // A legacy city/locality may still be used as a coarse matching fallback
+  // until the owner's profile is encrypted; the migration inventory tracks it.
+  const patientDisplayName = "Patient";
   const patientLocality = profile.profile_encrypted === true ? null : profile.locality ?? null;
 
   const rawRequestType = typeof input.request_type === "string"
