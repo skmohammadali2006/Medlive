@@ -218,7 +218,7 @@ function validateRequest(body: RequestBody) {
   if (project === "doctor" && resourceType !== "doctor_profile" && !consultationId) {
     throw new HttpError(400, "consultation_id is required for consultation-scoped Doctor resources.");
   }
-  if (resourceType === "doctor_profile" && (project !== "doctor" || authProject !== "doctor" || consultationId)) {
+  if (resourceType === "doctor_profile" && (project !== "doctor" || (authProject !== "doctor" && authProject !== "admin") || consultationId)) {
     throw new HttpError(400, "Doctor profile encryption is restricted to the owning Doctor session.");
   }
   if (project === "patient" && authProject === "doctor" && !consultationId) {
