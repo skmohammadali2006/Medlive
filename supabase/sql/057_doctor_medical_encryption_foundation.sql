@@ -64,6 +64,48 @@ grant select (
   participant_role, event_stage, captured_at
 ) on public.consultation_location_logs to authenticated;
 
+-- Narrow broker-only reads for staged legacy migration. These policies expose
+-- only fields required by the migration runner and do not grant client access.
+alter table public.doctor_credentials enable row level security;
+grant select (id, doctor_id, storage_path, file_encrypted)
+  on public.doctor_credentials to medlive_key_broker;
+drop policy if exists medlive_key_broker_doctor_credential_file on public.doctor_credentials;
+create policy medlive_key_broker_doctor_credential_file
+  on public.doctor_credentials for select to medlive_key_broker
+  using (true);
+
+alter table public.consultation_requests enable row level security;
+grant select (
+  id, patient_id, doctor_id, patient_display_name, patient_locality,
+  patient_live_latitude, patient_live_longitude, patient_live_accuracy_m,
+  patient_location_updated_at, doctor_live_latitude, doctor_live_longitude,
+  doctor_live_accuracy_m, doctor_location_updated_at, live_location_encrypted
+) on public.consultation_requests to medlive_key_broker;
+drop policy if exists medlive_key_broker_consultation_location_state on public.consultation_requests;
+create policy medlive_key_broker_consultation_location_state
+  on public.consultation_requests for select to medlive_key_broker
+  using (true);
+
+alter table public.audio_call_sessions enable row level security;
+grant select (
+  id, consultation_id, patient_id, doctor_id,
+  patient_start_latitude, patient_start_longitude,
+  doctor_start_latitude, doctor_start_longitude, location_encrypted
+) on public.audio_call_sessions to medlive_key_broker;
+drop policy if exists medlive_key_broker_audio_call_location_state on public.audio_call_sessions;
+create policy medlive_key_broker_audio_call_location_state
+  on public.audio_call_sessions for select to medlive_key_broker
+  using (true);
+
+grant select (
+  id, consultation_id, audio_call_session_id, participant_id, participant_role,
+  event_stage, latitude, longitude, accuracy_meters, locality, captured_at, location_encrypted
+) on public.consultation_location_logs to medlive_key_broker;
+drop policy if exists medlive_key_broker_consultation_location_log on public.consultation_location_logs;
+create policy medlive_key_broker_consultation_location_log
+  on public.consultation_location_logs for select to medlive_key_broker
+  using (true);
+
 -- Exact GPS is used only for the matching operation. The match table is RLS
 -- protected and service-role-only. Purge expired points on a schedule when
 -- pg_cron is enabled, and from dispatch as an opportunistic fallback.
@@ -621,6 +663,40 @@ begin
     return found;
   end if;
 
+  if p_resource_type = 'doctor_credential_file' then
+    if p_consultation_id is not null then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_credential_file'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id = p_patient_id
+        and e.consultation_id is null
+        and e.storage_path = 'doctors/' || p_patient_id::text || '/credentials/' || p_resource_id::text || '/encrypted.bin'
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.doctor_credentials c
+    set storage_path = e.storage_path,
+        file_encrypted = true
+    from public.medical_encryption_envelopes e
+    where c.id = p_resource_id
+      and c.doctor_id = p_patient_id
+      and e.resource_type = 'doctor_credential_file'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.doctor_id = p_patient_id
+      and e.consultation_id is null
+      and e.storage_path = 'doctors/' || p_patient_id::text || '/credentials/' || p_resource_id::text || '/encrypted.bin'
+      and e.is_current = true;
+    return found;
+  end if;
+
   if p_resource_type = 'doctor_credential_metadata' then
     if not exists (
       select 1
@@ -641,6 +717,112 @@ begin
         metadata_encrypted = true
     where id = p_resource_id
       and doctor_id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'consultation_location' then
+    if p_consultation_id is null then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      join public.consultation_requests r on r.id = e.consultation_id
+      join public.consultation_location_logs l on l.id = e.resource_id
+      where e.resource_type = 'consultation_location'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id is not distinct from r.doctor_id
+        and e.consultation_id = p_consultation_id
+        and l.id = p_resource_id
+        and l.consultation_id = p_consultation_id
+        and r.patient_id = p_patient_id
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.consultation_location_logs l
+    set latitude = null,
+        longitude = null,
+        accuracy_meters = null,
+        locality = null,
+        location_encrypted = true
+    from public.consultation_requests r
+    where l.id = p_resource_id
+      and l.consultation_id = p_consultation_id
+      and r.id = p_consultation_id
+      and r.patient_id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'consultation_location_state' then
+    if p_consultation_id is null or p_resource_id <> p_consultation_id then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      join public.consultation_requests r on r.id = e.consultation_id
+      where e.resource_type = 'consultation_location_state'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id is not distinct from r.doctor_id
+        and e.consultation_id = p_resource_id
+        and r.id = p_resource_id
+        and r.patient_id = p_patient_id
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.consultation_requests r
+    set patient_display_name = 'Patient',
+        patient_locality = null,
+        patient_live_latitude = null,
+        patient_live_longitude = null,
+        patient_live_accuracy_m = null,
+        patient_location_updated_at = null,
+        doctor_live_latitude = null,
+        doctor_live_longitude = null,
+        doctor_live_accuracy_m = null,
+        doctor_location_updated_at = null,
+        live_location_encrypted = true
+    where r.id = p_resource_id
+      and r.patient_id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'audio_call_location_state' then
+    if p_consultation_id is null then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      join public.audio_call_sessions a on a.id = e.resource_id
+      where e.resource_type = 'audio_call_location_state'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id is not distinct from a.doctor_id
+        and e.consultation_id = p_consultation_id
+        and a.id = p_resource_id
+        and a.consultation_id = p_consultation_id
+        and a.patient_id = p_patient_id
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.audio_call_sessions a
+    set patient_start_latitude = null,
+        patient_start_longitude = null,
+        doctor_start_latitude = null,
+        doctor_start_longitude = null,
+        location_encrypted = true
+    where a.id = p_resource_id
+      and a.consultation_id = p_consultation_id
+      and a.patient_id = p_patient_id;
     return found;
   end if;
 
@@ -1191,6 +1373,40 @@ begin
     return found;
   end if;
 
+  if p_resource_type = 'doctor_credential_file' then
+    if p_consultation_id is not null then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_credential_file'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id = p_patient_id
+        and e.consultation_id is null
+        and e.storage_path = 'doctors/' || p_patient_id::text || '/credentials/' || p_resource_id::text || '/encrypted.bin'
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.doctor_credentials c
+    set storage_path = e.storage_path,
+        file_encrypted = true
+    from public.medical_encryption_envelopes e
+    where c.id = p_resource_id
+      and c.doctor_id = p_patient_id
+      and e.resource_type = 'doctor_credential_file'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.doctor_id = p_patient_id
+      and e.consultation_id is null
+      and e.storage_path = 'doctors/' || p_patient_id::text || '/credentials/' || p_resource_id::text || '/encrypted.bin'
+      and e.is_current = true;
+    return found;
+  end if;
+
   if p_resource_type = 'doctor_credential_metadata' then
     if not exists (
       select 1
@@ -1211,6 +1427,112 @@ begin
         metadata_encrypted = true
     where id = p_resource_id
       and doctor_id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'consultation_location' then
+    if p_consultation_id is null then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      join public.consultation_requests r on r.id = e.consultation_id
+      join public.consultation_location_logs l on l.id = e.resource_id
+      where e.resource_type = 'consultation_location'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id is not distinct from r.doctor_id
+        and e.consultation_id = p_consultation_id
+        and l.id = p_resource_id
+        and l.consultation_id = p_consultation_id
+        and r.patient_id = p_patient_id
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.consultation_location_logs l
+    set latitude = null,
+        longitude = null,
+        accuracy_meters = null,
+        locality = null,
+        location_encrypted = true
+    from public.consultation_requests r
+    where l.id = p_resource_id
+      and l.consultation_id = p_consultation_id
+      and r.id = p_consultation_id
+      and r.patient_id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'consultation_location_state' then
+    if p_consultation_id is null or p_resource_id <> p_consultation_id then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      join public.consultation_requests r on r.id = e.consultation_id
+      where e.resource_type = 'consultation_location_state'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id is not distinct from r.doctor_id
+        and e.consultation_id = p_resource_id
+        and r.id = p_resource_id
+        and r.patient_id = p_patient_id
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.consultation_requests r
+    set patient_display_name = 'Patient',
+        patient_locality = null,
+        patient_live_latitude = null,
+        patient_live_longitude = null,
+        patient_live_accuracy_m = null,
+        patient_location_updated_at = null,
+        doctor_live_latitude = null,
+        doctor_live_longitude = null,
+        doctor_live_accuracy_m = null,
+        doctor_location_updated_at = null,
+        live_location_encrypted = true
+    where r.id = p_resource_id
+      and r.patient_id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'audio_call_location_state' then
+    if p_consultation_id is null then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      join public.audio_call_sessions a on a.id = e.resource_id
+      where e.resource_type = 'audio_call_location_state'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id is not distinct from a.doctor_id
+        and e.consultation_id = p_consultation_id
+        and a.id = p_resource_id
+        and a.consultation_id = p_consultation_id
+        and a.patient_id = p_patient_id
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.audio_call_sessions a
+    set patient_start_latitude = null,
+        patient_start_longitude = null,
+        doctor_start_latitude = null,
+        doctor_start_longitude = null,
+        location_encrypted = true
+    where a.id = p_resource_id
+      and a.consultation_id = p_consultation_id
+      and a.patient_id = p_patient_id;
     return found;
   end if;
 
