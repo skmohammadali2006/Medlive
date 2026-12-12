@@ -13,7 +13,9 @@
     "migrate:doctor-signatures": "node --experimental-strip-types src/migrate-doctor-signatures.ts",
     "migrate:doctor-locations": "node --experimental-strip-types src/migrate-doctor-locations.ts",
     "migrate:doctor-credentials": "node --experimental-strip-types src/migrate-doctor-credentials.ts",
-    "migrate:doctor-metadata": "node --experimental-strip-types src/migrate-doctor-metadata.ts"
+    "migrate:doctor-metadata": "node --experimental-strip-types src/migrate-doctor-metadata.ts",
+    "migrate:patient-files": "node --experimental-strip-types src/migrate-patient-files.ts",
+    "migrate:patient-metadata": "node --experimental-strip-types src/migrate-patient-metadata.ts"
   },
   "dependencies": {
     "@aws-sdk/client-kms": "^3.750.0",
