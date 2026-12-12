@@ -2409,9 +2409,9 @@ impl SupabaseClient {
                 "resource_id": record_id,
                 "object_key": ticket.object_key.clone(),
                 "mime_type": input.mime_type,
-                "title": title,
-                "record_type": input.record_type,
-                "recorded_on": input.recorded_on,
+                "title": "[encrypted]",
+                "record_type": "other",
+                "recorded_on": null,
             }),
         ).await?;
 
