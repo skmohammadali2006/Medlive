@@ -387,25 +387,28 @@ as $$
       )
     )::bigint,
     count(*) filter (where
-      r.patient_live_latitude is not null or r.patient_live_longitude is not null
-      or r.patient_live_accuracy_m is not null
-      or r.doctor_live_latitude is not null or r.doctor_live_longitude is not null
-      or r.doctor_live_accuracy_m is not null
-    )::bigint
-    - count(*) filter (where
-      r.live_location_encrypted = true
-      and r.patient_live_latitude is null and r.patient_live_longitude is null
-      and r.patient_live_accuracy_m is null
-      and r.doctor_live_latitude is null and r.doctor_live_longitude is null
-      and r.doctor_live_accuracy_m is null
-      and exists (
-        select 1 from public.medical_encryption_envelopes e
-        where e.resource_type = 'consultation_location_state'
-          and e.resource_id = r.id
-          and e.patient_id = r.patient_id
-          and e.doctor_id is not distinct from r.doctor_id
-          and e.consultation_id = r.id
-          and e.is_current = true
+      (
+        r.patient_live_latitude is not null or r.patient_live_longitude is not null
+        or r.patient_live_accuracy_m is not null
+        or r.doctor_live_latitude is not null or r.doctor_live_longitude is not null
+        or r.doctor_live_accuracy_m is not null
+        or r.live_location_encrypted = true
+      )
+      and not (
+        r.live_location_encrypted = true
+        and r.patient_live_latitude is null and r.patient_live_longitude is null
+        and r.patient_live_accuracy_m is null
+        and r.doctor_live_latitude is null and r.doctor_live_longitude is null
+        and r.doctor_live_accuracy_m is null
+        and exists (
+          select 1 from public.medical_encryption_envelopes e
+          where e.resource_type = 'consultation_location_state'
+            and e.resource_id = r.id
+            and e.patient_id = r.patient_id
+            and e.doctor_id is not distinct from r.doctor_id
+            and e.consultation_id = r.id
+            and e.is_current = true
+        )
       )
     )::bigint
   from public.consultation_requests r
@@ -434,21 +437,24 @@ as $$
       )
     )::bigint,
     count(*) filter (where
-      a.patient_start_latitude is not null or a.patient_start_longitude is not null
-      or a.doctor_start_latitude is not null or a.doctor_start_longitude is not null
-    )::bigint
-    - count(*) filter (where
-      a.location_encrypted = true
-      and a.patient_start_latitude is null and a.patient_start_longitude is null
-      and a.doctor_start_latitude is null and a.doctor_start_longitude is null
-      and exists (
-        select 1 from public.medical_encryption_envelopes e
-        where e.resource_type = 'audio_call_location_state'
-          and e.resource_id = a.id
-          and e.patient_id = a.patient_id
-          and e.doctor_id is not distinct from a.doctor_id
-          and e.consultation_id = a.consultation_id
-          and e.is_current = true
+      (
+        a.patient_start_latitude is not null or a.patient_start_longitude is not null
+        or a.doctor_start_latitude is not null or a.doctor_start_longitude is not null
+        or a.location_encrypted = true
+      )
+      and not (
+        a.location_encrypted = true
+        and a.patient_start_latitude is null and a.patient_start_longitude is null
+        and a.doctor_start_latitude is null and a.doctor_start_longitude is null
+        and exists (
+          select 1 from public.medical_encryption_envelopes e
+          where e.resource_type = 'audio_call_location_state'
+            and e.resource_id = a.id
+            and e.patient_id = a.patient_id
+            and e.doctor_id is not distinct from a.doctor_id
+            and e.consultation_id = a.consultation_id
+            and e.is_current = true
+        )
       )
     )::bigint
   from public.audio_call_sessions a; 
