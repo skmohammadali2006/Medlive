@@ -31,6 +31,10 @@ grant select (
   id, phone, registration_number, registration_council,
   profile_encrypted, signature_storage_path, signature_encrypted
 ) on public.doctor_profiles to medlive_key_broker;
+-- SELECT FOR UPDATE needs UPDATE privilege. Only non-sensitive marker columns
+-- are granted, never the private profile fields or active signature pointer.
+grant update (profile_encrypted, signature_encrypted)
+  on public.doctor_profiles to medlive_key_broker;
 drop policy if exists medlive_key_broker_doctor_signature_pointer on public.doctor_profiles;
 create policy medlive_key_broker_doctor_signature_pointer
   on public.doctor_profiles for select to medlive_key_broker
@@ -73,6 +77,8 @@ grant select (
   id, doctor_id, credential_type, title, metadata_encrypted,
   storage_path, file_encrypted
 ) on public.doctor_credentials to medlive_key_broker;
+grant update (metadata_encrypted, file_encrypted)
+  on public.doctor_credentials to medlive_key_broker;
 drop policy if exists medlive_key_broker_doctor_credential_file on public.doctor_credentials;
 create policy medlive_key_broker_doctor_credential_file
   on public.doctor_credentials for select to medlive_key_broker
@@ -85,6 +91,8 @@ grant select (
   patient_location_updated_at, doctor_live_latitude, doctor_live_longitude,
   doctor_live_accuracy_m, doctor_location_updated_at, live_location_encrypted
 ) on public.consultation_requests to medlive_key_broker;
+grant update (live_location_encrypted)
+  on public.consultation_requests to medlive_key_broker;
 drop policy if exists medlive_key_broker_consultation_location_state on public.consultation_requests;
 create policy medlive_key_broker_consultation_location_state
   on public.consultation_requests for select to medlive_key_broker
@@ -96,6 +104,8 @@ grant select (
   patient_start_latitude, patient_start_longitude,
   doctor_start_latitude, doctor_start_longitude, location_encrypted
 ) on public.audio_call_sessions to medlive_key_broker;
+grant update (location_encrypted)
+  on public.audio_call_sessions to medlive_key_broker;
 drop policy if exists medlive_key_broker_audio_call_location_state on public.audio_call_sessions;
 create policy medlive_key_broker_audio_call_location_state
   on public.audio_call_sessions for select to medlive_key_broker
@@ -105,6 +115,8 @@ grant select (
   id, consultation_id, audio_call_session_id, participant_id, participant_role,
   event_stage, latitude, longitude, accuracy_meters, locality, captured_at, location_encrypted
 ) on public.consultation_location_logs to medlive_key_broker;
+grant update (location_encrypted)
+  on public.consultation_location_logs to medlive_key_broker;
 drop policy if exists medlive_key_broker_consultation_location_log on public.consultation_location_logs;
 create policy medlive_key_broker_consultation_location_log
   on public.consultation_location_logs for select to medlive_key_broker
