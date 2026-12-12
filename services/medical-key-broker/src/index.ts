@@ -280,8 +280,13 @@ function kmsContext(input: ReturnType<typeof validateRequest>): Record<string, s
   };
 }
 
-async function authorize(input: ReturnType<typeof validateRequest>, actor: Actor): Promise<string | null> {
+async function authorize(
+  input: ReturnType<typeof validateRequest>,
+  actor: Actor,
+  operation: "encrypt" | "decrypt",
+): Promise<string | null> {
   if (actor.role === "admin") {
+    if (operation !== "decrypt") throw new HttpError(403, "Administrators cannot create medical data keys.");
     const result = await (await pool("admin")).query<{ grant_id: string | null }>(
       "select public.medlive_admin_has_medical_grant($1,$2,$3,$4,$5) as grant_id",
       [actor.id, input.patientId, input.resourceType, input.resourceId, input.consultationId],
@@ -294,7 +299,7 @@ async function authorize(input: ReturnType<typeof validateRequest>, actor: Actor
   if (input.project === "patient" && actor.role === "patient") {
     const result = await (await pool("patient")).query<{ allowed: boolean }>(
       "select public.medlive_authorize_medical_access($1,$2,$3,$4,$5,$6) as allowed",
-      [actor.id, "patient", input.resourceType, input.resourceId, input.patientId, "decrypt"],
+      [actor.id, "patient", input.resourceType, input.resourceId, input.patientId, operation],
     );
     if (!result.rows[0] || result.rows[0].allowed !== true) {
       throw new HttpError(403, "Patient may only access their own record.");
@@ -315,7 +320,7 @@ async function authorize(input: ReturnType<typeof validateRequest>, actor: Actor
       input.resourceId,
       input.patientId,
       input.consultationId,
-      "decrypt",
+      operation,
     ],
   );
   if (!result.rows[0] || result.rows[0].allowed !== true) {
@@ -501,8 +506,15 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     const body = parseBody(event);
     input = validateRequest(body);
     actor = await authenticate(input.authProject, bearerToken(event));
-    const grantId = await authorize(input, actor);
     const path = event.rawPath.replace(/\/+$/, "");
+    const operation = path.endsWith("/v1/data-keys/generate") || path.endsWith("/v1/envelopes/register")
+      ? "encrypt"
+      : path.endsWith("/v1/data-keys/unwrap")
+        ? "decrypt"
+        : null;
+    if (!operation) return json(404, { error: "Unknown key-broker endpoint.", request_id: requestId }, origin);
+
+    const grantId = await authorize(input, actor, operation);
 
     if (path.endsWith("/v1/data-keys/generate")) {
       const generated = await generateDataKey(input);
