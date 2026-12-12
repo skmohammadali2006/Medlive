@@ -643,7 +643,9 @@ begin
       select 1 from public.consultation_messages m
       where m.id = p_resource_id
         and m.consultation_id = p_consultation_id
-        and m.storage_path is not null
+        and m.attachment_encrypted = true
+        and m.storage_path = 'consultations/' || p_consultation_id::text ||
+          '/attachments/' || m.id::text || '/encrypted.bin'
         and m.message_type in ('image','document')
     );
   elsif p_resource_type = 'transcript_segment' then
