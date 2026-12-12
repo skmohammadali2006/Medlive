@@ -1,0 +1,131 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Medlive independent medical key broker. Deploy in a separate AWS security account.
+
+Parameters:
+  PatientKmsKeyArn:
+    Type: String
+  DoctorKmsKeyArn:
+    Type: String
+  DatabaseSecretArn:
+    Type: String
+  PatientSupabaseUrl:
+    Type: String
+  PatientSupabasePublishableKey:
+    Type: String
+    NoEcho: true
+  DoctorSupabaseUrl:
+    Type: String
+  DoctorSupabasePublishableKey:
+    Type: String
+    NoEcho: true
+  AdminSupabaseUrl:
+    Type: String
+  AdminSupabasePublishableKey:
+    Type: String
+    NoEcho: true
+  AllowedOrigins:
+    Type: String
+    Default: "https://medlive.tech,https://admin.medlive.tech"
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures:
+      - arm64
+    MemorySize: 512
+    Timeout: 20
+    Tracing: Active
+
+Resources:
+  MedliveMedicalKeyBrokerApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+      CorsConfiguration:
+        AllowOrigins:
+          - "https://medlive.tech"
+          - "https://admin.medlive.tech"
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+        AllowMethods:
+          - POST
+          - OPTIONS
+        MaxAge: 300
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 30
+        ThrottlingRateLimit: 15
+
+  MedliveMedicalKeyBrokerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/index.ts
+        Target: es2022
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Minify: true
+        External:
+          - pg
+          - "@aws-sdk/client-kms"
+          - "@aws-sdk/client-secrets-manager"
+    Properties:
+      FunctionName: medlive-medical-key-broker-prod
+      CodeUri: .
+      Handler: dist/index.handler
+      Environment:
+        Variables:
+          MEDLIVE_DATABASE_SECRET_ARN: !Ref DatabaseSecretArn
+          PATIENT_KMS_KEY_ARN: !Ref PatientKmsKeyArn
+          DOCTOR_KMS_KEY_ARN: !Ref DoctorKmsKeyArn
+          PATIENT_SUPABASE_URL: !Ref PatientSupabaseUrl
+          PATIENT_SUPABASE_PUBLISHABLE_KEY: !Ref PatientSupabasePublishableKey
+          DOCTOR_SUPABASE_URL: !Ref DoctorSupabaseUrl
+          DOCTOR_SUPABASE_PUBLISHABLE_KEY: !Ref DoctorSupabasePublishableKey
+          ADMIN_SUPABASE_URL: !Ref AdminSupabaseUrl
+          ADMIN_SUPABASE_PUBLISHABLE_KEY: !Ref AdminSupabasePublishableKey
+          MEDLIVE_ALLOWED_ORIGINS: !Ref AllowedOrigins
+      Policies:
+        - Statement:
+            - Sid: GenerateAndUnwrapOnlyMedliveKeys
+              Effect: Allow
+              Action:
+                - kms:GenerateDataKey
+                - kms:Decrypt
+              Resource:
+                - !Ref PatientKmsKeyArn
+                - !Ref DoctorKmsKeyArn
+            - Sid: ReadDedicatedBrokerDatabaseCredentials
+              Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource:
+                - !Ref DatabaseSecretArn
+      Events:
+        GenerateDataKey:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MedliveMedicalKeyBrokerApi
+            Path: /v1/data-keys/generate
+            Method: POST
+        RegisterEnvelope:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MedliveMedicalKeyBrokerApi
+            Path: /v1/envelopes/register
+            Method: POST
+        UnwrapDataKey:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MedliveMedicalKeyBrokerApi
+            Path: /v1/data-keys/unwrap
+            Method: POST
+
+Outputs:
+  KeyBrokerBaseUrl:
+    Description: Base URL for the Medlive medical key broker
+    Value: !Sub "https://${MedliveMedicalKeyBrokerApi}.execute-api.${AWS::Region}.amazonaws.com"
