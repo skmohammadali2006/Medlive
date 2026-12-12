@@ -388,6 +388,8 @@ pub struct PatientPrescription {
         deserialize_with = "deserialize_pdf_availability"
     )]
     pub has_pdf: bool,
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -3955,23 +3957,83 @@ impl SupabaseClient {
         if !input.medicines.is_array() || input.medicines.as_array().is_some_and(Vec::is_empty) {
             return Err(SupabaseError::Api("Add at least one medicine before saving the prescription.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "The independent medical key broker is required for secure prescriptions.".into(),
+            ));
+        }
+
         let valid_session = self.refresh_if_expiring(session).await?;
+        let resource_id = uuid::Uuid::new_v4().to_string();
         let response = self.authenticated_headers(
             self.http.post(self.rest_url("prescriptions"))
                 .header("Prefer", "return=representation"),
             &valid_session,
         ).json(&json!({
+            "id": resource_id,
             "consultation_id": input.consultation_id,
             "doctor_id": valid_session.user.id,
             "patient_id": input.patient_id,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<Prescription> = Self::read_json(response).await?;
+        let mut row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        if row.id != resource_id {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "prescription",
+            "resource_id": resource_id,
+            "patient_id": input.patient_id,
+            "consultation_id": input.consultation_id,
+            "purpose": "consultation",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+            &valid_session,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let payload = json!({
             "diagnosis": input.diagnosis,
             "medicines": input.medicines,
             "instructions": input.instructions,
             "follow_up_on": input.follow_up_on,
-        })).send().await.map_err(|_| SupabaseError::Network)?;
-        let mut rows: Vec<Prescription> = Self::read_json(response).await?;
-        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
-        Ok((valid_session, row))
+        });
+        let plaintext = serde_json::to_vec(&payload).map_err(|_| SupabaseError::InvalidResponse)?;
+        let aad = resource_aad("doctor", "prescription", &resource_id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "prescription",
+                "resource_id": resource_id,
+                "patient_id": input.patient_id,
+                "consultation_id": input.consultation_id,
+                "purpose": "consultation",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+
+        row.diagnosis = input.diagnosis.clone();
+        row.medicines = input.medicines.clone();
+        row.instructions = input.instructions.clone();
+        row.follow_up_on = input.follow_up_on.clone();
+        Ok((registered_session, row))
     }
 
     pub async fn list_consultation_prescriptions(
@@ -3992,8 +4054,60 @@ impl SupabaseClient {
                 ]),
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
-        let rows: Vec<Prescription> = Self::read_json(response).await?;
-        Ok((valid_session, rows))
+        let mut rows: Vec<Prescription> = Self::read_json(response).await?;
+        let (mut current_session, patient_id) = self.doctor_consultation_patient_id(&valid_session, consultation_id).await?;
+        let mut clear_rows = Vec::with_capacity(rows.len());
+
+        for mut row in rows.drain(..) {
+            if row.diagnosis.as_deref() == Some("[encrypted]") {
+                if self.key_broker_url.is_none() {
+                    return Err(SupabaseError::InvalidConfiguration(
+                        "Secure prescription access is not configured on this build.".into(),
+                    ));
+                }
+                let scope = json!({
+                    "project": "doctor",
+                    "auth_project": "doctor",
+                    "resource_type": "prescription",
+                    "resource_id": row.id,
+                    "patient_id": patient_id,
+                    "consultation_id": consultation_id.trim(),
+                    "purpose": "consultation",
+                });
+                let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                    &current_session,
+                    "/v1/data-keys/unwrap",
+                    scope,
+                ).await?;
+                if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+                envelope.plaintext_key_b64.zeroize();
+                let encrypted = EncryptedEnvelope {
+                    version: envelope.envelope_version,
+                    algorithm: envelope.algorithm,
+                    nonce: envelope.nonce_b64,
+                    ciphertext: ciphertext_b64.to_string(),
+                };
+                let aad = resource_aad("doctor", "prescription", &row.id);
+                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The prescription could not be authenticated or decrypted.".into()))?;
+                let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+                row.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
+                row.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
+                row.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
+                row.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
+                current_session = unwrapped_session;
+            } else if row.diagnosis.is_none() && row.medicines.as_array().is_some_and(Vec::is_empty) &&
+                row.instructions.is_none() && row.follow_up_on.is_none() && row.status == "draft" {
+                // A metadata-only shell with no envelope is an interrupted save.
+                continue;
+            }
+            clear_rows.push(row);
+        }
+        Ok((current_session, clear_rows))
     }
 
     pub async fn acknowledge_prescription(
