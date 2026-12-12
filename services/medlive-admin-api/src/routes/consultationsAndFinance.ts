@@ -111,48 +111,18 @@ consultationRoutes.get("/:id", async (c) => {
   const canViewFinance = ctx.identity.effectivePermissions.includes("finance.view");
   const cidEq = `eq.${consultationId}`;
   const includeClinicalRecords = c.req.query("unlock_records") === "true";
-  const reason = (c.req.query("reason") ?? "").trim();
   if (includeClinicalRecords) {
     return c.json({
       error: "Bulk clinical-record access is disabled. Request a two-person grant for one exact medical resource.",
     }, 403);
   }
 
-  let clinicalNotes: unknown[] = [];
-  let prescriptions: Record<string, unknown>[] = [];
-  let transcriptSegments: Record<string, unknown>[] = [];
-  let transcriptSummary: Record<string, unknown> | null = null;
-  if (includeClinicalRecords) {
-    await enforcePermission(ctx, "records.view_restricted", {
-      action: "consultations.clinical_records_unlock",
-      moduleKey: "medical_records",
-      targetProject: "doctor",
-      targetId: consultationId,
-    });
-    if (reason.length < 5) {
-      return c.json({ error: "A documented clinical reason (>= 5 chars) is required to unlock clinical notes and prescriptions." }, 400);
-    }
-    const [notesRows, rxRows, segmentRows, summaryRows] = await Promise.all([
-      doctor.select("clinical_notes", { consultation_id: cidEq, select: "id,consultation_id,subjective,objective,assessment,plan,approved_at,created_at,updated_at", order: "created_at.desc", limit: "10" }).catch(() => []),
-      doctor.select<Record<string, unknown>>("prescriptions", { consultation_id: cidEq, select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,pdf_storage_path,signed_at,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
-      doctor.select<Record<string, unknown>>("consultation_transcript_segments", { consultation_id: cidEq, select: "id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at", order: "started_at_ms.asc,seq.asc", limit: "500" }).catch(() => []),
-      doctor.select<Record<string, unknown>>("consultation_transcript_summaries", { consultation_id: cidEq, select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at", limit: "1" }).catch(() => []),
-    ]);
-    clinicalNotes = notesRows;
-    prescriptions = rxRows;
-    transcriptSegments = segmentRows;
-    transcriptSummary = summaryRows[0] ?? null;
-    await recordAuditLog(ctx.clients, {
-      admin: ctx.identity.admin,
-      action: "consultations.clinical_records_viewed",
-      moduleKey: "medical_records",
-      targetProject: "doctor",
-      targetId: consultationId,
-      reason,
-      ipAddress: ctx.ipAddress,
-      result: "success",
-    });
-  }
+  // Clinical records remain locked in consultation detail. A reviewer must use
+  // the exact-resource grant flow in Medical Records for each requested item.
+  const clinicalNotes: unknown[] = [];
+  const prescriptions: Record<string, unknown>[] = [];
+  const transcriptSegments: Record<string, unknown>[] = [];
+  const transcriptSummary: Record<string, unknown> | null = null;
 
   const rows = await doctor
     .select<{
