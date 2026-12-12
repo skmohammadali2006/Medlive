@@ -164,7 +164,15 @@ begin
     return false;
   end if;
 
-  if p_resource_type = 'patient_health_vault_record' then
+  if p_resource_type = 'patient_profile' then
+    -- A doctor may decrypt the Patient-owned profile only for their exact,
+    -- assigned consultation after accepting it. Patients remain the only
+    -- writers of this Patient-project resource.
+    return p_actor_role = 'doctor'
+      and p_operation = 'decrypt'
+      and v_consultation.doctor_id = p_actor_id
+      and v_consultation.status in ('accepted','in_progress','completed');
+  elsif p_resource_type = 'patient_health_vault_record' then
     if not exists (
       select 1 from public.patient_health_vault_index v
       where v.id = p_resource_id and v.patient_id = v_consultation.patient_id
