@@ -13,6 +13,11 @@ end;
 $$;
 grant usage on schema public to medlive_key_broker;
 
+-- Once profile_encrypted is true, identity and contact fields are represented
+-- only by the encrypted Patient profile envelope.
+alter table public.patient_profiles
+  add column if not exists profile_encrypted boolean not null default false;
+
 create table if not exists public.medical_encryption_envelopes (
   id uuid primary key default gen_random_uuid(),
   resource_type text not null check (resource_type in (
@@ -168,9 +173,19 @@ begin
       where r.id = p_resource_id and r.patient_id = p_actor_id
     );
   elsif p_resource_type = 'patient_profile' then
+    if p_resource_id <> p_actor_id then
+      return false;
+    end if;
+    if p_operation = 'encrypt' then
+      -- The broker creates the encrypted profile row after validating that the
+      -- caller is encrypting only their own authenticated profile.
+      return p_patient_id = p_actor_id;
+    end if;
     return exists (
       select 1 from public.patient_profiles p
-      where p.id = p_resource_id and p.id = p_actor_id
+      where p.id = p_resource_id
+        and p.id = p_actor_id
+        and p.profile_encrypted = true
     );
   elsif p_resource_type = 'carecore_ai_log' then
     return exists (
@@ -199,7 +214,7 @@ security definer
 set search_path = public, pg_temp
 as $medlive$
 begin
-  if p_resource_type <> 'carecore_ai_log' then
+  if p_resource_type not in ('carecore_ai_log', 'patient_profile') then
     return false;
   end if;
 
@@ -212,6 +227,24 @@ begin
       and e.is_current = true
   ) then
     return false;
+  end if;
+
+  if p_resource_type = 'patient_profile' then
+    -- Create or redact the profile in the same transaction as envelope
+    -- registration. Language and account timestamps remain operational metadata.
+    insert into public.patient_profiles (
+      id, full_name, phone, date_of_birth, locality, profile_encrypted
+    )
+    values (
+      p_patient_id, 'Encrypted profile', null, null, null, true
+    )
+    on conflict (id) do update
+      set full_name = 'Encrypted profile',
+          phone = null,
+          date_of_birth = null,
+          locality = null,
+          profile_encrypted = true;
+    return true;
   end if;
 
   update public.carecore_ai_logs
