@@ -396,6 +396,7 @@ export function WalkEarnPage({ identity }: { identity: AdminIdentity }) {
  * ========================================================================== */
 export function MedicalRecordsPage() {
   type ResourceType =
+    | "doctor_profile"
     | "patient_health_vault_metadata"
     | "patient_profile"
     | "carecore_ai_log"
@@ -421,6 +422,15 @@ export function MedicalRecordsPage() {
   const [loading, setLoading] = useState(false);
 
   const doctorResource = [
+    "doctor_profile",
+    "consultation_symptoms",
+    "clinical_note",
+    "prescription",
+    "consultation_message",
+    "transcript_segment",
+    "transcript_summary",
+  ].includes(resourceType);
+  const doctorConsultationResource = [
     "consultation_symptoms",
     "clinical_note",
     "prescription",
@@ -449,7 +459,7 @@ export function MedicalRecordsPage() {
           patient_id: patientId.trim(),
           resource_type: resourceType,
           resource_id: resourceId.trim(),
-          ...(doctorResource ? { consultation_id: consultationId.trim() } : {}),
+          ...(doctorConsultationResource ? { consultation_id: consultationId.trim() } : {}),
           reason: reason.trim(),
         }),
       });
@@ -562,11 +572,12 @@ export function MedicalRecordsPage() {
       } else if (
         response.resource &&
         typeof response.resource === "object" &&
-        ["patient_health_vault_metadata", "patient_profile", "carecore_ai_log", "consultation_symptoms", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
+        ["doctor_profile", "patient_health_vault_metadata", "patient_profile", "carecore_ai_log", "consultation_symptoms", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
       ) {
         const resourceType = String(response.resource_type);
         const resource = response.resource as Record<string, unknown>;
         const encryptedFields: Record<string, string[]> = {
+          doctor_profile: ["phone", "registration_number", "registration_council"],
           patient_health_vault_metadata: ["title"],
           patient_profile: ["full_name"],
           carecore_ai_log: ["user_prompt", "ai_response"],
@@ -577,7 +588,7 @@ export function MedicalRecordsPage() {
           transcript_summary: ["chief_complaint", "summary_text"],
         };
         const markerFields = encryptedFields[resourceType] ?? [];
-        const isMarkerOnly = resourceType === "patient_profile"
+        const isMarkerOnly = ["patient_profile", "doctor_profile"].includes(resourceType)
           ? resource.profile_encrypted === true
           : markerFields.some((key) => resource[key] === "[encrypted]");
         if (isMarkerOnly) {
@@ -646,12 +657,13 @@ export function MedicalRecordsPage() {
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
           <label style={{ display: "grid", gap: 6 }}>
-            <span className="kpi-meta">Patient UUID</span>
-            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder="Patient UUID" />
+            <span className="kpi-meta">{resourceType === "doctor_profile" ? "Doctor owner UUID" : "Patient UUID"}</span>
+            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder={resourceType === "doctor_profile" ? "Doctor UUID" : "Patient UUID"} />
           </label>
           <label style={{ display: "grid", gap: 6 }}>
             <span className="kpi-meta">Medical resource type</span>
             <select className="input" value={resourceType} onChange={(e) => setResourceType(e.target.value as ResourceType)}>
+              <option value="doctor_profile">Doctor private profile</option>
               <option value="patient_health_vault_metadata">Patient Health Vault metadata</option>
               <option value="patient_profile">Patient personal profile</option>
               <option value="carecore_ai_log">CareCore AI interaction log</option>
@@ -667,7 +679,7 @@ export function MedicalRecordsPage() {
             <span className="kpi-meta">Resource UUID</span>
             <input className="input" value={resourceId} onChange={(e) => setResourceId(e.target.value)} required placeholder="Exact record UUID" />
           </label>
-          {doctorResource ? (
+          {doctorConsultationResource ? (
             <label style={{ display: "grid", gap: 6 }}>
               <span className="kpi-meta">Consultation UUID</span>
               <input className="input" value={consultationId} onChange={(e) => setConsultationId(e.target.value)} required placeholder="Consultation UUID" />
@@ -680,7 +692,7 @@ export function MedicalRecordsPage() {
           <textarea className="input" value={reason} onChange={(e) => setReason(e.target.value)} required minLength={10} maxLength={500} rows={3} placeholder="Document the reason this exact resource must be reviewed." />
         </label>
         <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-          <button type="submit" className="btn btn-primary" disabled={loading || !patientId.trim() || !resourceId.trim() || reason.trim().length < 10 || (doctorResource && !consultationId.trim())}>
+          <button type="submit" className="btn btn-primary" disabled={loading || !patientId.trim() || !resourceId.trim() || reason.trim().length < 10 || (doctorConsultationResource && !consultationId.trim())}>
             {loading ? "Submitting..." : "Request two-person approval"}
           </button>
         </div>
