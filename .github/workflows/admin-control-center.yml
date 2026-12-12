@@ -29,6 +29,7 @@ on:
     branches:
       - main
     paths:
+      - "supabase/functions/my-consultations/**"
       - "pnpm-workspace.yaml"
       - "packages/admin-shared/**"
       - "services/medlive-admin-api/**"
@@ -66,6 +67,18 @@ jobs:
 
       - name: Typecheck Patient consultation Edge Function
         run: deno check supabase/functions/my-consultations/index.ts
+
+      - name: Set up AWS SAM CLI for key broker template validation
+        uses: aws-actions/setup-sam@v3
+        with:
+          use-installer: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Validate and build AWS SAM key broker
+        working-directory: services/medical-key-broker
+        run: |
+          sam validate --lint
+          sam build
 
       - name: Typecheck shared contract, Worker API & Admin Web UI
         run: |
