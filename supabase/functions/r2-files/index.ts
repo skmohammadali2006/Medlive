@@ -1140,6 +1140,13 @@ Deno.serve(async (req: Request) => {
       if (input.encrypted === true && !["patient_record", "consultation_attachment"].includes(String(kind))) {
         return response(400, { error: "Encrypted uploads are not enabled for this upload category." });
       }
+      if (
+        Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
+        ["patient_record", "consultation_attachment"].includes(String(kind)) &&
+        !encrypted
+      ) {
+        return response(426, { error: "This Medlive version requires encrypted medical uploads. Update the app." });
+      }
       if (isDoctorSignature && (participant.role !== "doctor" || !["image/jpeg", "image/png"].includes(mime))) {
         return response(403, { error: "Only doctors can upload a PNG or JPG prescription signature." });
       }
