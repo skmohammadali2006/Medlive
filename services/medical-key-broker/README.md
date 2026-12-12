@@ -34,6 +34,67 @@ order by resource_type;
 It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records only.
 These are inventory counts, not proof that each encrypted object can be decrypted. A production migration must additionally fetch each ciphertext, verify its SHA-256 digest, decrypt it with the wrapped DEK, validate the original file or JSON payload, and record the verification result before any legacy plaintext is removed.
 
+### Record-by-record verifier
+
+The staging verifier is a separate operator-run command. It is not part of the Lambda request path and it does not delete or rewrite source records.
+
+It scans every current envelope in one project. It fetches inline ciphertext or reads the corresponding private R2 object, requires an existing SHA-256 checksum, unwraps the DEK with the project's KMS key, authenticates AES-256-GCM using the same resource-bound AAD, and validates JSON object structure or PDF/JPEG/PNG signatures. It then writes an append-only result row to `medical_encryption_verification_results`. It prints aggregate counts only.
+
+Run it from a secured operator workstation after applying that project's 057 and 058 migrations and provisioning the staging KMS key, restricted database role and R2 read-only token:
+
+```bash
+cd services/medical-key-broker
+npm install
+npm run typecheck
+
+# Select the Patient project first. Use a secure shell/secret manager to inject
+# the values. Do not put passwords or R2 secrets in shell history or source files.
+export MEDLIVE_DATA_PROJECT=patient
+export AWS_REGION="<the staging AWS region>"
+export EXPECTED_KMS_KEY_ARN="<full Patient staging KMS key ARN>"
+export DATABASE_URL="<Patient medlive_key_broker connection URI>"
+export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
+export MEDLIVE_R2_ACCESS_KEY_ID="<read-only R2 token access key>"
+export MEDLIVE_R2_SECRET_ACCESS_KEY="<read-only R2 token secret>"
+export MEDLIVE_R2_BUCKET="<private Patient R2 bucket>"
+npm run verify:migrations
+
+# Repeat with the Doctor project's restricted database URI, Doctor KMS key ARN,
+# and the private R2 bucket that stores the Doctor project's encrypted objects.
+export MEDLIVE_DATA_PROJECT=doctor
+export EXPECTED_KMS_KEY_ARN="<full Doctor staging KMS key ARN>"
+export DATABASE_URL="<Doctor medlive_key_broker connection URI>"
+export MEDLIVE_R2_BUCKET="<private Doctor R2 bucket>"
+npm run verify:migrations
+```
+
+Authenticate to AWS with an IAM Identity Center/SSO profile or a short-lived role session that has only `kms:Decrypt` on the relevant staging key. The verifier needs no AWS IAM user access key. Create the Cloudflare R2 token with **Object Read Only** permission, scoped to the exact private bucket. Do not use a token that can write or delete objects. The R2 access key and secret are used only by this operator-run verifier and must not be added to the Lambda, mobile apps, Cloudflare Workers, or GitHub repository.
+
+The command exits non-zero when a current envelope fails checksum/KMS/GCM/content validation or when the aggregate migration inventory still reports legacy records. Review the append-only per-envelope failures and repair/re-run verification. A successful run is necessary but not sufficient for production approval. Backups, restore tests, role checks, app access tests and a coordinated rollout are still required. The command never removes plaintext.
+
+To review the latest result for each current envelope in the same project:
+
+```sql
+with latest as (
+  select distinct on (envelope_id)
+    envelope_id, verification_status, failure_code, verified_at
+  from public.medical_encryption_verification_results
+  order by envelope_id, verified_at desc
+)
+select
+  e.resource_type,
+  count(*) as current_envelopes,
+  count(*) filter (where v.verification_status = 'verified') as verified,
+  count(*) filter (where v.verification_status = 'failed') as failed,
+  count(*) filter (where v.envelope_id is null) as not_checked
+from public.medical_encryption_envelopes e
+left join latest v on v.envelope_id = e.id
+where e.is_current = true
+group by e.resource_type
+order by e.resource_type;
+```
+
+
 Each migration creates a restricted `NOLOGIN` role named `medlive_key_broker`. In a secure SQL session for each Supabase project, assign a long random password and enable login:
 
 ```sql
