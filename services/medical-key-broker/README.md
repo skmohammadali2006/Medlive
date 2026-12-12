@@ -143,7 +143,17 @@ Use the deployed staging `KeyBrokerBaseUrl` as the value for staging app builds 
 - Admin web build configuration: `VITE_MEDLIVE_KEY_BROKER_URL`.
 - Patient Supabase Edge Function secret: `MEDLIVE_KEY_BROKER_URL`.
 
-Set the Edge Function secret in the Patient Supabase project. Do not put the KMS key ARNs, database URLs, database passwords, or the Lambda execution role credentials into these client settings. The KMS ARNs and database secret ARN belong only in the SAM deployment parameters.
+#### Encrypted-write rollout gate
+
+After the new Patient and Doctor builds contain the broker URL and have passed staging end-to-end tests, set this Supabase Edge Function secret in **both Patient and Doctor projects**:
+
+```text
+MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION=true
+```
+
+This flag rejects new plaintext Patient Health Vault uploads, consultation attachments and consultation chat messages. It also retires the old `consultation-attachment` plaintext upload endpoint. Existing legacy records remain readable during migration. Do not enable the flag until the new mobile builds and broker are deployed, otherwise older apps will receive HTTP 426 or 410 and will need an update.
+
+Set the Edge Function secrets in the Patient and Doctor Supabase projects. Do not put KMS key ARNs, database URLs, database passwords, or Lambda execution role credentials into mobile or browser settings. The KMS ARNs and database secret ARN belong only in the SAM deployment parameters.
 
 Before production use, verify that the Lambda role can access the two intended KMS keys and the one Secrets Manager secret, and has no `kms:CreateKey`, `kms:PutKeyPolicy`, `kms:ScheduleKeyDeletion`, `secretsmanager:PutSecretValue`, or broad database-owner privileges. Enable CloudTrail management-event logging and alert on KMS decrypt activity, key-policy changes, key disablement and deletion scheduling. Apply API throttling and an AWS WAF policy before production traffic.
 
