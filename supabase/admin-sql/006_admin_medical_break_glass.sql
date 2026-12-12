@@ -45,7 +45,7 @@ create table if not exists public.admin_medical_access_grants (
   approved_by uuid not null references public.admin_users(id),
   patient_id uuid not null,
   resource_type text not null check (resource_type in (
-    'patient_health_record','patient_health_vault_record','clinical_note',
+    'patient_health_record','patient_profile','patient_health_vault_record','clinical_note',
     'prescription','prescription_pdf','consultation_message',
     'transcript_segment','transcript_summary','carecore_ai_log'
   )),
@@ -61,6 +61,18 @@ create table if not exists public.admin_medical_access_grants (
   check (expires_at > created_at and expires_at <= created_at + interval '15 minutes'),
   check ((status = 'revoked' and revoked_at is not null) or status <> 'revoked')
 );
+
+-- Keep the resource allowlist current when this migration is rerun against
+-- an Admin project that already has the break-glass grant table.
+alter table public.admin_medical_access_grants
+  drop constraint if exists admin_medical_access_grants_resource_type_check;
+alter table public.admin_medical_access_grants
+  add constraint admin_medical_access_grants_resource_type_check
+  check (resource_type in (
+    'patient_health_record','patient_profile','patient_health_vault_record',
+    'clinical_note','prescription','prescription_pdf','consultation_message',
+    'transcript_segment','transcript_summary','carecore_ai_log'
+  ));
 
 create index if not exists admin_medical_access_grants_lookup_idx
   on public.admin_medical_access_grants(patient_id, resource_type, resource_id, expires_at desc);
@@ -175,7 +187,7 @@ begin
    and ar.approved_by = g.approved_by
    and ar.target_id = g.resource_id::text
    and ar.target_project = case
-     when g.resource_type in ('patient_health_record','carecore_ai_log') then 'patient'
+     when g.resource_type in ('patient_health_record','carecore_ai_log','patient_profile') then 'patient'
      else 'doctor'
    end
   join public.admin_users requester
