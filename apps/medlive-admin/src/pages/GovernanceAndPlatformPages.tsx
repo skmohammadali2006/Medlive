@@ -497,7 +497,7 @@ export function MedicalRecordsPage() {
             resource_id: String(resource.id ?? ""),
             patient_id: String(response.patient_id ?? ""),
             consultation_id: String(response.consultation_id ?? resource.consultation_id ?? ""),
-            purpose: String(response.reason ?? "Approved clinical record review"),
+            purpose: "admin_medical_review",
             mfa_challenge_id: String(response.mfa_challenge_id ?? ""),
           });
           const decrypted = await decryptAdminClinicalNote(envelope, String(resource.id ?? ""));
