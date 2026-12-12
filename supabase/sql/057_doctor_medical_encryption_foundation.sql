@@ -70,6 +70,17 @@ revoke all on public.medical_encryption_envelopes from public, anon, authenticat
 grant select, insert on public.medical_encryption_envelopes to medlive_key_broker;
 grant update (is_current) on public.medical_encryption_envelopes to medlive_key_broker;
 
+-- All Patient/Doctor message writes must pass through consultation-chat or the
+-- scoped R2 upload function. Those Edge Functions authenticate the participant,
+-- enforce the encryption rollout gate, and insert via service_role. Direct REST
+-- inserts would bypass that validation and could store plaintext clinical chat.
+revoke insert, update on public.consultation_messages from public, anon, authenticated;
+revoke insert (consultation_id, sender_id, message_type, body, storage_path)
+  on table public.consultation_messages from public, anon, authenticated;
+revoke update (message_type, body, storage_path)
+  on table public.consultation_messages from public, anon, authenticated;
+grant select on public.consultation_messages to authenticated;
+
 drop policy if exists medlive_key_broker_envelopes_select on public.medical_encryption_envelopes;
 create policy medlive_key_broker_envelopes_select
   on public.medical_encryption_envelopes for select to medlive_key_broker
