@@ -44,59 +44,16 @@ async function recordParticipantLocation(
   location: LocationSample | null,
 ) {
   if (!location || !ALLOWED_LOCATION_STAGES.has(eventStage)) return;
-  const nowIso = new Date().toISOString();
-  const patchBody = participant.role === "doctor"
-    ? {
-        doctor_live_latitude: location.latitude,
-        doctor_live_longitude: location.longitude,
-        doctor_live_accuracy_m: location.accuracy_meters,
-        doctor_location_updated_at: nowIso,
-      }
-    : {
-        patient_live_latitude: location.latitude,
-        patient_live_longitude: location.longitude,
-        patient_live_accuracy_m: location.accuracy_meters,
-        patient_location_updated_at: nowIso,
-      };
-  const base = Deno.env.get("SUPABASE_URL");
-  if (!base) return;
-  const ops: Promise<unknown>[] = [
-    fetch(`${base}/rest/v1/consultation_requests?id=eq.${encodeURIComponent(consultationId)}`, {
-      method: "PATCH",
-      headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
-      body: JSON.stringify(patchBody),
-    }).catch(() => undefined),
-    fetch(`${base}/rest/v1/consultation_location_logs`, {
-      method: "POST",
-      headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
-      body: JSON.stringify({
-        consultation_id: consultationId,
-        audio_call_session_id: sessionId,
-        participant_id: participant.id,
-        participant_role: participant.role,
-        event_stage: eventStage,
-        latitude: location.latitude,
-        longitude: location.longitude,
-        accuracy_meters: location.accuracy_meters,
-        captured_at: nowIso,
-      }),
-    }).catch(() => undefined),
-  ];
-  if (sessionId && (eventStage === "call_started" || eventStage === "call_accepted")) {
-    const callPatch = participant.role === "doctor"
-      ? { doctor_start_latitude: location.latitude, doctor_start_longitude: location.longitude }
-      : { patient_start_latitude: location.latitude, patient_start_longitude: location.longitude };
-    ops.push(
-      fetch(`${base}/rest/v1/audio_call_sessions?id=eq.${encodeURIComponent(sessionId)}`, {
-        method: "PATCH",
-        headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
-        body: JSON.stringify(callPatch),
-      }).catch(() => undefined),
-    );
-  }
-  await Promise.all(ops);
-}
 
+  // Do not persist precise coordinates in consultation_requests,
+  // audio_call_sessions, or consultation_location_logs. Patient coordinates
+  // are used only by the request RPC's short-lived PostGIS match record.
+  // In-call GPS samples are currently discarded after input validation.
+  void consultationId;
+  void sessionId;
+  void participant;
+  void eventStage;
+}
 function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: CORS });
 }
