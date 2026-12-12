@@ -8,6 +8,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use medlive_crypto::{decrypt_with_data_key, encrypt_with_data_key, resource_aad, EncryptedEnvelope};
 use reqwest::{header, Client, Response, StatusCode};
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -1774,12 +1775,12 @@ impl SupabaseClient {
         Ok(bytes.to_vec())
     }
 
-    fn decode_data_key(value: &str) -> Result<Vec<u8>, SupabaseError> {
+    fn decode_data_key(value: &str) -> Result<Zeroizing<Vec<u8>>, SupabaseError> {
         let key = BASE64.decode(value).map_err(|_| SupabaseError::InvalidResponse)?;
         if key.len() != 32 {
             return Err(SupabaseError::InvalidResponse);
         }
-        Ok(key)
+        Ok(Zeroizing::new(key))
     }
 
     fn sha256_hex(bytes: &[u8]) -> String {
@@ -1794,7 +1795,8 @@ impl SupabaseClient {
     ) -> Result<(), SupabaseError> {
         let parsed = reqwest::Url::parse(upload_url)
             .map_err(|_| SupabaseError::InvalidResponse)?;
-        if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        if parsed.scheme() != "https"
+            || !parsed.host_str().unwrap_or_default().ends_with(".r2.cloudflarestorage.com") {
             return Err(SupabaseError::InvalidResponse);
         }
         let response = self.http.put(parsed)
@@ -1957,6 +1959,7 @@ impl SupabaseClient {
             return Err(SupabaseError::InvalidResponse);
         }
 
+        let mut envelope = envelope;
         let encrypted_bytes = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
             BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
         } else {
@@ -1968,6 +1971,7 @@ impl SupabaseClient {
             }
         }
         let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        envelope.plaintext_key_b64.zeroize();
         let envelope_for_decrypt = EncryptedEnvelope {
             version: 1,
             algorithm: envelope.algorithm,
@@ -2022,7 +2026,7 @@ impl SupabaseClient {
             "consultation_id": null,
             "purpose": "patient_vault_upload",
         });
-        let (valid_session, key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+        let (valid_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
             session,
             "/v1/data-keys/generate",
             scope.clone(),
@@ -2031,6 +2035,7 @@ impl SupabaseClient {
             return Err(SupabaseError::InvalidResponse);
         }
         let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
         let aad = resource_aad("patient", "patient_health_record", &record_id);
         let encrypted = encrypt_with_data_key(&data_key, &input.bytes, &aad)
             .map_err(|_| SupabaseError::InvalidResponse)?;
@@ -2078,7 +2083,7 @@ impl SupabaseClient {
                 "kind": "patient_record",
                 "encrypted": true,
                 "resource_id": record_id,
-                "object_key": ticket.object_key,
+                "object_key": ticket.object_key.clone(),
                 "mime_type": input.mime_type,
                 "title": title,
                 "record_type": input.record_type,
