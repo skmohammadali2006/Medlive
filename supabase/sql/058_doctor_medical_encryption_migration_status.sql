@@ -203,6 +203,31 @@ as $$
         and e.consultation_id is null
         and e.is_current = true
     ))::bigint
+  from public.doctor_credentials c
+
+  union all
+
+  select
+    'doctor_credential_file'::text,
+    count(*)::bigint,
+    count(*) filter (where c.file_encrypted = true and exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_credential_file'
+        and e.resource_id = c.id
+        and e.patient_id = c.doctor_id
+        and e.doctor_id = c.doctor_id
+        and e.consultation_id is null
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where c.file_encrypted = false or not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_credential_file'
+        and e.resource_id = c.id
+        and e.patient_id = c.doctor_id
+        and e.doctor_id = c.doctor_id
+        and e.consultation_id is null
+        and e.is_current = true
+    ))::bigint
   from public.doctor_credentials c;
 $$;
 
