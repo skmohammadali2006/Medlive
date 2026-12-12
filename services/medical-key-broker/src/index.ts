@@ -25,6 +25,7 @@ type Purpose =
   | "ai_clinical_processing"
   | "patient_profile_management"
   | "doctor_profile_management"
+  | "doctor_credential_management"
   | "migration"
   | "key_rotation";
 
@@ -92,6 +93,7 @@ const PATIENT_RESOURCES = new Set([
 const DOCTOR_RESOURCES = new Set([
   "patient_health_vault_record",
   "doctor_profile",
+  "doctor_credential_metadata",
   "consultation_symptoms",
   "clinical_note",
   "prescription",
@@ -215,11 +217,12 @@ function validateRequest(body: RequestBody) {
   const resourceId = requireUuid(body.resource_id, "resource_id");
   const patientId = requireUuid(body.patient_id, "patient_id");
   const consultationId = body.consultation_id ? requireUuid(body.consultation_id, "consultation_id") : null;
-  if (project === "doctor" && resourceType !== "doctor_profile" && !consultationId) {
+  const selfDoctorResource = resourceType === "doctor_profile" || resourceType === "doctor_credential_metadata";
+  if (project === "doctor" && !selfDoctorResource && !consultationId) {
     throw new HttpError(400, "consultation_id is required for consultation-scoped Doctor resources.");
   }
-  if (resourceType === "doctor_profile" && (project !== "doctor" || (authProject !== "doctor" && authProject !== "admin") || consultationId)) {
-    throw new HttpError(400, "Doctor profile encryption is restricted to the owning Doctor session.");
+  if (selfDoctorResource && (project !== "doctor" || (authProject !== "doctor" && authProject !== "admin") || consultationId)) {
+    throw new HttpError(400, "Doctor-owned resources require a self-owned or separately approved Admin request.");
   }
   if (project === "patient" && authProject === "doctor" && !consultationId) {
     throw new HttpError(400, "Doctor access to a Patient Vault record requires an active consultation.");
@@ -581,7 +584,7 @@ async function registerEnvelope(
     }
     if (
       input.project === "doctor" &&
-      ["doctor_profile", "clinical_note", "prescription", "transcript_segment", "transcript_summary", "consultation_symptoms"].includes(input.resourceType)
+      ["doctor_profile", "doctor_credential_metadata", "clinical_note", "prescription", "transcript_segment", "transcript_summary", "consultation_symptoms"].includes(input.resourceType)
     ) {
       const finalized = await poolClient.query<{ finalized: boolean }>(
         "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid,$4::uuid) as finalized",
