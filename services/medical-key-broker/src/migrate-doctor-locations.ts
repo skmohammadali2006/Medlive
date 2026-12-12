@@ -148,7 +148,7 @@ async function readCandidateBatch(
       "or r.doctor_live_longitude is not null or r.doctor_live_accuracy_m is not null " +
       "or r.patient_location_updated_at is not null or r.doctor_location_updated_at is not null " +
       "or nullif(btrim(r.patient_locality),'') is not null " +
-      "or lower(btrim(coalesce(r.patient_display_name,'')))<>'patient' or r.live_location_encrypted=true) " +
+      "or lower(btrim(coalesce(r.patient_display_name,'Patient')))<>'patient' or r.live_location_encrypted=true) " +
       "and ($2::uuid is null or r.id>$2::uuid) " +
       "and not exists (select 1 from public.medical_encryption_envelopes e " +
       "where e.resource_type='consultation_location_state' and e.resource_id=r.id " +
