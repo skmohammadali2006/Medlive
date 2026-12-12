@@ -1270,6 +1270,15 @@ Deno.serve(async (req: Request) => {
         }
         if (credentialEncrypted) {
           key = `doctors/${participant.id}/credentials/${resourceId}/encrypted.bin`;
+          const pendingRows = await doctorRows("doctor_credentials", {
+            id: `eq.${resourceId}`,
+            doctor_id: `eq.${participant.id}`,
+            select: "id,storage_path",
+            limit: "1",
+          });
+          if (pendingRows?.[0]?.storage_path !== key) {
+            return response(404, { error: "The pending Doctor credential does not belong to this account." });
+          }
         } else if (metadataEncrypted) {
           const extension = mime === "application/pdf" ? "pdf" : mime === "image/png" ? "png" : "jpg";
           key = `doctors/${participant.id}/credentials/${resourceId}/credential.${extension}`;
@@ -1366,6 +1375,15 @@ Deno.serve(async (req: Request) => {
         if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
             key !== `doctors/${participant.id}/credentials/${resourceId}/encrypted.bin`) {
           return response(403, { error: "The encrypted credential object path does not match the requested resource." });
+        }
+        const pendingRows = await doctorRows("doctor_credentials", {
+          id: `eq.${resourceId}`,
+          doctor_id: `eq.${participant.id}`,
+          select: "id,storage_path",
+          limit: "1",
+        });
+        if (pendingRows?.[0]?.storage_path !== key) {
+          return response(404, { error: "The pending Doctor credential does not belong to this account." });
         }
       } else if (metadataEncrypted && kind === "doctor_credential") {
         const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
