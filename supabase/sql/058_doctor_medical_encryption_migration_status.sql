@@ -291,6 +291,19 @@ as $$
 
   union all
 
+  -- Historical patient display names/localities duplicated into consultation
+  -- rows must be anonymised or otherwise migrated before a clean status.
+  select
+    'consultation_request_demographics_legacy'::text,
+    count(*)::bigint,
+    0::bigint,
+    count(*)::bigint
+  from public.consultation_requests r
+  where lower(btrim(coalesce(r.patient_display_name, ''))) <> 'patient'
+     or nullif(btrim(r.patient_locality), '') is not null
+
+  union all
+
   select
     'doctor_signature'::text,
     count(*) filter (where p.signature_storage_path is not null)::bigint,
