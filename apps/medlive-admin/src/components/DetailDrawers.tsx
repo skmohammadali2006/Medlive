@@ -900,7 +900,7 @@ export function ConsultationDetailDrawer({
       `Specialty: ${String(cReq.specialty ?? "General Medicine")}`,
       `Created At: ${formatDateTime(String(cReq.created_at ?? ""))}`,
       `Patient: ${String(patientObj.full_name ?? "—")} (${String(patientObj.locality ?? "—")})`,
-      `Doctor: ${String(doctorObj.full_name ?? "—")} (Reg: ${String(doctorObj.registration_number ?? "—")})`,
+      `Doctor: ${String(doctorObj.full_name ?? "—")}`,
       ...(locationTelemetry.patient_live?.latitude != null && locationTelemetry.patient_live?.longitude != null
         ? [`Patient Live GPS: ${locationTelemetry.patient_live.latitude.toFixed(6)}, ${locationTelemetry.patient_live.longitude.toFixed(6)}`]
         : []),
