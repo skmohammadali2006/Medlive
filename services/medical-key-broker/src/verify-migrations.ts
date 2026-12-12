@@ -192,7 +192,6 @@ function verifyPlaintext(row: EnvelopeRow, plaintext: Buffer): void {
     "consultation_symptoms",
     "clinical_note",
     "prescription",
-    "consultation_message",
     "transcript_segment",
     "transcript_summary",
   ]);
