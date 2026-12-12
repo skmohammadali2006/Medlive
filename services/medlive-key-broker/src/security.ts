@@ -111,7 +111,6 @@ export function encryptionContext(scope: AccessScope): Record<string, string> {
     resource_type: scope.resource_type,
     resource_id: scope.resource_id,
     patient_id: scope.patient_id,
-    consultation_id: scope.consultation_id ?? "none",
   };
 }
 
