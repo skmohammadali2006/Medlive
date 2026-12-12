@@ -91,9 +91,10 @@ alter table public.medical_encryption_envelopes
 alter table public.medical_encryption_envelopes
   add constraint medical_encryption_envelopes_resource_type_check
   check (resource_type in (
-    'patient_health_vault_record','doctor_profile','doctor_credential_metadata','doctor_credential_file','consultation_symptoms','clinical_note',
-    'prescription','prescription_pdf','consultation_message',
-    'consultation_attachment','transcript_segment','transcript_summary'
+    'patient_health_vault_record','doctor_profile','doctor_credential_metadata','doctor_credential_file','doctor_signature',
+    'consultation_location','consultation_location_state','audio_call_location_state',
+    'consultation_symptoms','clinical_note','prescription','prescription_pdf',
+    'consultation_message','consultation_attachment','transcript_segment','transcript_summary'
   ));
 
 create unique index if not exists medical_encryption_envelopes_current_uidx
