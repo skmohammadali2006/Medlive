@@ -32,7 +32,7 @@ Parameters:
     NoEcho: true
   AllowedOrigins:
     Type: String
-    Default: "https://medlive.tech,https://admin.medlive.tech,https://medlive-admin-panel.pages.dev"
+    Description: Comma-separated exact browser origins for this environment. Do not use a wildcard.
 
 Globals:
   Function:
