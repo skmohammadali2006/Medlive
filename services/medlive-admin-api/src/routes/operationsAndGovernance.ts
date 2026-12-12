@@ -220,7 +220,7 @@ recordsRoutes.post("/access-requests", async (c) => {
   const reason = (body.reason ?? "").trim();
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-  const patientTypes = new Set(["patient_health_record", "carecore_ai_log"]);
+  const patientTypes = new Set(["patient_health_record", "carecore_ai_log", "patient_profile"]);
   const doctorTypes = new Set([
     "patient_health_vault_record",
     "clinical_note",
@@ -247,7 +247,17 @@ recordsRoutes.post("/access-requests", async (c) => {
 
   // Validate the exact patient/resource relationship before a request reaches
   // the approval queue. Never grant access using caller-supplied IDs alone.
-  if (targetProject === "patient" && resourceType === "patient_health_record") {
+  if (targetProject === "patient" && resourceType === "patient_profile") {
+    if (resourceId !== patientId) {
+      return c.json({ error: "A Patient profile resource ID must equal its owning patient ID." }, 400);
+    }
+    const rows = await ctx.clients.patient.select<{ id: string }>("patient_profiles", {
+      id: `eq.${resourceId}`,
+      select: "id",
+      limit: "1",
+    });
+    if (!rows[0]) return c.json({ error: "The Patient profile does not exist." }, 404);
+  } else if (targetProject === "patient" && resourceType === "patient_health_record") {
     const rows = await ctx.clients.patient.select<{ id: string }>("patient_health_records", {
       id: `eq.${resourceId}`,
       patient_id: `eq.${patientId}`,
@@ -528,7 +538,7 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     if (!approval || grant.requested_by === grant.approved_by || approval.approved_by !== grant.approved_by ||
         approval.action_key !== "records.view_restricted" ||
         approval.target_id !== grant.resource_id ||
-        approval.target_project !== (["patient_health_record", "carecore_ai_log"].includes(grant.resource_type) ? "patient" : "doctor")) {
+        approval.target_project !== (["patient_health_record", "carecore_ai_log", "patient_profile"].includes(grant.resource_type) ? "patient" : "doctor")) {
       throw new AuthorizationError(403, "The associated two-person approval is not executed or does not match this resource.");
     }
   }
@@ -539,7 +549,14 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
   let project: "patient" | "doctor" = "patient";
   let record: Record<string, unknown> | null = null;
 
-  if (grant.resource_type === "patient_health_record") {
+  if (grant.resource_type === "patient_profile") {
+    const rows = await ctx.clients.patient.select<Record<string, unknown>>("patient_profiles", {
+      id: idFilter,
+      select: "id,full_name,phone,date_of_birth,locality,preferred_language,profile_encrypted,created_at",
+      limit: "1",
+    });
+    record = rows[0] ?? null;
+  } else if (grant.resource_type === "patient_health_record") {
     const rows = await ctx.clients.patient.select<Record<string, unknown>>("patient_health_records", {
       id: idFilter,
       patient_id: patientFilter,
@@ -2862,7 +2879,7 @@ async function executeApprovedAction(
       const patientId = String(p.patient_id ?? "");
       const consultationId = p.consultation_id ? String(p.consultation_id) : null;
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const patientTypes = new Set(["patient_health_record", "carecore_ai_log"]);
+      const patientTypes = new Set(["patient_health_record", "carecore_ai_log", "patient_profile"]);
       const doctorTypes = new Set([
         "patient_health_vault_record", "clinical_note", "prescription",
         "prescription_pdf", "consultation_message", "transcript_segment", "transcript_summary",
@@ -2896,7 +2913,15 @@ async function executeApprovedAction(
 
       // Re-check patient/resource linkage at execution time. The record may
       // have been deleted or reassigned while waiting for approval.
-      if (expectedProject === "patient" && resourceType === "patient_health_record") {
+      if (expectedProject === "patient" && resourceType === "patient_profile") {
+        if (resourceId !== patientId) {
+          throw new AuthorizationError(400, "Patient profile resource ID must equal its owning patient ID.");
+        }
+        const rows = await ctx.clients.patient.select<{ id: string }>("patient_profiles", {
+          id: `eq.${resourceId}`, select: "id", limit: "1",
+        });
+        if (!rows[0]) throw new AuthorizationError(404, "The requested Patient profile no longer exists.");
+      } else if (expectedProject === "patient" && resourceType === "patient_health_record") {
         const rows = await ctx.clients.patient.select<{ id: string }>("patient_health_records", {
           id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
         });
