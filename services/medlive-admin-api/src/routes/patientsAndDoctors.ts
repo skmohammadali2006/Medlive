@@ -516,35 +516,16 @@ doctorRoutes.get("/:id", async (c) => {
   const canViewAudit = ctx.identity.effectivePermissions.includes("audit.view");
   const didEq = `eq.${doctorId}`;
   const includeRecords = c.req.query("unlock_records") === "true";
-  const reason = (c.req.query("reason") ?? "").trim();
-
-  let clinicalNotes: unknown[] = [];
-  let prescriptions: unknown[] = [];
   if (includeRecords) {
-    await enforcePermission(ctx, "records.view_restricted", {
-      action: "doctors.clinical_records_unlock",
-      moduleKey: "medical_records",
-      targetProject: "doctor",
-      targetId: doctorId,
-    });
-    if (reason.length < 5) {
-      return c.json({ error: "A documented clinical reason (>= 5 chars) is required to unlock clinical notes and prescriptions." }, 400);
-    }
-    [clinicalNotes, prescriptions] = await Promise.all([
-      doctor.select("clinical_notes", { doctor_id: didEq, order: "created_at.desc", limit: "150" }).catch(() => []),
-      doctor.select("prescriptions", { doctor_id: didEq, order: "created_at.desc", limit: "150" }).catch(() => []),
-    ]);
-    await recordAuditLog(ctx.clients, {
-      admin: ctx.identity.admin,
-      action: "doctors.clinical_records_viewed",
-      moduleKey: "medical_records",
-      targetProject: "doctor",
-      targetId: doctorId,
-      reason,
-      ipAddress: ctx.ipAddress,
-      result: "success",
-    });
+    return c.json({
+      error: "Bulk clinical-record access is disabled. Request a two-person grant for one exact medical resource.",
+    }, 403);
   }
+
+  // Clinical notes and prescriptions are exposed only through the exact-resource
+  // medical access grant flow, never as a doctor-wide batch.
+  const clinicalNotes: unknown[] = [];
+  const prescriptions: unknown[] = [];
 
   const [
     authUser,
