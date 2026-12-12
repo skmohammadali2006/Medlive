@@ -153,7 +153,57 @@ as $$
         and e.is_current = true
     ))::bigint
   from public.consultation_transcript_summaries s
-  join public.consultation_requests r on r.id = s.consultation_id;
+  join public.consultation_requests r on r.id = s.consultation_id
+
+  union all
+
+  select
+    'doctor_profile'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_profile'
+        and e.resource_id = p.id
+        and e.patient_id = p.id
+        and e.doctor_id = p.id
+        and e.consultation_id is null
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_profile'
+        and e.resource_id = p.id
+        and e.patient_id = p.id
+        and e.doctor_id = p.id
+        and e.consultation_id is null
+        and e.is_current = true
+    ))::bigint
+  from public.doctor_profiles p
+
+  union all
+
+  select
+    'doctor_credential_metadata'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_credential_metadata'
+        and e.resource_id = c.id
+        and e.patient_id = c.doctor_id
+        and e.doctor_id = c.doctor_id
+        and e.consultation_id is null
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_credential_metadata'
+        and e.resource_id = c.id
+        and e.patient_id = c.doctor_id
+        and e.doctor_id = c.doctor_id
+        and e.consultation_id is null
+        and e.is_current = true
+    ))::bigint
+  from public.doctor_credentials c;
 $$;
 
 revoke all on function public.medlive_medical_encryption_migration_status() from public, anon, authenticated;
