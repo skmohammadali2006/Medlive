@@ -117,8 +117,33 @@ class HttpError extends Error {
 const env = process.env as BrokerEnv;
 const region = env.AWS_REGION?.trim() || "";
 if (!region) throw new Error("AWS_REGION must be supplied by the Lambda runtime.");
-const kms = new KMSClient({ region });
+// Patient and Doctor data live in different Supabase regions. Resolve each KMS
+// client from that project's key ARN instead of forcing both keys into the
+// Lambda region. The database secret remains in the Lambda region.
+const kmsClients = new Map<string, KMSClient>();
 const secrets = new SecretsManagerClient({ region });
+
+function kmsClientForKeyArn(arn: string): KMSClient {
+  const parts = arn.split(":");
+  const keyRegion = parts[3] ?? "";
+  if (
+    parts.length !== 6 ||
+    parts[0] !== "arn" ||
+    !["aws", "aws-us-gov", "aws-cn"].includes(parts[1] ?? "") ||
+    parts[2] !== "kms" ||
+    !/^[a-z0-9-]+$/.test(keyRegion) ||
+    !/^\d{12}$/.test(parts[4] ?? "") ||
+    !/^key\/[a-z0-9-]+$/i.test(parts[5] ?? "")
+  ) {
+    throw new Error("KMS key configuration must be a full regional key ARN.");
+  }
+  let client = kmsClients.get(keyRegion);
+  if (!client) {
+    client = new KMSClient({ region: keyRegion });
+    kmsClients.set(keyRegion, client);
+  }
+  return client;
+}
 const pools = new Map<Project | "admin", Pool>();
 let secretCache: DatabaseSecrets | null = null;
 let secretLoad: Promise<DatabaseSecrets> | null = null;
@@ -313,10 +338,9 @@ function kmsKeyArn(project: Project): string {
     project === "patient" ? env.PATIENT_KMS_KEY_ARN : env.DOCTOR_KMS_KEY_ARN,
     project.toUpperCase() + "_KMS_KEY_ARN",
   );
-  assertArnRegion(arn, "kms", project.toUpperCase() + "_KMS_KEY_ARN");
-  if (!arn.split(":").slice(5).join(":").startsWith("key/")) {
-    throw new Error(project.toUpperCase() + "_KMS_KEY_ARN must identify a key ARN, not an alias.");
-  }
+  // KMS is regional. The ARN determines which regional endpoint serves this
+  // project's key, allowing Patient and Doctor residency regions to differ.
+  kmsClientForKeyArn(arn);
   return arn;
 }
 
@@ -428,7 +452,7 @@ async function writeAdminAudit(
 
 async function generateDataKey(input: ReturnType<typeof validateRequest>) {
   const keyId = kmsKeyArn(input.project);
-  const result = await kms.send(new GenerateDataKeyCommand({
+  const result = await kmsClientForKeyArn(keyId).send(new GenerateDataKeyCommand({
     KeyId: keyId,
     KeySpec: "AES_256",
     EncryptionContext: kmsContext(input),
@@ -449,7 +473,7 @@ async function unwrapDataKey(
   input: ReturnType<typeof validateRequest>,
 ): Promise<string> {
   const keyId = kmsKeyArn(input.project);
-  const result = await kms.send(new DecryptCommand({
+  const result = await kmsClientForKeyArn(keyId).send(new DecryptCommand({
     KeyId: keyId,
     CiphertextBlob: wrapped,
     EncryptionContext: kmsContext(input),
@@ -466,8 +490,9 @@ async function verifyWrappedDataKey(
   wrapped: Buffer,
   input: ReturnType<typeof validateRequest>,
 ): Promise<void> {
-  const result = await kms.send(new DecryptCommand({
-    KeyId: kmsKeyArn(input.project),
+  const keyArn = kmsKeyArn(input.project);
+  const result = await kmsClientForKeyArn(keyArn).send(new DecryptCommand({
+    KeyId: keyArn,
     CiphertextBlob: wrapped,
     EncryptionContext: kmsContext(input),
   }));
