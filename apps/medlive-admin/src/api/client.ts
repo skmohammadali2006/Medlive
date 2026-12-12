@@ -1,7 +1,9 @@
 const API_BASE = (import.meta.env.VITE_ADMIN_API_BASE_URL?.trim() || "").replace(/\/+$/, "");
 const SUPABASE_URL = (import.meta.env.VITE_ADMIN_SUPABASE_URL ?? "").replace(/\/+$/, "");
 const SUPABASE_ANON_KEY = import.meta.env.VITE_ADMIN_SUPABASE_ANON_KEY ?? "";
-const MEDICAL_KEY_BROKER_URL = (import.meta.env.VITE_MEDLIVE_KEY_BROKER_URL ?? "").replace(/\/+$/, "");
+const MEDICAL_KEY_BROKER_URL = (import.meta.env.VITE_MEDLIVE_KEY_BROKER_URL ?? "").trim().split("/").filter(Boolean).length
+  ? (import.meta.env.VITE_MEDLIVE_KEY_BROKER_URL ?? "").trim().replace(/\/$/, "")
+  : "";
 const SESSION_KEY = "medlive_admin_auth_session";
 const LEGACY_SESSION_KEY = SESSION_KEY;
 
