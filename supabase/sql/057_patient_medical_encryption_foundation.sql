@@ -46,6 +46,27 @@ create unique index if not exists medical_encryption_envelopes_current_uidx
 create index if not exists medical_encryption_envelopes_patient_idx
   on public.medical_encryption_envelopes(patient_id, created_at desc);
 
+-- Remove orphaned key envelopes when a patient deletes their Health Vault item.
+create or replace function public.delete_patient_health_record_envelope()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+begin
+  delete from public.medical_encryption_envelopes
+  where resource_type = 'patient_health_record'
+    and resource_id = old.id
+    and patient_id = old.patient_id;
+  return old;
+end;
+$;
+
+drop trigger if exists patient_health_record_envelope_cleanup on public.patient_health_records;
+create trigger patient_health_record_envelope_cleanup
+  before delete on public.patient_health_records
+  for each row execute function public.delete_patient_health_record_envelope();
+
 alter table public.medical_encryption_envelopes enable row level security;
 revoke all on public.medical_encryption_envelopes from public, anon, authenticated, service_role;
 grant select, insert on public.medical_encryption_envelopes to medlive_key_broker;
