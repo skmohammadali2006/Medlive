@@ -2262,40 +2262,66 @@ Deno.serve(async (req: Request) => {
       }
 
       let key = "";
-      let priorPrescriptionPatientId: string | null = null;
-      let priorPrescriptionConsultationId: string | null = null;
+      let fileEncrypted = false;
+      let priorPrescriptionPatientId: string | null = patientId;
+      let priorPrescriptionConsultationId: string | null = consultationId;
       if (kind === "patient_vault") {
-        if (storagePathArg && isPatientVaultObjectKey(storagePathArg, patientId)) {
-          key = storagePathArg;
-        } else if (/^[0-9a-f-]{36}$/i.test(itemId)) {
-          const indexed = await doctorRows("patient_health_vault_index", {
-            id: `eq.${itemId}`,
-            patient_id: `eq.${patientId}`,
-            select: "storage_path",
-            limit: "1",
-          }).catch(() => []);
-          const indexedKey = typeof indexed?.[0]?.storage_path === "string"
-            ? indexed[0].storage_path
-            : "";
-          if (isPatientVaultObjectKey(indexedKey, patientId)) {
-            key = indexedKey;
+        let record: Record<string, unknown> | null = null;
+        if (/^[0-9a-f-]{36}$/i.test(itemId)) {
+          const remoteRows = await patientAdminRows(
+            `patient_health_records?id=eq.${encodeURIComponent(itemId)}&patient_id=eq.${encodeURIComponent(patientId)}&select=id,storage_path,file_encrypted&limit=1`,
+          ).catch(() => []);
+          record = Array.isArray(remoteRows) && remoteRows[0]
+            ? remoteRows[0]
+            : null;
+          if (!record) {
+            const indexed = await doctorRows("patient_health_vault_index", {
+              id: `eq.${itemId}`,
+              patient_id: `eq.${patientId}`,
+              select: "id,storage_path,file_encrypted",
+              limit: "1",
+            }).catch(() => []);
+            record = indexed?.[0] ?? null;
           }
+        }
+
+        if (record) {
+          const recordedPath = typeof record.storage_path === "string" ? record.storage_path : "";
+          if (!isPatientVaultObjectKey(recordedPath, patientId)) {
+            return response(409, { error: "The Patient Health Vault record has an invalid storage reference." });
+          }
+          if (storagePathArg && storagePathArg !== recordedPath) {
+            return response(403, { error: "The requested Patient file path does not match its owner record." });
+          }
+          key = recordedPath;
+          fileEncrypted = record.file_encrypted === true;
+        } else if (
+          storagePathArg &&
+          isPatientVaultObjectKey(storagePathArg, patientId) &&
+          !storagePathArg.endsWith("/encrypted.bin")
+        ) {
+          // R2-only legacy listing entries have no database row or envelope.
+          key = storagePathArg;
+        } else {
+          return response(404, { error: "Patient Health Vault file metadata could not be verified." });
         }
       } else if (kind === "prior_prescription") {
         const rxRows = await doctorRows("prescriptions", {
           id: `eq.${itemId}`,
           patient_id: `eq.${patientId}`,
           status: "eq.signed",
-          select: "id,consultation_id,patient_id,status,pdf_storage_path",
+          select: "id,consultation_id,patient_id,status,pdf_storage_path,pdf_encrypted",
           limit: "1",
         });
-        key = rxRows?.[0]?.status === "signed" ? rxRows[0].pdf_storage_path ?? "" : "";
-        priorPrescriptionPatientId = rxRows?.[0]?.patient_id ? String(rxRows[0].patient_id) : null;
-        priorPrescriptionConsultationId = rxRows?.[0]?.consultation_id ? String(rxRows[0].consultation_id) : null;
+        const prescription = rxRows?.[0];
+        key = prescription?.status === "signed" ? prescription.pdf_storage_path ?? "" : "";
+        fileEncrypted = prescription?.pdf_encrypted === true;
+        priorPrescriptionPatientId = prescription?.patient_id ? String(prescription.patient_id) : null;
+        priorPrescriptionConsultationId = prescription?.consultation_id ? String(prescription.consultation_id) : null;
       } else if (kind === "prior_attachment") {
         const msgRows = await doctorRows("consultation_messages", {
           id: `eq.${itemId}`,
-          select: "id,consultation_id,storage_path",
+          select: "id,consultation_id,storage_path,attachment_encrypted",
           limit: "1",
         });
         const msg = msgRows?.[0];
@@ -2307,13 +2333,20 @@ Deno.serve(async (req: Request) => {
           limit: "1",
         });
         if (!ownerRows?.[0]) return response(403, { error: "Attachment does not belong to this patient." });
-        key = msg.storage_path ?? "";
+        key = typeof msg.storage_path === "string" ? msg.storage_path : "";
+        fileEncrypted = msg.attachment_encrypted === true;
+        priorPrescriptionPatientId = patientId;
+        priorPrescriptionConsultationId = String(msg.consultation_id);
+        if (fileEncrypted && key !== `consultations/${msg.consultation_id}/attachments/${itemId}/encrypted.bin`) {
+          return response(409, { error: "The encrypted attachment path does not match its resource ID." });
+        }
       }
 
       if (!key) return response(404, { error: "File record not found." });
       return response(200, {
         download_url: await signGet(r2, key),
         expires_in: 300,
+        file_encrypted: fileEncrypted,
         patient_id: priorPrescriptionPatientId,
         consultation_id: priorPrescriptionConsultationId,
       });
