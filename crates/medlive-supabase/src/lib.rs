@@ -1692,6 +1692,11 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &PatientProfileInput,
     ) -> Result<(AuthSession, PatientProfile), SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "The independent medical key broker is required for secure Patient profile fields.".into(),
+            ));
+        }
         let valid_session = self.refresh_if_expiring(session).await?;
         let response = self.authenticated_headers(
             self.http.post(self.rest_url("patient_profiles"))
@@ -1705,9 +1710,6 @@ impl SupabaseClient {
         .json(&ProfileUpsert {
             id: &valid_session.user.id,
             full_name: &input.full_name,
-            phone: &input.phone,
-            date_of_birth: &input.date_of_birth,
-            locality: &input.locality,
             preferred_language: &input.preferred_language,
         })
         .send()
@@ -1715,12 +1717,58 @@ impl SupabaseClient {
         .map_err(|_| SupabaseError::Network)?;
 
         let mut profiles: Vec<PatientProfile> = Self::read_json(response).await?;
-        let profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
-        Ok((valid_session, profile))
+        let mut profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
+
+        let scope = json!({
+            "project": "patient",
+            "auth_project": "patient",
+            "resource_type": "patient_profile",
+            "resource_id": valid_session.user.id,
+            "patient_id": valid_session.user.id,
+            "purpose": "profile_management",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+            &valid_session,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let payload = json!({
+            "phone": input.phone,
+            "date_of_birth": input.date_of_birth,
+            "locality": input.locality,
+        });
+        let plaintext = serde_json::to_vec(&payload).map_err(|_| SupabaseError::InvalidResponse)?;
+        let aad = resource_aad("patient", "patient_profile", &valid_session.user.id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "patient",
+                "auth_project": "patient",
+                "resource_type": "patient_profile",
+                "resource_id": valid_session.user.id,
+                "patient_id": valid_session.user.id,
+                "purpose": "profile_management",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+
+        profile.phone = input.phone.clone();
+        profile.date_of_birth = input.date_of_birth.clone();
+        profile.locality = input.locality.clone();
+        Ok((registered_session, profile))
     }
-
-
-
 
     /// Refuses legacy text-only service areas. Nearby matching requires validated coordinates.
     pub async fn add_doctor_service_area(
