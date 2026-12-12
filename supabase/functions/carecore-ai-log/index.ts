@@ -24,6 +24,12 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
 function decodeBase64(value: string): Uint8Array {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
@@ -84,7 +90,7 @@ async function persistEncryptedCareCoreLog(
   if (rawKey.length !== 32) throw new Error("The medical data key has an invalid size.");
   let cryptoKey: CryptoKey;
   try {
-    cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["encrypt"]);
+    cryptoKey = await crypto.subtle.importKey("raw", toArrayBuffer(rawKey), { name: "AES-GCM" }, false, ["encrypt"]);
   } finally {
     rawKey.fill(0);
   }
@@ -96,9 +102,9 @@ async function persistEncryptedCareCoreLog(
     ai_response: responseText,
   }));
   const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 },
+    { name: "AES-GCM", iv: toArrayBuffer(nonce), additionalData: toArrayBuffer(aad), tagLength: 128 },
     cryptoKey,
-    plaintext,
+    toArrayBuffer(plaintext),
   );
   plaintext.fill(0);
 
