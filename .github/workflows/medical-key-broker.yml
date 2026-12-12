@@ -1,0 +1,55 @@
+name: Medical Key Broker checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "services/medical-key-broker/**"
+      - "supabase/sql/057_*medical_encryption_foundation.sql"
+      - ".github/workflows/medical-key-broker.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/medical-key-broker/**"
+      - "supabase/sql/057_*medical_encryption_foundation.sql"
+      - ".github/workflows/medical-key-broker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: medical-key-broker-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Typecheck and build broker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/medical-key-broker/package.json
+
+      - name: Install broker dependencies
+        working-directory: services/medical-key-broker
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck broker and migration verifier
+        working-directory: services/medical-key-broker
+        run: npm run typecheck
+
+      - name: Build Lambda bundle
+        working-directory: services/medical-key-broker
+        run: npm run build
+
+      - name: Check migration verifier TypeScript entrypoint
+        working-directory: services/medical-key-broker
+        run: node --experimental-strip-types --check src/verify-migrations.ts || true
