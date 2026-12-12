@@ -1,15 +1,22 @@
 -- Apply ONLY to the Medlive Admin Control Plane Supabase project.
--- Clinical administrator access is deny-by-default and time-limited.
--- The requester and approver must be different active admin users.
+-- Clinical administrator access is deny-by-default, resource-scoped, time-limited
+-- and must be requested and approved by two different active administrators.
 
 do $$
 begin
   if not exists (select 1 from pg_roles where rolname = 'medlive_key_broker') then
     create role medlive_key_broker
-      nologin nosuperuser nocreatedb nocreat role noreplication nobypassrls;
+      nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
   end if;
 end;
 $$;
+
+-- Promote the existing restricted-record permission to dual approval + fresh MFA.
+update public.admin_permissions
+set requires_two_person_approval = true,
+    requires_fresh_mfa = true,
+    description = 'Request resource-scoped clinical record access, requiring separate approval and fresh MFA'
+where permission_key = 'records.view_restricted';
 
 create table if not exists public.admin_medical_access_grants (
   id uuid primary key default gen_random_uuid(),
@@ -52,7 +59,6 @@ create policy admin_medical_access_grants_key_broker_read
   on public.admin_medical_access_grants for select to medlive_key_broker
   using (true);
 
--- Record that a privileged decryption was attempted without copying any PHI.
 create table if not exists public.admin_medical_access_audit (
   id uuid primary key default gen_random_uuid(),
   grant_id uuid references public.admin_medical_access_grants(id),
@@ -95,7 +101,8 @@ create trigger admin_medical_access_audit_immutable
   before update or delete on public.admin_medical_access_audit
   for each row execute function public.prevent_admin_medical_audit_mutation();
 
--- Only approved requests for the exact patient/resource are valid.
+-- Return a grant only when the matching approval is executed, both admins are
+-- active, neither identity is self-approved, and both have clinical authority.
 create or replace function public.medlive_admin_has_medical_grant(
   p_admin_user_id uuid,
   p_patient_id uuid,
@@ -110,8 +117,19 @@ set search_path = public, pg_temp
 as $$
   select g.id
   from public.admin_medical_access_grants g
-  join public.admin_users requester on requester.id = g.requested_by and requester.status = 'active'
-  join public.admin_users approver on approver.id = g.approved_by and approver.status = 'active'
+  join public.admin_approval_requests ar
+    on ar.id = g.approval_request_id
+   and ar.status = 'executed'
+   and ar.action_key = 'records.medical_access'
+   and ar.requested_by = g.requested_by
+   and ar.approved_by = g.approved_by
+  join public.admin_users requester
+    on requester.id = g.requested_by
+   and requester.status = 'active'
+   and requester.role_key in ('clinical_admin','owner_root')
+  join public.admin_users approver
+    on approver.id = g.approved_by
+   and approver.status = 'active'
   where g.requested_by = p_admin_user_id
     and g.patient_id = p_patient_id
     and g.resource_type = p_resource_type
@@ -121,6 +139,14 @@ as $$
     and g.expires_at > now()
     and g.revoked_at is null
     and g.requested_by <> g.approved_by
+    and (
+      approver.role_key = 'owner_root'
+      or exists (
+        select 1 from public.admin_role_permissions rp
+        where rp.role_key = approver.role_key
+          and rp.permission_key = 'records.view_restricted'
+      )
+    )
   order by g.created_at desc
   limit 1;
 $$;
