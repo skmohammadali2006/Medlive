@@ -146,9 +146,6 @@ pub struct PatientProfileInput {
 struct ProfileUpsert<'a> {
     id: &'a str,
     full_name: &'a str,
-    phone: &'a Option<String>,
-    date_of_birth: &'a Option<String>,
-    locality: &'a Option<String>,
     preferred_language: &'a str,
 }
 
