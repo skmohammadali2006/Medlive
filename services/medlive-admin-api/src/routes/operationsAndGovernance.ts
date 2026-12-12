@@ -642,6 +642,19 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     result: "success",
   });
 
+  // This route requires fresh MFA. Mint a one-time 60-second challenge
+  // so the browser can contact the key broker directly without sending the
+  // plaintext DEK through this Cloudflare Worker.
+  const mfaChallengeId = crypto.randomUUID();
+  const challengeExpiresAt = new Date(Date.now() + 60_000).toISOString();
+  await ctx.clients.admin.insert("admin_medical_decrypt_challenges", {
+    id: mfaChallengeId,
+    grant_id: grant.id,
+    admin_user_id: ctx.identity.admin.id,
+    request_id: c.req.header("x-request-id") ?? null,
+    expires_at: challengeExpiresAt,
+  });
+
   return c.json({
     grant_id: grant.id,
     expires_at: grant.expires_at,
@@ -649,6 +662,8 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     consultation_id: grant.consultation_id,
     reason: grant.reason,
     resource_type: grant.resource_type,
+    mfa_challenge_id: mfaChallengeId,
+    challenge_expires_at: challengeExpiresAt,
     resource: record,
   });
 });
