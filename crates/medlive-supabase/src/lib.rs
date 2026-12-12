@@ -1934,31 +1934,76 @@ impl SupabaseClient {
             return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG file smaller than 20 MB.".into()));
         }
 
-        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+        // Allocate a stable resource ID before encryption. The same ID is
+        // authenticated by AES-GCM, recorded in the envelope and inserted into
+        // patient_health_records by the R2 completion endpoint.
+        let record_id = uuid::Uuid::new_v4().to_string();
+        let patient_id = session.user.id.clone();
+        let scope = json!({
+            "project": "patient",
+            "auth_project": "patient",
+            "resource_type": "patient_health_record",
+            "resource_id": record_id,
+            "patient_id": patient_id,
+            "consultation_id": null,
+            "purpose": "patient_vault_upload",
+        });
+        let (valid_session, key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
             session,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        let aad = resource_aad("patient", "patient_health_record", &record_id);
+        let encrypted = encrypt_with_data_key(&data_key, &input.bytes, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        let ciphertext_bytes = BASE64.decode(&encrypted.ciphertext)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        if ciphertext_bytes.len() != input.bytes.len() + 16 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_digest = Self::sha256_hex(&ciphertext_bytes);
+
+        let (upload_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            &valid_session,
             doctor_project_url,
             doctor_publishable_key,
             json!({
                 "action": "prepare-upload",
                 "kind": "patient_record",
+                "encrypted": true,
+                "resource_id": record_id,
                 "file_name": safe_storage_filename(&input.file_name),
-                "file_size": input.bytes.len(),
+                "file_size": ciphertext_bytes.len(),
                 "mime_type": input.mime_type,
             }),
         ).await?;
-        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
-            return Err(SupabaseError::Api("The storage service rejected this file type or size.".into()));
+        if !ticket.encrypted
+            || ticket.content_type != "application/octet-stream"
+            || ticket.media_content_type != input.mime_type
+            || ciphertext_bytes.len() as u64 > ticket.max_bytes
+        {
+            return Err(SupabaseError::Api("The private storage service rejected this encrypted upload.".into()));
         }
 
-        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
+        self.upload_r2_object(
+            &ticket.upload_url,
+            &ticket.content_type,
+            ciphertext_bytes.clone(),
+        ).await?;
 
-        let (updated_session, result): (AuthSession, R2PatientRecordEnvelope) = self.call_r2(
-            &valid_session,
+        let (completed_session, result): (AuthSession, R2PatientRecordEnvelope) = self.call_r2(
+            &upload_session,
             doctor_project_url,
             doctor_publishable_key,
             json!({
                 "action": "complete-upload",
                 "kind": "patient_record",
+                "encrypted": true,
+                "resource_id": record_id,
                 "object_key": ticket.object_key,
                 "mime_type": input.mime_type,
                 "title": title,
@@ -1966,7 +2011,41 @@ impl SupabaseClient {
                 "recorded_on": input.recorded_on,
             }),
         ).await?;
-        Ok((updated_session, result.record))
+
+        // The wrapped DEK and object pointer are committed only after the
+        // encrypted object and its owner-bound metadata record exist.
+        let register_result: Result<(AuthSession, Value), SupabaseError> = self.call_key_broker(
+            &completed_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "patient",
+                "auth_project": "patient",
+                "resource_type": "patient_health_record",
+                "resource_id": record_id,
+                "patient_id": patient_id,
+                "consultation_id": null,
+                "purpose": "patient_vault_upload",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "storage_path": ticket.object_key,
+                "ciphertext_sha256": ciphertext_digest,
+                "content_type": input.mime_type,
+            }),
+        ).await;
+        match register_result {
+            Ok((registered_session, _)) => Ok((registered_session, result.record)),
+            Err(error) => {
+                // Do not leave a newly uploaded document visible without its
+                // key envelope. The R2 endpoint also removes the object.
+                let _ = self.call_r2::<Value>(
+                    &completed_session,
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    json!({"action": "delete-patient-record", "id": record_id}),
+                ).await;
+                Err(error)
+            }
+        }
     }
 
     pub async fn signed_patient_health_record_url(
@@ -1976,13 +2055,71 @@ impl SupabaseClient {
         doctor_publishable_key: &str,
         record_id: &str,
     ) -> Result<(AuthSession, String), SupabaseError> {
+        let valid_id = record_id.trim();
+        if valid_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
         let (valid_session, result): (AuthSession, R2UrlEnvelope) = self.call_r2(
             session,
             doctor_project_url,
             doctor_publishable_key,
-            json!({"action": "download-url", "kind": "patient_record", "id": record_id}),
+            json!({"action": "download-url", "kind": "patient_record", "id": valid_id}),
         ).await?;
-        Ok((valid_session, result.download_url))
+
+        let scope = json!({
+            "project": "patient",
+            "auth_project": "patient",
+            "resource_type": "patient_health_record",
+            "resource_id": valid_id,
+            "patient_id": valid_session.user.id,
+            "consultation_id": null,
+            "purpose": "patient_vault_view",
+        });
+        let (unwrapped_session, envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+            &valid_session,
+            "/v1/data-keys/unwrap",
+            scope,
+        ).await {
+            Ok(value) => value,
+            // Existing pre-encryption documents remain readable during the
+            // migration window. New encrypted uploads always register a key
+            // envelope before this method returns successfully.
+            Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                return Ok((valid_session, result.download_url));
+            }
+            Err(error) => return Err(error),
+        };
+
+        if envelope.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let encrypted_bytes = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+            BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
+        } else {
+            self.download_r2_object(&result.download_url, 20 * 1024 * 1024 + 16).await?
+        };
+        if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref() {
+            if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
+                return Err(SupabaseError::Api("The encrypted medical document failed its integrity check.".into()));
+            }
+        }
+        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        let envelope_for_decrypt = EncryptedEnvelope {
+            version: 1,
+            algorithm: envelope.algorithm,
+            nonce: envelope.nonce_b64,
+            ciphertext: BASE64.encode(&encrypted_bytes),
+        };
+        let aad = resource_aad("patient", "patient_health_record", valid_id);
+        let plaintext = decrypt_with_data_key(&data_key, &envelope_for_decrypt, &aad)
+            .map_err(|_| SupabaseError::Api("The medical document could not be authenticated or decrypted.".into()))?;
+        let content_type = match envelope.content_type.as_deref() {
+            Some("image/jpeg") => "image/jpeg",
+            Some("image/png") => "image/png",
+            _ => "application/pdf",
+        };
+        let data_url = format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..]));
+        Ok((unwrapped_session, data_url))
     }
 
     pub async fn delete_patient_health_record(
