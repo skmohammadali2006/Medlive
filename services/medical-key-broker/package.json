@@ -3,8 +3,13 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "engines": { "node": ">=22" },
-  "scripts": { "typecheck": "tsc --noEmit" },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/index.mjs --packages=external"
+  },
   "dependencies": {
     "@aws-sdk/client-kms": "^3.750.0",
     "@aws-sdk/client-secrets-manager": "^3.750.0",
@@ -14,6 +19,7 @@
     "@types/aws-lambda": "^8.10.147",
     "@types/node": "^22.10.2",
     "@types/pg": "^8.11.10",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "esbuild": "^0.25.0"
   }
 }
