@@ -66,8 +66,8 @@ In the AWS Console:
 1. Select the security AWS account and the intended Region.
 2. Open **Key Management Service (KMS) → Customer managed keys → Create key**.
 3. Select **Symmetric** for Key type and **Encrypt and decrypt** for Key usage.
-4. Create the first key with alias `alias/medlive/patient-data` and description `Medlive Patient data encryption key`.
-5. Create the second key the same way, with alias `alias/medlive/doctor-data` and description `Medlive Doctor data encryption key`.
+4. Create the first key with alias `alias/medlive/staging/patient-data` and description `Medlive Patient data encryption key`.
+5. Create the second key the same way, with alias `alias/medlive/staging/doctor-data` and description `Medlive Doctor data encryption key`.
 6. Keep the key material origin as **AWS KMS**. Do not import your own key material.
 7. Enable automatic key rotation for both keys. Keep the keys enabled. Set deletion protection by retaining the keys and never schedule deletion during the migration or retention period.
 8. Give key administration only to the named security administrators. Do not add Cloudflare, Supabase, application users, or the Lambda function as key administrators.
@@ -114,15 +114,16 @@ When SAM prompts for parameters, use the following mapping:
 
 | SAM parameter | Value to supply |
 |---|---|
-| `PatientKmsKeyArn` | Full ARN of `alias/medlive/patient-data` |
-| `DoctorKmsKeyArn` | Full ARN of `alias/medlive/doctor-data` |
-| `DatabaseSecretArn` | ARN of `medlive/medical-key-broker/prod/database-connections` |
-| `PatientSupabaseUrl` | Patient project URL, `https://psfbuzkgbvusqmiogrmt.supabase.co` |
-| `PatientSupabasePublishableKey` | Patient project's publishable key |
-| `DoctorSupabaseUrl` | Doctor project URL, `https://tmnweivuerlpjypoddsd.supabase.co` |
-| `DoctorSupabasePublishableKey` | Doctor project's publishable key |
-| `AdminSupabaseUrl` | Admin Control Plane project URL, `https://othheawauygfwsdghyph.supabase.co` |
-| `AdminSupabasePublishableKey` | Admin Control Plane project's publishable key |
+| `Environment` | `staging` |
+| `PatientKmsKeyArn` | Full ARN of `alias/medlive/staging/patient-data` |
+| `DoctorKmsKeyArn` | Full ARN of `alias/medlive/staging/doctor-data` |
+| `DatabaseSecretArn` | ARN of `medlive/medical-key-broker/staging/database-connections` |
+| `PatientSupabaseUrl` | Patient development branch URL from that branch's Settings/API page |
+| `PatientSupabasePublishableKey` | Patient development branch publishable key |
+| `DoctorSupabaseUrl` | Doctor development branch URL from that branch's Settings/API page |
+| `DoctorSupabasePublishableKey` | Doctor development branch publishable key |
+| `AdminSupabaseUrl` | Admin development branch URL from that branch's Settings/API page |
+| `AdminSupabasePublishableKey` | Admin development branch publishable key |
 | `AllowedOrigins` | Exact browser origins that call the broker, comma-separated. Include the real Admin origin, not a guessed domain. |
 
 For the first deployment, use stack name `medlive-medical-key-broker-staging` and the `Environment=staging` parameter. The template creates a matching staging API stage and Lambda function name. Test it before creating or switching production resources. Keep SAM's configuration file private if it stores parameter values. Do not save database passwords, AWS access keys, secret values or plaintext data keys in a SAM config file.
