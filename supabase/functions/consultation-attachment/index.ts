@@ -3,6 +3,12 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 const PATIENT_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
 const PATIENT_PUBLISHABLE_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
 const DOCTOR_PUBLISHABLE_KEY = "sb_publishable_1ziIYspoY0SIm44ka4MkEw_7XcrRh-J";
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -137,7 +143,7 @@ Deno.serve(async (req: Request) => {
       "x-upsert": "false",
       "cache-control": "max-age=0",
     },
-    body: bytes,
+    body: toArrayBuffer(bytes),
   });
   if (!uploadResponse.ok) return reply(502, { error: "The attachment could not be uploaded." });
 
