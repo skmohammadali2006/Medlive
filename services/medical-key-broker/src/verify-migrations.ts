@@ -37,6 +37,13 @@ interface VerifiedPayload {
   failureCode: FailureCode | null;
 }
 
+interface MigrationStatusRow {
+  resource_type: string;
+  total_records: string;
+  encrypted_records: string;
+  legacy_records: string;
+}
+
 class VerificationFailure extends Error {
   constructor(readonly code: FailureCode) {
     super(code);
@@ -300,8 +307,18 @@ async function main(): Promise<void> {
   let total = 0;
   let verified = 0;
   let failed = 0;
+  let inventory: MigrationStatusRow[] = [];
+  let legacyRecords = 0n;
 
   try {
+    const inventoryResult = await pool.query<MigrationStatusRow>(
+      `select resource_type, total_records::text, encrypted_records::text, legacy_records::text
+       from public.medlive_medical_encryption_migration_status()
+       order by resource_type`,
+    );
+    inventory = inventoryResult.rows;
+    legacyRecords = inventory.reduce((sum, row) => sum + BigInt(row.legacy_records), 0n);
+
     for (;;) {
       const page = await pool.query<EnvelopeRow>(
         `select
@@ -348,9 +365,16 @@ async function main(): Promise<void> {
     s3?.destroy();
   }
 
-  // Counts only. No clinical text, filenames, IDs, key material or URLs are printed.
-  process.stdout.write(JSON.stringify({ project, total, verified, failed }) + "\n");
-  if (failed > 0) process.exitCode = 1;
+  // Aggregate inventory only. No clinical text, filenames, IDs, key material or URLs are printed.
+  process.stdout.write(JSON.stringify({
+    project,
+    inventory,
+    envelopes_scanned: total,
+    verified,
+    failed,
+    remaining_legacy_records: legacyRecords.toString(),
+  }) + "\\n");
+  if (failed > 0 || legacyRecords > 0n) process.exitCode = 1;
 }
 
 main().catch((error: unknown) => {
