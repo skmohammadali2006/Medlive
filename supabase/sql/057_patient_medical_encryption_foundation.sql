@@ -52,7 +52,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 begin
   delete from public.medical_encryption_envelopes
   where resource_type = 'patient_health_record'
@@ -60,8 +60,7 @@ begin
     and patient_id = old.patient_id;
   return old;
 end;
-$;
-
+$$;
 drop trigger if exists patient_health_record_envelope_cleanup on public.patient_health_records;
 create trigger patient_health_record_envelope_cleanup
   before delete on public.patient_health_records
