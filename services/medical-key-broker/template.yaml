@@ -129,3 +129,6 @@ Outputs:
   KeyBrokerBaseUrl:
     Description: Base URL for the Medlive medical key broker
     Value: !Sub "https://${MedliveMedicalKeyBrokerApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  BrokerExecutionRoleArn:
+    Description: Grant this role only kms:GenerateDataKey and kms:Decrypt on the Patient and Doctor KMS keys
+    Value: !GetAtt MedliveMedicalKeyBrokerFunctionRole.Arn
