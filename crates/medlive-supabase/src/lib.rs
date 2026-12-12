@@ -146,6 +146,9 @@ pub struct PatientProfileInput {
 struct ProfileUpsert<'a> {
     id: &'a str,
     full_name: &'a str,
+    phone: &'a Option<String>,
+    date_of_birth: &'a Option<String>,
+    locality: &'a Option<String>,
     preferred_language: &'a str,
 }
 
@@ -1641,50 +1644,7 @@ impl SupabaseClient {
         .map_err(|_| SupabaseError::Network)?;
 
         let profiles: Vec<PatientProfile> = Self::read_json(response).await?;
-        let Some(mut profile) = profiles.into_iter().next() else {
-            return Ok((valid_session, None));
-        };
-        if profile.phone.as_deref() == Some("[encrypted]") {
-            if self.key_broker_url.is_none() {
-                return Err(SupabaseError::InvalidConfiguration(
-                    "Secure Patient profile fields are not configured on this build.".into(),
-                ));
-            }
-            let scope = json!({
-                "project": "patient",
-                "auth_project": "patient",
-                "resource_type": "patient_profile",
-                "resource_id": profile.id,
-                "patient_id": valid_session.user.id,
-                "purpose": "profile_management",
-            });
-            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
-                &valid_session,
-                "/v1/data-keys/unwrap",
-                scope,
-            ).await?;
-            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
-                return Err(SupabaseError::InvalidResponse);
-            }
-            let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
-            envelope.plaintext_key_b64.zeroize();
-            let encrypted = EncryptedEnvelope {
-                version: envelope.envelope_version,
-                algorithm: envelope.algorithm,
-                nonce: envelope.nonce_b64,
-                ciphertext: ciphertext_b64.to_string(),
-            };
-            let aad = resource_aad("patient", "patient_profile", &profile.id);
-            let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                .map_err(|_| SupabaseError::Api("Patient profile fields could not be authenticated or decrypted.".into()))?;
-            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-            profile.phone = clear.get("phone").and_then(Value::as_str).map(str::to_string);
-            profile.date_of_birth = clear.get("date_of_birth").and_then(Value::as_str).map(str::to_string);
-            profile.locality = clear.get("locality").and_then(Value::as_str).map(str::to_string);
-            return Ok((unwrapped_session, Some(profile)));
-        }
-        Ok((valid_session, Some(profile)))
+        Ok((valid_session, profiles.into_iter().next()))
     }
 
     pub async fn upsert_patient_profile(
@@ -1692,11 +1652,6 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &PatientProfileInput,
     ) -> Result<(AuthSession, PatientProfile), SupabaseError> {
-        if self.key_broker_url.is_none() {
-            return Err(SupabaseError::InvalidConfiguration(
-                "The independent medical key broker is required for secure Patient profile fields.".into(),
-            ));
-        }
         let valid_session = self.refresh_if_expiring(session).await?;
         let response = self.authenticated_headers(
             self.http.post(self.rest_url("patient_profiles"))
@@ -1710,6 +1665,9 @@ impl SupabaseClient {
         .json(&ProfileUpsert {
             id: &valid_session.user.id,
             full_name: &input.full_name,
+            phone: &input.phone,
+            date_of_birth: &input.date_of_birth,
+            locality: &input.locality,
             preferred_language: &input.preferred_language,
         })
         .send()
@@ -1717,58 +1675,10 @@ impl SupabaseClient {
         .map_err(|_| SupabaseError::Network)?;
 
         let mut profiles: Vec<PatientProfile> = Self::read_json(response).await?;
-        let mut profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
-
-        let scope = json!({
-            "project": "patient",
-            "auth_project": "patient",
-            "resource_type": "patient_profile",
-            "resource_id": valid_session.user.id,
-            "patient_id": valid_session.user.id,
-            "purpose": "profile_management",
-        });
-        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
-            &valid_session,
-            "/v1/data-keys/generate",
-            scope.clone(),
-        ).await?;
-        if key_material.algorithm != "AES-256-GCM" {
-            return Err(SupabaseError::InvalidResponse);
-        }
-        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
-        key_material.plaintext_key_b64.zeroize();
-        let payload = json!({
-            "phone": input.phone,
-            "date_of_birth": input.date_of_birth,
-            "locality": input.locality,
-        });
-        let plaintext = serde_json::to_vec(&payload).map_err(|_| SupabaseError::InvalidResponse)?;
-        let aad = resource_aad("patient", "patient_profile", &valid_session.user.id);
-        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
-            .map_err(|_| SupabaseError::InvalidResponse)?;
-
-        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
-            &generated_session,
-            "/v1/envelopes/register",
-            json!({
-                "project": "patient",
-                "auth_project": "patient",
-                "resource_type": "patient_profile",
-                "resource_id": valid_session.user.id,
-                "patient_id": valid_session.user.id,
-                "purpose": "profile_management",
-                "wrapped_dek_b64": key_material.wrapped_dek_b64,
-                "nonce_b64": encrypted.nonce,
-                "ciphertext_b64": encrypted.ciphertext,
-                "content_type": "application/json",
-            }),
-        ).await?;
-
-        profile.phone = input.phone.clone();
-        profile.date_of_birth = input.date_of_birth.clone();
-        profile.locality = input.locality.clone();
-        Ok((registered_session, profile))
+        let profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, profile))
     }
+
 
     /// Refuses legacy text-only service areas. Nearby matching requires validated coordinates.
     pub async fn add_doctor_service_area(
