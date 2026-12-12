@@ -179,8 +179,8 @@ When SAM prompts for parameters, use the following mapping:
 | SAM parameter | Value to supply |
 |---|---|
 | `Environment` | `staging` |
-| `PatientKmsKeyArn` | Full ARN of `alias/medlive/staging/patient-data` |
-| `DoctorKmsKeyArn` | Full ARN of `alias/medlive/staging/doctor-data` |
+| `PatientKmsKeyArn` | Full **key ARN** of the Patient KMS key created with alias `alias/medlive/staging/patient-data`. Do not supply the alias ARN. |
+| `DoctorKmsKeyArn` | Full **key ARN** of the Doctor KMS key created with alias `alias/medlive/staging/doctor-data`. Do not supply the alias ARN. |
 | `DatabaseSecretArn` | ARN of `medlive/medical-key-broker/staging/database-connections` |
 | `PatientSupabaseUrl` | Patient development branch URL from that branch's Settings/API page |
 | `PatientSupabasePublishableKey` | Patient development branch publishable key |
