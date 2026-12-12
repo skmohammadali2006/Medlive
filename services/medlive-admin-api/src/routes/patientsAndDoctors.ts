@@ -545,11 +545,19 @@ doctorRoutes.get("/:id", async (c) => {
     auditLogs,
   ] = await Promise.all([
     doctor.getAuthUser(doctorId).catch(() => null),
-    doctor.select("doctor_profiles", { id: didEq, limit: "1" }),
+    doctor.select("doctor_profiles", {
+      id: didEq,
+      select: "id,full_name,avatar_path,bio,years_experience,verification_status,is_accepting_requests,max_concurrent_consultations,profile_encrypted,signature_encrypted,created_at,updated_at",
+      limit: "1",
+    }),
     doctor.select("doctor_specialties", { doctor_id: didEq }),
     doctor.select("doctor_service_areas", { doctor_id: didEq }),
     doctor.select("doctor_availability", { doctor_id: didEq, order: "weekday.asc", limit: "21" }).catch(() => []),
-    doctor.select("doctor_credentials", { doctor_id: didEq, order: "submitted_at.desc" }).catch(() => []),
+    doctor.select("doctor_credentials", {
+      doctor_id: didEq,
+      select: "id,doctor_id,review_status,submitted_at,reviewed_at,metadata_encrypted,file_encrypted",
+      order: "submitted_at.desc",
+    }).catch(() => []),
     doctor.select<{ id: string; status: string }>("consultation_requests", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
     doctor.select<Record<string, unknown>>("doctor_ledger_entries", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
     doctor.select<Record<string, unknown>>("doctor_withdrawal_requests", { doctor_id: didEq, order: "requested_at.desc", limit: "100" }).catch(() => []),
@@ -599,8 +607,15 @@ doctorRoutes.get("/:id", async (c) => {
   const declinedOrExpired = consultations.filter((x) => x.status === "declined" || x.status === "expired").length;
   const totalOffered = completed + declinedOrExpired + consultations.filter((x) => x.status === "in_progress").length;
 
+  const safeAuthUser = authUser ? {
+    id: authUser.id ?? null,
+    email: authUser.email ?? null,
+    email_confirmed_at: authUser.email_confirmed_at ?? null,
+    last_sign_in_at: authUser.last_sign_in_at ?? null,
+  } : null;
+
   return c.json({
-    authUser,
+    authUser: safeAuthUser,
     profile: profiles[0] ?? null,
     restriction: restrictions[0] ?? { status: "active", reason: null },
     recordsLocked: !includeRecords,
