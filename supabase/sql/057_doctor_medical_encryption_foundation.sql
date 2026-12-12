@@ -43,6 +43,50 @@ alter table public.consultation_location_logs
   alter column latitude drop not null,
   alter column longitude drop not null;
 
+-- Exact GPS is used only for the matching operation. The match table is RLS
+-- protected and service-role-only. Purge expired points on a schedule when
+-- pg_cron is enabled, and from dispatch as an opportunistic fallback.
+create or replace function public.purge_expired_consultation_match_locations()
+returns bigint
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_deleted bigint;
+begin
+  delete from public.consultation_match_locations
+  where expires_at <= now();
+  get diagnostics v_deleted = row_count;
+  return v_deleted;
+end;
+$;
+
+revoke all on function public.purge_expired_consultation_match_locations() from public, anon, authenticated;
+grant execute on function public.purge_expired_consultation_match_locations() to service_role;
+
+do $schedule$
+declare
+  v_job_id bigint;
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    for v_job_id in execute
+      'select jobid from cron.job where jobname = $1'
+      using 'medlive-location-match-cleanup'
+    loop
+      execute 'select cron.unschedule($1)' using v_job_id;
+    end loop;
+
+    execute
+      'select cron.schedule($1, $2, $3)'
+      using
+        'medlive-location-match-cleanup',
+        '*/5 * * * *',
+        'select public.purge_expired_consultation_match_locations();';
+  end if;
+end;
+$schedule$;
+
 -- The broker envelope table also stores Doctor-owned self-profile envelopes.
 -- Clinical resources continue to require their exact consultation and patient.
 create table if not exists public.medical_encryption_envelopes (
