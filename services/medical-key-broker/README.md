@@ -80,6 +80,17 @@ sam deploy --guided
 
 Store the deployed API URL as `MEDLIVE_KEY_BROKER_URL` in the application configuration. Never put database credentials, KMS key material or key-administration credentials in a mobile build, GitHub source, or Cloudflare Worker secret.
 
+### Client and function configuration
+
+Set the deployed HTTPS API base URL only after AWS deployment:
+
+- Patient and Doctor mobile builds: `MEDLIVE_KEY_BROKER_URL` at build time.
+- Admin web build: `VITE_MEDLIVE_KEY_BROKER_URL`.
+- Patient Supabase Edge Function `my-consultations`: `MEDLIVE_KEY_BROKER_URL` using Supabase function secrets.
+- API Gateway allowed origins: exact Admin and web application origins only. Do not use wildcard origins.
+
+These values are endpoint URLs, not keys. Do not copy KMS ARNs with administrative access, database URLs, database passwords, or AWS credentials into mobile or browser builds.
+
 ## API
 
 All calls require `Authorization: Bearer <Supabase access token>`.
@@ -100,6 +111,17 @@ Never reuse a nonce with a given DEK. Fail closed if authentication, authorisati
 
 ## Current activation status
 
-The broker and database foundations are source changes only. No KMS key, AWS Lambda, Secret Manager value or database role password has been provisioned from this change. The legacy application still writes plaintext clinical fields and uploads original file bytes until the Rust client, Admin UI and R2 Edge Function integrations are completed and validated. Existing records must be migrated with a verified, resumable job before any plaintext column is disabled or removed.
+This pull request contains source-level integrations for:
 
-This architecture protects a database or R2 data dump when the separate AWS security account and broker remain secure. It does not protect plaintext while a device or authorised server process is actively using it, and it is not a claim of full end-to-end encryption against compromise of the client runtime or the key-broker IAM/KMS boundary. Patient-held recipient keys and signed doctor-sharing grants are the next stronger boundary.
+- New Patient Health Vault uploads encrypted on the client before upload to private R2. Patient and assigned Doctor download paths decrypt locally after broker authorisation.
+- Doctor clinical SOAP notes encrypted on the Doctor client. The broker registers the envelope and clears the legacy SOAP columns in the same Doctor database transaction.
+- Patient-approved SOAP note reads through the Patient `my-consultations` Edge Function. That function asks the broker to authorise the patient and decrypts the note in the Edge Function runtime before returning it. It is not yet client-side decryption on the Patient device.
+- Admin exact-resource access requests, two-person approval, ten-minute grants, one-time fresh-MFA challenges, audit events, grant revocation, and browser-side decryption of approved SOAP notes.
+
+The following are still plaintext or not yet converted: prescription diagnosis and medicine data, consultation messages, transcript segments, transcript summaries, CareCore AI prompts and responses, patient profile fields, and other clinical metadata. Admin decryption UI for those resource types is not complete.
+
+No KMS key, AWS Lambda, Secrets Manager value or database broker-role password has been provisioned from this change. No SQL migration has been applied to any Supabase project. No production Cloudflare Worker or R2 setting has been changed. Existing plaintext database rows and legacy R2 objects have not been migrated. The migration-status SQL reports envelope counts only; a separate per-record decrypt, checksum and schema verification job is required.
+
+New encrypted Health Vault uploads and new SOAP note saves fail closed when the broker URL is not configured. Legacy files and legacy notes remain readable during the migration window. Do not merge or deploy this draft until the AWS security boundary is deployed, the SQL files are applied to reviewed development branches, all remaining clinical resource types are converted, and end-to-end migration, backup, recovery, revocation and audit tests pass.
+
+This architecture protects a database or R2 data dump when the separate AWS security account and broker remain secure. It does not protect plaintext while a device or authorised server process is actively using it, and it is not full end-to-end encryption against compromise of the client runtime or the key-broker IAM/KMS boundary. Patient-held recipient keys and signed doctor-sharing grants remain a stronger future boundary.
