@@ -38,6 +38,7 @@ interface RequestBody {
   patient_id?: string;
   consultation_id?: string | null;
   purpose?: Purpose;
+  mfa_challenge_id?: string;
   wrapped_dek_b64?: string;
   nonce_b64?: string;
   ciphertext_b64?: string | null;
@@ -292,15 +293,26 @@ async function authorize(
   input: ReturnType<typeof validateRequest>,
   actor: Actor,
   operation: "encrypt" | "decrypt",
+  mfaChallengeId?: string,
 ): Promise<string | null> {
   if (actor.role === "admin") {
     if (operation !== "decrypt") throw new HttpError(403, "Administrators cannot create medical data keys.");
+    if (!mfaChallengeId || !UUID.test(mfaChallengeId)) {
+      throw new HttpError(403, "A fresh-MFA challenge from the Admin API is required for medical decryption.");
+    }
     const result = await (await pool("admin")).query<{ grant_id: string | null }>(
-      "select public.medlive_admin_has_medical_grant($1,$2,$3,$4,$5) as grant_id",
-      [actor.id, input.patientId, input.resourceType, input.resourceId, input.consultationId],
+      "select public.medlive_admin_consume_medical_decrypt_challenge($1,$2,$3,$4,$5,$6) as grant_id",
+      [
+        actor.id,
+        mfaChallengeId,
+        input.patientId,
+        input.resourceType,
+        input.resourceId,
+        input.consultationId,
+      ],
     );
     const grantId = result.rows[0] && result.rows[0].grant_id;
-    if (!grantId) throw new HttpError(403, "No active two-person access grant covers this exact resource.");
+    if (!grantId) throw new HttpError(403, "The fresh-MFA challenge is invalid, expired, already used, or does not match the approved resource.");
     return grantId;
   }
 
@@ -581,7 +593,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         : null;
     if (!operation) return json(404, { error: "Unknown key-broker endpoint.", request_id: requestId }, origin);
 
-    const grantId = await authorize(input, actor, operation);
+    const grantId = await authorize(input, actor, operation, body.mfa_challenge_id);
 
     if (path.endsWith("/v1/data-keys/generate")) {
       const generated = await generateDataKey(input);
