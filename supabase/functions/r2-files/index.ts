@@ -1175,8 +1175,16 @@ Deno.serve(async (req: Request) => {
       const isDoctorSignature = kind === "doctor_signature";
       const encrypted = input.encrypted === true &&
         (kind === "patient_record" || kind === "consultation_attachment");
+      const credentialEncrypted = input.credential_encrypted === true && kind === "doctor_credential";
+      const metadataEncrypted = input.metadata_encrypted === true && kind === "doctor_credential";
       if (input.encrypted === true && !["patient_record", "consultation_attachment"].includes(String(kind))) {
         return response(400, { error: "Encrypted uploads are not enabled for this upload category." });
+      }
+      if ((input.credential_encrypted === true || input.metadata_encrypted === true) && kind !== "doctor_credential") {
+        return response(400, { error: "Protected credential uploads are only valid for Doctor credentials." });
+      }
+      if ((credentialEncrypted || metadataEncrypted) && participant.role !== "doctor") {
+        return response(403, { error: "Doctor account required." });
       }
       if (
         Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
@@ -1190,7 +1198,7 @@ Deno.serve(async (req: Request) => {
       }
       const baseMaxBytes = isDoctorSignature ? 2 * 1024 * 1024
         : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
-      const maxBytes = baseMaxBytes + (encrypted ? 16 : 0);
+      const maxBytes = baseMaxBytes + ((encrypted || credentialEncrypted) ? 16 : 0);
       if (!Number.isInteger(size) || size <= 0 || size > maxBytes) return response(413, { error: "The selected file exceeds the allowed size." });
 
       let key = "";
@@ -1203,11 +1211,13 @@ Deno.serve(async (req: Request) => {
         key = `patients/${participant.id}/records/${encrypted ? resourceId : crypto.randomUUID()}/${fileName}`;
       } else if (kind === "doctor_credential") {
         if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
-        if (input.metadata_encrypted === true) {
-          const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
-          if (!/^[0-9a-f-]{36}$/i.test(resourceId)) {
-            return response(400, { error: "A valid credential resource ID is required for protected metadata." });
-          }
+        const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+        if ((credentialEncrypted || metadataEncrypted) && !/^[0-9a-f-]{36}$/i.test(resourceId)) {
+          return response(400, { error: "A valid credential resource ID is required." });
+        }
+        if (credentialEncrypted) {
+          key = `doctors/${participant.id}/credentials/${resourceId}/encrypted.bin`;
+        } else if (metadataEncrypted) {
           const extension = mime === "application/pdf" ? "pdf" : mime === "image/png" ? "png" : "jpg";
           key = `doctors/${participant.id}/credentials/${resourceId}/credential.${extension}`;
         } else {
@@ -1232,7 +1242,7 @@ Deno.serve(async (req: Request) => {
         return response(400, { error: "Unsupported upload category." });
       }
 
-      const uploadContentType = encrypted ? "application/octet-stream" : mime;
+      const uploadContentType = (encrypted || credentialEncrypted) ? "application/octet-stream" : mime;
       const uploadUrl = await getSignedUrl(
         r2.client,
         new PutObjectCommand({
@@ -1250,6 +1260,8 @@ Deno.serve(async (req: Request) => {
         content_type: uploadContentType,
         media_content_type: mime,
         encrypted,
+        credential_encrypted: credentialEncrypted,
+        metadata_encrypted: metadataEncrypted,
         expires_in: 300,
         max_bytes: maxBytes,
       });
@@ -1261,12 +1273,16 @@ Deno.serve(async (req: Request) => {
       const mime = typeof input.mime_type === "string" ? input.mime_type : "";
       const encrypted = input.encrypted === true &&
         (kind === "patient_record" || kind === "consultation_attachment");
+      const credentialEncrypted = input.credential_encrypted === true && kind === "doctor_credential";
       const metadataEncrypted = input.metadata_encrypted === true && kind === "doctor_credential";
       if (input.encrypted === true && !["patient_record", "consultation_attachment"].includes(String(kind))) {
         return response(400, { error: "Encrypted uploads are not enabled for this upload category." });
       }
-      if (input.metadata_encrypted === true && kind !== "doctor_credential") {
-        return response(400, { error: "Protected metadata upload is only valid for Doctor credentials." });
+      if ((input.credential_encrypted === true || input.metadata_encrypted === true) && kind !== "doctor_credential") {
+        return response(400, { error: "Protected credential upload is only valid for Doctor credentials." });
+      }
+      if ((credentialEncrypted || metadataEncrypted) && participant.role !== "doctor") {
+        return response(403, { error: "Doctor account required." });
       }
       if (!key || !(mime in MIME_LIMITS)) return response(400, { error: "Invalid upload metadata." });
 
@@ -1289,7 +1305,13 @@ Deno.serve(async (req: Request) => {
       if (!key.startsWith(expectedPrefix)) return response(403, { error: "Object key does not belong to this account or consultation." });
       const maxBytes = kind === "doctor_signature" ? 2 * 1024 * 1024
         : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
-      if (metadataEncrypted && kind === "doctor_credential") {
+      if (credentialEncrypted && kind === "doctor_credential") {
+        const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+        if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
+            key !== `doctors/${participant.id}/credentials/${resourceId}/encrypted.bin`) {
+          return response(403, { error: "The encrypted credential object path does not match the requested resource." });
+        }
+      } else if (metadataEncrypted && kind === "doctor_credential") {
         const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
         const extension = mime === "application/pdf" ? "pdf" : mime === "image/png" ? "png" : "jpg";
         if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
@@ -1311,7 +1333,13 @@ Deno.serve(async (req: Request) => {
           return response(403, { error: "The encrypted attachment key does not match the requested record." });
         }
       }
-      const verified = await verifyUploadedObject(r2, key, mime, maxBytes + (encrypted ? 16 : 0), encrypted);
+      const verified = await verifyUploadedObject(
+        r2,
+        key,
+        mime,
+        maxBytes + ((encrypted || credentialEncrypted) ? 16 : 0),
+        encrypted || credentialEncrypted,
+      );
 
       if (kind === "doctor_signature") {
         const currentRows = await doctorRows("doctor_profiles", {
@@ -1402,6 +1430,7 @@ Deno.serve(async (req: Request) => {
             credential_type: metadataEncrypted ? "other" : type,
             title: metadataEncrypted ? "[encrypted]" : title,
             storage_path: key,
+            file_encrypted: credentialEncrypted,
           }),
         });
         if (!result.ok) {
@@ -1482,6 +1511,7 @@ Deno.serve(async (req: Request) => {
       const id = typeof input.id === "string" ? input.id : "";
       if (!/^[0-9a-f-]{36}$/i.test(id)) return response(400, { error: "A valid record ID is required." });
       let key = "";
+      let credentialFileEncrypted = false;
       let prescriptionPatientId: string | null = null;
       let prescriptionConsultationId: string | null = null;
 
@@ -1504,9 +1534,10 @@ Deno.serve(async (req: Request) => {
         }
       } else if (kind === "doctor_credential" && participant.role === "doctor") {
         const rows = await doctorRows("doctor_credentials", {
-          id: `eq.${id}`, doctor_id: `eq.${participant.id}`, select: "id,storage_path", limit: "1",
+          id: `eq.${id}`, doctor_id: `eq.${participant.id}`, select: "id,storage_path,file_encrypted", limit: "1",
         });
         key = rows?.[0]?.storage_path ?? "";
+        credentialFileEncrypted = rows?.[0]?.file_encrypted === true;
         if (!key) return response(404, { error: "Doctor credential not found." });
         if (!key.startsWith(`doctors/${participant.id}/credentials/`) ||
             key.startsWith("/") ||
@@ -1572,6 +1603,7 @@ Deno.serve(async (req: Request) => {
       return response(200, {
         download_url: await signGet(r2, key),
         expires_in: 300,
+        file_encrypted: credentialFileEncrypted,
         patient_id: prescriptionPatientId,
         consultation_id: prescriptionConsultationId,
       });
