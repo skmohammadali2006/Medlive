@@ -41,7 +41,7 @@ The role is limited to envelope metadata, append-only audit inserts and the rele
 ## AWS security-account setup
 
 1. Use an AWS account reserved for security services. Do not deploy this key broker into the account that runs public-facing Medlive application workloads.
-2. Create three customer-managed symmetric KMS keys, one each for Patient, Doctor and Admin. Use key policies that allow the Lambda execution role to call only `kms:GenerateDataKey` and `kms:Decrypt`. Keep key administration separate from application administration.
+2. Create two customer-managed symmetric KMS keys, one each for Patient and Doctor. Use key policies that allow the Lambda execution role to call only `kms:GenerateDataKey` and `kms:Decrypt`. Keep key administration separate from application administration.
 3. Enable KMS key rotation. Configure CloudTrail management-event logging and alerts for unusual decrypt activity, key-policy changes and key disablement.
 4. Add three Secrets Manager secrets. Each secret contains JSON with a `connectionString` property pointing to the restricted `medlive_key_broker` Postgres login for that project.
 5. Deploy the SAM template with the three KMS key ARNs, three database secret ARNs, the three Supabase URLs and publishable keys, and the allowed origins.
