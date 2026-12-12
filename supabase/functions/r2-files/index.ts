@@ -949,18 +949,76 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   });
 
   const finalPdfBytes = await pdf.save();
-  const finalDigest = await crypto.subtle.digest("SHA-256", finalPdfBytes);
+  const pdfScope: PrescriptionBrokerScope = {
+    project: "doctor",
+    auth_project: "doctor",
+    resource_type: "prescription_pdf",
+    resource_id: String(prescription.id),
+    patient_id: String(prescription.patient_id),
+    consultation_id: String(prescription.consultation_id),
+    purpose: "consultation",
+  };
+  const generatedPdfKey = await medicalBrokerRequest<{
+    plaintext_key_b64: string;
+    wrapped_dek_b64: string;
+    algorithm: string;
+  }>(accessToken, "/v1/data-keys/generate", pdfScope);
+  if (generatedPdfKey.algorithm !== "AES-256-GCM") {
+    finalPdfBytes.fill(0);
+    throw new ClientRequestError("Unsupported prescription PDF encryption algorithm.", 503);
+  }
+  const rawPdfKey = decodeMedicalBase64(generatedPdfKey.plaintext_key_b64);
+  if (rawPdfKey.length !== 32) {
+    finalPdfBytes.fill(0);
+    throw new ClientRequestError("The prescription PDF key has an invalid size.", 503);
+  }
+  let pdfCryptoKey: CryptoKey;
+  try {
+    pdfCryptoKey = await crypto.subtle.importKey("raw", rawPdfKey, { name: "AES-GCM" }, false, ["encrypt"]);
+  } finally {
+    rawPdfKey.fill(0);
+  }
+  const pdfNonce = crypto.getRandomValues(new Uint8Array(12));
+  const pdfAad = new TextEncoder().encode(
+    "medlive:v1:doctor:prescription_pdf:" + String(prescription.id),
+  );
+  let encryptedPdfBytes: Uint8Array;
+  try {
+    const encryptedPdf = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: pdfNonce, additionalData: pdfAad, tagLength: 128 },
+      pdfCryptoKey,
+      finalPdfBytes,
+    );
+    encryptedPdfBytes = new Uint8Array(encryptedPdf);
+  } finally {
+    finalPdfBytes.fill(0);
+  }
+  const finalDigest = await crypto.subtle.digest("SHA-256", encryptedPdfBytes);
   const finalHash = Array.from(new Uint8Array(finalDigest)).map((b) => b.toString(16).padStart(2, "0")).join("");
   const key = `prescriptions/${prescription.id}/${crypto.randomUUID()}.pdf`;
 
   await r2.client.send(new PutObjectCommand({
     Bucket: r2.bucket,
     Key: key,
-    Body: finalPdfBytes,
-    ContentType: "application/pdf",
+    Body: encryptedPdfBytes,
+    ContentType: "application/octet-stream",
     CacheControl: "private, no-store",
-    Metadata: { sha256: finalHash, consultation_id: prescription.consultation_id },
+    Metadata: { sha256: finalHash, consultation_id: prescription.consultation_id, encrypted: "true" },
   }));
+
+  try {
+    await medicalBrokerRequest(accessToken, "/v1/envelopes/register", {
+      ...pdfScope,
+      wrapped_dek_b64: generatedPdfKey.wrapped_dek_b64,
+      nonce_b64: encodeMedicalBase64(pdfNonce),
+      storage_path: key,
+      ciphertext_sha256: finalHash,
+      content_type: "application/pdf",
+    });
+  } catch (error) {
+    await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key })).catch(() => undefined);
+    throw error;
+  }
 
   const base = Deno.env.get("SUPABASE_URL")!;
   const update = await fetch(
