@@ -198,6 +198,8 @@ pub struct DoctorCredential {
     pub reviewer_note: Option<String>,
     pub submitted_at: Option<String>,
     pub reviewed_at: Option<String>,
+    #[serde(default)]
+    pub metadata_encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -5087,6 +5089,110 @@ impl SupabaseClient {
         Ok((current_session, prescriptions))
     }
 
+    async fn store_doctor_credential_metadata(
+        &self,
+        session: &AuthSession,
+        credential_id: &str,
+        credential_type: &str,
+        title: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor credential metadata requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_id = valid_session.user.id.clone();
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_credential_metadata",
+            "resource_id": credential_id,
+            "patient_id": doctor_id,
+            "consultation_id": null,
+            "purpose": "doctor_credential_management",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) =
+            self.call_key_broker(&valid_session, "/v1/data-keys/generate", scope.clone()).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+
+        let plaintext = Zeroizing::new(serde_json::to_vec(&json!({
+            "credential_type": credential_type,
+            "title": title,
+        })).map_err(|_| SupabaseError::InvalidResponse)?);
+        let aad = resource_aad("doctor", "doctor_credential_metadata", credential_id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "doctor_credential_metadata",
+                "resource_id": credential_id,
+                "patient_id": valid_session.user.id,
+                "consultation_id": null,
+                "purpose": "doctor_credential_management",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+        Ok(registered_session)
+    }
+
+    async fn hydrate_doctor_credential_metadata(
+        &self,
+        session: &AuthSession,
+        credential: &mut DoctorCredential,
+    ) -> Result<AuthSession, SupabaseError> {
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_credential_metadata",
+            "resource_id": credential.id,
+            "patient_id": session.user.id,
+            "consultation_id": null,
+            "purpose": "doctor_credential_management",
+        });
+        let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+            session,
+            "/v1/data-keys/unwrap",
+            scope,
+        ).await?;
+        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        envelope.plaintext_key_b64.zeroize();
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
+            algorithm: envelope.algorithm,
+            nonce: envelope.nonce_b64,
+            ciphertext: ciphertext_b64.to_string(),
+        };
+        let aad = resource_aad("doctor", "doctor_credential_metadata", &credential.id);
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("Doctor credential metadata could not be authenticated or decrypted.".into()))?,
+        );
+        let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+        credential.title = clear.get("title").and_then(Value::as_str)
+            .ok_or(SupabaseError::InvalidResponse)?.to_string();
+        credential.credential_type = clear.get("credential_type").and_then(Value::as_str)
+            .ok_or(SupabaseError::InvalidResponse)?.to_string();
+        credential.metadata_encrypted = true;
+        Ok(unwrapped_session)
+    }
+
     pub async fn list_doctor_credentials(
         &self,
         session: &AuthSession,
@@ -5096,15 +5202,38 @@ impl SupabaseClient {
         let response = self.authenticated_headers(
             self.http.get(self.rest_url("doctor_credentials"))
                 .query(&[
-                    ("select", "id,doctor_id,credential_type,title,storage_path,review_status,reviewer_note,submitted_at,reviewed_at"),
+                    ("select", "id,doctor_id,credential_type,title,storage_path,review_status,reviewer_note,submitted_at,reviewed_at,metadata_encrypted"),
                     ("doctor_id", doctor_filter.as_str()),
                     ("order", "submitted_at.desc"),
                     ("limit", "50"),
                 ]),
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
-        let rows: Vec<DoctorCredential> = Self::read_json(response).await?;
-        Ok((valid_session, rows))
+        let mut rows: Vec<DoctorCredential> = Self::read_json(response).await?;
+        let mut current_session = valid_session;
+
+        for credential in rows.iter_mut() {
+            if credential.metadata_encrypted {
+                if self.key_broker_url.is_none() {
+                    return Err(SupabaseError::InvalidConfiguration(
+                        "Encrypted Doctor credential metadata requires MEDLIVE_KEY_BROKER_URL.".into(),
+                    ));
+                }
+                current_session = self.hydrate_doctor_credential_metadata(&current_session, credential).await?;
+            } else if self.key_broker_url.is_some()
+                && (!credential.title.trim().is_empty() || !credential.credential_type.trim().is_empty())
+            {
+                // Legacy metadata is migrated on the authenticated Doctor device.
+                current_session = self.store_doctor_credential_metadata(
+                    &current_session,
+                    &credential.id,
+                    &credential.credential_type,
+                    &credential.title,
+                ).await?;
+                credential.metadata_encrypted = true;
+            }
+        }
+        Ok((current_session, rows))
     }
 
     pub async fn upload_doctor_credential(
@@ -5126,7 +5255,13 @@ impl SupabaseClient {
         {
             return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG file smaller than 20 MB.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor credential metadata requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
 
+        let credential_id = uuid::Uuid::new_v4().to_string();
         let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
             session,
             &self.base_url,
@@ -5134,7 +5269,9 @@ impl SupabaseClient {
             json!({
                 "action": "prepare-upload",
                 "kind": "doctor_credential",
-                "file_name": safe_storage_filename(&input.file_name),
+                "metadata_encrypted": true,
+                "resource_id": credential_id,
+                "file_name": "credential",
                 "file_size": input.bytes.len(),
                 "mime_type": input.mime_type,
             }),
@@ -5144,20 +5281,50 @@ impl SupabaseClient {
         }
         self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
 
-        let (updated_session, envelope): (AuthSession, R2CredentialEnvelope) = self.call_r2(
+        let (uploaded_session, envelope): (AuthSession, R2CredentialEnvelope) = self.call_r2(
             &valid_session,
             &self.base_url,
             &self.publishable_key,
             json!({
                 "action": "complete-upload",
                 "kind": "doctor_credential",
+                "metadata_encrypted": true,
+                "resource_id": credential_id,
                 "object_key": ticket.object_key,
                 "mime_type": input.mime_type,
                 "title": title,
                 "credential_type": input.credential_type,
             }),
         ).await?;
-        Ok((updated_session, envelope.credential))
+
+        let registration = self.store_doctor_credential_metadata(
+            &uploaded_session,
+            &credential_id,
+            &input.credential_type,
+            title,
+        ).await;
+        let mut updated_session = match registration {
+            Ok(session) => session,
+            Err(error) => {
+                let _ = self.call_r2::<Value>(
+                    &uploaded_session,
+                    &self.base_url,
+                    &self.publishable_key,
+                    json!({"action": "delete-doctor-credential", "id": credential_id}),
+                ).await;
+                return Err(error);
+            }
+        };
+
+        let mut credential = envelope.credential;
+        credential.title = title.to_string();
+        credential.credential_type = input.credential_type.clone();
+        credential.metadata_encrypted = true;
+        // Retain the latest auth session returned by the broker registration.
+        if updated_session.user.id != session.user.id {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        Ok((updated_session, credential))
     }
 
     pub async fn upload_doctor_signature(
