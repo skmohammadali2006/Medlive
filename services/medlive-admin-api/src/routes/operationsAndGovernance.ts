@@ -3287,10 +3287,19 @@ async function executeApprovedAction(
         });
         if (!rows[0]) throw new AuthorizationError(404, "The requested Patient profile no longer exists.");
       } else if (expectedProject === "patient" && ["patient_health_record", "patient_health_vault_metadata"].includes(resourceType)) {
-        const rows = await ctx.clients.patient.select<{ id: string }>("patient_health_records", {
-          id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
+        const rows = await ctx.clients.patient.select<{
+          id: string; storage_path: string | null; file_encrypted: boolean;
+        }>("patient_health_records", {
+          id: `eq.${resourceId}`, patient_id: `eq.${patientId}`,
+          select: "id,storage_path,file_encrypted", limit: "1",
         });
-        if (!rows[0]) throw new AuthorizationError(404, "The requested patient health record no longer exists.");
+        const record = rows[0];
+        if (!record) throw new AuthorizationError(404, "The requested patient health record no longer exists.");
+        if (resourceType === "patient_health_record" &&
+            (record.file_encrypted !== true ||
+             record.storage_path !== `patients/${patientId}/records/${resourceId}/encrypted.bin`)) {
+          throw new AuthorizationError(409, "The requested Patient Health Vault file is not marked as encrypted.");
+        }
       } else if (expectedProject === "patient" && resourceType === "carecore_ai_log") {
         const rows = await ctx.clients.patient.select<{ id: string }>("carecore_ai_logs", {
           id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
