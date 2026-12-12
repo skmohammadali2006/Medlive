@@ -16,14 +16,13 @@ The KMS keys are separate for Patient and Doctor projects. Keep staging and prod
 
 ## Database role provisioning
 
-For validation, apply these migrations only to temporary Supabase development branches. Do not apply them to the live projects at this stage:
+For validation, apply these migrations only to temporary Supabase development branches. Do not apply them to the live projects at this stage.
 
-- `supabase/sql/057_patient_medical_encryption_foundation.sql` to the Patient project.
-- `supabase/sql/057_doctor_medical_encryption_foundation.sql` to the Doctor project.
-- `supabase/admin-sql/006_admin_medical_break_glass.sql` to the Admin Control Plane project.
-
-- `supabase/sql/058_patient_medical_encryption_migration_status.sql` to the Patient project.
-- `supabase/sql/058_doctor_medical_encryption_migration_status.sql` to the Doctor project.
+1. Ensure `supabase/sql/047_patient_vault_mirror.sql` has been applied to the Doctor project. It creates the metadata mirror used by active-consultation authorisation. It is safe to rerun because the migration uses idempotent table and column creation.
+2. Apply `supabase/sql/057_patient_medical_encryption_foundation.sql` to the Patient project.
+3. Apply `supabase/sql/057_doctor_medical_encryption_foundation.sql` to the Doctor project.
+4. Apply `supabase/admin-sql/006_admin_medical_break_glass.sql` to the Admin Control Plane project.
+5. After the foundation migrations, apply `supabase/sql/058_patient_medical_encryption_migration_status.sql` to the Patient project and `supabase/sql/058_doctor_medical_encryption_migration_status.sql` to the Doctor project.
 
 After both status migrations, run this read-only aggregate check in each project:
 
@@ -190,7 +189,9 @@ Never reuse a nonce with a given DEK. Fail closed if authentication, authorisati
 
 This pull request contains source-level integrations for:
 
-- Patient Health Vault file uploads and descriptive metadata are encrypted on the Patient device with separate AES-256-GCM data keys before the file is uploaded to private R2. Patient and assigned Doctor clients unwrap and decrypt both locally after broker authorisation. Patient and Doctor database rows and the cross-project mirror retain only generic metadata markers.
+- Patient profile name, phone, date of birth and locality are encrypted on the Patient device using a separate AES-256-GCM envelope. The profile row is redacted after broker registration. Authenticated users can read their own marker row and update only the non-sensitive language preference; direct profile INSERT/UPDATE is revoked.
+- Patient Health Vault file uploads and descriptive metadata are encrypted on the Patient device with separate AES-256-GCM data keys before the file is uploaded to private R2. Patient and assigned Doctor clients unwrap and decrypt both locally after broker authorisation. Patient and Doctor database rows and the cross-project mirror retain only generic metadata markers. New encrypted objects use the generic `encrypted.bin` filename.
+- Direct authenticated INSERT/UPDATE on consultation message rows is revoked. Patient/Doctor chat writes pass through the participant-checked Edge Function, which inserts via the service role and enforces the rollout encryption gate.
 - Doctor SOAP notes encrypted on the Doctor client. The broker registers the envelope and clears the legacy narrative columns in the same Doctor database transaction. Updated Patient clients receive only the encrypted SOAP shell and decrypt it on the Patient device. Older Patient clients retain the Edge Function compatibility path during rollout.
 - CareCore AI prompt and response history encrypted before persistence. The Patient Edge Function creates a marker-only metadata row, encrypts the prompt/response payload with a fresh AES-256-GCM key, registers the wrapped key with the broker, and removes the marker-only row if registration fails. Patient history reads decrypt locally. Legacy CareCore entries remain readable during migration.
 - Consultation text messages encrypted on the sending device. The chat Edge Function stores only a marker row, notifications use a generic message preview, and Patient/Doctor chat history decrypts locally. Orphan marker rows without an envelope are omitted.
