@@ -245,7 +245,7 @@ The operator-run signature migrator converts historical plaintext Doctor signatu
 
 Prerequisites:
 
-- Apply `047_live` and `048_live_location_call_logging.sql` to the Doctor development project, then apply `057_doctor_medical_encryption_foundation.sql`.
+- Apply `047_patient_vault_mirror.sql` and `048_live_location_call_logging.sql` to the Doctor development project, then apply `057_doctor_medical_encryption_foundation.sql`.
 - Provision the Doctor staging KMS key and the restricted `medlive_key_broker` database connection.
 - Create a temporary R2 S3 token with **Object Read Only** permission for dry-run. For `--apply`, use a separate temporary token with **Object Read & Write** permission, scoped only to `medlive-private-files`, because the command writes a new ciphertext object and removes that new object if the database transaction fails.
 - Use the approved Doctor KMS ARN and region. Never put secrets into the repository, a SAM config file or a shell history file.
@@ -278,6 +278,96 @@ npm run migrate:doctor-signatures -- --apply --limit=10 --after="<Doctor UUID>"
 The command reports aggregate counts only. It rechecks each Doctor profile under a database row lock, uploads a new encrypted object with a random versioned path, inserts the envelope, and calls the SQL finalizer inside one database transaction. A changed profile is skipped. A failed transaction triggers deletion of the newly staged ciphertext object, while the original plaintext signature remains untouched. The `--apply` mode requires an explicit flag; never point it at production as part of this PR's staging work.
 
 After migration, run `npm run verify:migrations` against the same Doctor staging database, KMS key and R2 bucket. The verifier validates checksums, KMS unwrap, AES-GCM authentication and image signatures. Do not delete any old plaintext signature object until verification passes, retention/rollback requirements are reviewed, and a separate cleanup operation is approved.
+
+### Legacy Doctor credential-file migration
+
+The Doctor credential-file migrator encrypts legacy PDF/JPEG/PNG credential objects into the private R2 bucket and commits the matching `doctor_credential_file` envelope and profile pointer in one transaction. It has a dry-run default and never deletes the original plaintext object.
+
+The migrator supports legacy R2 keys under `doctors/<doctor-uuid>/credentials/<legacy-folder-uuid>/<filename>` and older private Supabase Storage objects under the owning Doctor UUID namespace in the `doctor-credentials` bucket. The latter source requires an optional temporary Doctor Supabase Storage read credential. Do not place a service-role key in source code or a checked-in config file. Use a dedicated staging project and a secured operator environment, then rotate the temporary key immediately after the migration.
+
+Prerequisites:
+
+- Apply `047_patient_vault_mirror.sql`, `048_live_location_call_logging.sql`, and `057_doctor_medical_encryption_foundation.sql` to the Doctor development project.
+- Provision the Doctor staging KMS key and the restricted `medlive_key_broker` database role.
+- Use an R2 S3 token scoped only to `medlive-private-files`. Dry-run needs Object Read Only. Apply needs Object Read & Write because it writes the encrypted object and removes the new object if its database transaction fails.
+- When migrating objects from the legacy Supabase Storage bucket, provide `DOCTOR_SUPABASE_URL` and a temporary storage-read credential through a secure environment variable store. The credential is not needed for R2-only batches.
+
+From a secured operator workstation:
+
+```bash
+cd services/medical-key-broker
+npm install
+
+export MEDLIVE_DATA_PROJECT=doctor
+export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
+export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
+export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
+export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
+export MEDLIVE_R2_BUCKET="medlive-private-files"
+
+# Read-only validation.
+npm run migrate:doctor-credentials -- --limit=50
+
+# Apply only after reviewing the dry-run and confirming the staging KMS key.
+export AWS_REGION="ap-northeast-1"
+export EXPECTED_KMS_KEY_ARN="<full Doctor staging KMS key ARN>"
+npm run migrate:doctor-credentials -- --apply --limit=10
+
+# For legacy Supabase Storage source objects only, also set these securely.
+export DOCTOR_SUPABASE_URL="<Doctor development project URL>"
+export DOCTOR_SUPABASE_SERVICE_ROLE_KEY="<temporary staging storage-read key>"
+```
+
+The script validates the source file's MIME type and magic bytes, encrypts with a fresh KMS data key, writes to `doctors/<doctor-uuid>/credentials/<credential-uuid>/encrypted.bin`, and commits the envelope with the Doctor database marker. If the destination already exists, it stops instead of overwriting an unknown object. The original plaintext object is retained for verification and rollback. The temporary Supabase key, when used, must be rotated after the staging batch.
+
+### Legacy Doctor profile and credential metadata migration
+
+The metadata migrator handles old Doctor private profile fields and credential titles/types. It stores the original JSON in an inline AES-256-GCM envelope and clears the source columns only in the same transaction after verifying the exact current envelope.
+
+```bash
+cd services/medical-key-broker
+export MEDLIVE_DATA_PROJECT=doctor
+export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
+
+# Dry-run both categories.
+npm run migrate:doctor-metadata -- --limit=100
+
+# Apply both categories using the Doctor staging key.
+export AWS_REGION="ap-northeast-1"
+export EXPECTED_KMS_KEY_ARN="<full Doctor staging KMS key ARN>"
+npm run migrate:doctor-metadata -- --apply --limit=100
+
+# Or process one category at a time.
+npm run migrate:doctor-metadata -- --apply --only=doctor_profile --limit=100
+npm run migrate:doctor-metadata -- --apply --only=doctor_credential_metadata --limit=100
+```
+
+### Legacy Doctor GPS and location migration
+
+The location migrator converts precise coordinates and location context from three source tables into inline JSON envelopes: `consultation_location` for history log rows, `consultation_location_state` for consultation request snapshots (including old locality/display-name duplicates), and `audio_call_location_state` for call-start snapshots.
+
+It locks each source row, encrypts the exact payload with a fresh data key and resource-bound AAD, inserts the envelope, and invokes the SQL finalizer in the same transaction. The finalizer clears the source coordinates and locality only after the matching envelope exists. The consultation display name is normalised to the generic value `Patient`. The migrator does not write to the short-lived matching table and does not change current matching behavior.
+
+```bash
+cd services/medical-key-broker
+export MEDLIVE_DATA_PROJECT=doctor
+export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
+
+# Dry-run the three resource types.
+npm run migrate:doctor-locations -- --limit=500
+
+# Apply with the Doctor staging KMS key.
+export AWS_REGION="ap-northeast-1"
+export EXPECTED_KMS_KEY_ARN="<full Doctor staging KMS key ARN>"
+npm run migrate:doctor-locations -- --apply --limit=500
+
+# A single resource type can be staged or applied independently.
+npm run migrate:doctor-locations -- --only=consultation_location --limit=500
+npm run migrate:doctor-locations -- --apply --only=consultation_location_state --limit=500
+npm run migrate:doctor-locations -- --apply --only=audio_call_location_state --limit=500
+```
+
+All three commands print aggregate counts only. They never print medical payloads or patient/Doctor identifiers. Use a secured SQL session to obtain a later UUID cursor when a resource type contains more than one batch; pass it as `--after=<uuid>`. Run `npm run verify:migrations` after each staging batch. Keep the original R2 credential/signature objects until all envelope checksums, KMS unwraps, AES-GCM tags and file signatures pass. No plaintext cleanup is included in these migrators.
 
 ### Client and function configuration
 
