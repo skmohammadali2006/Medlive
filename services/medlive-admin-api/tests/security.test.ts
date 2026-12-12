@@ -232,7 +232,7 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
         ]);
       }
       if (url.includes("/rest/v1/admin_role_permissions")) {
-        return Response.json([{ permission_key: "records.view_restricted" }]);
+        return Response.json([{ permission_key: "consultations.view" }, { permission_key: "records.view_restricted" }]);
       }
       if (url.includes("/rest/v1/admin_user_permission_overrides")) return Response.json([]);
       if (url.includes("/rest/v1/admin_approval_requests")) return Response.json([]);
