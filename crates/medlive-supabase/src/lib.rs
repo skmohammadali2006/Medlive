@@ -2625,10 +2625,15 @@ impl SupabaseClient {
             json!({"action": "download-url", "kind": "patient_record", "id": valid_id}),
         ).await?;
 
-        // Keep legacy patient records readable until the broker is provisioned.
-        // New uploads still fail closed when the encryption broker is missing.
-        if self.key_broker_url.is_none() {
+        // Only rows explicitly marked as legacy plaintext may return a signed
+        // object URL. An encrypted row must be decrypted locally or fail closed.
+        if !result.file_encrypted {
             return Ok((valid_session, result.download_url));
+        }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Encrypted Health Vault files require MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
         }
 
         let scope = json!({
@@ -2640,50 +2645,51 @@ impl SupabaseClient {
             "consultation_id": null,
             "purpose": "patient_vault_view",
         });
-        let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+        let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
             &valid_session,
             "/v1/data-keys/unwrap",
             scope,
-        ).await {
-            Ok(value) => value,
-            // Existing pre-encryption documents remain readable during the
-            // migration window. New encrypted uploads always register a key
-            // envelope before this method returns successfully.
-            Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
-                return Ok((valid_session, result.download_url));
-            }
-            Err(error) => return Err(error),
-        };
+        ).await.map_err(|error| match error {
+            SupabaseError::Api(message) if message.contains("Encrypted key envelope was not found") =>
+                SupabaseError::Api("The Health Vault file is marked encrypted but its key envelope is missing.".into()),
+            other => other,
+        })?;
 
-        if envelope.algorithm != "AES-256-GCM" {
+        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
             return Err(SupabaseError::InvalidResponse);
         }
-        let encrypted_bytes = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+        let content_type = match envelope.content_type.as_deref() {
+            Some("application/pdf") => "application/pdf",
+            Some("image/jpeg") => "image/jpeg",
+            Some("image/png") => "image/png",
+            _ => return Err(SupabaseError::InvalidResponse),
+        };
+        let ciphertext = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
             BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
         } else {
             self.download_r2_object(&result.download_url, 20 * 1024 * 1024 + 16).await?
         };
-        if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref() {
-            if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
-                return Err(SupabaseError::Api("The encrypted medical document failed its integrity check.".into()));
-            }
+        let expected_digest = envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext)) {
+            return Err(SupabaseError::Api("The encrypted medical document failed its integrity check.".into()));
         }
+
         let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
         envelope.plaintext_key_b64.zeroize();
-        let envelope_for_decrypt = EncryptedEnvelope {
-            version: 1,
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
             algorithm: envelope.algorithm,
             nonce: envelope.nonce_b64,
-            ciphertext: BASE64.encode(&encrypted_bytes),
+            ciphertext: BASE64.encode(&ciphertext),
         };
         let aad = resource_aad("patient", "patient_health_record", valid_id);
-        let plaintext = decrypt_with_data_key(&data_key, &envelope_for_decrypt, &aad)
-            .map_err(|_| SupabaseError::Api("The medical document could not be authenticated or decrypted.".into()))?;
-        let content_type = match envelope.content_type.as_deref() {
-            Some("image/jpeg") => "image/jpeg",
-            Some("image/png") => "image/png",
-            _ => "application/pdf",
-        };
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("The medical document could not be authenticated or decrypted.".into()))?,
+        );
+        if !file_signature_matches(content_type, &plaintext[..]) {
+            return Err(SupabaseError::Api("The decrypted Health Vault file has an invalid file signature.".into()));
+        }
         let data_url = format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..]));
         Ok((unwrapped_session, data_url))
     }
