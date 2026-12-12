@@ -1796,6 +1796,8 @@ Deno.serve(async (req: Request) => {
       }
 
       let key = "";
+      let priorPrescriptionPatientId: string | null = null;
+      let priorPrescriptionConsultationId: string | null = null;
       if (kind === "patient_vault") {
         if (storagePathArg && isPatientVaultObjectKey(storagePathArg, patientId)) {
           key = storagePathArg;
@@ -1818,10 +1820,12 @@ Deno.serve(async (req: Request) => {
           id: `eq.${itemId}`,
           patient_id: `eq.${patientId}`,
           status: "eq.signed",
-          select: "id,status,pdf_storage_path",
+          select: "id,consultation_id,patient_id,status,pdf_storage_path",
           limit: "1",
         });
         key = rxRows?.[0]?.status === "signed" ? rxRows[0].pdf_storage_path ?? "" : "";
+        priorPrescriptionPatientId = rxRows?.[0]?.patient_id ? String(rxRows[0].patient_id) : null;
+        priorPrescriptionConsultationId = rxRows?.[0]?.consultation_id ? String(rxRows[0].consultation_id) : null;
       } else if (kind === "prior_attachment") {
         const msgRows = await doctorRows("consultation_messages", {
           id: `eq.${itemId}`,
@@ -1841,7 +1845,12 @@ Deno.serve(async (req: Request) => {
       }
 
       if (!key) return response(404, { error: "File record not found." });
-      return response(200, { download_url: await signGet(r2, key), expires_in: 300 });
+      return response(200, {
+        download_url: await signGet(r2, key),
+        expires_in: 300,
+        patient_id: priorPrescriptionPatientId,
+        consultation_id: priorPrescriptionConsultationId,
+      });
     }
 
     return response(400, { error: "Unsupported file operation." });
