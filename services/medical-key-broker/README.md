@@ -32,7 +32,7 @@ select * from public.medlive_medical_encryption_migration_status()
 order by resource_type;
 ```
 
-It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records, credentials, signatures, consultation GPS logs, request-level live coordinates, and audio-call start coordinates. Signature and location rows remain counted as legacy until their dedicated encryption flows are implemented. Metadata-only location timeline events are excluded from the precise-GPS inventory. When `pg_cron` is enabled in the Doctor project, the staged migration schedules an every-five-minute cleanup job for expired match points; dispatch also purges expired points and removes a point immediately after a successful match.
+It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records, credentials, signatures, consultation GPS logs, request-level live coordinates, and audio-call start coordinates. New Doctor signature uploads now use encrypted `doctor_signature` envelopes; historic signature images remain in the legacy count until they are migrated or safely cleared. Precise location rows remain counted as legacy until the historic location migration is complete. Metadata-only location timeline events are excluded from the precise-GPS inventory. When `pg_cron` is enabled in the Doctor project, the staged migration schedules an every-five-minute cleanup job for expired match points; dispatch also purges expired points and removes a point immediately after a successful match.
 These are inventory counts, not proof that each encrypted object can be decrypted. A production migration must additionally fetch each ciphertext, verify its SHA-256 digest, decrypt it with the wrapped DEK, validate the original file or JSON payload, and record the verification result before any legacy plaintext is removed.
 
 ### Record-by-record verifier
@@ -118,17 +118,19 @@ Use the actual shared transaction-pooler host and port shown in each project's *
 
 ## Exact AWS Console setup
 
-Use a dedicated AWS account for Medlive security infrastructure, separate from the account that hosts BillionMail or public application workloads. The connected Supabase project metadata currently reports Patient in Sydney (`ap-southeast-2`) and Doctor plus Admin in Tokyo (`ap-northeast-1`). The broker currently creates one KMS client and one Secrets Manager client using the Lambda's `AWS_REGION`, so both KMS keys, the database secret, the Lambda and its API must be deployed in the same AWS Region. Do not select Mumbai only because the operator is in India. Choose the AWS Region after checking Medlive's data-residency, contractual and latency requirements.
+Use a dedicated AWS account for Medlive security infrastructure, separate from the account that hosts BillionMail or public application workloads. The connected Supabase project metadata currently reports Patient in Sydney (`ap-southeast-2`) and Doctor plus Admin in Tokyo (`ap-northeast-1`). The broker creates a regional KMS client from each full key ARN, so the Patient and Doctor keys can stay in their respective approved regions. The Secrets Manager database secret and the Lambda/API remain in one chosen broker region (`AWS_REGION`). The broker may therefore call the other project's regional KMS endpoint. This does not make the Lambda itself region-isolated: it briefly handles plaintext data keys when generating or unwrapping them. Review that processing boundary against Medlive's data-residency and contractual requirements. If policy prohibits cross-region processing of plaintext data keys, deploy separate regional broker instances instead. Do not select Mumbai only because the operator is in India.
 
 ### 1. Create the two KMS keys
 
 In the AWS Console:
 
-1. Select the security AWS account and the intended Region.
-2. Open **Key Management Service (KMS) → Customer managed keys → Create key**.
-3. Select **Symmetric** for Key type and **Encrypt and decrypt** for Key usage.
-4. Create the first key with alias `alias/medlive/staging/patient-data` and description `Medlive Patient data encryption key`.
-5. Create the second key the same way, with alias `alias/medlive/staging/doctor-data` and description `Medlive Doctor data encryption key`.
+1. Select the security AWS account.
+2. Switch the AWS Console Region to Sydney (`ap-southeast-2`) or the legally approved Patient data region.
+3. Open **Key Management Service (KMS) → Customer managed keys → Create key**.
+4. Select **Symmetric** for Key type and **Encrypt and decrypt** for Key usage.
+5. Create the Patient key with alias `alias/medlive/staging/patient-data` and description `Medlive Patient data encryption key`.
+6. Switch the AWS Console Region to Tokyo (`ap-northeast-1`) or the legally approved Doctor data region.
+7. Create the Doctor key with alias `alias/medlive/staging/doctor-data` and description `Medlive Doctor data encryption key`.
 6. Keep the key material origin as **AWS KMS**. Do not import your own key material.
 7. Enable automatic key rotation for both keys. Keep the keys enabled. Set deletion protection by retaining the keys and never schedule deletion during the migration or retention period.
 8. Give key administration only to the named security administrators. Do not add Cloudflare, Supabase, application users, or the Lambda function as key administrators.
@@ -253,6 +255,7 @@ This pull request contains source-level integrations for:
 
 - Patient profile name, phone, date of birth and locality are encrypted on the Patient device using a separate AES-256-GCM envelope. The profile row is redacted after broker registration. Authenticated users can read their own marker row and update only the non-sensitive language preference; direct profile INSERT/UPDATE is revoked.
 - Doctor phone, medical registration number and registration council are encrypted locally under a Doctor-owned profile envelope. Public directory fields remain readable. Direct authenticated writes to the encrypted fields are revoked; the broker redacts them after envelope registration.
+- Doctor prescription signature images are encrypted on the Doctor device with a Doctor-owned envelope, stored as private R2 ciphertext, integrity-checked before use, and decrypted only inside the prescription PDF issuance path. Historic plaintext signatures remain migration items until replaced or safely cleared.
 - Doctor credential titles and types are encrypted locally under per-credential metadata envelopes. The Doctor database stores marker values only, and authenticated direct inserts are revoked. New credential PDFs/images are encrypted on the Doctor device, uploaded to private R2 as `encrypted.bin`, and decrypted only on the Doctor device after a ciphertext SHA-256 check. Existing legacy credential files remain plaintext until migrated.
 - Patient Health Vault file uploads and descriptive metadata are encrypted on the Patient device with separate AES-256-GCM data keys before the file is uploaded to private R2. Patient and assigned Doctor clients unwrap and decrypt both locally after broker authorisation. Patient and Doctor database rows and the cross-project mirror retain only generic metadata markers. New encrypted objects use the generic `encrypted.bin` filename.
 - Direct authenticated INSERT/UPDATE on consultation message rows is revoked. Patient/Doctor chat writes pass through the participant-checked Edge Function, which inserts via the service role and enforces the rollout encryption gate.
