@@ -31,6 +31,8 @@ on:
       - "pnpm-workspace.yaml"
       - "packages/admin-shared/**"
       - "services/medlive-admin-api/**"
+      - "services/medical-key-broker/**"
+      - "crates/medlive-crypto/**"
       - "apps/medlive-admin/**"
       - "supabase/admin-sql/**"
       - "supabase/sql/**"
