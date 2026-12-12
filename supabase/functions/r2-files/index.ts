@@ -1165,6 +1165,42 @@ Deno.serve(async (req: Request) => {
       return response(200, { rolled_back: true });
     }
 
+    if (action === "create-doctor-credential") {
+      if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
+      const id = typeof input.id === "string" ? input.id.trim() : "";
+      if (!/^[0-9a-f-]{36}$/i.test(id)) {
+        return response(400, { error: "A valid credential ID is required." });
+      }
+      const expectedKey = `doctors/${participant.id}/credentials/${id}/encrypted.bin`;
+      const existing = await doctorRows("doctor_credentials", {
+        id: `eq.${id}`,
+        doctor_id: `eq.${participant.id}`,
+        select: "id",
+        limit: "1",
+      });
+      if (existing?.[0]) return response(409, { error: "This credential ID already exists." });
+
+      const created = await fetch(`${Deno.env.get("SUPABASE_URL")}/rest/v1/doctor_credentials`, {
+        method: "POST",
+        headers: { ...doctorAdminHeaders(), "Content-Type": "application/json", Prefer: "return=representation" },
+        body: JSON.stringify({
+          id,
+          doctor_id: participant.id,
+          credential_type: "other",
+          title: "[pending]",
+          storage_path: expectedKey,
+          metadata_encrypted: false,
+          file_encrypted: false,
+        }),
+      });
+      if (!created.ok) {
+        const details = await created.text().catch(() => "");
+        console.error("Doctor credential placeholder creation failed", created.status, details.slice(0, 200));
+        return response(502, { error: "The Doctor credential could not be prepared." });
+      }
+      return response(201, { id, pending: true });
+    }
+
     if (action === "prepare-upload") {
       const kind = input.kind;
       const mime = typeof input.mime_type === "string" ? input.mime_type : "";
@@ -1441,18 +1477,24 @@ Deno.serve(async (req: Request) => {
           return response(400, { error: "A valid credential title and type are required." });
         }
         const resourceId = metadataEncrypted ? String(input.resource_id) : null;
-        const result = await fetch(`${Deno.env.get("SUPABASE_URL")}/rest/v1/doctor_credentials`, {
-          method: "POST",
-          headers: { ...doctorAdminHeaders(), "Content-Type": "application/json", Prefer: "return=representation" },
-          body: JSON.stringify({
-            ...(resourceId ? { id: resourceId } : {}),
-            doctor_id: participant.id,
-            credential_type: metadataEncrypted ? "other" : type,
-            title: metadataEncrypted ? "[encrypted]" : title,
-            storage_path: key,
-            file_encrypted: credentialEncrypted,
-          }),
-        });
+        const credentialBody = {
+          doctor_id: participant.id,
+          credential_type: metadataEncrypted ? "other" : type,
+          title: metadataEncrypted ? "[encrypted]" : title,
+          storage_path: key,
+          file_encrypted: credentialEncrypted,
+        };
+        const result = credentialEncrypted && metadataEncrypted && resourceId
+          ? await fetch(`${Deno.env.get("SUPABASE_URL")}/rest/v1/doctor_credentials?id=eq.${encodeURIComponent(resourceId)}&doctor_id=eq.${encodeURIComponent(participant.id)}`, {
+              method: "PATCH",
+              headers: { ...doctorAdminHeaders(), "Content-Type": "application/json", Prefer: "return=representation" },
+              body: JSON.stringify(credentialBody),
+            })
+          : await fetch(`${Deno.env.get("SUPABASE_URL")}/rest/v1/doctor_credentials`, {
+              method: "POST",
+              headers: { ...doctorAdminHeaders(), "Content-Type": "application/json", Prefer: "return=representation" },
+              body: JSON.stringify({ ...(resourceId ? { id: resourceId } : {}), ...credentialBody }),
+            });
         if (!result.ok) {
           await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
           throw new Error("Credential metadata could not be saved.");
