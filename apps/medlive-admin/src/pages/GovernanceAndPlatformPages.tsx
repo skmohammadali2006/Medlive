@@ -407,7 +407,7 @@ export function MedicalRecordsPage() {
     | "transcript_summary";
 
   const [patientId, setPatientId] = useState("");
-  const [resourceType, setResourceType] = useState<ResourceType>("patient_health_record");
+  const [resourceType, setResourceType] = useState<ResourceType>("patient_profile");
   const [resourceId, setResourceId] = useState("");
   const [consultationId, setConsultationId] = useState("");
   const [reason, setReason] = useState("");
