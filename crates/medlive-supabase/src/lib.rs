@@ -1050,6 +1050,7 @@ struct BrokerGeneratedDataKey {
 #[derive(Deserialize)]
 struct BrokerUnwrappedDataKey {
     plaintext_key_b64: String,
+    envelope_version: u8,
     algorithm: String,
     nonce_b64: String,
     ciphertext_b64: Option<String>,
@@ -3487,7 +3488,7 @@ impl SupabaseClient {
             "project": "doctor",
             "auth_project": "doctor",
             "resource_type": "clinical_note",
-            "resource_id": note.id,
+            "resource_id": note.id.clone(),
             "patient_id": patient_id,
             "consultation_id": consultation_id.trim(),
             "purpose": "doctor_clinical_document",
@@ -3576,7 +3577,7 @@ impl SupabaseClient {
             "objective": input.objective,
             "assessment": input.assessment,
             "plan": input.plan,
-            "ai_draft": note.ai_draft,
+            "ai_draft": note.ai_draft.clone(),
         });
         let plaintext = serde_json::to_vec(&payload).map_err(|_| SupabaseError::InvalidResponse)?;
         let scope = json!({
