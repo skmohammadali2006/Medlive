@@ -6,8 +6,6 @@ const MEDICAL_KEY_BROKER_URL = (() => {
   while (url.endsWith("/")) url = url.slice(0, -1);
   return url;
 })();
-  ? (import.meta.env.VITE_MEDLIVE_KEY_BROKER_URL ?? "").trim().replace(/\/$/, "")
-  : "";
 const SESSION_KEY = "medlive_admin_auth_session";
 const LEGACY_SESSION_KEY = SESSION_KEY;
 
