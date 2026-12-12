@@ -35,8 +35,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: services/medical-key-broker/package.json
 
       - name: Install broker dependencies
         working-directory: services/medical-key-broker
@@ -50,6 +48,3 @@ jobs:
         working-directory: services/medical-key-broker
         run: npm run build
 
-      - name: Check migration verifier TypeScript entrypoint
-        working-directory: services/medical-key-broker
-        run: node --experimental-strip-types --check src/verify-migrations.ts || true
