@@ -830,6 +830,8 @@ pub struct ConsultationMessage {
     #[serde(default)]
     pub storage_path: Option<String>,
     #[serde(default)]
+    pub attachment_encrypted: bool,
+    #[serde(default)]
     pub attachment_url: Option<String>,
     pub created_at: Option<String>,
 }
@@ -3161,7 +3163,7 @@ impl SupabaseClient {
                 current_session = unwrapped_session;
             }
 
-            if message.body.as_deref() == Some("Secure attachment") && message.storage_path.is_some() {
+            if message.attachment_encrypted && message.storage_path.is_some() {
                 if self.key_broker_url.is_none() || patient_id.is_empty() {
                     return Err(SupabaseError::InvalidConfiguration(
                         "Secure consultation attachments are not configured on this build.".into(),
