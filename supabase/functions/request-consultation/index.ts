@@ -265,12 +265,9 @@ async function notifyDoctorIncomingOffer(
 ) {
   const row = await readConsultation(doctorUrl, serviceRoleKey, requestId);
   const specialty = String(offer?.matched_doctor_specialty ?? row?.specialty ?? "General Medicine");
-  const locality = typeof row?.patient_locality === "string" && row.patient_locality.trim()
-    ? row.patient_locality.trim()
-    : null;
-  const patientName = typeof row?.patient_display_name === "string" && row.patient_display_name.trim()
-    ? row.patient_display_name.trim()
-    : "A Medlive patient";
+  // Patient identity and locality are not placed in generic push previews.
+  const locality: string | null = null;
+  const patientName = "A Medlive patient";
   const expiresAt = typeof offer?.offer_expires_at === "string" ? offer.offer_expires_at : "";
 
   await sendPushNotification(doctorUrl, serviceRoleKey, {
