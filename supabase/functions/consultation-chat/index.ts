@@ -110,7 +110,11 @@ Deno.serve(async (req: Request) => {
   const isPatient = participant.role === "patient" && consultation.patient_id === participant.id;
   const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
   if (!isPatient && !isDoctor) return reply(403, { error: "You are not a participant in this consultation." });
-  const canReadHistory = req.method === "GET" && consultation.status === "completed";
+  const canReadHistory = req.method === "GET" && (
+    consultation.status === "completed" ||
+    consultation.status === "in_progress" ||
+    consultation.status === "accepted"
+  );
   const canSendMessage = req.method === "POST" && consultation.status === "in_progress";
   if (!canReadHistory && !canSendMessage) {
     return reply(409, {

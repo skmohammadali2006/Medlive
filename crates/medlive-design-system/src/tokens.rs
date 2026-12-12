@@ -53,12 +53,12 @@ pub const LIGHT_PALETTE: ClinicalPalette = ClinicalPalette {
     background_muted: "#EFF4FA",
     border: "#DFE7F1",
     border_emphasized: "#BDCBDE",
-    success: "#0F8A4B",
-    success_muted: "#E8F7EE",
-    warning: "#B45309",
-    warning_muted: "#FEF5E7",
-    error: "#D92D20",
-    error_muted: "#FFF0EF",
+    success: "#059669",
+    success_muted: "#ECFDF5",
+    warning: "#D97706",
+    warning_muted: "#FFFBEB",
+    error: "#DC2626",
+    error_muted: "#FEF2F2",
     info: "#1976D2",
     info_muted: "#EAF3FF",
     shadow_low: "0 1px 3px rgba(15, 23, 42, 0.06)",
@@ -2330,37 +2330,128 @@ input[type="file"] {{
   color: #FFFFFF;
 }}
 
-/* Status Pills & Alerts */
+/* Status Pills & High-Craft Semantic Alerts */
 .ml-pill {{
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
+  gap: 5px;
+  padding: 3.5px 9px;
   border-radius: var(--radius-full);
   font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.03em;
+  font-weight: 750;
+  letter-spacing: 0.015em;
   background: var(--color-background-muted);
   color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
   white-space: nowrap;
 }}
-.ml-pill--success {{ background: var(--color-background-muted); color: var(--color-text-secondary); border: 1px solid var(--color-border); }}
-.ml-pill--warning {{ background: var(--color-warning-muted); color: var(--color-warning); }}
-.ml-pill--danger {{ background: var(--color-error-muted); color: var(--color-error); }}
-.ml-pill--info {{ background: var(--color-info-muted); color: var(--color-info); }}
-.ml-pill--neutral {{ background: var(--color-background-muted); color: var(--color-text-secondary); }}
+.ml-pill--warning,
+.ml-pill--danger {{
+  position: relative;
+}}
+.ml-pill--warning::before,
+.ml-pill--danger::before {{
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}}
+.ml-pill--success {{
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  border-color: var(--color-border);
+}}
+.ml-pill--warning {{
+  background: rgba(217, 119, 6, 0.09);
+  color: #B45309;
+  border-color: rgba(217, 119, 6, 0.24);
+}}
+.ml-pill--danger {{
+  background: rgba(220, 38, 38, 0.08);
+  color: #B91C1C;
+  border-color: rgba(220, 38, 38, 0.22);
+}}
+.ml-pill--info {{
+  background: rgba(25, 118, 210, 0.09);
+  color: #1D4ED8;
+  border-color: rgba(25, 118, 210, 0.22);
+}}
+.ml-pill--neutral {{
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  border-color: var(--color-border);
+}}
 .ml-alert, .ml-note, .ml-info-draft {{
-  padding: 12px 14px;
-  border-radius: 13px;
+  padding: 11px 14px 11px 15px;
+  border-radius: 14px;
   font-size: 13px;
+  font-weight: 550;
   line-height: 1.45;
   border: 1px solid var(--color-border);
-  background: var(--color-background-muted);
+  background: var(--color-background-surface);
   color: var(--color-text-primary);
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.045);
 }}
-.ml-alert--success {{ background: var(--color-success-muted); color: var(--color-success); border-color: color-mix(in srgb, var(--color-success) 32%, transparent); }}
-.ml-alert--warning {{ background: var(--color-warning-muted); color: var(--color-warning); border-color: color-mix(in srgb, var(--color-warning) 32%, transparent); }}
-.ml-alert--error {{ background: var(--color-error-muted); color: var(--color-error); border-color: color-mix(in srgb, var(--color-error) 32%, transparent); }}
+.ml-alert--success {{
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  border-color: rgba(5, 150, 105, 0.24);
+  border-left: 3.5px solid #059669;
+}}
+.ml-alert--warning {{
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  border-color: rgba(217, 119, 6, 0.26);
+  border-left: 3.5px solid #D97706;
+}}
+.ml-alert--error {{
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  border-color: rgba(220, 38, 38, 0.24);
+  border-left: 3.5px solid #DC2626;
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-pill--success {{
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  border-color: var(--color-border);
+}}
+.ml-pill--warning {{
+  background: rgba(245, 158, 11, 0.14);
+  color: #FBBF24;
+  border-color: rgba(251, 191, 36, 0.25);
+}}
+.ml-pill--danger {{
+  background: rgba(248, 113, 113, 0.14);
+  color: #FCA5A5;
+  border-color: rgba(248, 113, 113, 0.25);
+}}
+.ml-pill--info {{
+  background: rgba(96, 165, 250, 0.14);
+  color: #93C5FD;
+  border-color: rgba(147, 197, 253, 0.24);
+}}
+.ml-alert--success {{
+  background: #141C26;
+  color: #F1F5F9;
+  border-color: rgba(52, 211, 153, 0.24);
+  border-left: 3.5px solid #34D399;
+}}
+.ml-alert--warning {{
+  background: #1B1914;
+  color: #F1F5F9;
+  border-color: rgba(251, 191, 36, 0.24);
+  border-left: 3.5px solid #FBBF24;
+}}
+.ml-alert--error {{
+  background: #1D1519;
+  color: #F1F5F9;
+  border-color: rgba(248, 113, 113, 0.24);
+  border-left: 3.5px solid #F87171;
+}}
+}}
 
 /* Emergency 112 Banner */
 .ml-emergency {{
@@ -3026,9 +3117,14 @@ input[type="file"] {{
   border-color: #FED7AA;
 }}
 .ml-wallet-tx-credit {{
-  color: #15803D;
+  color: #059669;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-wallet-tx-credit {{
+  color: #34D399;
+}}
 }}
 .ml-wallet-tx-debit {{
   color: var(--color-text-primary);
@@ -3049,8 +3145,8 @@ input[type="file"] {{
   box-shadow: var(--shadow-low);
 }}
 .ml-availability.is-online {{
-  border-color: color-mix(in srgb, var(--color-success) 55%, transparent);
-  background: var(--color-success-muted);
+  border-color: rgba(5, 150, 105, 0.35);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, var(--color-background-surface) 65%);
 }}
 .ml-availability-title {{ font-size: 16px; font-weight: 800; color: var(--color-text-primary); }}
 .ml-availability-description {{ margin: 2px 0 0; font-size: 13px; color: var(--color-text-secondary); }}
