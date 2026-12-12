@@ -245,6 +245,7 @@ Deno.serve(async (req: Request) => {
           return {
             ...safeRow,
             has_pdf: typeof privateStorageKey === "string" && privateStorageKey.trim().length > 0,
+            encrypted: row.diagnosis === "[encrypted]",
           };
         })
       : [];
