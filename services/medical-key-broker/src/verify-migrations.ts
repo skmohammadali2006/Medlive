@@ -1,0 +1,360 @@
+import { createDecipheriv, createHash } from "node:crypto";
+import { DecryptCommand, KMSClient } from "@aws-sdk/client-kms";
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { Pool } from "pg";
+
+type DataProject = "patient" | "doctor";
+type FailureCode =
+  | "kms_key_mismatch"
+  | "ciphertext_digest_mismatch"
+  | "r2_object_unavailable"
+  | "kms_decrypt_failed"
+  | "gcm_authentication_failed"
+  | "schema_invalid"
+  | "file_signature_mismatch"
+  | "ciphertext_missing"
+  | "unsupported_envelope";
+
+interface EnvelopeRow {
+  id: string;
+  resource_type: string;
+  resource_id: string;
+  patient_id: string;
+  consultation_id: string | null;
+  envelope_version: number;
+  algorithm: string;
+  kms_key_id: string;
+  wrapped_dek_b64: string;
+  nonce_b64: string;
+  ciphertext_b64: string | null;
+  storage_path: string | null;
+  ciphertext_sha256: string | null;
+  content_type: string | null;
+}
+
+interface VerifiedPayload {
+  digest: string | null;
+  failureCode: FailureCode | null;
+}
+
+class VerificationFailure extends Error {
+  constructor(readonly code: FailureCode) {
+    super(code);
+  }
+}
+
+function requiredEnv(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`${name} is required.`);
+  return value;
+}
+
+function decodeBase64(value: string): Buffer {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    throw new VerificationFailure("unsupported_envelope");
+  }
+  return Buffer.from(value, "base64");
+}
+
+function sha256(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function encryptionContext(project: DataProject, row: EnvelopeRow): Record<string, string> {
+  return {
+    application: "medlive",
+    schema_version: "1",
+    project,
+    resource_type: row.resource_type,
+    resource_id: row.resource_id,
+    patient_id: row.patient_id,
+  };
+}
+
+function resourceAad(project: DataProject, row: EnvelopeRow): Buffer {
+  return Buffer.from(
+    `medlive:v1:${project}:${row.resource_type}:${row.resource_id}`,
+    "utf8",
+  );
+}
+
+function assertSafeObjectPath(project: DataProject, row: EnvelopeRow): string {
+  const path = row.storage_path ?? "";
+  if (!path || path.startsWith("/") || path.includes("\\") || path.includes("%") ||
+      path.split("/").some((part) => !part || part === "." || part === "..")) {
+    throw new VerificationFailure("unsupported_envelope");
+  }
+
+  const patientRecord = path.startsWith(`patients/${row.patient_id}/records/`);
+  const doctorCredential = project === "doctor" &&
+    row.resource_type === "doctor_credential_file" &&
+    path === `doctors/${row.patient_id}/credentials/${row.resource_id}/encrypted.bin`;
+  const prescriptionPdf = project === "doctor" &&
+    row.resource_type === "prescription_pdf" &&
+    path.startsWith(`prescriptions/${row.resource_id}/`);
+  const consultationAttachment = project === "doctor" &&
+    ["consultation_attachment", "consultation_message"].includes(row.resource_type) &&
+    Boolean(row.consultation_id) &&
+    path.startsWith(`consultations/${row.consultation_id}/attachments/`);
+
+  if (!patientRecord && !doctorCredential && !prescriptionPdf && !consultationAttachment) {
+    throw new VerificationFailure("unsupported_envelope");
+  }
+  return path;
+}
+
+async function readCiphertext(
+  row: EnvelopeRow,
+  project: DataProject,
+  s3: S3Client | null,
+  bucket: string | null,
+): Promise<Buffer> {
+  if (row.ciphertext_b64 && row.storage_path) {
+    throw new VerificationFailure("unsupported_envelope");
+  }
+  if (row.ciphertext_b64) {
+    const bytes = decodeBase64(row.ciphertext_b64);
+    if (bytes.length < 16) throw new VerificationFailure("ciphertext_missing");
+    return bytes;
+  }
+  if (!row.storage_path || !s3 || !bucket) {
+    throw new VerificationFailure("ciphertext_missing");
+  }
+
+  const key = assertSafeObjectPath(project, row);
+  try {
+    const result = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+    if (!result.Body) throw new Error("No response body.");
+    const bytes = Buffer.from(await result.Body.transformToByteArray());
+    if (!bytes.length) throw new Error("Empty object.");
+    return bytes;
+  } catch {
+    throw new VerificationFailure("r2_object_unavailable");
+  }
+}
+
+function verifyPlaintext(row: EnvelopeRow, plaintext: Buffer): void {
+  if (!plaintext.length) throw new VerificationFailure("schema_invalid");
+  const mime = row.content_type?.toLowerCase() ?? "";
+
+  if (mime === "application/pdf") {
+    if (!plaintext.subarray(0, 5).equals(Buffer.from("%PDF-"))) {
+      throw new VerificationFailure("file_signature_mismatch");
+    }
+    return;
+  }
+  if (mime === "image/jpeg") {
+    if (plaintext.length < 3 ||
+        !plaintext.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) {
+      throw new VerificationFailure("file_signature_mismatch");
+    }
+    return;
+  }
+  if (mime === "image/png") {
+    const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    if (plaintext.length < signature.length || !plaintext.subarray(0, 8).equals(signature)) {
+      throw new VerificationFailure("file_signature_mismatch");
+    }
+    return;
+  }
+
+  if (mime === "application/json" || mime.endsWith("+json")) {
+    let value: unknown;
+    try {
+      value = JSON.parse(plaintext.toString("utf8")) as unknown;
+    } catch {
+      throw new VerificationFailure("schema_invalid");
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new VerificationFailure("schema_invalid");
+    }
+    const fields: Record<string, string[]> = {
+      patient_profile: ["full_name"],
+      doctor_profile: ["phone", "registration_number", "registration_council"],
+      patient_health_vault_metadata: ["title", "record_type", "mime_type", "recorded_on"],
+      doctor_credential_metadata: ["title", "credential_type"],
+    };
+    const required = fields[row.resource_type] ?? [];
+    for (const field of required) {
+      if (!(field in value)) throw new VerificationFailure("schema_invalid");
+    }
+  }
+}
+
+async function verifyEnvelope(
+  row: EnvelopeRow,
+  project: DataProject,
+  expectedKeyArn: string,
+  kms: KMSClient,
+  s3: S3Client | null,
+  bucket: string | null,
+): Promise<VerifiedPayload> {
+  let ciphertext: Buffer | null = null;
+  let key: Buffer | null = null;
+  let plaintext: Buffer | null = null;
+  let digest: string | null = null;
+
+  try {
+    if (row.envelope_version !== 1 || row.algorithm !== "AES-256-GCM") {
+      throw new VerificationFailure("unsupported_envelope");
+    }
+    if (row.kms_key_id !== expectedKeyArn) {
+      throw new VerificationFailure("kms_key_mismatch");
+    }
+
+    ciphertext = await readCiphertext(row, project, s3, bucket);
+    digest = sha256(ciphertext);
+    if (row.ciphertext_sha256 && digest !== row.ciphertext_sha256) {
+      throw new VerificationFailure("ciphertext_digest_mismatch");
+    }
+
+    const wrapped = decodeBase64(row.wrapped_dek_b64);
+    const nonce = decodeBase64(row.nonce_b64);
+    if (wrapped.length < 32 || nonce.length !== 12 || ciphertext.length < 16) {
+      throw new VerificationFailure("unsupported_envelope");
+    }
+
+    let kmsPlaintext: Uint8Array | undefined;
+    try {
+      const result = await kms.send(new DecryptCommand({
+        KeyId: expectedKeyArn,
+        CiphertextBlob: wrapped,
+        EncryptionContext: encryptionContext(project, row),
+      }));
+      kmsPlaintext = result.Plaintext;
+      if (!kmsPlaintext || kmsPlaintext.length !== 32) {
+        throw new VerificationFailure("kms_decrypt_failed");
+      }
+      key = Buffer.from(kmsPlaintext);
+    } catch (error) {
+      if (error instanceof VerificationFailure) throw error;
+      throw new VerificationFailure("kms_decrypt_failed");
+    } finally {
+      kmsPlaintext?.fill(0);
+      wrapped.fill(0);
+    }
+
+    try {
+      const tag = ciphertext.subarray(ciphertext.length - 16);
+      const body = ciphertext.subarray(0, ciphertext.length - 16);
+      const decipher = createDecipheriv("aes-256-gcm", key, nonce);
+      decipher.setAAD(resourceAad(project, row));
+      decipher.setAuthTag(tag);
+      plaintext = Buffer.concat([decipher.update(body), decipher.final()]);
+    } catch {
+      throw new VerificationFailure("gcm_authentication_failed");
+    }
+
+    verifyPlaintext(row, plaintext);
+    return { digest, failureCode: null };
+  } catch (error) {
+    const failureCode = error instanceof VerificationFailure
+      ? error.code
+      : "unsupported_envelope";
+    return { digest: digest ?? row.ciphertext_sha256, failureCode };
+  } finally {
+    key?.fill(0);
+    plaintext?.fill(0);
+    ciphertext?.fill(0);
+  }
+}
+
+async function main(): Promise<void> {
+  const projectValue = requiredEnv("MEDLIVE_DATA_PROJECT");
+  if (projectValue !== "patient" && projectValue !== "doctor") {
+    throw new Error("MEDLIVE_DATA_PROJECT must be patient or doctor.");
+  }
+  const project: DataProject = projectValue;
+  const region = requiredEnv("AWS_REGION");
+  const expectedKeyArn = requiredEnv("EXPECTED_KMS_KEY_ARN");
+  const databaseUrl = requiredEnv("DATABASE_URL");
+  const pageSize = Number(process.env.VERIFIER_BATCH_SIZE ?? "250");
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 5000) {
+    throw new Error("VERIFIER_BATCH_SIZE must be between 1 and 5000.");
+  }
+
+  const pool = new Pool({
+    connectionString: databaseUrl,
+    max: 2,
+    connectionTimeoutMillis: 8000,
+    ssl: { rejectUnauthorized: true },
+    application_name: "medlive-medical-encryption-verifier",
+  });
+  const kms = new KMSClient({ region });
+
+  const endpoint = process.env.MEDLIVE_R2_ENDPOINT?.trim() || "";
+  const accessKeyId = process.env.MEDLIVE_R2_ACCESS_KEY_ID?.trim() || "";
+  const secretAccessKey = process.env.MEDLIVE_R2_SECRET_ACCESS_KEY?.trim() || "";
+  const bucket = process.env.MEDLIVE_R2_BUCKET?.trim() || null;
+  const hasR2Config = Boolean(endpoint && accessKeyId && secretAccessKey && bucket);
+  const s3 = hasR2Config
+    ? new S3Client({
+        region: "auto",
+        endpoint,
+        forcePathStyle: true,
+        credentials: { accessKeyId, secretAccessKey },
+      })
+    : null;
+
+  let lastId: string | null = null;
+  let total = 0;
+  let verified = 0;
+  let failed = 0;
+
+  try {
+    for (;;) {
+      const page = await pool.query<EnvelopeRow>(
+        `select
+           id, resource_type, resource_id, patient_id, consultation_id,
+           envelope_version, algorithm, kms_key_id, wrapped_dek_b64,
+           nonce_b64, ciphertext_b64, storage_path, ciphertext_sha256, content_type
+         from public.medical_encryption_envelopes
+         where is_current = true
+           and ($1::uuid is null or id > $1::uuid)
+         order by id asc
+         limit $2`,
+        [lastId, pageSize],
+      );
+      if (!page.rows.length) break;
+
+      for (const row of page.rows) {
+        total += 1;
+        const result = await verifyEnvelope(row, project, expectedKeyArn, kms, s3, bucket);
+        const status = result.failureCode ? "failed" : "verified";
+        await pool.query(
+          `insert into public.medical_encryption_verification_results
+             (envelope_id, resource_type, resource_id, patient_id, ciphertext_sha256, verification_status, failure_code)
+           values ($1,$2,$3,$4,$5,$6,$7)`,
+          [
+            row.id,
+            row.resource_type,
+            row.resource_id,
+            row.patient_id,
+            result.digest,
+            status,
+            result.failureCode,
+          ],
+        );
+        if (result.failureCode) failed += 1;
+        else verified += 1;
+      }
+
+      lastId = page.rows[page.rows.length - 1]?.id ?? lastId;
+      if (page.rows.length < pageSize) break;
+    }
+  } finally {
+    await pool.end();
+    kms.destroy();
+    s3?.destroy();
+  }
+
+  // Counts only. No clinical text, filenames, IDs, key material or URLs are printed.
+  process.stdout.write(JSON.stringify({ project, total, verified, failed }) + "\n");
+  if (failed > 0) process.exitCode = 1;
+}
+
+main().catch((error: unknown) => {
+  const message = error instanceof Error ? error.message : "Unknown verifier failure.";
+  process.stderr.write(`Medical encryption verification stopped: ${message}\n`);
+  process.exitCode = 1;
+});
