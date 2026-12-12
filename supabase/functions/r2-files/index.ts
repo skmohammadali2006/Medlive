@@ -1090,9 +1090,10 @@ Deno.serve(async (req: Request) => {
       const size = Number(input.file_size ?? 0);
       const consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
       const isDoctorSignature = kind === "doctor_signature";
-      const encrypted = input.encrypted === true && kind === "patient_record";
-      if (input.encrypted === true && kind !== "patient_record") {
-        return response(400, { error: "Encrypted uploads are not enabled for this upload category yet." });
+      const encrypted = input.encrypted === true &&
+        (kind === "patient_record" || kind === "consultation_attachment");
+      if (input.encrypted === true && !["patient_record", "consultation_attachment"].includes(String(kind))) {
+        return response(400, { error: "Encrypted uploads are not enabled for this upload category." });
       }
       if (isDoctorSignature && (participant.role !== "doctor" || !["image/jpeg", "image/png"].includes(mime))) {
         return response(403, { error: "Only doctors can upload a PNG or JPG prescription signature." });
@@ -1119,7 +1120,15 @@ Deno.serve(async (req: Request) => {
         key = `doctors/${participant.id}/signatures/${crypto.randomUUID()}/signature.${extension}`;
       } else if (kind === "consultation_attachment") {
         await requireConsultation(consultationId, participant, ["in_progress"]);
-        key = `consultations/${consultationId}/attachments/${crypto.randomUUID()}/${fileName}`;
+        if (encrypted) {
+          const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+          if (!/^[0-9a-f-]{36}$/i.test(resourceId)) {
+            return response(400, { error: "A valid encrypted attachment ID is required." });
+          }
+          key = `consultations/${consultationId}/attachments/${resourceId}/encrypted.bin`;
+        } else {
+          key = `consultations/${consultationId}/attachments/${crypto.randomUUID()}/${fileName}`;
+        }
       } else {
         return response(400, { error: "Unsupported upload category." });
       }
@@ -1151,9 +1160,10 @@ Deno.serve(async (req: Request) => {
       const kind = input.kind;
       const key = typeof input.object_key === "string" ? input.object_key : "";
       const mime = typeof input.mime_type === "string" ? input.mime_type : "";
-      const encrypted = input.encrypted === true && kind === "patient_record";
-      if (input.encrypted === true && kind !== "patient_record") {
-        return response(400, { error: "Encrypted uploads are not enabled for this upload category yet." });
+      const encrypted = input.encrypted === true &&
+        (kind === "patient_record" || kind === "consultation_attachment");
+      if (input.encrypted === true && !["patient_record", "consultation_attachment"].includes(String(kind))) {
+        return response(400, { error: "Encrypted uploads are not enabled for this upload category." });
       }
       if (!key || !(mime in MIME_LIMITS)) return response(400, { error: "Invalid upload metadata." });
 
@@ -1176,11 +1186,18 @@ Deno.serve(async (req: Request) => {
       if (!key.startsWith(expectedPrefix)) return response(403, { error: "Object key does not belong to this account or consultation." });
       const maxBytes = kind === "doctor_signature" ? 2 * 1024 * 1024
         : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
-      if (encrypted) {
+      if (encrypted && kind === "patient_record") {
         const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
         if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
             key !== `patients/${participant.id}/records/${resourceId}/${safeName(key.split("/").pop() ?? "document")}`) {
           return response(403, { error: "The encrypted object key does not match the requested medical record." });
+        }
+      } else if (encrypted && kind === "consultation_attachment") {
+        const consultationId = typeof input.consultation_id === "string" ? input.consultation_id.trim() : "";
+        const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+        if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
+            key !== `consultations/${consultationId}/attachments/${resourceId}/encrypted.bin`) {
+          return response(403, { error: "The encrypted attachment key does not match the requested record." });
         }
       }
       const verified = await verifyUploadedObject(r2, key, mime, maxBytes + (encrypted ? 16 : 0), encrypted);
@@ -1287,10 +1304,11 @@ Deno.serve(async (req: Request) => {
         method: "POST",
         headers: { ...doctorAdminHeaders(), "Content-Type": "application/json", Prefer: "return=representation" },
         body: JSON.stringify({
+          ...(encrypted ? { id: String(input.resource_id) } : {}),
           consultation_id: consultationId,
           sender_id: participant.id,
           message_type: messageType,
-          body: fileName,
+          body: encrypted ? "Secure attachment" : fileName,
           storage_path: key,
         }),
       });
