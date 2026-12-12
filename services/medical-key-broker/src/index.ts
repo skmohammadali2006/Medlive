@@ -404,6 +404,21 @@ async function unwrapDataKey(
   return encoded;
 }
 
+async function verifyWrappedDataKey(
+  wrapped: Buffer,
+  input: ReturnType<typeof validateRequest>,
+): Promise<void> {
+  const result = await kms.send(new DecryptCommand({
+    KeyId: kmsKeyArn(input.project),
+    CiphertextBlob: wrapped,
+    EncryptionContext: kmsContext(input),
+  }));
+  if (!result.Plaintext || result.Plaintext.length !== 32) {
+    throw new HttpError(400, "The wrapped data key is invalid for this resource.");
+  }
+  Buffer.from(result.Plaintext).fill(0);
+}
+
 interface EnvelopeRow {
   id: string;
   envelope_version: number;
@@ -570,8 +585,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     if (path.endsWith("/v1/envelopes/register")) {
       const wrapped = base64(body.wrapped_dek_b64, "wrapped_dek_b64", 32, 8192);
-      const validationKey = await unwrapDataKey(wrapped, input);
-      if (!validationKey) throw new Error("Wrapped key verification failed.");
+      await verifyWrappedDataKey(wrapped, input);
       const envelopeId = await registerEnvelope(input, actor, body, wrapped);
       await writeAudit(input, actor, "envelope_register", requestId, "success", grantId);
       return json(201, { envelope_id: envelopeId, registered: true, request_id: requestId }, origin);
