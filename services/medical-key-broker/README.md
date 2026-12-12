@@ -12,7 +12,7 @@ This is the single key-broker service for Medlive. Deploy it in a separate AWS s
 - Write append-only access events without logging clinical text or plaintext keys.
 - Return a plaintext DEK only to the authenticated client over TLS. The client must encrypt/decrypt locally with AES-256-GCM.
 
-The KMS keys are separate for Patient and Doctor projects. Admins do not receive a third data key. Admin decryption uses the same Patient or Doctor key as the resource and requires the Admin Control Plane's exact-resource grant check.
+The KMS keys are separate for Patient and Doctor projects. Keep staging and production isolated with separate key pairs. For staging, create `alias/medlive/staging/patient-data` and `alias/medlive/staging/doctor-data`. Create a separate production pair later, `alias/medlive/prod/patient-data` and `alias/medlive/prod/doctor-data`, after staging and migration verification. Admins do not receive a third data key. Admin decryption uses the same Patient or Doctor key as the resource and requires the Admin Control Plane's exact-resource grant check.
 
 ## Database role provisioning
 
@@ -82,9 +82,9 @@ Open **AWS Secrets Manager → Store a new secret → Other type of secret → P
 
 ```json
 {
-  "PATIENT_DATABASE_URL": "postgresql://medlive_key_broker.psfbuzkgbvusqmiogrmt:REPLACE_WITH_PATIENT_PASSWORD@REPLACE_WITH_PATIENT_POOLER_HOST:6543/postgres?sslmode=require",
-  "DOCTOR_DATABASE_URL": "postgresql://medlive_key_broker.tmnweivuerlpjypoddsd:REPLACE_WITH_DOCTOR_PASSWORD@REPLACE_WITH_DOCTOR_POOLER_HOST:6543/postgres?sslmode=require",
-  "ADMIN_DATABASE_URL": "postgresql://medlive_key_broker.othheawauygfwsdghyph:REPLACE_WITH_ADMIN_PASSWORD@REPLACE_WITH_ADMIN_POOLER_HOST:6543/postgres?sslmode=require"
+  "PATIENT_DATABASE_URL": "postgresql://medlive_key_broker.<PATIENT_DEV_BRANCH_PROJECT_REF>:<PATIENT_DB_PASSWORD>@<PATIENT_DEV_BRANCH_POOLER_HOST>:6543/postgres?sslmode=require",
+  "DOCTOR_DATABASE_URL": "postgresql://medlive_key_broker.<DOCTOR_DEV_BRANCH_PROJECT_REF>:<DOCTOR_DB_PASSWORD>@<DOCTOR_DEV_BRANCH_POOLER_HOST>:6543/postgres?sslmode=require",
+  "ADMIN_DATABASE_URL": "postgresql://medlive_key_broker.<ADMIN_DEV_BRANCH_PROJECT_REF>:<ADMIN_DB_PASSWORD>@<ADMIN_DEV_BRANCH_POOLER_HOST>:6543/postgres?sslmode=require"
 }
 ```
 
@@ -125,7 +125,7 @@ When SAM prompts for parameters, use the following mapping:
 | `AdminSupabasePublishableKey` | Admin Control Plane project's publishable key |
 | `AllowedOrigins` | Exact browser origins that call the broker, comma-separated. Include the real Admin origin, not a guessed domain. |
 
-For the first deployment, use a non-production stack name such as `medlive-medical-key-broker-staging` and test it before creating or switching production resources. Keep SAM's configuration file private if it stores parameter values. Do not save database passwords, AWS access keys, secret values or plaintext data keys in a SAM config file.
+For the first deployment, use stack name `medlive-medical-key-broker-staging` and the `Environment=staging` parameter. The template creates a matching staging API stage and Lambda function name. Test it before creating or switching production resources. Keep SAM's configuration file private if it stores parameter values. Do not save database passwords, AWS access keys, secret values or plaintext data keys in a SAM config file.
 
 After deployment, open **CloudFormation → Stacks → Outputs**. Record:
 
@@ -136,7 +136,7 @@ There is no separate static **Lambda key** to create. Lambda uses its automatica
 
 ### 4. Configure the application only after a successful staging test
 
-Use the deployed `KeyBrokerBaseUrl` as the value for:
+Use the deployed staging `KeyBrokerBaseUrl` as the value for staging app builds and the staging Patient Edge Function only. Never set the staging broker URL in production apps. For a future production deployment, use `Environment=prod`, the separate production KMS key pair, production Supabase URLs/keys and the production Secrets Manager secret. Use its production `KeyBrokerBaseUrl` in production app configuration.
 
 - Patient and Doctor mobile build configuration: `MEDLIVE_KEY_BROKER_URL`.
 - Admin web build configuration: `VITE_MEDLIVE_KEY_BROKER_URL`.
