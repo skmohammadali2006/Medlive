@@ -191,10 +191,22 @@ function assertProjectAndActor(scope: AccessScope, actor: Actor, operation: Oper
     return;
   }
   if (scope.project === "patient") {
-    if (actor.project !== "patient" || actor.role !== "patient" || actor.id !== scope.patient_id) {
-      throw new HttpError(403, "Patient records can only be encrypted or decrypted by their owner.");
+    if (actor.project === "patient" && actor.role === "patient" && actor.id === scope.patient_id) {
+      return;
     }
-    return;
+    // A treating doctor may decrypt a Health Vault object only through the
+    // Doctor project's live-consultation authorization. Doctors cannot create
+    // or replace a patient's encryption envelope.
+    if (
+      actor.project === "doctor" &&
+      actor.role === "doctor" &&
+      scope.resource_type === "patient_health_record" &&
+      operation === "decrypt" &&
+      scope.consultation_id
+    ) {
+      return;
+    }
+    throw new HttpError(403, "Patient records can only be accessed by their owner or an assigned doctor during an active consultation.");
   }
   if (
     (actor.project === "patient" && actor.role !== "patient") ||
@@ -224,6 +236,26 @@ async function authorize(
   }
 
   if (scope.project === "patient") {
+    if (actor.project === "doctor") {
+      const doctorPool = await databasePool("doctor");
+      const result = await doctorPool.query<{ allowed: boolean }>(
+        "select public.medlive_authorize_medical_access($1::uuid,$2::text,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::text) as allowed",
+        [
+          actor.id,
+          "doctor",
+          "patient_health_vault_record",
+          scope.resource_id,
+          scope.patient_id,
+          scope.consultation_id,
+          operation,
+        ],
+      );
+      if (result.rows[0]?.allowed !== true) {
+        throw new HttpError(403, "The assigned doctor does not have an active consultation grant for this Health Vault record.");
+      }
+      return { projectPool: await databasePool("patient") };
+    }
+
     const patientPool = await databasePool("patient");
     const result = await patientPool.query<{ allowed: boolean }>(
       "select public.medlive_authorize_medical_access($1::uuid,$2::text,$3::text,$4::uuid,$5::uuid,$6::text) as allowed",
@@ -288,25 +320,6 @@ async function audit(
     ],
   );
 
-  if (actor.project === "admin") {
-    const adminPool = await databasePool("admin");
-    await adminPool.query(
-      `insert into public.admin_medical_access_audit
-        (grant_id,admin_user_id,action,patient_id,resource_type,resource_id,reason,request_id,outcome)
-       values ($1::uuid,$2::uuid,$3,$4::uuid,$5,$6::uuid,$7,$8,$9)`,
-      [
-        null,
-        actor.id,
-        action === "access_denied" ? "denied" : "decrypt",
-        scope.patient_id,
-        scope.resource_type,
-        scope.resource_id,
-        scope.purpose,
-        requestId ?? null,
-        outcome,
-      ],
-    );
-  }
 }
 
 async function generateDataKey(
