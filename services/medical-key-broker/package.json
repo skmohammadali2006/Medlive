@@ -9,7 +9,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/index.mjs --packages=external",
-    "verify:migrations": "node --experimental-strip-types src/verify-migrations.ts"
+    "verify:migrations": "node --experimental-strip-types src/verify-migrations.ts",
+    "migrate:doctor-signatures": "node --experimental-strip-types src/migrate-doctor-signatures.ts"
   },
   "dependencies": {
     "@aws-sdk/client-kms": "^3.750.0",
