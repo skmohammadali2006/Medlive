@@ -240,6 +240,12 @@ grant execute on function public.medlive_authorize_medical_access(uuid,text,text
 -- through the independent broker. This overrides the older migration's broad
 -- insert/update column grants.
 revoke insert, update on public.clinical_notes from public, anon, authenticated;
+-- PostgreSQL table-level REVOKE does not remove the column-level grants made
+-- by the earlier 009 migration. Revoke those narrative column grants explicitly.
+revoke insert (subjective, objective, assessment, plan, ai_draft)
+  on table public.clinical_notes from public, anon, authenticated;
+revoke update (subjective, objective, assessment, plan, ai_draft, updated_at)
+  on table public.clinical_notes from public, anon, authenticated;
 grant insert (consultation_id, doctor_id) on public.clinical_notes to authenticated;
 
 -- Called only by the independent key broker inside the envelope registration
