@@ -1350,6 +1350,8 @@ Deno.serve(async (req: Request) => {
       const id = typeof input.id === "string" ? input.id : "";
       if (!/^[0-9a-f-]{36}$/i.test(id)) return response(400, { error: "A valid record ID is required." });
       let key = "";
+      let prescriptionPatientId: string | null = null;
+      let prescriptionConsultationId: string | null = null;
 
       if (kind === "patient_record" && participant.role === "patient") {
         const rows = await patientRows(token, "GET", `patient_health_records?id=eq.${id}&patient_id=eq.${participant.id}&select=id,storage_path`);
@@ -1429,11 +1431,18 @@ Deno.serve(async (req: Request) => {
         const isDoctor = participant.role === "doctor" && prescription.doctor_id === participant.id;
         if (!isPatient && !isDoctor) return response(403, { error: "You are not allowed to open this prescription." });
         key = prescription.pdf_storage_path ?? "";
+        prescriptionPatientId = String(prescription.patient_id);
+        prescriptionConsultationId = String(prescription.consultation_id);
       } else {
         return response(403, { error: "You are not allowed to open this file." });
       }
       if (!key) return response(404, { error: "The file record has no R2 object." });
-      return response(200, { download_url: await signGet(r2, key), expires_in: 300 });
+      return response(200, {
+        download_url: await signGet(r2, key),
+        expires_in: 300,
+        patient_id: prescriptionPatientId,
+        consultation_id: prescriptionConsultationId,
+      });
     }
 
     if (action === "delete-patient-record") {
