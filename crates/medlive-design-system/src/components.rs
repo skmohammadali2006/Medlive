@@ -57,6 +57,67 @@ pub fn InlineAlert(message: String, tone: Option<String>) -> Element {
     }
 }
 
+/// Full-screen offline notice shown automatically in both apps when internet connectivity is lost.
+#[component]
+pub fn NoInternetScreen(
+    checking: bool,
+    #[props(default = None)] status_message: Option<String>,
+    #[props(default = false)] show_emergency: bool,
+    on_retry: EventHandler<()>,
+    #[props(default = None)] on_emergency: Option<EventHandler<()>>,
+) -> Element {
+    rsx! {
+        div { class: "ml-offline-shell",
+            div { class: "ml-offline-card", role: "alert",
+                div { class: "ml-offline-orb",
+                    svg {
+                        width: "32",
+                        height: "32",
+                        view_box: "0 0 24 24",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "2",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        "aria-hidden": "true",
+                        line { x1: "2", y1: "2", x2: "22", y2: "22" }
+                        path { d: "M8.5 16.5a5 5 0 0 1 7 0" }
+                        path { d: "M2 8.82a15 15 0 0 1 4.17-2.65" }
+                        path { d: "M10.66 5c4.01-.36 8.14.9 11.34 3.76" }
+                        path { d: "M16.85 11.25a10 10 0 0 1 2.22 1.68" }
+                        path { d: "M5 13a10 10 0 0 1 5.24-2.76" }
+                        line { x1: "12", y1: "20", x2: "12.01", y2: "20" }
+                    }
+                }
+                h1 { class: "ml-offline-title", "No internet connection" }
+                p { class: "ml-offline-sub", "MedLive needs an active Wi-Fi or mobile data connection to sync consultations and clinical records." }
+                if let Some(msg) = status_message.filter(|s| !s.trim().is_empty()) {
+                    div { class: "ml-alert ml-alert--warning", style: "width:100%;text-align:left;", "{msg}" }
+                }
+                button {
+                    r#type: "button",
+                    class: "ml-button ml-button--primary ml-button--block",
+                    disabled: checking,
+                    onclick: move |_| on_retry.call(()),
+                    if checking { "Checking connection…" } else { "Try again" }
+                }
+                if show_emergency {
+                    if let Some(handler) = on_emergency {
+                        button {
+                            r#type: "button",
+                            class: "ml-auth-emergency",
+                            style: "width:100%;justify-content:center;cursor:pointer;",
+                            onclick: move |_| handler.call(()),
+                            SvgIcon { icon: ClinicalIcon::Emergency, size: 15 }
+                            span { "Call emergency services · 112" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Consistent empty-state composition with a title and next-step explanation.
 #[component]
 pub fn EmptyState(title: String, description: String) -> Element {

@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use medlive_design_system::{
     clinical_stylesheet, BentoHeroTile, BentoSubTile, BottomTabButton, ChatBubble, ClinicalIcon,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, InformationPage,
-    LiveAudioTranscriberCard, MetricCard, OnboardingCarousel, OnboardingSlide,
+    LiveAudioTranscriberCard, MetricCard, NoInternetScreen, OnboardingCarousel, OnboardingSlide,
     OnlineStatusMorphSwitch, PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow,
     SectionHeading, StatusPill, SvgIcon, TranscriptSummaryView, TranscriptTurnView,
 };
@@ -988,6 +988,9 @@ fn App() -> Element {
     let mut onboarding_open = use_signal(|| false);
     let mut is_signup = use_signal(|| false);
     let mut consent_accepted = use_signal(|| false);
+    let mut is_network_offline = use_signal(|| false);
+    let mut offline_retry_busy = use_signal(|| false);
+    let mut offline_status_msg = use_signal(|| None::<String>);
     let mut notice = use_signal(String::new);
     let mut error = use_signal(String::new);
 
@@ -1684,6 +1687,13 @@ fn App() -> Element {
 
     use_effect(move || {
         medlive_location::install_back_handler();
+        if let Some(c) = client.peek().as_ref().cloned() {
+            spawn(async move {
+                if !c.is_reachable().await {
+                    is_network_offline.set(true);
+                }
+            });
+        }
         spawn(async move {
             let mut eval = document::eval(medlive_design_system::MOBILE_NAVIGATION_AND_PTR_JS);
             while let Ok(event) = eval.recv::<String>().await {
@@ -1758,6 +1768,23 @@ fn App() -> Element {
                                 session.set(Some(active_session));
                             }
                         });
+                    }
+                    "net_offline" => {
+                        is_network_offline.set(true);
+                        offline_status_msg.set(None);
+                    }
+                    "net_online" => {
+                        if let Some(c) = client.peek().as_ref().cloned() {
+                            spawn(async move {
+                                if c.is_reachable().await {
+                                    is_network_offline.set(false);
+                                    offline_status_msg.set(None);
+                                }
+                            });
+                        } else {
+                            is_network_offline.set(false);
+                            offline_status_msg.set(None);
+                        }
                     }
                     other if other.starts_with("push:") => {
                         let raw_json = other.strip_prefix("push:").unwrap_or("").to_string();
@@ -2020,6 +2047,78 @@ fn App() -> Element {
                 div { class: "ml-care-main",
                     h1 { "MedLive Care setup required" }
                     p { "Add MEDLIVE_DOCTOR_SUPABASE_URL and MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY to the workspace .env file, then rebuild." }
+                }
+            }
+        };
+    }
+
+    if is_network_offline() {
+        return rsx! {
+            style { "{styles()}" }
+            div { class: "ml-care-app",
+                NoInternetScreen {
+                    checking: offline_retry_busy(),
+                    status_message: offline_status_msg(),
+                    show_emergency: false,
+                    on_retry: move |_| {
+                        if *offline_retry_busy.peek() {
+                            return;
+                        }
+                        let c = client.read().as_ref().cloned();
+                        let active_session = (*session.peek()).clone();
+                        let active_tab = *selected.peek();
+                        let active_chat_id = (*active_consultation_id.peek()).clone();
+                        offline_retry_busy.set(true);
+                        offline_status_msg.set(None);
+                        spawn(async move {
+                            let reachable = match c.as_ref() {
+                                Some(client_ref) => client_ref.is_reachable().await,
+                                None => false,
+                            };
+                            if reachable {
+                                is_network_offline.set(false);
+                                offline_status_msg.set(None);
+                                if let (Some(c), Some(mut active_session)) = (c, active_session) {
+                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                    let initial_token = active_session.access_token.clone();
+                                    if let Ok((updated_session, doc_profile)) = c.get_doctor_profile(&active_session).await {
+                                        active_session = updated_session;
+                                        profile.set(doc_profile);
+                                    }
+                                    if let Ok((updated_session, rows)) = c.list_doctor_requests(&active_session).await {
+                                        active_session = updated_session;
+                                        requests.set(rows);
+                                    }
+                                    if let Some(consultation_id) = active_chat_id {
+                                        if let Ok((updated_session, rows)) = c.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                            active_session = updated_session;
+                                            chat_messages.set(rows);
+                                        }
+                                    }
+                                    if active_tab == DoctorTab::Earnings {
+                                        if let Ok((updated_session, summary)) = c.get_doctor_wallet_summary(&active_session).await {
+                                            active_session = updated_session;
+                                            wallet.set(Some(summary));
+                                        }
+                                        if let Ok((updated_session, entries)) = c.list_doctor_ledger(&active_session).await {
+                                            active_session = updated_session;
+                                            ledger.set(entries);
+                                        }
+                                        if let Ok((updated_session, rows)) = c.list_doctor_withdrawals(&active_session).await {
+                                            active_session = updated_session;
+                                            withdrawals.set(rows);
+                                        }
+                                    }
+                                    if active_session.access_token != initial_token {
+                                        session.set(Some(active_session));
+                                    }
+                                }
+                            } else {
+                                offline_status_msg.set(Some("Still offline. Check your Wi-Fi or mobile data and try again.".to_string()));
+                            }
+                            offline_retry_busy.set(false);
+                        });
+                    },
                 }
             }
         };
@@ -5012,23 +5111,104 @@ let input = PrescriptionInput {
                 }
             }
         },
-        DoctorTab::Earnings => rsx! {
+        DoctorTab::Earnings => {
+            let available_paise = wallet().as_ref().map(|v| v.available_paise).unwrap_or(0);
+            let max_rupees = if available_paise >= 10_000 {
+                format!("{:.2}", available_paise as f64 / 100.0)
+            } else {
+                String::new()
+            };
+            let current_amt = withdrawal_amount().trim().to_string();
+            rsx! {
             section { class: "ml-care-main is-subtab", key: "{213}",
                 SectionHeading { title: "Earnings".to_string() }
-                div { class: "ml-grid ml-grid--2",
-                    div { class: "ml-card", div { class: "ml-eyebrow", "AVAILABLE BALANCE" } h2 { class: "ml-heading", "{wallet_available_display}" } }
-                    div { class: "ml-card", div { class: "ml-eyebrow", "PENDING WITHDRAWAL" } h2 { class: "ml-heading", "{wallet_pending_display}" } }
-                    div { class: "ml-card", div { class: "ml-eyebrow", "TOTAL EARNED" } h2 { class: "ml-heading", "{wallet_earned_display}" } }
-                    div { class: "ml-card", div { class: "ml-eyebrow", "PAID OUT" } h2 { class: "ml-heading", "{wallet_paid_display}" } }
+                div { class: "ml-hallmark-slip",
+                    div { class: "ml-hallmark-slip-head",
+                        span { class: "ml-hallmark-slip-tag", "PAYOUT REGISTER" }
+                        span { class: "ml-hallmark-stamp", "MIN ₹100" }
+                    }
+                    div {
+                        div { class: "ml-eyebrow", "AVAILABLE BALANCE" }
+                        h2 {
+                            class: "ml-heading",
+                            style: "margin:4px 0 0;font-size:28px;font-variant-numeric:tabular-nums;",
+                            "{wallet_available_display}"
+                        }
+                    }
+                    div { class: "ml-hallmark-slip-meta",
+                        span { "Instant VPA or NEFT/IMPS bank settlement" }
+                    }
                 }
-                div { class: "ml-card ml-list",
-                    h2 { class: "ml-section-title", "Request a withdrawal" }
+                div { class: "ml-hallmark-trays",
+                    div { class: "ml-hallmark-tray is-tint-indigo",
+                        span { class: "ml-hallmark-tray-code", "01 · EARNED" }
+                        span { class: "ml-hallmark-tray-val", "{wallet_earned_display}" }
+                    }
+                    div { class: "ml-hallmark-tray is-tint-cyan",
+                        span { class: "ml-hallmark-tray-code", "02 · PENDING" }
+                        span { class: "ml-hallmark-tray-val", "{wallet_pending_display}" }
+                    }
+                    div { class: "ml-hallmark-tray",
+                        span { class: "ml-hallmark-tray-code", "03 · PAID OUT" }
+                        span { class: "ml-hallmark-tray-val", "{wallet_paid_display}" }
+                    }
+                }
+                div { class: "ml-hallmark-slip ml-list",
+                    div { class: "ml-hallmark-slip-head",
+                        span { class: "ml-hallmark-slip-tag", "REQUEST WITHDRAWAL" }
+                        span { class: "ml-hallmark-stamp",
+                            if withdrawal_method() == "online_upi" { "VPA" } else { "NEFT / IMPS" }
+                        }
+                    }
+                    div { class: "ml-filter-bar",
+                        for (chip_label, chip_val) in [("₹100", "100.00"), ("₹500", "500.00"), ("₹1,000", "1000.00")] {
+                            button {
+                                r#type: "button",
+                                class: if current_amt == chip_val || current_amt == chip_val.trim_end_matches(".00") {
+                                    "ml-filter-chip is-active"
+                                } else {
+                                    "ml-filter-chip"
+                                },
+                                onclick: move |_| withdrawal_amount.set(chip_val.to_string()),
+                                "{chip_label}"
+                            }
+                        }
+                        if !max_rupees.is_empty() {
+                            button {
+                                r#type: "button",
+                                class: if current_amt == max_rupees { "ml-filter-chip is-active" } else { "ml-filter-chip" },
+                                onclick: {
+                                    let max_rupees_copy = max_rupees.clone();
+                                    move |_| withdrawal_amount.set(max_rupees_copy.clone())
+                                },
+                                "Max ({wallet_available_display})"
+                            }
+                        }
+                    }
                     label { "Amount in rupees" }
-                    input { r#type: "number", min: "100", step: "0.01", value: "{withdrawal_amount}", placeholder: "100.00", oninput: move |e| withdrawal_amount.set(e.value()) }
+                    input {
+                        r#type: "number",
+                        min: "100",
+                        step: "0.01",
+                        inputmode: "decimal",
+                        value: "{withdrawal_amount}",
+                        placeholder: "100.00",
+                        oninput: move |e| withdrawal_amount.set(e.value()),
+                    }
                     label { "Withdrawal method" }
-                    select { value: "{withdrawal_method}", onchange: move |e| withdrawal_method.set(e.value()),
-                        option { value: "online_upi", "Instant VPA payout" }
-                        option { value: "offline_manual", "Bank transfer (NEFT/IMPS)" }
+                    div { class: "ml-segmented", role: "tablist", aria_label: "Withdrawal method",
+                        button {
+                            r#type: "button",
+                            class: if withdrawal_method() == "online_upi" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                            onclick: move |_| withdrawal_method.set("online_upi".to_string()),
+                            "Instant VPA"
+                        }
+                        button {
+                            r#type: "button",
+                            class: if withdrawal_method() == "offline_manual" { "ml-seg-btn is-active" } else { "ml-seg-btn" },
+                            onclick: move |_| withdrawal_method.set("offline_manual".to_string()),
+                            "Bank transfer"
+                        }
                     }
                     if withdrawal_method() == "online_upi" {
                         label { "Payout VPA ID" }
@@ -5105,25 +5285,65 @@ let input = PrescriptionInput {
                         if withdrawal_busy() { "Submitting…" } else { "Submit withdrawal request" }
                     }
                 }
-                h2 { class: "ml-section-title", "Withdrawal history" }
-                {withdrawal_rows.iter().map(|item| {
-                    let withdrawal_amount_display = format!("₹{:.2}", item.amount_paise as f64 / 100.0);
-                    let withdrawal_status_display = item.status.replace('_', " ").to_uppercase();
-                    let withdrawal_method_display = item.method.replace('_', " ");
-                    let withdrawal_requested_at = medlive_design_system::format_short_datetime(
-                        item.requested_at.as_deref().unwrap_or(""),
-                    );
-                    rsx! {
-                    div { class: "ml-request-card",
-                        div { class: "ml-request-head", strong { "{withdrawal_amount_display}" } strong { "{withdrawal_status_display}" } }
-                        p { class: "ml-small ml-muted", "{withdrawal_method_display} · {withdrawal_requested_at}" }
-                        if let Some(note) = item.admin_note.as_ref() { p { class: "ml-small ml-muted", "Note: {note}" } }
-                        if let Some(reference) = item.transfer_reference.as_ref() { p { class: "ml-small ml-muted", "Transfer reference: {reference}" } }
+                div { class: "ml-hallmark-emr-bar",
+                    div {
+                        span { class: "ml-hallmark-tray-code", "PAYOUT REQUESTS" }
+                        h2 { class: "ml-section-title", style: "margin:2px 0 0;", "Withdrawal history" }
                     }
+                    span { class: "ml-hallmark-tray-code", "{withdrawal_rows.len()} ENTRIES" }
+                }
+                if withdrawal_rows.is_empty() {
+                    div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } }
+                } else {
+                    div { class: "ml-hallmark-register",
+                        for (idx, item) in withdrawal_rows.iter().enumerate() {
+                            {
+                                let row_num = format!("{:02}", idx + 1);
+                                let withdrawal_amount_display = format!("₹{:.2}", item.amount_paise as f64 / 100.0);
+                                let withdrawal_status_display = item.status.replace('_', " ").to_uppercase();
+                                let withdrawal_method_display = if item.method == "online_upi" {
+                                    "Instant VPA".to_string()
+                                } else if item.method == "offline_manual" {
+                                    "Bank transfer".to_string()
+                                } else {
+                                    item.method.replace('_', " ")
+                                };
+                                let withdrawal_requested_at = medlive_design_system::format_short_datetime(
+                                    item.requested_at.as_deref().unwrap_or(""),
+                                );
+                                let note_text = item.admin_note.as_ref().map(|n| format!("Note: {n}"));
+                                let ref_text = item.transfer_reference.as_ref().map(|r| format!("Ref: {r}"));
+                                rsx! {
+                                    div { key: "{item.id}", class: "ml-hallmark-row",
+                                        span { class: "ml-hallmark-idx", "{row_num}" }
+                                        div { class: "ml-hallmark-row-body",
+                                            div { class: "ml-hallmark-row-top",
+                                                span { class: "ml-hallmark-row-name", "{withdrawal_method_display}" }
+                                            }
+                                            div { class: "ml-hallmark-row-sub", "{withdrawal_requested_at}" }
+                                            if let Some(ref_val) = ref_text {
+                                                div { class: "ml-hallmark-row-meta", "{ref_val}" }
+                                            }
+                                            if let Some(note_val) = note_text {
+                                                div { class: "ml-hallmark-row-meta", "{note_val}" }
+                                            }
+                                        }
+                                        div { class: "ml-hallmark-row-end",
+                                            span { class: "ml-hallmark-fee", "{withdrawal_amount_display}" }
+                                            span { class: "ml-hallmark-row-meta", "{withdrawal_status_display}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                })}
-                if withdrawals().is_empty() { div { class: "ml-card", p { class: "ml-muted", "No withdrawal requests yet." } } }
-                h2 { class: "ml-section-title", "Ledger" }
+                }
+                div { class: "ml-hallmark-emr-bar",
+                    div {
+                        span { class: "ml-hallmark-tray-code", "SETTLEMENT LEDGER" }
+                        h2 { class: "ml-section-title", style: "margin:2px 0 0;", "Transactions" }
+                    }
+                }
                 {
                     let visible_ledger: Vec<_> = ledger_rows
                         .iter()
@@ -5204,6 +5424,7 @@ let input = PrescriptionInput {
                         }
                     }
                 }
+            }
             }
         },
         DoctorTab::Profile => {

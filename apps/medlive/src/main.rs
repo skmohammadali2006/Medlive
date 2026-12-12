@@ -6,9 +6,9 @@ use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
     BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    LiveAudioTranscriberCard, OnboardingCarousel, OnboardingSlide, PeekBannerItem, PeekBannerTone,
-    PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill, SvgIcon,
-    TranscriptSummaryView, TranscriptTurnView, CLINICAL_CONCERNS,
+    LiveAudioTranscriberCard, NoInternetScreen, OnboardingCarousel, OnboardingSlide,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading,
+    StatusPill, SvgIcon, TranscriptSummaryView, TranscriptTurnView, CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
@@ -742,6 +742,9 @@ fn App() -> Element {
     let mut delete_modal_open = use_signal(|| false);
     let mut delete_confirmed = use_signal(|| false);
     let mut delete_busy = use_signal(|| false);
+    let mut is_network_offline = use_signal(|| false);
+    let mut offline_retry_busy = use_signal(|| false);
+    let mut offline_status_msg = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
     let mut notice = use_signal(|| None::<String>);
 
@@ -1385,6 +1388,13 @@ fn App() -> Element {
 
     use_effect(move || {
         medlive_location::install_back_handler();
+        if let Some(client) = api.peek().as_ref().ok().cloned() {
+            spawn(async move {
+                if !client.is_reachable().await {
+                    is_network_offline.set(true);
+                }
+            });
+        }
         spawn(async move {
             let mut eval = document::eval(medlive_design_system::MOBILE_NAVIGATION_AND_PTR_JS);
             while let Ok(event) = eval.recv::<String>().await {
@@ -1477,6 +1487,23 @@ fn App() -> Element {
                                 session.set(Some(active_session));
                             }
                         });
+                    }
+                    "net_offline" => {
+                        is_network_offline.set(true);
+                        offline_status_msg.set(None);
+                    }
+                    "net_online" => {
+                        if let Some(client) = api.peek().as_ref().ok().cloned() {
+                            spawn(async move {
+                                if client.is_reachable().await {
+                                    is_network_offline.set(false);
+                                    offline_status_msg.set(None);
+                                }
+                            });
+                        } else {
+                            is_network_offline.set(false);
+                            offline_status_msg.set(None);
+                        }
                     }
                     other if other.starts_with("push:") => {
                         let raw_json = other.strip_prefix("push:").unwrap_or("").to_string();
@@ -5358,6 +5385,71 @@ fn App() -> Element {
                         img { class: "ml-splash-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
                         span { class: "ml-splash-title is-patient", "MedLive" }
                     }
+                }
+            } else if is_network_offline() {
+                NoInternetScreen {
+                    checking: offline_retry_busy(),
+                    status_message: offline_status_msg(),
+                    show_emergency: true,
+                    on_retry: move |_| {
+                        if *offline_retry_busy.peek() {
+                            return;
+                        }
+                        let client = api.read().as_ref().ok().cloned();
+                        let active_session = (*session.peek()).clone();
+                        let chat_id = (*selected_chat_id.peek()).clone();
+                        offline_retry_busy.set(true);
+                        offline_status_msg.set(None);
+                        spawn(async move {
+                            let reachable = match client.as_ref() {
+                                Some(client_ref) => client_ref.is_reachable().await,
+                                None => false,
+                            };
+                            if reachable {
+                                is_network_offline.set(false);
+                                offline_status_msg.set(None);
+                                if let (Some(client), Some(mut active_session)) = (client, active_session) {
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let initial_token = active_session.access_token.clone();
+                                    if let Ok((updated_session, rows)) = client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
+                                        active_session = updated_session;
+                                        consultations.set(rows);
+                                        consultation_error.set(None);
+                                    }
+                                    if let Some(consultation_id) = chat_id {
+                                        if let Ok((updated_session, messages)) = client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                            active_session = updated_session;
+                                            chat_messages.set(messages);
+                                        }
+                                    }
+                                    if let Ok((updated_session, docs)) = client.list_patient_health_records(&active_session).await {
+                                        active_session = updated_session;
+                                        client.sync_patient_vault_index(&active_session, &doctor_url, &doctor_key, &docs).await;
+                                        health_records.set(docs);
+                                        health_error.set(None);
+                                    }
+                                    if let Ok((updated_session, rx)) = client.list_patient_prescriptions(&active_session, &doctor_url, &doctor_key).await {
+                                        active_session = updated_session;
+                                        patient_prescriptions.set(rx);
+                                    }
+                                    if let Ok((updated_session, summary)) = client.get_patient_wallet_summary(&active_session, &doctor_url, &doctor_key).await {
+                                        active_session = updated_session;
+                                        patient_wallet.set(Some(summary));
+                                    }
+                                    if active_session.access_token != initial_token {
+                                        session.set(Some(active_session));
+                                    }
+                                }
+                            } else {
+                                offline_status_msg.set(Some("Still offline. Check your Wi-Fi or mobile data and try again.".to_string()));
+                            }
+                            offline_retry_busy.set(false);
+                        });
+                    },
+                    on_emergency: move |_| {
+                        let _ = medlive_location::open_dialer("112");
+                    },
                 }
             } else if screen() != Screen::Main && onboarding_open() {
                 OnboardingCarousel {

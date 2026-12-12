@@ -2246,7 +2246,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 .ml-forgot-link {{ align-self: flex-end; font-size: 13px; }}
 
 /* Inputs */
-input:not([type="checkbox"]):not([type="file"]), textarea, select, .ml-input, .ml-textarea, .ml-settings-select {{
+input:not([type="checkbox"]):not([type="file"]):not(.ml-auth-input-ctrl), textarea, select, .ml-input, .ml-textarea, .ml-settings-select {{
   width: 100%;
   min-height: 46px;
   padding: 10px 13px;
@@ -2257,7 +2257,7 @@ input:not([type="checkbox"]):not([type="file"]), textarea, select, .ml-input, .m
   font-size: 15px;
   transition: border-color var(--duration-fast) var(--ease-standard);
 }}
-input:not([type="checkbox"]):not([type="file"]):focus, textarea:focus, select:focus {{
+input:not([type="checkbox"]):not([type="file"]):not(.ml-auth-input-ctrl):focus, textarea:focus, select:focus {{
   border-color: var(--color-accent);
   outline: none;
 }}
@@ -2973,14 +2973,14 @@ input[type="file"] {{
   letter-spacing: -0.02em;
 }}
 .ml-txn-amt.is-credit {{
-  color: #059669;
+  color: var(--color-text-primary);
 }}
 .ml-txn-amt.is-debit {{
   color: var(--color-text-primary);
 }}
 @media (prefers-color-scheme: dark) {{
 .ml-txn-amt.is-credit {{
-  color: #34D399;
+  color: #F8FAFC;
 }}
 }}
 .ml-txn-status {{
@@ -2992,11 +2992,11 @@ input[type="file"] {{
   color: var(--color-text-secondary);
 }}
 .ml-txn-status.is-credit {{
-  color: #059669;
+  color: var(--color-text-secondary);
 }}
 @media (prefers-color-scheme: dark) {{
 .ml-txn-status.is-credit {{
-  color: #34D399;
+  color: var(--color-text-secondary);
 }}
 }}
 
@@ -3301,13 +3301,16 @@ input[type="file"] {{
 .ml-auth-input-ctrl {{
   flex: 1;
   min-width: 0;
-  border: none;
+  width: 100%;
+  min-height: 46px;
+  border: 0;
   outline: none;
+  box-shadow: none;
   background: transparent;
   color: var(--color-text-primary);
   font-size: 14.5px;
   font-weight: 600;
-  padding: 12px 0;
+  padding: 10px 0;
 }}
 .ml-auth-input-ctrl::placeholder {{
   color: var(--color-text-tertiary);
@@ -4833,12 +4836,12 @@ input[type="file"] {{
   transform: translateY(-50%) scale(0.7);
   border: 2.5px solid #222;
   border-radius: 30px 100px 100px 100px;
-  background-color: var(--color-clinical-indigo);
+  background-color: #10B981;
   box-sizing: border-box;
   transition: all 0.5s;
 }}
 .ml-online-morph-input:checked {{
-  background-color: var(--color-clinical-indigo);
+  background-color: #10B981;
   border-radius: 100px 100px 30px 100px;
 }}
 .ml-online-morph-input:checked::before {{
@@ -4858,7 +4861,12 @@ input[type="file"] {{
   cursor: pointer;
 }}
 .ml-online-morph-label.is-online {{
-  color: var(--color-clinical-indigo);
+  color: #059669;
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-online-morph-label.is-online {{
+  color: #34D399;
+}}
 }}
 
 /* Mobbin-inspired Clinical Queue & Workspace Grouped Surfaces */
@@ -5335,6 +5343,60 @@ button.ml-hallmark-row:active {{
 .ml-hallmark-stamp {{
   color: #93C5FD;
   border-color: rgba(147, 197, 253, 0.36);
+}}
+}}
+
+/* Offline / No Internet State Screen */
+.ml-offline-shell {{
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 18px;
+  background: var(--color-background-body);
+}}
+.ml-offline-card {{
+  width: 100%;
+  max-width: 390px;
+  border-radius: 24px;
+  padding: 28px 22px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}}
+.ml-offline-orb {{
+  width: 68px;
+  height: 68px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 9%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+  display: grid;
+  place-items: center;
+}}
+.ml-offline-title {{
+  margin: 0;
+  font-size: 20px;
+  font-weight: 850;
+  letter-spacing: -0.025em;
+  color: var(--color-text-primary);
+}}
+.ml-offline-sub {{
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  max-width: 32ch;
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-offline-orb {{
+  background: rgba(59, 130, 246, 0.16);
+  color: #93C5FD;
 }}
 }}
 

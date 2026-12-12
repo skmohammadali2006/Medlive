@@ -10,9 +10,9 @@ pub use components::{
     BentoHeroTile, BentoSubTile, BottomTabButton, CareShortcutTile, ChatBubble,
     ClinicalWordmarkFooter, ContactPage, ContactRequestData, DocumentRow, Emergency112Banner,
     EmptyState, InformationPage, InlineAlert, LiveAudioTranscriberCard, MetricCard,
-    OnboardingCarousel, OnboardingSlide, OnlineStatusMorphSwitch, PeekBannerItem, PeekBannerTone,
-    PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill, SymptomTriageChip,
-    TranscriptSummaryView, TranscriptTurnView, TrustStrip,
+    NoInternetScreen, OnboardingCarousel, OnboardingSlide, OnlineStatusMorphSwitch,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading,
+    StatusPill, SymptomTriageChip, TranscriptSummaryView, TranscriptTurnView, TrustStrip,
 };
 pub use icons::{ClinicalIcon, ConcernArtwork, SvgIcon};
 pub use tokens::{
@@ -54,6 +54,16 @@ pub const MOBILE_NAVIGATION_AND_PTR_JS: &str = r#"
     window.addEventListener('medlive-back', () => {
       window.__medliveEmit('back');
     });
+
+    window.addEventListener('offline', () => {
+      window.__medliveEmit('net_offline');
+    });
+    window.addEventListener('online', () => {
+      window.__medliveEmit('net_online');
+    });
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      window.__medliveEmit('net_offline');
+    }
 
     window.addEventListener('medlive-push', (e) => {
       try {
