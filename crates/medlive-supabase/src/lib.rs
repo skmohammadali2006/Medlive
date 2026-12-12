@@ -5550,7 +5550,10 @@ impl SupabaseClient {
 
             if let Some(old_key) = previous_path.as_deref() {
                 if old_key != object_key {
-                    let (_cleaned_session, _): (AuthSession, Value) = self.call_r2(
+                    // The new envelope and profile pointer are already committed.
+                    // Failure to remove an orphaned previous object must not turn
+                    // a successful signature replacement into a client-visible failure.
+                    let _ = self.call_r2::<Value>(
                         &registered_session,
                         &self.base_url,
                         &self.publishable_key,
@@ -5558,7 +5561,7 @@ impl SupabaseClient {
                             "action": "delete-doctor-signature-object",
                             "object_key": old_key,
                         }),
-                    ).await?;
+                    ).await;
                 }
             }
 
