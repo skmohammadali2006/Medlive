@@ -367,4 +367,71 @@ $$;
 revoke all on function public.medlive_finalize_medical_encryption(text,uuid,uuid,uuid) from public, anon, authenticated;
 grant execute on function public.medlive_finalize_medical_encryption(text,uuid,uuid,uuid) to medlive_key_broker;
 
+
+-- Keep envelope metadata aligned with resource deletion. Audit rows are retained.
+create or replace function public.delete_medical_resource_envelopes()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $cleanup$
+declare
+  v_resource_id uuid;
+begin
+  if tg_table_name = 'consultation_transcript_summaries' then
+    v_resource_id := old.consultation_id;
+    delete from public.medical_encryption_envelopes
+    where resource_id = v_resource_id
+      and resource_type = 'transcript_summary';
+  else
+    v_resource_id := (to_jsonb(old)->>'id')::uuid;
+    if tg_table_name = 'consultation_messages' then
+      delete from public.medical_encryption_envelopes
+      where resource_id = v_resource_id
+        and resource_type in ('consultation_message','consultation_attachment');
+    elsif tg_table_name = 'prescriptions' then
+      delete from public.medical_encryption_envelopes
+      where resource_id = v_resource_id
+        and resource_type in ('prescription','prescription_pdf');
+    elsif tg_table_name = 'clinical_notes' then
+      delete from public.medical_encryption_envelopes
+      where resource_id = v_resource_id
+        and resource_type = 'clinical_note';
+    elsif tg_table_name = 'consultation_transcript_segments' then
+      delete from public.medical_encryption_envelopes
+      where resource_id = v_resource_id
+        and resource_type = 'transcript_segment';
+    end if;
+  end if;
+  return old;
+end;
+$cleanup$;
+
+revoke all on function public.delete_medical_resource_envelopes() from public, anon, authenticated;
+
+drop trigger if exists medical_message_envelopes_cleanup on public.consultation_messages;
+create trigger medical_message_envelopes_cleanup
+  before delete on public.consultation_messages
+  for each row execute function public.delete_medical_resource_envelopes();
+
+drop trigger if exists medical_prescription_envelopes_cleanup on public.prescriptions;
+create trigger medical_prescription_envelopes_cleanup
+  before delete on public.prescriptions
+  for each row execute function public.delete_medical_resource_envelopes();
+
+drop trigger if exists medical_clinical_note_envelopes_cleanup on public.clinical_notes;
+create trigger medical_clinical_note_envelopes_cleanup
+  before delete on public.clinical_notes
+  for each row execute function public.delete_medical_resource_envelopes();
+
+drop trigger if exists medical_transcript_segment_envelopes_cleanup on public.consultation_transcript_segments;
+create trigger medical_transcript_segment_envelopes_cleanup
+  before delete on public.consultation_transcript_segments
+  for each row execute function public.delete_medical_resource_envelopes();
+
+drop trigger if exists medical_transcript_summary_envelopes_cleanup on public.consultation_transcript_summaries;
+create trigger medical_transcript_summary_envelopes_cleanup
+  before delete on public.consultation_transcript_summaries
+  for each row execute function public.delete_medical_resource_envelopes();
+
 notify pgrst, 'reload schema';
