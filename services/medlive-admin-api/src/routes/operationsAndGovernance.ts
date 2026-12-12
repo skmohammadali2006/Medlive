@@ -1424,6 +1424,7 @@ supportRoutes.get("/:source/:id", async (c) => {
   }
 
   const userId = String(ticket["user_id"] ?? "");
+  const canViewFinance = ctx.identity.effectivePermissions.includes("finance.view");
   const [userProfileRows, consultations, walletTxs, caseNotes] = await Promise.all([
     userId
       ? client
@@ -1449,9 +1450,14 @@ supportRoutes.get("/:source/:id", async (c) => {
           })
           .catch(() => [])
       : Promise.resolve([]),
-    userId && source === "patient"
+    userId && source === "patient" && canViewFinance
       ? ctx.clients.doctor
-          .select("patient_wallet_transactions", { patient_id: `eq.${userId}`, order: "created_at.desc", limit: "12" })
+          .select("patient_wallet_transactions", {
+            patient_id: `eq.${userId}`,
+            select: "id,entry_type,amount_paise,balance_after_paise,currency,created_at",
+            order: "created_at.desc",
+            limit: "12",
+          })
           .catch(() => [])
       : Promise.resolve([]),
     ctx.clients.admin
