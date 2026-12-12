@@ -26,7 +26,7 @@ Parameters:
     NoEcho: true
   AllowedOrigins:
     Type: String
-    Default: "https://medlive.tech,https://admin.medlive.tech"
+    Default: "https://medlive.tech,https://admin.medlive.tech,https://medlive-admin-panel.pages.dev"
 
 Globals:
   Function:
