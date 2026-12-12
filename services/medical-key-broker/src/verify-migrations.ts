@@ -106,6 +106,7 @@ function assertSafeObjectPath(project: DataProject, row: EnvelopeRow): string {
   const doctorSignature = project === "doctor" &&
     row.resource_type === "doctor_signature" &&
     doctorSignatureParts.length === 2 &&
+    typeof doctorSignatureParts[0] === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(doctorSignatureParts[0]) &&
     doctorSignatureParts[1] === "encrypted.bin";
   const prescriptionPdf = project === "doctor" &&
