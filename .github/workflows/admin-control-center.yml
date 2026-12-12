@@ -77,8 +77,8 @@ jobs:
       - name: Validate and build AWS SAM key broker
         working-directory: services/medical-key-broker
         run: |
-          pnpm --filter @medlive/medical-key-broker exec esbuild --version
-          echo "$GITHUB_WORKSPACE/services/medical-key-broker/node_modules/.bin" >> "$GITHUB_PATH"
+          export PATH="$PWD/node_modules/.bin:$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
+          esbuild --version
           sam validate --lint
           sam build
 
