@@ -1789,6 +1789,13 @@ Deno.serve(async (req: Request) => {
         key = rows?.[0]?.storage_path ?? "";
         fileEncrypted = rows?.[0]?.file_encrypted === true;
         if (!key) return response(404, { error: "Medical record not found." });
+        const expectedEncryptedPath = `patients/${participant.id}/records/${id}/encrypted.bin`;
+        if (fileEncrypted && key !== expectedEncryptedPath) {
+          return response(409, { error: "The encrypted Patient Health Vault path does not match its record ID." });
+        }
+        if (!fileEncrypted && key.endsWith("/encrypted.bin")) {
+          return response(409, { error: "The Patient file is stored as ciphertext but is not marked encrypted." });
+        }
         if (!isPatientVaultObjectKey(key, participant.id)) {
           if (key.startsWith("/") || key.includes("\\") || key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
             return response(400, { error: "The legacy medical record reference is invalid." });
@@ -1809,6 +1816,13 @@ Deno.serve(async (req: Request) => {
         key = rows?.[0]?.storage_path ?? "";
         fileEncrypted = rows?.[0]?.file_encrypted === true;
         if (!key) return response(404, { error: "Doctor credential not found." });
+        const expectedEncryptedPath = `doctors/${participant.id}/credentials/${id}/encrypted.bin`;
+        if (fileEncrypted && key !== expectedEncryptedPath) {
+          return response(409, { error: "The encrypted credential path does not match its owner record." });
+        }
+        if (!fileEncrypted && key.endsWith("/encrypted.bin")) {
+          return response(409, { error: "The credential is stored as ciphertext but is not marked encrypted." });
+        }
         if (!key.startsWith(`doctors/${participant.id}/credentials/`) ||
             key.startsWith("/") ||
             key.includes("\\") ||
@@ -1834,6 +1848,13 @@ Deno.serve(async (req: Request) => {
         await requireConsultation(message.consultation_id, participant, ["in_progress", "completed"]);
         key = typeof message.storage_path === "string" ? message.storage_path : "";
         fileEncrypted = message.attachment_encrypted === true;
+        const expectedEncryptedPath = `consultations/${message.consultation_id}/attachments/${id}/encrypted.bin`;
+        if (fileEncrypted && key !== expectedEncryptedPath) {
+          return response(409, { error: "The encrypted attachment path does not match its message ID." });
+        }
+        if (!fileEncrypted && key.endsWith("/encrypted.bin")) {
+          return response(409, { error: "The attachment is stored as ciphertext but is not marked encrypted." });
+        }
         const r2Prefix = `consultations/${message.consultation_id}/attachments/`;
         if (key.startsWith(r2Prefix)) {
           if (!key.slice(r2Prefix.length) || key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
@@ -1866,6 +1887,9 @@ Deno.serve(async (req: Request) => {
         if (!isPatient && !isDoctor) return response(403, { error: "You are not allowed to open this prescription." });
         key = prescription.pdf_storage_path ?? "";
         fileEncrypted = prescription.pdf_encrypted === true;
+        if (fileEncrypted && !/^prescriptions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.pdf$/i.test(key)) {
+          return response(409, { error: "The encrypted prescription PDF path does not match its resource." });
+        }
         prescriptionPatientId = String(prescription.patient_id);
         prescriptionConsultationId = String(prescription.consultation_id);
       } else {
@@ -2295,6 +2319,13 @@ Deno.serve(async (req: Request) => {
           }
           key = recordedPath;
           fileEncrypted = record.file_encrypted === true;
+          const expectedEncryptedPath = `patients/${patientId}/records/${itemId}/encrypted.bin`;
+          if (fileEncrypted && key !== expectedEncryptedPath) {
+            return response(409, { error: "The encrypted Patient file path does not match its record." });
+          }
+          if (!fileEncrypted && key.endsWith("/encrypted.bin")) {
+            return response(409, { error: "The Patient file is stored as ciphertext but is not marked encrypted." });
+          }
         } else if (
           storagePathArg &&
           isPatientVaultObjectKey(storagePathArg, patientId) &&
@@ -2316,6 +2347,9 @@ Deno.serve(async (req: Request) => {
         const prescription = rxRows?.[0];
         key = prescription?.status === "signed" ? prescription.pdf_storage_path ?? "" : "";
         fileEncrypted = prescription?.pdf_encrypted === true;
+        if (fileEncrypted && !/^prescriptions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.pdf$/i.test(key)) {
+          return response(409, { error: "The encrypted prescription PDF path does not match its resource." });
+        }
         priorPrescriptionPatientId = prescription?.patient_id ? String(prescription.patient_id) : null;
         priorPrescriptionConsultationId = prescription?.consultation_id ? String(prescription.consultation_id) : null;
       } else if (kind === "prior_attachment") {
@@ -2335,6 +2369,13 @@ Deno.serve(async (req: Request) => {
         if (!ownerRows?.[0]) return response(403, { error: "Attachment does not belong to this patient." });
         key = typeof msg.storage_path === "string" ? msg.storage_path : "";
         fileEncrypted = msg.attachment_encrypted === true;
+        if (!key) return response(404, { error: "Attachment file reference not found." });
+        if (fileEncrypted && key !== `consultations/${msg.consultation_id}/attachments/${itemId}/encrypted.bin`) {
+          return response(409, { error: "The encrypted attachment path does not match its message." });
+        }
+        if (!fileEncrypted && key.endsWith("/encrypted.bin")) {
+          return response(409, { error: "The attachment is stored as ciphertext but is not marked encrypted." });
+        }
         priorPrescriptionPatientId = patientId;
         priorPrescriptionConsultationId = String(msg.consultation_id);
         if (fileEncrypted && key !== `consultations/${msg.consultation_id}/attachments/${itemId}/encrypted.bin`) {
