@@ -48,6 +48,12 @@ alter table public.doctor_credentials
   add column if not exists metadata_encrypted boolean not null default false,
   add column if not exists file_encrypted boolean not null default false;
 
+alter table public.prescriptions
+  add column if not exists pdf_encrypted boolean not null default false;
+
+alter table public.patient_health_vault_index
+  add column if not exists file_encrypted boolean not null default false;
+
 alter table public.consultation_messages
   add column if not exists attachment_encrypted boolean not null default false;
 
@@ -283,9 +289,9 @@ create policy medlive_key_broker_consultation_messages_update
 
 -- The same restricted role can migrate signed prescription PDF object pointers.
 grant select (
-  id, consultation_id, doctor_id, patient_id, status, pdf_storage_path, pdf_sha256
+  id, consultation_id, doctor_id, patient_id, status, pdf_storage_path, pdf_sha256, pdf_encrypted
 ) on public.prescriptions to medlive_key_broker;
-grant update (pdf_storage_path, pdf_sha256)
+grant update (pdf_storage_path, pdf_sha256, pdf_encrypted)
   on public.prescriptions to medlive_key_broker;
 drop policy if exists medlive_key_broker_prescriptions_select on public.prescriptions;
 create policy medlive_key_broker_prescriptions_select
@@ -681,7 +687,7 @@ grant insert (id, consultation_id, doctor_id, patient_id) on public.prescription
 alter table public.prescriptions enable row level security;
 grant select (
   id, consultation_id, doctor_id, patient_id, diagnosis, medicines,
-  instructions, follow_up_on, status, pdf_storage_path, pdf_sha256
+  instructions, follow_up_on, status, pdf_storage_path, pdf_sha256, pdf_encrypted
 ) on public.prescriptions to medlive_key_broker;
 drop policy if exists medlive_key_broker_prescriptions_select on public.prescriptions;
 create policy medlive_key_broker_prescriptions_select
