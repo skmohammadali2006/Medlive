@@ -112,7 +112,7 @@ async function readCandidateBatch(
       consultation_id: row.consultation_id,
       patient_id: row.patient_id,
       doctor_id: row.doctor_id,
-      marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
+      marker_encrypted: row.location_encrypted,
       payload: {
         audio_call_session_id: row.audio_call_session_id,
         participant_id: row.participant_id,
@@ -167,7 +167,7 @@ async function readCandidateBatch(
       consultation_id: row.id,
       patient_id: row.patient_id,
       doctor_id: row.doctor_id,
-      marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
+      marker_encrypted: row.live_location_encrypted,
       payload: {
         patient_display_name: row.patient_display_name,
         patient_locality: row.patient_locality,
@@ -212,7 +212,7 @@ async function readCandidateBatch(
     consultation_id: row.consultation_id,
     patient_id: row.patient_id,
     doctor_id: row.doctor_id,
-    marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
+    marker_encrypted: row.location_encrypted,
     payload: {
       patient_start_latitude: row.patient_start_latitude,
       patient_start_longitude: row.patient_start_longitude,
@@ -259,7 +259,7 @@ async function readCurrentRowForUpdate(
       consultation_id: row.consultation_id,
       patient_id: row.patient_id,
       doctor_id: row.doctor_id,
-      marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
+      marker_encrypted: row.location_encrypted,
       payload: {
         audio_call_session_id: row.audio_call_session_id,
         participant_id: row.participant_id,
@@ -304,7 +304,7 @@ async function readCurrentRowForUpdate(
       consultation_id: row.id,
       patient_id: row.patient_id,
       doctor_id: row.doctor_id,
-      marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
+      marker_encrypted: row.live_location_encrypted,
       payload: {
         patient_display_name: row.patient_display_name,
         patient_locality: row.patient_locality,
@@ -343,7 +343,7 @@ async function readCurrentRowForUpdate(
     consultation_id: row.consultation_id,
     patient_id: row.patient_id,
     doctor_id: row.doctor_id,
-    marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
+    marker_encrypted: row.location_encrypted,
     payload: {
       patient_start_latitude: row.patient_start_latitude,
       patient_start_longitude: row.patient_start_longitude,
