@@ -128,4 +128,4 @@ Resources:
 Outputs:
   KeyBrokerBaseUrl:
     Description: Base URL for the Medlive medical key broker
-    Value: !Sub "https://${MedliveMedicalKeyBrokerApi}.execute-api.${AWS::Region}.amazonaws.com"
+    Value: !Sub "https://${MedliveMedicalKeyBrokerApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
