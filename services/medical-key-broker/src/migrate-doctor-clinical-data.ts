@@ -506,6 +506,12 @@ async function main(): Promise<void> {
           ) {
             throw new Error("The clinical resource contains an invalid relationship or empty payload.");
           }
+          if (
+            ["clinical_note", "prescription"].includes(candidate.resourceType) &&
+            (!candidate.doctorId || candidate.createdBy !== candidate.doctorId)
+          ) {
+            throw new Error("The clinical resource author does not match the consultation's assigned Doctor.");
+          }
           if (isPlaceholder(candidate)) {
             throw new Error("A plaintext marker exists without an envelope. Manual data-integrity review is required.");
           }
