@@ -310,155 +310,181 @@ export function WalkEarnPage({ identity }: { identity: AdminIdentity }) {
  * 7) Medical Records & Prescriptions (Section G)
  * ========================================================================== */
 export function MedicalRecordsPage() {
-  const [tab, setTab] = useState<"prescriptions" | "vault" | "notes" | "transcripts">("prescriptions");
+  type ResourceType =
+    | "patient_health_record"
+    | "carecore_ai_log"
+    | "patient_health_vault_record"
+    | "clinical_note"
+    | "prescription"
+    | "prescription_pdf"
+    | "consultation_message"
+    | "transcript_segment"
+    | "transcript_summary";
+
+  const [patientId, setPatientId] = useState("");
+  const [resourceType, setResourceType] = useState<ResourceType>("patient_health_record");
+  const [resourceId, setResourceId] = useState("");
+  const [consultationId, setConsultationId] = useState("");
   const [reason, setReason] = useState("");
-  const [filterMissingPdf, setFilterMissingPdf] = useState(false);
-  const [data, setData] = useState<{
-    vault_documents: Array<Record<string, unknown>>;
-    prescriptions: Array<Record<string, unknown>>;
-    clinical_notes: Array<Record<string, unknown>>;
-    transcript_segments?: Array<Record<string, unknown>>;
-    transcript_summaries?: Array<Record<string, unknown>>;
-    r2_binding_configured: boolean;
-  } | null>(null);
+  const [grantId, setGrantId] = useState("");
+  const [approvalId, setApprovalId] = useState<string | null>(null);
+  const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const load = async () => {
-    const auditReason = reason.trim();
-    if (auditReason.length < 5) {
-      setError("Enter a documented clinical or compliance reason of at least 5 characters before opening restricted records.");
-      return;
-    }
-    setLoading(true);
+  const doctorResource = [
+    "patient_health_vault_record",
+    "clinical_note",
+    "prescription",
+    "prescription_pdf",
+    "consultation_message",
+    "transcript_segment",
+    "transcript_summary",
+  ].includes(resourceType);
+
+  const submitAccessRequest = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setNotice(null);
     setError(null);
+    setResult(null);
+    setApprovalId(null);
+    setLoading(true);
     try {
-      const qs = `?reason=${encodeURIComponent(auditReason)}`;
-      const res = await apiRequest<typeof data>(`/api/records${qs}`);
-      setData(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Restricted clinical permission or fresh passkey MFA required");
+      const response = await apiRequest<{
+        approval_id: string;
+        status: string;
+        message: string;
+      }>("/api/records/access-requests", {
+        method: "POST",
+        body: JSON.stringify({
+          patient_id: patientId.trim(),
+          resource_type: resourceType,
+          resource_id: resourceId.trim(),
+          ...(doctorResource ? { consultation_id: consultationId.trim() } : {}),
+          reason: reason.trim(),
+        }),
+      });
+      setApprovalId(response.approval_id);
+      setNotice(response.message || "Access request submitted for separate approval.");
+      setGrantId("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The medical access request could not be submitted.");
     } finally {
       setLoading(false);
     }
   };
 
-  if (!data) {
-    return (
-      <div className="card" style={{ maxWidth: 760 }}>
-        <h1 className="page-title">Restricted Medical Records</h1>
-        <p className="page-subtitle">
-          This page contains patient vault metadata, prescriptions, clinical notes and consultation transcripts.
-          Access requires the appropriate permission and a recorded audit reason.
-        </p>
-        {error ? <div className="banner danger" role="alert"><Lock size={16} /> {error}</div> : null}
-        <label style={{ display: "grid", gap: 8 }}>
-          <span className="kpi-meta">Clinical or compliance reason, minimum 5 characters</span>
-          <input
-            className="input"
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="Example: Review requested by patient support ticket..."
-            maxLength={300}
-          />
-        </label>
-        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-          <button type="button" className="btn btn-primary" disabled={loading || reason.trim().length < 5} onClick={() => void load()}>
-            {loading ? "Loading restricted records..." : "Log Reason and Open Records"}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const displayedRx = filterMissingPdf
-    ? data.prescriptions.filter((rx) => !rx.pdf_storage_path)
-    : data.prescriptions;
+  const openApprovedGrant = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setNotice(null);
+    setError(null);
+    setResult(null);
+    setLoading(true);
+    try {
+      const response = await apiRequest<Record<string, unknown>>(
+        `/api/records/access-grants/${encodeURIComponent(grantId.trim())}`,
+      );
+      setResult(response);
+      setNotice("The approved, resource-scoped record was opened and audited.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The approved medical record could not be opened.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
-    <>
+    <div style={{ display: "grid", gap: 16, maxWidth: 980 }}>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Medical Records, Prescriptions &amp; R2 Vault Audit</h1>
-          <p className="page-subtitle">Clinical-admin access log • R2 Private Storage: {data.r2_binding_configured ? "Configured" : "Pending R2 Secrets"}</p>
+          <h1 className="page-title">Restricted Medical Records</h1>
+          <p className="page-subtitle">
+            Request access to one exact medical resource. A different active clinical administrator or Owner / Root Admin must approve it.
+            Approved access expires after ten minutes and every read is audited.
+          </p>
         </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <input className="input" placeholder="Log explicit clinical reason..." value={reason} onChange={(e) => setReason(e.target.value)} />
-          <button type="button" className="btn btn-primary" disabled={loading || reason.trim().length < 5} onClick={() => void load()}>
-            {loading ? "Refreshing..." : "Log Audit Access"}
+      </div>
+
+      {notice ? <div className="banner success" role="status">{notice}</div> : null}
+      {error ? <div className="banner danger" role="alert"><Lock size={16} /> {error}</div> : null}
+
+      <form className="card" onSubmit={(event) => void submitAccessRequest(event)}>
+        <h2 style={{ marginTop: 0, fontSize: 17 }}>Request clinical record access</h2>
+        <p className="kpi-meta">
+          Do not request broad patient lists. Each request must identify one patient and one resource.
+          Your request cannot be approved by your own account.
+        </p>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
+          <label style={{ display: "grid", gap: 6 }}>
+            <span className="kpi-meta">Patient UUID</span>
+            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder="Patient UUID" />
+          </label>
+          <label style={{ display: "grid", gap: 6 }}>
+            <span className="kpi-meta">Medical resource type</span>
+            <select className="input" value={resourceType} onChange={(e) => setResourceType(e.target.value as ResourceType)}>
+              <option value="patient_health_record">Patient Health Vault file</option>
+              <option value="carecore_ai_log">CareCore AI interaction log</option>
+              <option value="patient_health_vault_record">Doctor-side Health Vault index</option>
+              <option value="clinical_note">Clinical SOAP note</option>
+              <option value="prescription">Prescription</option>
+              <option value="prescription_pdf">Prescription PDF</option>
+              <option value="consultation_message">Consultation message</option>
+              <option value="transcript_segment">Transcript segment</option>
+              <option value="transcript_summary">Transcript summary</option>
+            </select>
+          </label>
+          <label style={{ display: "grid", gap: 6 }}>
+            <span className="kpi-meta">Resource UUID</span>
+            <input className="input" value={resourceId} onChange={(e) => setResourceId(e.target.value)} required placeholder="Exact record UUID" />
+          </label>
+          {doctorResource ? (
+            <label style={{ display: "grid", gap: 6 }}>
+              <span className="kpi-meta">Consultation UUID</span>
+              <input className="input" value={consultationId} onChange={(e) => setConsultationId(e.target.value)} required placeholder="Consultation UUID" />
+            </label>
+          ) : null}
+        </div>
+
+        <label style={{ display: "grid", gap: 6, marginTop: 12 }}>
+          <span className="kpi-meta">Clinical or compliance purpose, 10 to 500 characters</span>
+          <textarea className="input" value={reason} onChange={(e) => setReason(e.target.value)} required minLength={10} maxLength={500} rows={3} placeholder="Document the reason this exact resource must be reviewed." />
+        </label>
+        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+          <button type="submit" className="btn btn-primary" disabled={loading || !patientId.trim() || !resourceId.trim() || reason.trim().length < 10 || (doctorResource && !consultationId.trim())}>
+            {loading ? "Submitting..." : "Request two-person approval"}
           </button>
         </div>
-      </div>
-
-      {error ? <div className="banner danger" role="alert"><Lock size={16} /> {error}</div> : null}
-      <div className="tabs">
-        <button type="button" className={`tab-btn ${tab === "prescriptions" ? "active" : ""}`} onClick={() => setTab("prescriptions")}>Prescriptions ({data.prescriptions.length})</button>
-        <button type="button" className={`tab-btn ${tab === "vault" ? "active" : ""}`} onClick={() => setTab("vault")}>Patient Vault Files ({data.vault_documents.length})</button>
-        <button type="button" className={`tab-btn ${tab === "notes" ? "active" : ""}`} onClick={() => setTab("notes")}>Clinical SOAP Notes ({data.clinical_notes.length})</button>
-        <button type="button" className={`tab-btn ${tab === "transcripts" ? "active" : ""}`} onClick={() => setTab("transcripts")}>Live Transcripts &amp; Translations ({(data.transcript_segments ?? []).length})</button>
-      </div>
-
-      {tab === "prescriptions" && (
-        <div className="card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-            <h3 style={{ margin: 0, fontSize: 15 }}>Prescription Audit Queue</h3>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
-              <input type="checkbox" checked={filterMissingPdf} onChange={(e) => setFilterMissingPdf(e.target.checked)} />
-              Show only missing PDFs
-            </label>
+        {approvalId ? (
+          <div className="banner info" style={{ marginTop: 12 }}>
+            Approval request ID: <span className="mono">{approvalId}</span>. A separate authorised administrator must approve this request.
           </div>
-          <DataTable rows={displayedRx} empty="No matching prescription records." />
-        </div>
-      )}
+        ) : null}
+      </form>
 
-      {tab === "vault" && (
+      <form className="card" onSubmit={(event) => void openApprovedGrant(event)}>
+        <h2 style={{ marginTop: 0, fontSize: 17 }}>Open an approved resource</h2>
+        <p className="kpi-meta">
+          Enter the grant ID returned when the two-person approval executes. The system re-checks the requester, approver, patient, resource and expiry before opening the record.
+        </p>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input className="input" style={{ flex: "1 1 360px" }} value={grantId} onChange={(e) => setGrantId(e.target.value)} required placeholder="Approved medical access grant UUID" />
+          <button type="submit" className="btn btn-primary" disabled={loading || !grantId.trim()}>
+            {loading ? "Opening..." : "Open approved record"}
+          </button>
+        </div>
+      </form>
+
+      {result ? (
         <div className="card">
-          <h3 style={{ marginTop: 0, fontSize: 15 }}>Patient Uploaded Medical Vault Metadata</h3>
-          <DataTable rows={data.vault_documents} empty="No patient health vault files uploaded." />
+          <h2 style={{ marginTop: 0, fontSize: 17 }}>Approved resource</h2>
+          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 520, overflow: "auto", fontSize: 12.5, lineHeight: 1.5 }}>
+            {JSON.stringify(result, null, 2)}
+          </pre>
         </div>
-      )}
-
-      {tab === "notes" && (
-        <div className="card">
-          <h3 style={{ marginTop: 0, fontSize: 15 }}>Doctor Clinical Notes Audit</h3>
-          <DataTable rows={data.clinical_notes} empty="No clinical notes logged." />
-        </div>
-      )}
-
-      {tab === "transcripts" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div className="card">
-            <h3 style={{ marginTop: 0, fontSize: 15 }}>Conversation AI Summaries</h3>
-            <DataTable rows={data.transcript_summaries ?? []} empty="No conversation summaries generated yet." />
-          </div>
-          <div className="card">
-            <h3 style={{ marginTop: 0, fontSize: 15 }}>Live Spoken Utterances &amp; Bilingual Translations</h3>
-            {(data.transcript_segments ?? []).length === 0 ? (
-              <div className="kpi-meta">No live audio transcript or translation turns recorded yet.</div>
-            ) : (
-              <div style={{ display: "grid", gap: 10 }}>
-                {(data.transcript_segments ?? []).map((seg, idx) => (
-                  <div key={String(seg.id ?? idx)} style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", display: "grid", gap: 4 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
-                      <strong>{String(seg.speaker_name ?? seg.speaker_role ?? "Speaker")} ({String(seg.speaker_role ?? "")})</strong>
-                      <span className="kpi-meta">
-                        {String(seg.detected_language ?? "en").toUpperCase()} &bull; Consultation {shortId(String(seg.consultation_id ?? ""))} &bull; {formatDateTime(String(seg.created_at ?? ""))}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 13.5 }}>{String(seg.transcript_text ?? "")}</div>
-                    {seg.english_translation ? (
-                      <div style={{ fontSize: 12.5, padding: "4px 8px", borderRadius: 6, background: "rgba(15, 23, 42, 0.04)" }}>
-                        <strong>Live Translation (EN):</strong> {String(seg.english_translation)}
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-    </>
+      ) : null}
+    </div>
   );
 }
 
