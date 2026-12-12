@@ -2676,7 +2676,7 @@ impl SupabaseClient {
         let response = self.http.get(url)
             .header("apikey", doctor_publishable_key.trim())
             .bearer_auth(&valid_session.access_token)
-            .query(&[("consultation_id", consultation_id)])
+            .query(&[("consultation_id", consultation_id.trim())])
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: ConsultationMessagesEnvelope = Self::read_json(response).await?;
         let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
@@ -2692,13 +2692,10 @@ impl SupabaseClient {
 
         for mut message in envelope.messages {
             if message.body.as_deref() == Some("[encrypted]") {
-                if self.key_broker_url.is_none() {
+                if self.key_broker_url.is_none() || patient_id.is_empty() {
                     return Err(SupabaseError::InvalidConfiguration(
                         "Secure consultation messaging is not configured on this build.".into(),
                     ));
-                }
-                if patient_id.is_empty() {
-                    return Err(SupabaseError::InvalidResponse);
                 }
                 let scope = json!({
                     "project": "doctor",
@@ -2709,40 +2706,98 @@ impl SupabaseClient {
                     "consultation_id": consultation_id.trim(),
                     "purpose": "consultation",
                 });
-                let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                let (unwrapped_session, mut key_envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
                     &current_session,
                     "/v1/data-keys/unwrap",
                     scope,
                 ).await {
                     Ok(value) => value,
-                    // A marker-only row can remain if envelope registration failed.
-                    // It has no message content and is omitted from the conversation.
-                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => continue,
+                    // A marker-only row without an envelope contains no readable message body.
+                    Err(SupabaseError::Api(error)) if error.contains("Encrypted key envelope was not found") => continue,
                     Err(error) => return Err(error),
                 };
-                if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                if key_envelope.algorithm != "AES-256-GCM" || key_envelope.envelope_version != 1 {
                     return Err(SupabaseError::InvalidResponse);
                 }
-                let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
-                envelope.plaintext_key_b64.zeroize();
+                let ciphertext_b64 = key_envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                let data_key = Self::decode_data_key(&key_envelope.plaintext_key_b64)?;
+                key_envelope.plaintext_key_b64.zeroize();
                 let encrypted = EncryptedEnvelope {
-                    version: envelope.envelope_version,
-                    algorithm: envelope.algorithm,
-                    nonce: envelope.nonce_b64,
+                    version: key_envelope.envelope_version,
+                    algorithm: key_envelope.algorithm,
+                    nonce: key_envelope.nonce_b64,
                     ciphertext: ciphertext_b64.to_string(),
                 };
                 let aad = resource_aad("doctor", "consultation_message", &message.id);
                 let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
                     .map_err(|_| SupabaseError::Api("The consultation message could not be authenticated or decrypted.".into()))?;
-                let clear = String::from_utf8(plaintext.to_vec())
-                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                let clear = String::from_utf8(plaintext.to_vec()).map_err(|_| SupabaseError::InvalidResponse)?;
                 if clear.trim().is_empty() {
                     return Err(SupabaseError::InvalidResponse);
                 }
                 message.body = Some(clear);
                 current_session = unwrapped_session;
             }
+
+            if message.body.as_deref() == Some("Secure attachment") && message.storage_path.is_some() {
+                if self.key_broker_url.is_none() || patient_id.is_empty() {
+                    return Err(SupabaseError::InvalidConfiguration(
+                        "Secure consultation attachments are not configured on this build.".into(),
+                    ));
+                }
+                let download_url = message.attachment_url.clone().ok_or(SupabaseError::InvalidResponse)?;
+                let scope = json!({
+                    "project": "doctor",
+                    "auth_project": auth_project,
+                    "resource_type": "consultation_attachment",
+                    "resource_id": message.id,
+                    "patient_id": patient_id,
+                    "consultation_id": consultation_id.trim(),
+                    "purpose": "consultation",
+                });
+                let (unwrapped_session, mut key_envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                    &current_session,
+                    "/v1/data-keys/unwrap",
+                    scope,
+                ).await {
+                    Ok(value) => value,
+                    // A secure attachment with no envelope must never be opened as plaintext.
+                    Err(SupabaseError::Api(error)) if error.contains("Encrypted key envelope was not found") => continue,
+                    Err(error) => return Err(error),
+                };
+                if key_envelope.algorithm != "AES-256-GCM" || key_envelope.envelope_version != 1 {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                if key_envelope.storage_path.as_deref() != message.storage_path.as_deref() {
+                    return Err(SupabaseError::Api("The attachment storage reference does not match its encryption envelope.".into()));
+                }
+                let encrypted_bytes = self.download_r2_object(&download_url, 15 * 1024 * 1024 + 16).await?;
+                if let Some(expected_digest) = key_envelope.ciphertext_sha256.as_deref() {
+                    if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
+                        return Err(SupabaseError::Api("The encrypted consultation attachment failed its integrity check.".into()));
+                    }
+                }
+                let data_key = Self::decode_data_key(&key_envelope.plaintext_key_b64)?;
+                key_envelope.plaintext_key_b64.zeroize();
+                let encrypted = EncryptedEnvelope {
+                    version: key_envelope.envelope_version,
+                    algorithm: key_envelope.algorithm,
+                    nonce: key_envelope.nonce_b64,
+                    ciphertext: BASE64.encode(&encrypted_bytes),
+                };
+                let aad = resource_aad("doctor", "consultation_attachment", &message.id);
+                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The consultation attachment could not be authenticated or decrypted.".into()))?;
+                let mime = match key_envelope.content_type.as_deref() {
+                    Some("application/pdf") => "application/pdf",
+                    Some("image/jpeg") => "image/jpeg",
+                    Some("image/png") => "image/png",
+                    _ => return Err(SupabaseError::InvalidResponse),
+                };
+                message.attachment_url = Some(format!("data:{mime};base64,{}", BASE64.encode(&plaintext[..])));
+                current_session = unwrapped_session;
+            }
+
             messages.push(message);
         }
         Ok((current_session, messages))
