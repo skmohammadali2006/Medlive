@@ -99,6 +99,9 @@ function assertSafeObjectPath(project: DataProject, row: EnvelopeRow): string {
   const doctorCredential = project === "doctor" &&
     row.resource_type === "doctor_credential_file" &&
     path === `doctors/${row.patient_id}/credentials/${row.resource_id}/encrypted.bin`;
+  const doctorSignature = project === "doctor" &&
+    row.resource_type === "doctor_signature" &&
+    path === `doctors/${row.patient_id}/signatures/${row.resource_id}/encrypted.bin`;
   const prescriptionPdf = project === "doctor" &&
     row.resource_type === "prescription_pdf" &&
     path.startsWith(`prescriptions/${row.resource_id}/`);
@@ -107,7 +110,7 @@ function assertSafeObjectPath(project: DataProject, row: EnvelopeRow): string {
     Boolean(row.consultation_id) &&
     path.startsWith(`consultations/${row.consultation_id}/attachments/`);
 
-  if (!patientRecord && !doctorCredential && !prescriptionPdf && !consultationAttachment) {
+  if (!patientRecord && !doctorCredential && !doctorSignature && !prescriptionPdf && !consultationAttachment) {
     throw new VerificationFailure("unsupported_envelope");
   }
   return path;
@@ -173,6 +176,9 @@ function verifyPlaintext(row: EnvelopeRow, plaintext: Buffer): void {
     "doctor_profile",
     "patient_health_vault_metadata",
     "doctor_credential_metadata",
+    "consultation_location",
+    "consultation_location_state",
+    "audio_call_location_state",
     "carecore_ai_log",
     "consultation_symptoms",
     "clinical_note",
