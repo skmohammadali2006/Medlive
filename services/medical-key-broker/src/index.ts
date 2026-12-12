@@ -91,6 +91,7 @@ const DOCTOR_RESOURCES = new Set([
   "prescription",
   "prescription_pdf",
   "consultation_message",
+  "consultation_attachment",
   "transcript_segment",
   "transcript_summary",
 ]);
@@ -522,7 +523,7 @@ async function registerEnvelope(
         ? storagePath?.startsWith("patients/" + input.patientId + "/records/")
         : input.resourceType === "prescription_pdf"
           ? storagePath?.startsWith("prescriptions/" + input.resourceId + "/")
-          : input.resourceType === "consultation_message"
+          : input.resourceType === "consultation_message" || input.resourceType === "consultation_attachment"
             ? Boolean(input.consultationId && storagePath?.startsWith("consultations/" + input.consultationId + "/attachments/"))
             : false;
     if (!allowedPath || !storagePath || storagePath.includes("..") || storagePath.startsWith("/") ||
