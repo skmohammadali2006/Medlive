@@ -27,6 +27,14 @@ jobs:
 
       - name: Install Linux build dependencies
         run: |
+          # GitHub-hosted runners can include Microsoft's optional apt feed.
+          # It is not used by this build and intermittent 403 responses must
+          # not block installation of the Ubuntu system libraries we need.
+          for source in /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && grep -q "packages.microsoft.com" "$source"; then
+              sudo mv "$source" "$source.disabled"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
