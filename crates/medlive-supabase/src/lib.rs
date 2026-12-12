@@ -1641,7 +1641,50 @@ impl SupabaseClient {
         .map_err(|_| SupabaseError::Network)?;
 
         let profiles: Vec<PatientProfile> = Self::read_json(response).await?;
-        Ok((valid_session, profiles.into_iter().next()))
+        let Some(mut profile) = profiles.into_iter().next() else {
+            return Ok((valid_session, None));
+        };
+        if profile.phone.as_deref() == Some("[encrypted]") {
+            if self.key_broker_url.is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Secure Patient profile fields are not configured on this build.".into(),
+                ));
+            }
+            let scope = json!({
+                "project": "patient",
+                "auth_project": "patient",
+                "resource_type": "patient_profile",
+                "resource_id": profile.id,
+                "patient_id": valid_session.user.id,
+                "purpose": "profile_management",
+            });
+            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                &valid_session,
+                "/v1/data-keys/unwrap",
+                scope,
+            ).await?;
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: ciphertext_b64.to_string(),
+            };
+            let aad = resource_aad("patient", "patient_profile", &profile.id);
+            let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("Patient profile fields could not be authenticated or decrypted.".into()))?;
+            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+            profile.phone = clear.get("phone").and_then(Value::as_str).map(str::to_string);
+            profile.date_of_birth = clear.get("date_of_birth").and_then(Value::as_str).map(str::to_string);
+            profile.locality = clear.get("locality").and_then(Value::as_str).map(str::to_string);
+            return Ok((unwrapped_session, Some(profile)));
+        }
+        Ok((valid_session, Some(profile)))
     }
 
     pub async fn upsert_patient_profile(
