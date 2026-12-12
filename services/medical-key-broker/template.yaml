@@ -43,9 +43,7 @@ Resources:
     Properties:
       StageName: prod
       CorsConfiguration:
-        AllowOrigins:
-          - "https://medlive.tech"
-          - "https://admin.medlive.tech"
+        AllowOrigins: !Split [",", !Ref AllowedOrigins]
         AllowHeaders:
           - Authorization
           - Content-Type
