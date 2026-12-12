@@ -3144,6 +3144,11 @@ impl SupabaseClient {
                     return Err(SupabaseError::InvalidResponse);
                 }
                 let ciphertext_b64 = key_envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                let ciphertext_bytes = BASE64.decode(ciphertext_b64).map_err(|_| SupabaseError::InvalidResponse)?;
+                let expected_digest = key_envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext_bytes)) {
+                    return Err(SupabaseError::Api("The encrypted consultation message failed its integrity check.".into()));
+                }
                 let data_key = Self::decode_data_key(&key_envelope.plaintext_key_b64)?;
                 key_envelope.plaintext_key_b64.zeroize();
                 let encrypted = EncryptedEnvelope {
@@ -3153,8 +3158,10 @@ impl SupabaseClient {
                     ciphertext: ciphertext_b64.to_string(),
                 };
                 let aad = resource_aad("doctor", "consultation_message", &message.id);
-                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                    .map_err(|_| SupabaseError::Api("The consultation message could not be authenticated or decrypted.".into()))?;
+                let plaintext = Zeroizing::new(
+                    decrypt_with_data_key(&data_key, &encrypted, &aad)
+                        .map_err(|_| SupabaseError::Api("The consultation message could not be authenticated or decrypted.".into()))?,
+                );
                 let clear = String::from_utf8(plaintext.to_vec()).map_err(|_| SupabaseError::InvalidResponse)?;
                 if clear.trim().is_empty() {
                     return Err(SupabaseError::InvalidResponse);
