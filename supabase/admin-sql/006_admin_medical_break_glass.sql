@@ -252,7 +252,7 @@ as $$
    and ar.approved_by = g.approved_by
    and ar.target_id = g.resource_id::text
    and ar.target_project = case
-     when g.resource_type in ('patient_health_record','carecore_ai_log') then 'patient'
+     when g.resource_type in ('patient_health_record','carecore_ai_log','patient_profile') then 'patient'
      else 'doctor'
    end
   join public.admin_users requester
