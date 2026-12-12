@@ -27,8 +27,10 @@ alter table public.doctor_profiles
 -- signature pointer/marker needed to migrate Doctor-owned signature objects.
 -- It cannot read Doctor names, phone numbers, registration data or biographies.
 alter table public.doctor_profiles enable row level security;
-grant select (id, signature_storage_path, signature_encrypted)
-  on public.doctor_profiles to medlive_key_broker;
+grant select (
+  id, phone, registration_number, registration_council,
+  profile_encrypted, signature_storage_path, signature_encrypted
+) on public.doctor_profiles to medlive_key_broker;
 drop policy if exists medlive_key_broker_doctor_signature_pointer on public.doctor_profiles;
 create policy medlive_key_broker_doctor_signature_pointer
   on public.doctor_profiles for select to medlive_key_broker
@@ -67,8 +69,10 @@ grant select (
 -- Narrow broker-only reads for staged legacy migration. These policies expose
 -- only fields required by the migration runner and do not grant client access.
 alter table public.doctor_credentials enable row level security;
-grant select (id, doctor_id, storage_path, file_encrypted)
-  on public.doctor_credentials to medlive_key_broker;
+grant select (
+  id, doctor_id, credential_type, title, metadata_encrypted,
+  storage_path, file_encrypted
+) on public.doctor_credentials to medlive_key_broker;
 drop policy if exists medlive_key_broker_doctor_credential_file on public.doctor_credentials;
 create policy medlive_key_broker_doctor_credential_file
   on public.doctor_credentials for select to medlive_key_broker
