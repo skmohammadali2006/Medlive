@@ -239,13 +239,8 @@ consultationRoutes.get("/:id", async (c) => {
       timestamp: rx.created_at ?? null,
       detail: rx.pdf_storage_path ? "Signed PDF generated" : "Draft Rx",
     })),
-    ...(transcriptSummary
-      ? [{
-          label: "Conversation Transcript Summarized",
-          timestamp: transcriptSummary.updated_at ?? null,
-          detail: `${String(transcriptSummary.segment_count ?? transcriptSegments.length)} utterances saved`,
-        }]
-      : []),
+    // Transcript content and summary remain available only through exact-resource Admin grants.
+
   ];
 
   const restrictedRequest = {
