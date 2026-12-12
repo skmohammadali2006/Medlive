@@ -17,9 +17,9 @@ import {
 import { apiRequest, badgeTone, formatDateTime, formatInr, medicalKeyBrokerRequest, shortId } from "../api/client";
 import { DataTable, KeyValueCard, ReasonActionModal, TimelineList } from "../components/UiPrimitives";
 
-function decodeMedicalBase64(value: string): Uint8Array {
+function decodeMedicalBase64(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
