@@ -18,6 +18,18 @@ grant usage on schema public to medlive_key_broker;
 alter table public.patient_profiles
   add column if not exists profile_encrypted boolean not null default false;
 
+-- The older profile migration granted table-wide INSERT/UPDATE to authenticated.
+-- Profile PII must now enter Postgres only through the security-definer finalizer
+-- after the independent broker has registered its encrypted envelope. Keep reads
+-- for the owner's marker row and permit only the non-sensitive language setting.
+revoke insert, update on table public.patient_profiles from public, anon, authenticated;
+revoke insert (full_name, phone, date_of_birth, locality, profile_encrypted)
+  on table public.patient_profiles from public, anon, authenticated;
+revoke update (full_name, phone, date_of_birth, locality, profile_encrypted)
+  on table public.patient_profiles from public, anon, authenticated;
+grant select on table public.patient_profiles to authenticated;
+grant update (preferred_language) on table public.patient_profiles to authenticated;
+
 alter table public.patient_health_records
   add column if not exists metadata_encrypted boolean not null default false;
 
