@@ -5674,11 +5674,7 @@ impl SupabaseClient {
         }
 
         // Migrate legacy private Doctor fields locally once the broker is configured.
-        if self.key_broker_url.is_some()
-            && (profile.phone.is_some()
-                || profile.registration_number.is_some()
-                || profile.registration_council.is_some())
-        {
+        if self.key_broker_url.is_some() {
             let input = DoctorProfileInput {
                 full_name: profile.full_name.clone(),
                 phone: profile.phone.clone(),
