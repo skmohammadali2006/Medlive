@@ -200,6 +200,8 @@ pub struct DoctorCredential {
     pub reviewed_at: Option<String>,
     #[serde(default)]
     pub metadata_encrypted: bool,
+    #[serde(default)]
+    pub file_encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1042,6 +1044,8 @@ struct R2UploadTicket {
     media_content_type: String,
     #[serde(default)]
     encrypted: bool,
+    #[serde(default)]
+    credential_encrypted: bool,
     max_bytes: u64,
 }
 
@@ -1067,6 +1071,8 @@ struct BrokerUnwrappedDataKey {
 #[derive(Deserialize)]
 struct R2UrlEnvelope {
     download_url: String,
+    #[serde(default)]
+    file_encrypted: bool,
     #[serde(default)]
     patient_id: Option<String>,
     #[serde(default)]
