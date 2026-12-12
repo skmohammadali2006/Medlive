@@ -382,7 +382,99 @@ async function deleteLegacyStorageObject(
   if (!response.ok) throw new Error("The legacy private document could not be deleted.");
 }
 
-async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Participant, prescriptionId: string) {
+type PrescriptionBrokerScope = {
+  project: "doctor";
+  auth_project: "doctor" | "patient";
+  resource_type: "prescription" | "prescription_pdf";
+  resource_id: string;
+  patient_id: string;
+  consultation_id: string;
+  purpose: "consultation";
+};
+
+function encodeMedicalBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function decodeMedicalBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+async function medicalBrokerRequest<T>(
+  accessToken: string,
+  endpoint: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  let base = (Deno.env.get("MEDLIVE_KEY_BROKER_URL") ?? "").trim();
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  if (!base || !base.startsWith("https://")) {
+    throw new ClientRequestError("The independent medical key broker is not configured.", 503);
+  }
+  const response = await fetch(base + endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + accessToken,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new ClientRequestError(
+      typeof result?.error === "string" ? result.error : "Secure prescription storage is unavailable.",
+      response.status >= 400 && response.status < 500 ? response.status : 503,
+    );
+  }
+  return result as T;
+}
+
+async function unwrapPrescriptionPayload(
+  accessToken: string,
+  scope: PrescriptionBrokerScope,
+): Promise<Record<string, unknown>> {
+  const envelope = await medicalBrokerRequest<{
+    envelope_version: number;
+    algorithm: string;
+    plaintext_key_b64: string;
+    nonce_b64: string;
+    ciphertext_b64: string | null;
+  }>(accessToken, "/v1/data-keys/unwrap", scope);
+  if (envelope.envelope_version !== 1 || envelope.algorithm !== "AES-256-GCM" || !envelope.ciphertext_b64) {
+    throw new ClientRequestError("The prescription encryption envelope is incomplete.", 409);
+  }
+
+  const rawKey = decodeMedicalBase64(envelope.plaintext_key_b64);
+  if (rawKey.length !== 32) throw new ClientRequestError("The prescription key has an invalid size.", 409);
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["decrypt"]);
+  } finally {
+    rawKey.fill(0);
+  }
+  const aad = new TextEncoder().encode(
+    "medlive:v1:doctor:" + scope.resource_type + ":" + scope.resource_id,
+  );
+  const clear = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: decodeMedicalBase64(envelope.nonce_b64),
+      additionalData: aad,
+      tagLength: 128,
+    },
+    key,
+    decodeMedicalBase64(envelope.ciphertext_b64),
+  );
+  return JSON.parse(new TextDecoder().decode(clear)) as Record<string, unknown>;
+}
+
+async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Participant, prescriptionId: string, accessToken: string) {
   if (participant.role !== "doctor") throw new ClientRequestError("Only the assigned doctor can issue a prescription.", 403);
   if (!/^[0-9a-f-]{36}$/i.test(prescriptionId)) throw new Error("A valid prescription ID is required.");
 
@@ -394,6 +486,21 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   });
   const prescription = rows?.[0];
   if (!prescription) throw new ClientRequestError("Prescription not found for this doctor.", 404);
+  if (prescription.diagnosis === "[encrypted]") {
+    const clear = await unwrapPrescriptionPayload(accessToken, {
+      project: "doctor",
+      auth_project: "doctor",
+      resource_type: "prescription",
+      resource_id: String(prescription.id),
+      patient_id: String(prescription.patient_id),
+      consultation_id: String(prescription.consultation_id),
+      purpose: "consultation",
+    });
+    prescription.diagnosis = typeof clear.diagnosis === "string" ? clear.diagnosis : null;
+    prescription.medicines = Array.isArray(clear.medicines) ? clear.medicines : [];
+    prescription.instructions = typeof clear.instructions === "string" ? clear.instructions : null;
+    prescription.follow_up_on = typeof clear.follow_up_on === "string" ? clear.follow_up_on : null;
+  }
   if (prescription.status === "signed") return prescription;
   if (prescription.status !== "draft") throw new ClientRequestError("Only a draft prescription can be issued.", 409);
 
@@ -1316,7 +1423,7 @@ Deno.serve(async (req: Request) => {
     if (action === "issue-prescription") {
       if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
       const prescriptionId = typeof input.prescription_id === "string" ? input.prescription_id : "";
-      const issued = await issuePrescription(r2, participant, prescriptionId);
+      const issued = await issuePrescription(r2, participant, prescriptionId, token);
       const doctorUrl = Deno.env.get("SUPABASE_URL") ?? "";
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
       if (doctorUrl && serviceKey && issued?.patient_id) {
@@ -1336,7 +1443,7 @@ Deno.serve(async (req: Request) => {
               notification_type: "prescription_issued",
               channel: "medlive_updates",
               title: "Digital Prescription Ready",
-              body: `Your doctor signed your prescription${issued.diagnosis ? ` for ${String(issued.diagnosis).slice(0, 60)}` : ""}. Tap to open.`,
+              body: "Your doctor signed a prescription. Tap to open it.",
               data: {
                 consultation_id: String(issued.consultation_id ?? ""),
                 prescription_id: String(issued.id ?? prescriptionId),
