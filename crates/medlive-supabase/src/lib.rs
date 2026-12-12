@@ -3010,13 +3010,26 @@ impl SupabaseClient {
             return Err(SupabaseError::Api("The storage service rejected this encrypted attachment.".into()));
         }
 
-        self.upload_r2_object(
+        if let Err(error) = self.upload_r2_object(
             &ticket.upload_url,
             &ticket.content_type,
             ciphertext_bytes.clone(),
-        ).await?;
+        ).await {
+            let _: Result<(AuthSession, Value), SupabaseError> = self.call_r2(
+                &upload_session,
+                doctor_project_url,
+                doctor_publishable_key,
+                json!({
+                    "action": "rollback-encrypted-attachment",
+                    "consultation_id": consultation_id.trim(),
+                    "resource_id": resource_id,
+                    "object_key": ticket.object_key,
+                }),
+            ).await;
+            return Err(error);
+        }
 
-        let (complete_session, created): (AuthSession, R2MessageEnvelope) = self.call_r2(
+        let completed: Result<(AuthSession, R2MessageEnvelope), SupabaseError> = self.call_r2(
             &upload_session,
             doctor_project_url,
             doctor_publishable_key,
@@ -3029,12 +3042,40 @@ impl SupabaseClient {
                 "mime_type": mime_type,
                 "encrypted": true,
             }),
-        ).await?;
+        ).await;
+        let (complete_session, created) = match completed {
+            Ok(value) => value,
+            Err(error) => {
+                let _: Result<(AuthSession, Value), SupabaseError> = self.call_r2(
+                    &upload_session,
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    json!({
+                        "action": "rollback-encrypted-attachment",
+                        "consultation_id": consultation_id.trim(),
+                        "resource_id": resource_id,
+                        "object_key": ticket.object_key,
+                    }),
+                ).await;
+                return Err(error);
+            }
+        };
         if created.message.id != resource_id {
+            let _: Result<(AuthSession, Value), SupabaseError> = self.call_r2(
+                &complete_session,
+                doctor_project_url,
+                doctor_publishable_key,
+                json!({
+                    "action": "rollback-encrypted-attachment",
+                    "consultation_id": consultation_id.trim(),
+                    "resource_id": resource_id,
+                    "object_key": ticket.object_key,
+                }),
+            ).await;
             return Err(SupabaseError::InvalidResponse);
         }
 
-        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+        let registered: Result<(AuthSession, Value), SupabaseError> = self.call_key_broker(
             &complete_session,
             "/v1/envelopes/register",
             json!({
@@ -3051,7 +3092,24 @@ impl SupabaseClient {
                 "ciphertext_sha256": ciphertext_digest,
                 "content_type": mime_type,
             }),
-        ).await?;
+        ).await;
+        let (registered_session, _) = match registered {
+            Ok(value) => value,
+            Err(error) => {
+                let _: Result<(AuthSession, Value), SupabaseError> = self.call_r2(
+                    &complete_session,
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    json!({
+                        "action": "rollback-encrypted-attachment",
+                        "consultation_id": consultation_id.trim(),
+                        "resource_id": resource_id,
+                        "object_key": ticket.object_key,
+                    }),
+                ).await;
+                return Err(error);
+            }
+        };
 
         Ok((registered_session, created.message))
     }
