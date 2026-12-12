@@ -863,7 +863,9 @@ fn App() -> Element {
             option_env!("MEDLIVE_DOCTOR_SUPABASE_URL"),
             option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"),
         ) {
-            (Some(url), Some(key)) => SupabaseClient::new(url, key).ok(),
+            (Some(url), Some(key)) => SupabaseClient::new_with_key_broker(
+                url, key, option_env!("MEDLIVE_KEY_BROKER_URL").unwrap_or(""),
+            ).ok(),
             _ => None,
         }
     });
