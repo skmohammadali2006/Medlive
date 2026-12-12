@@ -1927,6 +1927,57 @@ impl SupabaseClient {
             )
             .await?;
 
+        if kind == "prior_prescription" && self.key_broker_url.is_some() {
+            let patient_id = signed.patient_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let signed_consultation_id = signed.consultation_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let scope = json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "prescription_pdf",
+                "resource_id": id.trim(),
+                "patient_id": patient_id,
+                "consultation_id": signed_consultation_id,
+                "purpose": "consultation",
+            });
+            let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                &valid_session,
+                "/v1/data-keys/unwrap",
+                scope,
+            ).await {
+                Ok(value) => value,
+                Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                    return Ok((valid_session, signed.download_url));
+                }
+                Err(error) => return Err(error),
+            };
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let encrypted_bytes = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+                BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
+            } else {
+                self.download_r2_object(&signed.download_url, 20 * 1024 * 1024 + 16).await?
+            };
+            if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref() {
+                if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
+                    return Err(SupabaseError::Api("The encrypted prescription PDF failed its integrity check.".into()));
+                }
+            }
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: BASE64.encode(&encrypted_bytes),
+            };
+            let aad = resource_aad("doctor", "prescription_pdf", id.trim());
+            let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("The prior prescription PDF could not be authenticated or decrypted.".into()))?;
+            let data_url = format!("data:application/pdf;base64,{}", BASE64.encode(&plaintext[..]));
+            return Ok((unwrapped_session, data_url));
+        }
+
         if kind != "patient_vault" || self.key_broker_url.is_none() {
             return Ok((valid_session, signed.download_url));
         }
