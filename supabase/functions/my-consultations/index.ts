@@ -16,6 +16,13 @@ function decodeBase64(value: string): Uint8Array {
   return bytes;
 }
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+}
+
 async function decryptApprovedClinicalNote(
   note: Record<string, unknown>,
   patientId: string,
@@ -75,21 +82,33 @@ async function decryptApprovedClinicalNote(
 
   const rawKey = decodeBase64(payload.plaintext_key_b64);
   if (rawKey.length !== 32) throw new Error("The clinical note data key has an invalid size.");
-  const key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["decrypt"]);
-  rawKey.fill(0);
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey(
+      "raw",
+      toArrayBuffer(rawKey),
+      "AES-GCM",
+      false,
+      ["decrypt"],
+    );
+  } finally {
+    rawKey.fill(0);
+  }
 
-  const additionalData = new TextEncoder().encode(
-    `medlive:v1:doctor:clinical_note:${String(note.id)}`,
+  const additionalData = toArrayBuffer(
+    new TextEncoder().encode(
+      `medlive:v1:doctor:clinical_note:${String(note.id)}`,
+    ),
   );
   const plaintext = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
-      iv: decodeBase64(payload.nonce_b64),
+      iv: toArrayBuffer(decodeBase64(payload.nonce_b64)),
       additionalData,
       tagLength: 128,
     },
     key,
-    decodeBase64(payload.ciphertext_b64),
+    toArrayBuffer(decodeBase64(payload.ciphertext_b64)),
   );
 
   const clear = JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown>;
