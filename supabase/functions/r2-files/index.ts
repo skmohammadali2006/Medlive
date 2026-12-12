@@ -1191,10 +1191,24 @@ Deno.serve(async (req: Request) => {
       }
       if (
         Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
+        kind === "doctor_credential" &&
+        (!credentialEncrypted || !metadataEncrypted)
+      ) {
+        return response(426, { error: "This Medlive version requires encrypted Doctor credentials. Update the app." });
+      }
+      if (
+        Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
         ["patient_record", "consultation_attachment"].includes(String(kind)) &&
         !encrypted
       ) {
         return response(426, { error: "This Medlive version requires encrypted medical uploads. Update the app." });
+      }
+      if (
+        Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
+        kind === "doctor_credential" &&
+        (!credentialEncrypted || !metadataEncrypted)
+      ) {
+        return response(426, { error: "This Medlive version requires encrypted Doctor credentials. Update the app." });
       }
       if (isDoctorSignature && (participant.role !== "doctor" || !["image/jpeg", "image/png"].includes(mime))) {
         return response(403, { error: "Only doctors can upload a PNG or JPG prescription signature." });
