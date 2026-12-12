@@ -4950,6 +4950,49 @@ impl SupabaseClient {
 
         let mut current_session = session.clone();
         for request in requests.iter_mut() {
+            if request.symptoms_summary.as_deref() == Some("[encrypted]") {
+                let scope = json!({
+                    "project": "doctor",
+                    "auth_project": "doctor",
+                    "resource_type": "consultation_symptoms",
+                    "resource_id": request.id,
+                    "patient_id": request.patient_id,
+                    "consultation_id": request.id,
+                    "purpose": "consultation",
+                });
+                let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                    &current_session,
+                    "/v1/data-keys/unwrap",
+                    scope,
+                ).await {
+                    Ok(value) => value,
+                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                        request.symptoms_summary = None;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+                envelope.plaintext_key_b64.zeroize();
+                let encrypted = EncryptedEnvelope {
+                    version: envelope.envelope_version,
+                    algorithm: envelope.algorithm,
+                    nonce: envelope.nonce_b64,
+                    ciphertext: ciphertext_b64.to_string(),
+                };
+                let aad = resource_aad("doctor", "consultation_symptoms", &request.id);
+                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?;
+                request.symptoms_summary = Some(
+                    String::from_utf8(plaintext).map_err(|_| SupabaseError::InvalidResponse)?
+                );
+                current_session = unwrapped_session;
+            }
+
             if !matches!(request.status.as_str(), "accepted" | "in_progress" | "completed")
                 || request.patient_id.trim().is_empty()
             {
