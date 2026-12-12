@@ -57,7 +57,7 @@ Use the actual pooler hosts and region-specific ports shown by each Supabase pro
 
 ## Exact AWS Console setup
 
-Use a dedicated AWS account for Medlive security infrastructure, separate from the account that hosts BillionMail or public application workloads. Create the keys, secret, Lambda and API Gateway in the same AWS Region. For an India deployment, Mumbai (`ap-south-1`) is a reasonable default unless your existing AWS security or residency design specifies another region.
+Use a dedicated AWS account for Medlive security infrastructure, separate from the account that hosts BillionMail or public application workloads. The connected Supabase project metadata currently reports Patient in Sydney (`ap-southeast-2`) and Doctor plus Admin in Tokyo (`ap-northeast-1`). The broker currently creates one KMS client and one Secrets Manager client using the Lambda's `AWS_REGION`, so both KMS keys, the database secret, the Lambda and its API must be deployed in the same AWS Region. Do not select Mumbai only because the operator is in India. Choose the AWS Region after checking Medlive's data-residency, contractual and latency requirements.
 
 ### 1. Create the two KMS keys
 
@@ -82,13 +82,13 @@ Open **AWS Secrets Manager → Store a new secret → Other type of secret → P
 
 ```json
 {
-  "PATIENT_DATABASE_URL": "postgresql://medlive_key_broker:REPLACE_WITH_PATIENT_PASSWORD@REPLACE_WITH_PATIENT_POOLER_HOST:6543/postgres?sslmode=require",
-  "DOCTOR_DATABASE_URL": "postgresql://medlive_key_broker:REPLACE_WITH_DOCTOR_PASSWORD@REPLACE_WITH_DOCTOR_POOLER_HOST:6543/postgres?sslmode=require",
-  "ADMIN_DATABASE_URL": "postgresql://medlive_key_broker:REPLACE_WITH_ADMIN_PASSWORD@REPLACE_WITH_ADMIN_POOLER_HOST:6543/postgres?sslmode=require"
+  "PATIENT_DATABASE_URL": "postgresql://medlive_key_broker.psfbuzkgbvusqmiogrmt:REPLACE_WITH_PATIENT_PASSWORD@REPLACE_WITH_PATIENT_POOLER_HOST:6543/postgres?sslmode=require",
+  "DOCTOR_DATABASE_URL": "postgresql://medlive_key_broker.tmnweivuerlpjypoddsd:REPLACE_WITH_DOCTOR_PASSWORD@REPLACE_WITH_DOCTOR_POOLER_HOST:6543/postgres?sslmode=require",
+  "ADMIN_DATABASE_URL": "postgresql://medlive_key_broker.othheawauygfwsdghyph:REPLACE_WITH_ADMIN_PASSWORD@REPLACE_WITH_ADMIN_POOLER_HOST:6543/postgres?sslmode=require"
 }
 ```
 
-Name it `medlive/medical-key-broker/prod/database-connections`. Use the actual transaction/pooler host, port and database shown by each Supabase project. Do not use a Supabase service-role key or the `postgres` database owner for these connections.
+Name it `medlive/medical-key-broker/prod/database-connections`. Use the actual transaction-pooler host shown by each project's **Connect** dialog. The shared Supabase pooler requires the custom-role username format `medlive_key_broker.<project-ref>`, as shown above. Do not invent the pooler hostname from the project region. Use the actual host and port copied from the Dashboard. Do not use a Supabase service-role key or the `postgres` database owner for these connections.
 
 The three `medlive_key_broker` roles must be created by applying and reviewing the corresponding SQL migrations in each project first. Then, in a secure SQL session for each project, enable login and set a unique long random password:
 
