@@ -302,7 +302,11 @@ create table if not exists public.medical_encryption_verification_results (
   resource_type text not null,
   resource_id uuid not null,
   patient_id uuid not null,
-  ciphertext_sha256 text check (ciphertext_sha256 is null or ciphertext_sha256 ~ '^[a-f0-9]{64}
+  ciphertext_sha256 text check (
+    ciphertext_sha256 is null or ciphertext_sha256 ~ '^[a-f0-9]{64}$'
+  ),
+  verification_status text not null check (verification_status in ('verified','failed')),
+  failure_code text check (failure_code in (
     'kms_key_mismatch',
     'ciphertext_digest_mismatch',
     'r2_object_unavailable',
