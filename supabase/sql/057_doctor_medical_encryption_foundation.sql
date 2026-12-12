@@ -261,7 +261,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 begin
   if p_resource_type <> 'clinical_note' then
     return false;
@@ -294,7 +294,7 @@ begin
 
   return found;
 end;
-$;
+$$;
 
 revoke all on function public.medlive_finalize_medical_encryption(text,uuid,uuid,uuid) from public, anon, authenticated;
 grant execute on function public.medlive_finalize_medical_encryption(text,uuid,uuid,uuid) to medlive_key_broker;
