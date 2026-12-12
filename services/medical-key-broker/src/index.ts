@@ -97,6 +97,7 @@ const DOCTOR_RESOURCES = new Set([
   "doctor_profile",
   "doctor_credential_metadata",
   "doctor_credential_file",
+  "doctor_signature",
   "consultation_symptoms",
   "clinical_note",
   "prescription",
@@ -220,7 +221,7 @@ function validateRequest(body: RequestBody) {
   const resourceId = requireUuid(body.resource_id, "resource_id");
   const patientId = requireUuid(body.patient_id, "patient_id");
   const consultationId = body.consultation_id ? requireUuid(body.consultation_id, "consultation_id") : null;
-  const selfDoctorResource = ["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType);
+  const selfDoctorResource = ["doctor_profile", "doctor_credential_metadata", "doctor_credential_file", "doctor_signature"].includes(resourceType);
   if (project === "doctor" && !selfDoctorResource && !consultationId) {
     throw new HttpError(400, "consultation_id is required for consultation-scoped Doctor resources.");
   }
@@ -542,7 +543,10 @@ async function registerEnvelope(
           ? storagePath?.startsWith("prescriptions/" + input.resourceId + "/")
           : input.resourceType === "doctor_credential_file"
             ? storagePath === "doctors/" + input.patientId + "/credentials/" + input.resourceId + "/encrypted.bin"
-            : input.resourceType === "consultation_message" || input.resourceType === "consultation_attachment"
+            : input.resourceType === "doctor_signature"
+              ? /^doctors\/[0-9a-f-]{36}\/signatures\/[0-9a-f-]{36}\/encrypted\.bin$/i.test(storagePath || "") &&
+                storagePath?.startsWith("doctors/" + input.patientId + "/signatures/")
+              : input.resourceType === "consultation_message" || input.resourceType === "consultation_attachment"
               ? Boolean(input.consultationId && storagePath?.startsWith("consultations/" + input.consultationId + "/attachments/"))
               : false;
     if (!allowedPath || !storagePath || storagePath.includes("..") || storagePath.startsWith("/") ||
@@ -589,7 +593,7 @@ async function registerEnvelope(
     }
     if (
       input.project === "doctor" &&
-      ["doctor_profile", "doctor_credential_metadata", "clinical_note", "prescription", "transcript_segment", "transcript_summary", "consultation_symptoms"].includes(input.resourceType)
+      ["doctor_profile", "doctor_credential_metadata", "doctor_signature", "clinical_note", "prescription", "transcript_segment", "transcript_summary", "consultation_symptoms"].includes(input.resourceType)
     ) {
       const finalized = await poolClient.query<{ finalized: boolean }>(
         "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid,$4::uuid) as finalized",
