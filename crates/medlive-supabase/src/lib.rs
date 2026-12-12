@@ -159,7 +159,7 @@ struct DoctorConsentInsert<'a> {
 }
 
 
-const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,signature_storage_path,profile_encrypted,created_at";
+const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,signature_storage_path,profile_encrypted,signature_encrypted,created_at";
 const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,payment_status,offer_attempt_count,offer_expires_at,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
 
 
@@ -236,6 +236,8 @@ pub struct DoctorProfile {
     pub signature_storage_path: Option<String>,
     #[serde(default)]
     pub profile_encrypted: bool,
+    #[serde(default)]
+    pub signature_encrypted: bool,
     pub created_at: Option<String>,
 }
 
@@ -1046,6 +1048,8 @@ struct R2UploadTicket {
     encrypted: bool,
     #[serde(default)]
     credential_encrypted: bool,
+    #[serde(default)]
+    signature_encrypted: bool,
     max_bytes: u64,
 }
 
@@ -5443,43 +5447,145 @@ impl SupabaseClient {
         {
             return Err(SupabaseError::Api("Choose a valid PNG or JPG signature image smaller than 2 MB.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor signature encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
 
-        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
-            session,
+        let (profile_session, previous_profile) = self.get_doctor_profile(session).await?;
+        let previous_profile = previous_profile.ok_or(SupabaseError::InvalidResponse)?;
+        let previous_path = previous_profile.signature_storage_path.clone();
+        let doctor_id = profile_session.user.id.clone();
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_signature",
+            "resource_id": doctor_id.clone(),
+            "patient_id": profile_session.user.id,
+            "consultation_id": null,
+            "purpose": "doctor_profile_management",
+        });
+
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) =
+            self.call_key_broker(&profile_session, "/v1/data-keys/generate", scope).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+
+        let aad = resource_aad("doctor", "doctor_signature", &doctor_id);
+        let encrypted_file = encrypt_with_data_key(&data_key, &input.bytes, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        let ciphertext_bytes = BASE64.decode(&encrypted_file.ciphertext)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        if ciphertext_bytes.len() != input.bytes.len() + 16 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_digest = Self::sha256_hex(&ciphertext_bytes);
+
+        let (upload_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            &generated_session,
             &self.base_url,
             &self.publishable_key,
             json!({
                 "action": "prepare-upload",
                 "kind": "doctor_signature",
-                "file_name": safe_storage_filename(&input.file_name),
-                "file_size": input.bytes.len(),
-                "mime_type": input.mime_type,
+                "signature_encrypted": true,
+                "resource_id": doctor_id.clone(),
+                "file_name": "encrypted.bin",
+                "file_size": ciphertext_bytes.len(),
+                "mime_type": input.mime_type.clone(),
             }),
         ).await?;
-
-        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
-            return Err(SupabaseError::Api("The signature storage service rejected this image type or size.".into()));
+        if !ticket.signature_encrypted
+            || ticket.content_type != "application/octet-stream"
+            || ticket.media_content_type != input.mime_type
+            || ciphertext_bytes.len() as u64 > ticket.max_bytes
+        {
+            return Err(SupabaseError::Api("The private signature storage service rejected this encrypted upload.".into()));
         }
-        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
 
-        let (completed_session, _): (AuthSession, Value) = self.call_r2(
-            &valid_session,
-            &self.base_url,
-            &self.publishable_key,
-            json!({
-                "action": "complete-upload",
-                "kind": "doctor_signature",
-                "object_key": ticket.object_key,
-                "mime_type": input.mime_type,
-            }),
-        ).await?;
+        let object_key = ticket.object_key.clone();
+        let upload_result: Result<(AuthSession, DoctorProfile), SupabaseError> = async {
+            self.upload_r2_object(
+                &ticket.upload_url,
+                &ticket.content_type,
+                ciphertext_bytes.clone(),
+            ).await?;
 
-        let (updated_session, profile) = self.get_doctor_profile(&completed_session).await?;
-        let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
-        if profile.signature_storage_path.is_none() {
-            return Err(SupabaseError::InvalidResponse);
+            let (completed_session, _): (AuthSession, Value) = self.call_r2(
+                &upload_session,
+                &self.base_url,
+                &self.publishable_key,
+                json!({
+                    "action": "complete-upload",
+                    "kind": "doctor_signature",
+                    "signature_encrypted": true,
+                    "resource_id": doctor_id.clone(),
+                    "object_key": object_key.clone(),
+                    "mime_type": input.mime_type.clone(),
+                }),
+            ).await?;
+
+            let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+                &completed_session,
+                "/v1/envelopes/register",
+                json!({
+                    "project": "doctor",
+                    "auth_project": "doctor",
+                    "resource_type": "doctor_signature",
+                    "resource_id": doctor_id.clone(),
+                    "patient_id": completed_session.user.id,
+                    "consultation_id": null,
+                    "purpose": "doctor_profile_management",
+                    "wrapped_dek_b64": key_material.wrapped_dek_b64.clone(),
+                    "nonce_b64": encrypted_file.nonce.clone(),
+                    "storage_path": object_key.clone(),
+                    "ciphertext_sha256": ciphertext_digest.clone(),
+                    "content_type": input.mime_type.clone(),
+                }),
+            ).await?;
+
+            if let Some(old_key) = previous_path.as_deref() {
+                if old_key != object_key {
+                    let (_cleaned_session, _): (AuthSession, Value) = self.call_r2(
+                        &registered_session,
+                        &self.base_url,
+                        &self.publishable_key,
+                        json!({
+                            "action": "delete-doctor-signature-object",
+                            "object_key": old_key,
+                        }),
+                    ).await?;
+                }
+            }
+
+            let (updated_session, profile) = self.get_doctor_profile(&registered_session).await?;
+            let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
+            if profile.signature_storage_path.as_deref() != Some(object_key.as_str())
+                || !profile.signature_encrypted
+            {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            Ok((updated_session, profile))
+        }.await;
+
+        if upload_result.is_err() {
+            // This endpoint refuses to delete the object if the broker already
+            // committed it as the active Doctor profile signature.
+            let _ = self.call_r2::<Value>(
+                &upload_session,
+                &self.base_url,
+                &self.publishable_key,
+                json!({
+                    "action": "delete-doctor-signature-object",
+                    "object_key": object_key,
+                }),
+            ).await;
         }
-        Ok((updated_session, profile))
+        upload_result
     }
 
     pub async fn signed_doctor_credential_url(
