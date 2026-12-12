@@ -165,6 +165,24 @@ function verifyPlaintext(row: EnvelopeRow, plaintext: Buffer): void {
     return;
   }
 
+  const jsonResourceTypes = new Set([
+    "patient_profile",
+    "doctor_profile",
+    "patient_health_vault_metadata",
+    "doctor_credential_metadata",
+    "carecore_ai_log",
+    "consultation_symptoms",
+    "clinical_note",
+    "prescription",
+    "consultation_message",
+    "transcript_segment",
+    "transcript_summary",
+  ]);
+  if (jsonResourceTypes.has(row.resource_type) &&
+      mime !== "application/json" && !mime.endsWith("+json")) {
+    throw new VerificationFailure("schema_invalid");
+  }
+
   if (mime === "application/json" || mime.endsWith("+json")) {
     let value: unknown;
     try {
@@ -211,7 +229,7 @@ async function verifyEnvelope(
 
     ciphertext = await readCiphertext(row, project, s3, bucket);
     digest = sha256(ciphertext);
-    if (row.ciphertext_sha256 && digest !== row.ciphertext_sha256) {
+    if (!row.ciphertext_sha256 || digest !== row.ciphertext_sha256) {
       throw new VerificationFailure("ciphertext_digest_mismatch");
     }
 
@@ -373,7 +391,7 @@ async function main(): Promise<void> {
     verified,
     failed,
     remaining_legacy_records: legacyRecords.toString(),
-  }) + "\\n");
+  }) + "\n");
   if (failed > 0 || legacyRecords > 0n) process.exitCode = 1;
 }
 
