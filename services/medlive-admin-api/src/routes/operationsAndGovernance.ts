@@ -627,6 +627,15 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
       limit: "1",
     });
     record = rows[0] ?? null;
+  } else if (grant.resource_type === "doctor_credential_file") {
+    project = "doctor";
+    const rows = await ctx.clients.doctor.select<Record<string, unknown>>("doctor_credentials", {
+      id: idFilter,
+      doctor_id: patientFilter,
+      select: "id,doctor_id,file_encrypted,review_status,submitted_at,reviewed_at",
+      limit: "1",
+    });
+    record = rows[0] ?? null;
   } else if (grant.resource_type === "patient_profile") {
     const rows = await ctx.clients.patient.select<Record<string, unknown>>("patient_profiles", {
       id: idFilter,
@@ -694,7 +703,7 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
         limit: "1",
       });
       record = rows[0] ?? null;
-    } else if (grant.resource_type === "consultation_message") {
+    } else if (grant.resource_type === "consultation_attachment" || grant.resource_type === "consultation_message") {
       const rows = await ctx.clients.doctor.select<Record<string, unknown>>("consultation_messages", {
         id: idFilter,
         consultation_id: consultationFilter!,
