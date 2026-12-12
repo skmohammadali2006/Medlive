@@ -3,7 +3,11 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 const MEDLIVE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
 const MEDLIVE_PUBLISHABLE_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
 const DOCTOR_PUBLISHABLE_KEY = "sb_publishable_1ziIYspoY0SIm44ka4MkEw_7XcrRh-J";
-const MEDICAL_KEY_BROKER_URL = (Deno.env.get("MEDLIVE_KEY_BROKER_URL") ?? "").replace(/\\/+$/, "");
+const MEDICAL_KEY_BROKER_URL = (() => {
+  let url = (Deno.env.get("MEDLIVE_KEY_BROKER_URL") ?? "").trim();
+  while (url.endsWith("/")) url = url.slice(0, -1);
+  return url;
+})();
 
 function decodeBase64(value: string): Uint8Array {
   const binary = atob(value);
