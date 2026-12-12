@@ -111,13 +111,17 @@ function assertSafeObjectPath(project: DataProject, row: EnvelopeRow): string {
     typeof doctorSignatureParts[0] === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(doctorSignatureParts[0]) &&
     doctorSignatureParts[1] === "encrypted.bin";
+  const uuidFileName = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.pdf$/i;
   const prescriptionPdf = project === "doctor" &&
     row.resource_type === "prescription_pdf" &&
-    path.startsWith(`prescriptions/${row.resource_id}/`);
+    path.startsWith(`prescriptions/${row.resource_id}/`) &&
+    path.split("/").length === 3 &&
+    path.split("/")[2] !== undefined &&
+    uuidFileName.test(path.split("/")[2] ?? "");
   const consultationAttachment = project === "doctor" &&
-    ["consultation_attachment", "consultation_message"].includes(row.resource_type) &&
+    row.resource_type === "consultation_attachment" &&
     Boolean(row.consultation_id) &&
-    path.startsWith(`consultations/${row.consultation_id}/attachments/`);
+    path === `consultations/${row.consultation_id}/attachments/${row.resource_id}/encrypted.bin`;
 
   if (!patientRecord && !doctorCredential && !doctorSignature && !prescriptionPdf && !consultationAttachment) {
     throw new VerificationFailure("unsupported_envelope");
@@ -198,6 +202,33 @@ function verifyPlaintext(row: EnvelopeRow, plaintext: Buffer): void {
   if (jsonResourceTypes.has(row.resource_type) &&
       mime !== "application/json" && !mime.endsWith("+json")) {
     throw new VerificationFailure("schema_invalid");
+  }
+  if (
+    row.resource_type === "consultation_message" &&
+    mime !== "text/plain" &&
+    mime !== "text/plain; charset=utf-8"
+  ) {
+    throw new VerificationFailure("schema_invalid");
+  }
+  if (
+    !jsonResourceTypes.has(row.resource_type) &&
+    row.resource_type !== "consultation_message" &&
+    !["application/pdf", "image/png", "image/jpeg"].includes(mime)
+  ) {
+    throw new VerificationFailure("unsupported_envelope");
+  }
+
+  if (row.resource_type === "consultation_message") {
+    try {
+      const value = new TextDecoder("utf-8", { fatal: true }).decode(plaintext);
+      if (!value.trim() || value.includes("\\u0000")) {
+        throw new VerificationFailure("schema_invalid");
+      }
+    } catch (error) {
+      if (error instanceof VerificationFailure) throw error;
+      throw new VerificationFailure("schema_invalid");
+    }
+    return;
   }
 
   if (mime === "application/json" || mime.endsWith("+json")) {
