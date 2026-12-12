@@ -220,7 +220,7 @@ recordsRoutes.post("/access-requests", async (c) => {
   const reason = (body.reason ?? "").trim();
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-  const patientTypes = new Set(["patient_health_record", "carecore_ai_log", "patient_profile"]);
+  const patientTypes = new Set(["patient_health_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
   const doctorTypes = new Set([
     "patient_health_vault_record",
     "consultation_symptoms",
@@ -258,7 +258,7 @@ recordsRoutes.post("/access-requests", async (c) => {
       limit: "1",
     });
     if (!rows[0]) return c.json({ error: "The Patient profile does not exist." }, 404);
-  } else if (targetProject === "patient" && resourceType === "patient_health_record") {
+  } else if (targetProject === "patient" && ["patient_health_record", "patient_health_vault_metadata"].includes(resourceType)) {
     const rows = await ctx.clients.patient.select<{ id: string }>("patient_health_records", {
       id: `eq.${resourceId}`,
       patient_id: `eq.${patientId}`,
@@ -547,7 +547,7 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     if (!approval || grant.requested_by === grant.approved_by || approval.approved_by !== grant.approved_by ||
         approval.action_key !== "records.view_restricted" ||
         approval.target_id !== grant.resource_id ||
-        approval.target_project !== (["patient_health_record", "carecore_ai_log", "patient_profile"].includes(grant.resource_type) ? "patient" : "doctor")) {
+        approval.target_project !== (["patient_health_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"].includes(grant.resource_type) ? "patient" : "doctor")) {
       throw new AuthorizationError(403, "The associated two-person approval is not executed or does not match this resource.");
     }
   }
@@ -565,11 +565,11 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
       limit: "1",
     });
     record = rows[0] ?? null;
-  } else if (grant.resource_type === "patient_health_record") {
+  } else if (["patient_health_record", "patient_health_vault_metadata"].includes(grant.resource_type)) {
     const rows = await ctx.clients.patient.select<Record<string, unknown>>("patient_health_records", {
       id: idFilter,
       patient_id: patientFilter,
-      select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at",
+      select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted",
       limit: "1",
     });
     record = rows[0] ?? null;
@@ -2926,7 +2926,7 @@ async function executeApprovedAction(
       const patientId = String(p.patient_id ?? "");
       const consultationId = p.consultation_id ? String(p.consultation_id) : null;
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const patientTypes = new Set(["patient_health_record", "carecore_ai_log", "patient_profile"]);
+      const patientTypes = new Set(["patient_health_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
       const doctorTypes = new Set([
         "patient_health_vault_record", "consultation_symptoms", "clinical_note", "prescription",
         "prescription_pdf", "consultation_message", "transcript_segment", "transcript_summary",
@@ -2968,7 +2968,7 @@ async function executeApprovedAction(
           id: `eq.${resourceId}`, select: "id", limit: "1",
         });
         if (!rows[0]) throw new AuthorizationError(404, "The requested Patient profile no longer exists.");
-      } else if (expectedProject === "patient" && resourceType === "patient_health_record") {
+      } else if (expectedProject === "patient" && ["patient_health_record", "patient_health_vault_metadata"].includes(resourceType)) {
         const rows = await ctx.clients.patient.select<{ id: string }>("patient_health_records", {
           id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
         });
