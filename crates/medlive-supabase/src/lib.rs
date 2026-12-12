@@ -159,7 +159,7 @@ struct DoctorConsentInsert<'a> {
 }
 
 
-const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,signature_storage_path,created_at";
+const DOCTOR_PROFILE_SELECT: &str = "id,full_name,bio,years_experience,verification_status,is_accepting_requests,max_concurrent_consultations,signature_storage_path,profile_encrypted,created_at";
 const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,payment_status,offer_attempt_count,offer_expires_at,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
 
 
@@ -230,6 +230,8 @@ pub struct DoctorProfile {
     pub max_concurrent_consultations: i16,
     #[serde(default)]
     pub signature_storage_path: Option<String>,
+    #[serde(default)]
+    pub profile_encrypted: bool,
     pub created_at: Option<String>,
 }
 
@@ -1001,11 +1003,8 @@ struct DoctorSpecialtyInsert<'a> {
 struct DoctorProfileInsert<'a> {
     id: &'a str,
     full_name: &'a str,
-    phone: &'a Option<String>,
     bio: &'a Option<String>,
     years_experience: i16,
-    registration_number: &'a str,
-    registration_council: &'a str,
 }
 
 
@@ -4414,6 +4413,11 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &DoctorProfileInput,
     ) -> Result<(AuthSession, DoctorProfile), SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor profile encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
         let valid_session = self.refresh_if_expiring(session).await?;
         let id_filter = format!("eq.{}", valid_session.user.id);
         let response = self.authenticated_headers(
@@ -4423,12 +4427,12 @@ impl SupabaseClient {
             &valid_session,
         ).json(&json!({
             "full_name": input.full_name,
-            "phone": input.phone,
             "bio": input.bio,
             "years_experience": input.years_experience,
         })).send().await.map_err(|_| SupabaseError::Network)?;
         Self::expect_success(response).await?;
-        let (session, profile) = self.get_doctor_profile(&valid_session).await?;
+        let private_session = self.upsert_doctor_private_profile(&valid_session, input).await?;
+        let (session, profile) = self.get_doctor_profile(&private_session).await?;
         let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
         Ok((session, profile))
     }
@@ -5221,6 +5225,64 @@ impl SupabaseClient {
         Ok((valid_session, result.download_url))
     }
 
+    async fn upsert_doctor_private_profile(
+        &self,
+        session: &AuthSession,
+        input: &DoctorProfileInput,
+    ) -> Result<AuthSession, SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor profile encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_id = valid_session.user.id.clone();
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_profile",
+            "resource_id": doctor_id.clone(),
+            "patient_id": valid_session.user.id,
+            "consultation_id": null,
+            "purpose": "doctor_profile_management",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) =
+            self.call_key_broker(&valid_session, "/v1/data-keys/generate", scope.clone()).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+
+        let plaintext = Zeroizing::new(serde_json::to_vec(&json!({
+            "phone": input.phone,
+            "registration_number": input.registration_number.trim(),
+            "registration_council": input.registration_council.trim(),
+        })).map_err(|_| SupabaseError::InvalidResponse)?);
+        let aad = resource_aad("doctor", "doctor_profile", &doctor_id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "doctor_profile",
+                "resource_id": doctor_id.clone(),
+                "patient_id": valid_session.user.id,
+                "consultation_id": null,
+                "purpose": "doctor_profile_management",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+        Ok(registered_session)
+    }
+
     pub async fn get_doctor_profile(
         &self,
         session: &AuthSession,
@@ -5233,7 +5295,79 @@ impl SupabaseClient {
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
         let profiles: Vec<DoctorProfile> = Self::read_json(response).await?;
-        Ok((valid_session, profiles.into_iter().next()))
+        let Some(mut profile) = profiles.into_iter().next() else {
+            return Ok((valid_session, None));
+        };
+
+        if profile.profile_encrypted {
+            if self.key_broker_url.is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Secure Doctor profile decryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+                ));
+            }
+            let scope = json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "doctor_profile",
+                "resource_id": valid_session.user.id,
+                "patient_id": valid_session.user.id,
+                "consultation_id": null,
+                "purpose": "doctor_profile_management",
+            });
+            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                &valid_session,
+                "/v1/data-keys/unwrap",
+                scope,
+            ).await?;
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: ciphertext_b64.to_string(),
+            };
+            let aad = resource_aad("doctor", "doctor_profile", &valid_session.user.id);
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The Doctor profile could not be authenticated or decrypted.".into()))?,
+            );
+            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+            profile.phone = clear.get("phone").and_then(Value::as_str).map(str::to_string);
+            profile.registration_number = clear.get("registration_number").and_then(Value::as_str)
+                .filter(|value| !value.is_empty()).map(str::to_string);
+            profile.registration_council = clear.get("registration_council").and_then(Value::as_str)
+                .filter(|value| !value.is_empty()).map(str::to_string);
+            return Ok((unwrapped_session, Some(profile)));
+        }
+
+        // Migrate legacy private Doctor fields locally once the broker is configured.
+        if self.key_broker_url.is_some()
+            && (profile.phone.is_some()
+                || profile.registration_number.is_some()
+                || profile.registration_council.is_some())
+        {
+            let input = DoctorProfileInput {
+                full_name: profile.full_name.clone(),
+                phone: profile.phone.clone(),
+                bio: profile.bio.clone(),
+                years_experience: profile.years_experience,
+                registration_number: profile.registration_number.clone().unwrap_or_default(),
+                registration_council: profile.registration_council.clone().unwrap_or_default(),
+            };
+            let migrated_session = self.upsert_doctor_private_profile(&valid_session, &input).await?;
+            profile.phone = input.phone;
+            profile.registration_number = if input.registration_number.is_empty() { None } else { Some(input.registration_number) };
+            profile.registration_council = if input.registration_council.is_empty() { None } else { Some(input.registration_council) };
+            profile.profile_encrypted = true;
+            return Ok((migrated_session, Some(profile)));
+        }
+
+        Ok((valid_session, Some(profile)))
     }
 
     pub async fn create_doctor_profile(
@@ -5241,6 +5375,11 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &DoctorProfileInput,
     ) -> Result<(AuthSession, DoctorProfile), SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor profile encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
         let valid_session = self.refresh_if_expiring(session).await?;
         let response = self.authenticated_headers(
             self.http.post(self.rest_url("doctor_profiles"))
@@ -5249,15 +5388,14 @@ impl SupabaseClient {
         ).json(&DoctorProfileInsert {
             id: &valid_session.user.id,
             full_name: &input.full_name,
-            phone: &input.phone,
             bio: &input.bio,
             years_experience: input.years_experience,
-            registration_number: &input.registration_number,
-            registration_council: &input.registration_council,
         }).send().await.map_err(|_| SupabaseError::Network)?;
-        let mut profiles: Vec<DoctorProfile> = Self::read_json(response).await?;
-        let profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
-        Ok((valid_session, profile))
+        let _: Vec<DoctorProfile> = Self::read_json(response).await?;
+        let registered_session = self.upsert_doctor_private_profile(&valid_session, input).await?;
+        let (final_session, profile) = self.get_doctor_profile(&registered_session).await?;
+        let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
+        Ok((final_session, profile))
     }
 
     pub async fn set_doctor_online(
