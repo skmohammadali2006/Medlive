@@ -34,6 +34,12 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
 function decodeBase64(value: string): Uint8Array {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
@@ -84,7 +90,7 @@ async function encryptTranscriptPayload(
   if (rawKey.length !== 32) throw new Error("The transcript data key has an invalid size.");
   let key: CryptoKey;
   try {
-    key = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["encrypt"]);
+    key = await crypto.subtle.importKey("raw", toArrayBuffer(rawKey), { name: "AES-GCM" }, false, ["encrypt"]);
   } finally {
     rawKey.fill(0);
   }
@@ -97,9 +103,9 @@ async function encryptTranscriptPayload(
   let ciphertext: ArrayBuffer;
   try {
     ciphertext = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 },
+      { name: "AES-GCM", iv: toArrayBuffer(nonce), additionalData: toArrayBuffer(aad), tagLength: 128 },
       key,
-      plaintext,
+      toArrayBuffer(plaintext),
     );
   } finally {
     plaintext.fill(0);
@@ -134,7 +140,7 @@ async function decryptTranscriptPayload(
   if (rawKey.length !== 32) throw new Error("The transcript data key has an invalid size.");
   let key: CryptoKey;
   try {
-    key = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["decrypt"]);
+    key = await crypto.subtle.importKey("raw", toArrayBuffer(rawKey), { name: "AES-GCM" }, false, ["decrypt"]);
   } finally {
     rawKey.fill(0);
   }
@@ -144,12 +150,12 @@ async function decryptTranscriptPayload(
   const plaintext = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
-      iv: decodeBase64(envelope.nonce_b64),
-      additionalData: aad,
+      iv: toArrayBuffer(decodeBase64(envelope.nonce_b64)),
+      additionalData: toArrayBuffer(aad),
       tagLength: 128,
     },
     key,
-    decodeBase64(envelope.ciphertext_b64),
+    toArrayBuffer(decodeBase64(envelope.ciphertext_b64)),
   );
   return JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown>;
 }
