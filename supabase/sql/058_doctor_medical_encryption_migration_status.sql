@@ -106,6 +106,56 @@ as $$
     ))::bigint
   from public.consultation_messages m
   join public.consultation_requests r on r.id = m.consultation_id
+  where m.body is not null
+
+  union all
+
+  select
+    'consultation_attachment'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'consultation_attachment'
+        and e.resource_id = m.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = m.consultation_id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'consultation_attachment'
+        and e.resource_id = m.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = m.consultation_id
+        and e.is_current = true
+    ))::bigint
+  from public.consultation_messages m
+  join public.consultation_requests r on r.id = m.consultation_id
+  where m.storage_path is not null
+
+  union all
+
+  select
+    'consultation_symptoms'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'consultation_symptoms'
+        and e.resource_id = r.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = r.id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'consultation_symptoms'
+        and e.resource_id = r.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = r.id
+        and e.is_current = true
+    ))::bigint
+  from public.consultation_requests r
+  where r.symptoms_summary is not null
 
   union all
 
