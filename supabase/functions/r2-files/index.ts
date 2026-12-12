@@ -159,6 +159,7 @@ async function syncPatientVaultIndexRow(record: {
   mime_type?: string | null;
   recorded_on?: string | null;
   created_at?: string | null;
+  metadata_encrypted?: boolean;
 }) {
   const doctorUrl = Deno.env.get("SUPABASE_URL");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -174,11 +175,12 @@ async function syncPatientVaultIndexRow(record: {
     body: JSON.stringify({
       id: record.id,
       patient_id: record.patient_id,
-      record_type: record.record_type,
-      title: record.title,
+      record_type: record.metadata_encrypted ? "other" : record.record_type,
+      title: record.metadata_encrypted ? "[encrypted]" : record.title,
       storage_path: record.storage_path,
-      mime_type: record.mime_type ?? null,
-      recorded_on: record.recorded_on ?? null,
+      mime_type: record.metadata_encrypted ? "application/octet-stream" : (record.mime_type ?? null),
+      recorded_on: record.metadata_encrypted ? null : (record.recorded_on ?? null),
+      metadata_encrypted: record.metadata_encrypted === true,
       created_at: record.created_at ?? new Date().toISOString(),
     }),
   }).catch(() => {});
@@ -1314,22 +1316,23 @@ Deno.serve(async (req: Request) => {
         const created = await patientRows(token, "POST", "patient_health_records", {
           ...(encrypted ? { id: resourceId } : {}),
           patient_id: participant.id,
-          record_type: type,
-          title,
+          record_type: encrypted ? "other" : type,
+          title: encrypted ? "[encrypted]" : title,
           storage_path: key,
-          mime_type: mime,
-          recorded_on: input.recorded_on ?? null,
+          mime_type: encrypted ? "application/octet-stream" : mime,
+          recorded_on: encrypted ? null : (input.recorded_on ?? null),
         });
         const createdRecord = created?.[0];
         if (createdRecord?.id) {
           await syncPatientVaultIndexRow({
             id: String(createdRecord.id),
             patient_id: participant.id,
-            record_type: String(createdRecord.record_type ?? type),
-            title: String(createdRecord.title ?? title),
+            record_type: encrypted ? "other" : String(createdRecord.record_type ?? type),
+            title: encrypted ? "[encrypted]" : String(createdRecord.title ?? title),
             storage_path: String(createdRecord.storage_path ?? key),
-            mime_type: createdRecord.mime_type ?? mime,
-            recorded_on: createdRecord.recorded_on ?? null,
+            mime_type: encrypted ? "application/octet-stream" : (createdRecord.mime_type ?? mime),
+            recorded_on: encrypted ? null : (createdRecord.recorded_on ?? null),
+            metadata_encrypted: encrypted,
             created_at: createdRecord.created_at ?? null,
           });
         }
@@ -1669,7 +1672,7 @@ Deno.serve(async (req: Request) => {
       // 1) Load patient Health Vault records (Patient service role if present + Doctor mirror + R2 object prefix fallback).
       const vaultByPath = new Map<string, Record<string, unknown>>();
       const remoteVault = await patientAdminRows(
-        `patient_health_records?patient_id=eq.${encodeURIComponent(patientId)}&select=id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at&order=created_at.desc&limit=50`,
+        `patient_health_records?patient_id=eq.${encodeURIComponent(patientId)}&select=id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted&order=created_at.desc&limit=50`,
       );
       if (Array.isArray(remoteVault)) {
         for (const rec of remoteVault) {
@@ -1680,7 +1683,7 @@ Deno.serve(async (req: Request) => {
       }
       const indexedVault = await doctorRows("patient_health_vault_index", {
         patient_id: `eq.${patientId}`,
-        select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at",
+        select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted",
         order: "created_at.desc",
         limit: "50",
       }).catch(() => []);
@@ -1701,6 +1704,7 @@ Deno.serve(async (req: Request) => {
           const objKey = obj.Key ?? "";
           if (!objKey || vaultByPath.has(objKey)) continue;
           const fileName = objKey.split("/").pop() ?? "Uploaded Health Record";
+          if (fileName === "encrypted.bin") continue;
           const isPdf = fileName.toLowerCase().endsWith(".pdf");
           const isPng = fileName.toLowerCase().endsWith(".png");
           vaultByPath.set(objKey, {
