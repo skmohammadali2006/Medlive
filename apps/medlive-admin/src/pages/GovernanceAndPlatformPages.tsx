@@ -24,6 +24,50 @@ function decodeMedicalBase64(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+async function decryptAdminEncryptedContent(
+  envelope: {
+    plaintext_key_b64: string;
+    envelope_version: number;
+    algorithm: string;
+    nonce_b64: string;
+    ciphertext_b64?: string | null;
+  },
+  project: "patient" | "doctor",
+  resourceType: string,
+  resourceId: string,
+): Promise<unknown> {
+  if (
+    envelope.algorithm !== "AES-256-GCM" ||
+    envelope.envelope_version !== 1 ||
+    !envelope.ciphertext_b64
+  ) {
+    throw new Error("The approved encrypted medical resource is incomplete.");
+  }
+
+  const rawKey = decodeMedicalBase64(envelope.plaintext_key_b64);
+  if (rawKey.length !== 32) throw new Error("The medical data key has an invalid size.");
+  const key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["decrypt"]);
+  rawKey.fill(0);
+
+  const clear = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: decodeMedicalBase64(envelope.nonce_b64),
+      additionalData: new TextEncoder().encode(`medlive:v1:${project}:${resourceType}:${resourceId}`),
+      tagLength: 128,
+    },
+    key,
+    decodeMedicalBase64(envelope.ciphertext_b64),
+  );
+
+  const plaintext = new TextDecoder("utf-8", { fatal: true }).decode(clear);
+  try {
+    return JSON.parse(plaintext) as unknown;
+  } catch {
+    return plaintext;
+  }
+}
+
 async function decryptAdminClinicalNote(
   envelope: {
     plaintext_key_b64: string;
@@ -511,6 +555,54 @@ export function MedicalRecordsPage() {
               plan: decrypted.plan ?? null,
               ai_draft: decrypted.ai_draft ?? null,
             },
+            decryption: "AES-256-GCM, decrypted in this browser",
+          };
+        } else {
+          displayResponse = { ...response, decryption: "Legacy plaintext record, read under scoped approval" };
+        }
+      } else if (
+        response.resource &&
+        typeof response.resource === "object" &&
+        ["carecore_ai_log", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
+      ) {
+        const resourceType = String(response.resource_type);
+        const resource = response.resource as Record<string, unknown>;
+        const encryptedFields: Record<string, string[]> = {
+          carecore_ai_log: ["user_prompt", "ai_response"],
+          prescription: ["diagnosis", "medicines", "instructions"],
+          consultation_message: ["body"],
+          transcript_segment: ["transcript_text", "english_translation"],
+          transcript_summary: ["chief_complaint", "summary_text"],
+        };
+        const markerFields = encryptedFields[resourceType] ?? [];
+        const isMarkerOnly = markerFields.some((key) => resource[key] === "[encrypted]");
+        if (isMarkerOnly) {
+          const project = resourceType === "carecore_ai_log" ? "patient" : "doctor";
+          const envelope = await medicalKeyBrokerRequest<{
+            plaintext_key_b64: string;
+            envelope_version: number;
+            algorithm: string;
+            nonce_b64: string;
+            ciphertext_b64?: string | null;
+          }>("/v1/data-keys/unwrap", {
+            project,
+            auth_project: "admin",
+            resource_type: resourceType,
+            resource_id: String(resource.id ?? response.resource_id ?? ""),
+            patient_id: String(response.patient_id ?? ""),
+            consultation_id: response.consultation_id ?? null,
+            purpose: "admin_medical_review",
+            mfa_challenge_id: String(response.mfa_challenge_id ?? ""),
+          });
+          const decryptedContent = await decryptAdminEncryptedContent(
+            envelope,
+            project,
+            resourceType,
+            String(resource.id ?? response.resource_id ?? ""),
+          );
+          displayResponse = {
+            ...response,
+            resource: { ...resource, decrypted_content: decryptedContent },
             decryption: "AES-256-GCM, decrypted in this browser",
           };
         } else {
