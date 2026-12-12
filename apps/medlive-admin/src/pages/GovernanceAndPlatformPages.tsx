@@ -14,7 +14,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { apiRequest, badgeTone, formatDateTime, formatInr, medicalKeyBrokerRequest, shortId } from "../api/client";
+import { apiRequest, apiRequestBinary, badgeTone, formatDateTime, formatInr, medicalKeyBrokerRequest, shortId } from "../api/client";
 import { DataTable, KeyValueCard, ReasonActionModal, TimelineList } from "../components/UiPrimitives";
 
 function decodeMedicalBase64(value: string): Uint8Array<ArrayBuffer> {
@@ -100,6 +100,80 @@ async function decryptAdminClinicalNote(
     decodeMedicalBase64(envelope.ciphertext_b64),
   );
   return JSON.parse(new TextDecoder().decode(clear)) as Record<string, unknown>;
+}
+
+async function decryptAdminEncryptedBinary(
+  envelope: {
+    plaintext_key_b64: string;
+    envelope_version: number;
+    algorithm: string;
+    nonce_b64: string;
+    ciphertext_sha256: string | null;
+    content_type: string | null;
+  },
+  ciphertext: ArrayBuffer,
+  project: "patient" | "doctor",
+  resourceType: string,
+  resourceId: string,
+): Promise<Blob> {
+  if (
+    envelope.algorithm !== "AES-256-GCM" ||
+    envelope.envelope_version !== 1 ||
+    !envelope.ciphertext_sha256 ||
+    !envelope.content_type ||
+    !["application/pdf", "image/png", "image/jpeg"].includes(envelope.content_type)
+  ) {
+    throw new Error("The approved binary encryption envelope is incomplete or unsupported.");
+  }
+
+  const digest = await crypto.subtle.digest("SHA-256", ciphertext);
+  const digestHex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (digestHex !== envelope.ciphertext_sha256.toLowerCase()) {
+    throw new Error("The encrypted medical file failed its browser-side integrity check.");
+  }
+
+  const rawKey = decodeMedicalBase64(envelope.plaintext_key_b64);
+  envelope.plaintext_key_b64 = "";
+  if (rawKey.length !== 32) {
+    rawKey.fill(0);
+    throw new Error("The medical file data key has an invalid size.");
+  }
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["decrypt"]);
+  } finally {
+    rawKey.fill(0);
+  }
+
+  let clear: ArrayBuffer;
+  try {
+    clear = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: decodeMedicalBase64(envelope.nonce_b64),
+        additionalData: new TextEncoder().encode(`medlive:v1:${project}:${resourceType}:${resourceId}`),
+        tagLength: 128,
+      },
+      key,
+      ciphertext,
+    );
+  } catch {
+    throw new Error("The medical file failed authenticated AES-256-GCM decryption.");
+  }
+
+  const bytes = new Uint8Array(clear);
+  const matches =
+    envelope.content_type === "application/pdf"
+      ? bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d
+      : envelope.content_type === "image/png"
+        ? bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+          bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+        : bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (!matches) {
+    bytes.fill(0);
+    throw new Error("The decrypted medical file does not match its recorded PDF/JPEG/PNG type.");
+  }
+  return new Blob([bytes], { type: envelope.content_type });
 }
 
 /* ============================================================================
@@ -398,6 +472,10 @@ export function MedicalRecordsPage() {
   type ResourceType =
     | "doctor_profile"
     | "doctor_credential_metadata"
+    | "doctor_credential_file"
+    | "patient_health_record"
+    | "consultation_attachment"
+    | "prescription_pdf"
     | "patient_health_vault_metadata"
     | "patient_profile"
     | "carecore_ai_log"
@@ -418,6 +496,7 @@ export function MedicalRecordsPage() {
   const [approvalStatus, setApprovalStatus] = useState<string | null>(null);
   const [grantExpiry, setGrantExpiry] = useState<string | null>(null);
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  const [binaryPreview, setBinaryPreview] = useState<{ url: string; mimeType: string; resourceType: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -426,16 +505,25 @@ export function MedicalRecordsPage() {
     "consultation_symptoms",
     "clinical_note",
     "prescription",
+    "prescription_pdf",
+    "consultation_attachment",
     "consultation_message",
     "transcript_segment",
     "transcript_summary",
   ].includes(resourceType);
+
+  useEffect(() => {
+    if (!binaryPreview?.url) return;
+    const url = binaryPreview.url;
+    return () => URL.revokeObjectURL(url);
+  }, [binaryPreview?.url]);
 
   const submitAccessRequest = async (event: React.FormEvent) => {
     event.preventDefault();
     setNotice(null);
     setError(null);
     setResult(null);
+    setBinaryPreview(null);
     setApprovalId(null);
     setApprovalStatus(null);
     setGrantExpiry(null);
@@ -498,6 +586,7 @@ export function MedicalRecordsPage() {
     setNotice(null);
     setError(null);
     setResult(null);
+    setBinaryPreview(null);
     setLoading(true);
     try {
       await apiRequest<{ revoked: boolean }>(
@@ -518,13 +607,79 @@ export function MedicalRecordsPage() {
     setNotice(null);
     setError(null);
     setResult(null);
+    setBinaryPreview(null);
     setLoading(true);
     try {
       const response = await apiRequest<Record<string, unknown>>(
         `/api/records/access-grants/${encodeURIComponent(grantId.trim())}`,
       );
       let displayResponse = response;
-      if (response.resource_type === "clinical_note" && response.resource && typeof response.resource === "object") {
+      if (ENCRYPTED_BINARY_RESOURCE_TYPES.has(String(response.resource_type))) {
+        const resourceType = String(response.resource_type);
+        const resource = response.resource && typeof response.resource === "object"
+          ? response.resource as Record<string, unknown>
+          : {};
+        const project = resourceType === "patient_health_record" ? "patient" : "doctor";
+        const resourceId = String(resource.id ?? response.resource_id ?? "");
+        const patientId = String(response.patient_id ?? "");
+        const consultationId = typeof response.consultation_id === "string" ? response.consultation_id : null;
+        if (!resourceId || !patientId) throw new Error("The approved binary grant is missing its exact resource scope.");
+
+        const envelope = await medicalKeyBrokerRequest<{
+          plaintext_key_b64: string;
+          envelope_version: number;
+          algorithm: string;
+          nonce_b64: string;
+          storage_path: string | null;
+          ciphertext_sha256: string | null;
+          content_type: string | null;
+        }>("/v1/data-keys/unwrap", {
+          project,
+          auth_project: "admin",
+          resource_type: resourceType,
+          resource_id: resourceId,
+          patient_id: patientId,
+          consultation_id: consultationId,
+          purpose: "admin_medical_review",
+          mfa_challenge_id: String(response.mfa_challenge_id ?? ""),
+        });
+        if (!envelope.storage_path || !envelope.ciphertext_sha256) {
+          throw new Error("The broker returned an incomplete binary envelope.");
+        }
+
+        const binary = await apiRequestBinary(
+          `/api/records/access-grants/${encodeURIComponent(grantId.trim())}/binary`,
+        );
+        const responseHash = binary.headers.get("X-Medlive-Ciphertext-Sha256");
+        const responseMime = binary.headers.get("X-Medlive-Content-Type");
+        const responseVersion = binary.headers.get("X-Medlive-Envelope-Version");
+        if (
+          responseHash?.toLowerCase() !== envelope.ciphertext_sha256.toLowerCase() ||
+          responseMime !== envelope.content_type ||
+          responseVersion !== String(envelope.envelope_version)
+        ) {
+          throw new Error("The ciphertext response headers do not match the approved encryption envelope.");
+        }
+
+        const blob = await decryptAdminEncryptedBinary(
+          envelope,
+          binary.bytes,
+          project,
+          resourceType,
+          resourceId,
+        );
+        const url = URL.createObjectURL(blob);
+        setBinaryPreview({ url, mimeType: blob.type, resourceType });
+
+        const safeResource = { ...resource };
+        delete safeResource.storage_path;
+        delete safeResource.pdf_storage_path;
+        displayResponse = {
+          ...response,
+          resource: { ...safeResource, encrypted_binary_available: true },
+          decryption: "AES-256-GCM, integrity verified and decrypted in this browser",
+        };
+      } else if (response.resource_type === "clinical_note" && response.resource && typeof response.resource === "object") {
         const resource = response.resource as Record<string, unknown>;
         const hasLegacyPlaintext = ["subjective", "objective", "assessment", "plan"]
           .some((key) => typeof resource[key] === "string" && String(resource[key]).length > 0);
@@ -652,14 +807,18 @@ export function MedicalRecordsPage() {
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
           <label style={{ display: "grid", gap: 6 }}>
-            <span className="kpi-meta">{["doctor_profile", "doctor_credential_metadata"].includes(resourceType) ? "Doctor owner UUID" : "Patient UUID"}</span>
-            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder={["doctor_profile", "doctor_credential_metadata"].includes(resourceType) ? "Doctor UUID" : "Patient UUID"} />
+            <span className="kpi-meta">{["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) ? "Doctor owner UUID" : "Patient UUID"}</span>
+            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder={["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) ? "Doctor UUID" : "Patient UUID"} />
           </label>
           <label style={{ display: "grid", gap: 6 }}>
             <span className="kpi-meta">Medical resource type</span>
             <select className="input" value={resourceType} onChange={(e) => setResourceType(e.target.value as ResourceType)}>
               <option value="doctor_profile">Doctor private profile</option>
               <option value="doctor_credential_metadata">Doctor credential metadata</option>
+              <option value="doctor_credential_file">Doctor credential file</option>
+              <option value="patient_health_record">Patient Health Vault file</option>
+              <option value="consultation_attachment">Consultation attachment</option>
+              <option value="prescription_pdf">Signed prescription PDF</option>
               <option value="patient_health_vault_metadata">Patient Health Vault metadata</option>
               <option value="patient_profile">Patient personal profile</option>
               <option value="carecore_ai_log">CareCore AI interaction log</option>
@@ -723,6 +882,29 @@ export function MedicalRecordsPage() {
           </button>
         </div>
       </form>
+
+      {binaryPreview ? (
+        <div className="card">
+          <h2 style={{ marginTop: 0, fontSize: 17 }}>Approved encrypted medical file</h2>
+          <p className="kpi-meta">
+            The file was retrieved as ciphertext, integrity-checked, and decrypted in this browser under the approved resource grant.
+            The preview is temporary and is cleared when you leave this page.
+          </p>
+          {binaryPreview.mimeType === "application/pdf" ? (
+            <iframe
+              title="Approved medical PDF preview"
+              src={binaryPreview.url}
+              style={{ width: "100%", height: 680, border: "1px solid var(--border, #d1d5db)", borderRadius: 8 }}
+            />
+          ) : (
+            <img
+              src={binaryPreview.url}
+              alt="Approved medical document preview"
+              style={{ display: "block", maxWidth: "100%", maxHeight: 680, objectFit: "contain", margin: "0 auto" }}
+            />
+          )}
+        </div>
+      ) : null}
 
       {result ? (
         <div className="card">
