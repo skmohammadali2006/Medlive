@@ -173,6 +173,9 @@ begin
     ) then
       return false;
     end if;
+    if p_actor_role = 'doctor' and p_operation = 'encrypt' then
+      return false;
+    end if;
     if p_actor_role = 'doctor' then
       return exists (
         select 1 from public.audio_call_sessions s
@@ -192,7 +195,7 @@ begin
         and n.consultation_id = p_consultation_id
         and (
           (p_actor_role = 'doctor' and n.doctor_id = p_actor_id)
-          or (p_actor_role = 'patient' and n.approved_at is not null)
+          or (p_operation = 'decrypt' and p_actor_role = 'patient' and n.approved_at is not null)
         )
     );
   elsif p_resource_type in ('prescription','prescription_pdf') then
@@ -202,24 +205,29 @@ begin
         and p.consultation_id = p_consultation_id
         and (
           (p_actor_role = 'doctor' and p.doctor_id = p_actor_id)
-          or (p_actor_role = 'patient' and p.status = 'signed')
+          or (p_operation = 'decrypt' and p_actor_role = 'patient' and p.status = 'signed')
         )
     );
-  elsif p_resource_type in ('consultation_message') then
+  elsif p_resource_type = 'consultation_message' then
     return exists (
       select 1 from public.consultation_messages m
-      where m.id = p_resource_id and m.consultation_id = p_consultation_id
+      where m.id = p_resource_id
+        and m.consultation_id = p_consultation_id
+        and (p_operation = 'decrypt' or m.sender_id = p_actor_id)
     );
   elsif p_resource_type = 'transcript_segment' then
-    return exists (
-      select 1 from public.consultation_transcript_segments t
-      where t.id = p_resource_id and t.consultation_id = p_consultation_id
-    );
+    return p_operation = 'decrypt' or p_actor_role = 'doctor'
+      and exists (
+        select 1 from public.consultation_transcript_segments t
+        where t.id = p_resource_id and t.consultation_id = p_consultation_id
+      );
   elsif p_resource_type = 'transcript_summary' then
-    return p_resource_id = p_consultation_id and exists (
-      select 1 from public.consultation_transcript_summaries s
-      where s.consultation_id = p_consultation_id
-    );
+    return p_resource_id = p_consultation_id
+      and (p_operation = 'decrypt' or p_actor_role = 'doctor')
+      and exists (
+        select 1 from public.consultation_transcript_summaries s
+        where s.consultation_id = p_consultation_id
+      );
   end if;
 
   return false;
