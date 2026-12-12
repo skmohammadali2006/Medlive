@@ -1069,12 +1069,17 @@ fn App() -> Element {
             if !consultation_openable {
                 loaded_chat_id.set(None);
                 chat_messages.set(Vec::new());
+                consultation_error.set(None);
                 return;
             }
             if loaded_chat_id.peek().as_deref() == Some(consultation_id.as_str()) {
                 return;
             }
             loaded_chat_id.set(Some(consultation_id.clone()));
+            consultation_error.set(None);
+            if let Some(det) = consultation_detail.peek().as_ref().filter(|d| d.consultation.id == consultation_id) {
+                chat_messages.set(det.messages.clone());
+            }
             let client = api.read().as_ref().ok().cloned();
             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
@@ -1091,7 +1096,16 @@ fn App() -> Element {
                             }
                             consultation_error.set(None);
                         }
-                        Err(err) => consultation_error.set(Some(err.to_string())),
+                        Err(err) => {
+                            let err_text = err.to_string();
+                            let err_lower = err_text.to_ascii_lowercase();
+                            let is_locked_chat = err_lower.contains("while the consultation is in progress")
+                                || err_lower.contains("chat history is available only")
+                                || err_lower.contains("consultation chat is available only");
+                            if !is_locked_chat {
+                                consultation_error.set(Some(err_text));
+                            }
+                        }
                     }
                     chat_loading.set(false);
                 });
@@ -3851,8 +3865,13 @@ fn App() -> Element {
                         button { class: "ml-section-link", onclick: move |_| error.set(None), "×" }
                     }
                 }
-                if let Some(message) = consultation_error() {
-                    div { class: "ml-alert ml-alert--error", role: "alert", "{message}" }
+                if selected_detail_id().is_none() && selected_chat_id().is_none() {
+                    if let Some(message) = consultation_error() {
+                        div { class: "ml-alert ml-alert--error", role: "alert", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                            span { "{message}" }
+                            button { class: "ml-section-link", onclick: move |_| consultation_error.set(None), "×" }
+                        }
+                    }
                 }
                 if let (Some(detail_cid), None) = (selected_detail_id(), selected_chat_id()) {
                     div { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;",
@@ -4017,20 +4036,31 @@ fn App() -> Element {
                                 }
 
                                 // 3. Digital Prescriptions & PDF Viewer
+                                {
+                                    let detail_rxs: Vec<medlive_supabase::PatientPrescription> = if detail.prescriptions.is_empty() {
+                                        patient_prescriptions()
+                                            .into_iter()
+                                            .filter(|p| p.consultation_id == req.id)
+                                            .collect()
+                                    } else {
+                                        detail.prescriptions.clone()
+                                    };
+                                    rsx! {
                                 div { class: "ml-card ml-list",
                                     h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Prescriptions & Medicines")} }
-                                    if detail.prescriptions.is_empty() {
+                                    if detail_rxs.is_empty() {
                                         p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No digital prescription was issued during this visit.")} }
                                     } else {
-                                        for rx in detail.prescriptions.iter() {
+                                        for rx in detail_rxs.iter() {
                                             {
                                                 let rx_id = rx.id.clone();
                                                 let meds = rx.medicines.as_array().cloned().unwrap_or_default();
+                                                let rx_can_open_pdf = rx.has_pdf || rx.status == "signed";
                                                 rsx! {
-                                                    div { key: "{rx.id}", class: "ml-list", style: "padding:10px 12px;border:1px solid var(--color-border);border-radius:14px;",
+                                                    div { key: "{rx.id}", class: "ml-list", style: "padding:12px;border:1px solid var(--color-border);border-radius:14px;background:var(--color-background-surface);",
                                                         div { class: "ml-request-head",
                                                             strong { class: "ml-small", {rx.diagnosis.clone().unwrap_or_else(|| crate::i18n::tr(&language(), "Issued Prescription").to_string())} }
-                                                            StatusPill { label: crate::i18n::tr(&language(), "ISSUED").to_string(), tone: Some("success".to_string()) }
+                                                            StatusPill { label: crate::i18n::tr(&language(), "Issued").to_string(), tone: Some("success".to_string()) }
                                                         }
                                                         if !meds.is_empty() {
                                                             for (m_idx, med) in meds.iter().enumerate() {
@@ -4056,7 +4086,7 @@ fn App() -> Element {
                                                         if let Some(fu) = rx.follow_up_on.as_ref().filter(|s| !s.trim().is_empty()) {
                                                             p { class: "ml-small ml-muted", {format!("{}: {fu}", crate::i18n::tr(&language(), "Follow-up"))} }
                                                         }
-                                                        if rx.has_pdf {
+                                                        if rx_can_open_pdf {
                                                             button {
                                                                 class: "ml-button ml-button--primary ml-button--block",
                                                                 disabled: consultation_detail_prescription_opening_ids().contains(&rx_id),
@@ -4076,6 +4106,7 @@ fn App() -> Element {
                                                                             match client.signed_prescription_url(&active_session, &doctor_url, &doctor_key, &pid).await {
                                                                                 Ok((updated_session, url)) => {
                                                                                     session.set(Some(updated_session));
+                                                                                    detail_pdf_url.set(Some(url.clone()));
                                                                                     open_patient_document_url(&url);
                                                                                 }
                                                                                 Err(err) => consultation_detail_error.set(Some(err.to_string())),
@@ -4086,10 +4117,13 @@ fn App() -> Element {
                                                                         consultation_detail_prescription_opening_ids.set(opening_ids);
                                                                     });
                                                                 },
-                                                                if consultation_detail_prescription_opening_ids().contains(&rx_id) {
-                                                                    {crate::i18n::tr(&language(), "Opening prescription…")}
-                                                                } else {
-                                                                    {crate::i18n::tr(&language(), "Open Prescription PDF")}
+                                                                SvgIcon { icon: ClinicalIcon::Prescription, size: 16 }
+                                                                span {
+                                                                    if consultation_detail_prescription_opening_ids().contains(&rx_id) {
+                                                                        {crate::i18n::tr(&language(), "Opening prescription…")}
+                                                                    } else {
+                                                                        {crate::i18n::tr(&language(), "View & Download Prescription PDF")}
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -4097,6 +4131,21 @@ fn App() -> Element {
                                                 }
                                             }
                                         }
+                                        if let Some(pdf_url) = detail_pdf_url() {
+                                            div { class: "ml-wallet-bar",
+                                                span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Signed prescription PDF ready (5 min)")} }
+                                                a {
+                                                    class: "ml-button ml-button--secondary",
+                                                    style: "width:auto;padding:0 14px;",
+                                                    href: "{pdf_url}",
+                                                    target: "_blank",
+                                                    rel: "noopener",
+                                                    {crate::i18n::tr(&language(), "Open PDF")}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                     }
                                 }
 
@@ -4124,7 +4173,10 @@ fn App() -> Element {
                                     }
                                     button {
                                         class: "ml-button ml-button--secondary ml-button--block",
-                                        onclick: move |_| selected_chat_id.set(Some(chat_cid.clone())),
+                                        onclick: move |_| {
+                                            consultation_error.set(None);
+                                            selected_chat_id.set(Some(chat_cid.clone()));
+                                        },
                                         {crate::i18n::tr(&language(), "Open Full Chat & Attachments")}
                                     }
                                     button {
@@ -4141,8 +4193,6 @@ fn App() -> Element {
                     }
                 } else if consultation_loading() {
                     div { class: "ml-card", p { class: "ml-muted", {crate::i18n::tr(&language(), "Loading consultation history…")} } }
-                } else if let Some(message) = consultation_error() {
-                    div { class: "ml-alert ml-alert--error", "{message}" }
                 } else if consultations().is_empty() {
                     div { class: "ml-card ml-empty",
                         h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "No consultations yet")} }
@@ -4333,7 +4383,10 @@ fn App() -> Element {
                                                 button {
                                                     class: "ml-button ml-button--secondary",
                                                     style: "flex:1;",
-                                                    onclick: move |_| selected_chat_id.set(Some(consultation_id_for_chat.clone())),
+                                                    onclick: move |_| {
+                                                        consultation_error.set(None);
+                                                        selected_chat_id.set(Some(consultation_id_for_chat.clone()));
+                                                    },
                                                     if consultation_is_completed {
                                                         {crate::i18n::tr(&language(), "Chat & files")}
                                                     } else {
@@ -4503,6 +4556,17 @@ fn App() -> Element {
                 {selected_chat_id().map(|active_chat_id| {
                     let chat_id_for_attachment = active_chat_id.clone();
                     let chat_id_for_text = active_chat_id.clone();
+                    let chat_status = consultations()
+                        .iter()
+                        .find(|c| c.id == active_chat_id)
+                        .map(|c| c.status.clone())
+                        .or_else(|| {
+                            consultation_detail()
+                                .filter(|d| d.consultation.id == active_chat_id)
+                                .map(|d| d.consultation.status)
+                        })
+                        .unwrap_or_default();
+                    let chat_writable = chat_status == "in_progress";
                     rsx! {
                     div { class: "ml-card ml-list",
                         div { class: "ml-request-head",
@@ -4511,7 +4575,11 @@ fn App() -> Element {
                                     r#type: "button",
                                     class: "ml-auth-back",
                                     aria_label: crate::i18n::tr(&language(), "Back"),
-                                    onclick: move |_| { selected_chat_id.set(None); chat_input.set(String::new()); },
+                                    onclick: move |_| {
+                                        selected_chat_id.set(None);
+                                        chat_input.set(String::new());
+                                        consultation_error.set(None);
+                                    },
                                     SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                                 }
                                 h2 { class: "ml-section-title", {crate::i18n::tr(&language(), "Consultation chat")} }
@@ -4521,7 +4589,13 @@ fn App() -> Element {
                         if chat_loading() {
                             p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Loading messages…")} }
                         } else if chat_messages().is_empty() {
-                            p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "No messages yet. Start the conversation with your doctor.")} }
+                            p { class: "ml-small ml-muted",
+                                if chat_writable {
+                                    {crate::i18n::tr(&language(), "No messages yet. Start the conversation with your doctor.")}
+                                } else {
+                                    {crate::i18n::tr(&language(), "No messages were exchanged during this visit.")}
+                                }
+                            }
                         } else {
                             {chat_messages().into_iter().map(|message| {
                                 let msg_key = message.id.clone();
@@ -4535,6 +4609,7 @@ fn App() -> Element {
                                 }
                             })}
                         }
+                        if chat_writable {
                         if medlive_location::is_native_file_picker_available() {
                             button {
                                 class: "ml-file-trigger",
@@ -4666,7 +4741,17 @@ fn App() -> Element {
                                 span { if chat_sending() { "Sending…" } else { {crate::i18n::tr(&language(), "Send")} } }
                             }
                         }
-                        if let Some(message) = consultation_error() { div { class: "ml-alert ml-alert--error", "{message}" } }
+                        } else {
+                            div { class: "ml-note",
+                                {crate::i18n::tr(&language(), "Sending new messages and files is available only while a consultation is in progress.")}
+                            }
+                        }
+                        if let Some(message) = consultation_error() {
+                            div { class: "ml-alert ml-alert--error", role: "alert", style: "display:flex;align-items:center;justify-content:space-between;gap:8px;",
+                                span { "{message}" }
+                                button { class: "ml-section-link", onclick: move |_| consultation_error.set(None), "×" }
+                            }
+                        }
                     }
                     }
                 })}
