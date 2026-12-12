@@ -221,6 +221,64 @@ Set the Edge Function secrets in the Patient and Doctor Supabase projects. Do no
 
 Before production use, verify that the Lambda role can access the two intended KMS keys and the one Secrets Manager secret, and has no `kms:CreateKey`, `kms:PutKeyPolicy`, `kms:ScheduleKeyDeletion`, `secretsmanager:PutSecretValue`, or broad database-owner privileges. Enable CloudTrail management-event logging and alert on KMS decrypt activity, key-policy changes, key disablement and deletion scheduling. Apply API throttling and an AWS WAF policy before production traffic.
 
+### Admin encrypted binary-file viewer
+
+The Admin API Worker reads encrypted medical files from the private R2 bucket only after the current two-person grant is revalidated. It sends ciphertext to the Admin browser, not a plaintext file or a data key. The browser gets the one-time DEK directly from the independent key broker and performs SHA-256 validation and AES-256-GCM decryption locally.
+
+The Worker is configured for the existing bucket `medlive-private-files` and the Cloudflare account ID in `services/medlive-admin-api/wrangler.toml`. Before staging use, create a separate R2 S3 token with **Object Read Only** permission, scoped only to `medlive-private-files`. Do not reuse the mobile upload token or an account-wide token.
+
+Set the two values as Admin Worker secrets, never as source variables:
+
+```bash
+cd services/medlive-admin-api
+wrangler secret put R2_ACCESS_KEY_ID
+wrangler secret put R2_SECRET_ACCESS_KEY
+```
+
+The values above must be the R2 S3 credential pair from the read-only token. The Admin Worker does not need R2 write or delete permission. Revoke any temporary staging token after the staging test if the viewer is not retained.
+
+The binary viewer currently supports encrypted Patient Health Vault files, Doctor credential files, consultation attachments and signed prescription PDFs. It does not accept legacy plaintext objects. Those remain available through existing Patient/Doctor-authorized flows until separately migrated or retired.
+
+### Legacy Doctor prescription-signature migration
+
+The operator-run signature migrator converts historical plaintext Doctor signature images into the existing `doctor_signature` envelope format. It is intentionally separate from Lambda and mobile request paths. It has a dry-run default and never deletes the original plaintext object.
+
+Prerequisites:
+
+- Apply `047_live` and `048_live_location_call_logging.sql` to the Doctor development project, then apply `057_doctor_medical_encryption_foundation.sql`.
+- Provision the Doctor staging KMS key and the restricted `medlive_key_broker` database connection.
+- Create a temporary R2 S3 token with **Object Read Only** permission for dry-run. For `--apply`, use a separate temporary token with **Object Read & Write** permission, scoped only to `medlive-private-files`, because the command writes a new ciphertext object and removes that new object if the database transaction fails.
+- Use the approved Doctor KMS ARN and region. Never put secrets into the repository, a SAM config file or a shell history file.
+
+From a secured operator workstation:
+
+```bash
+cd services/medical-key-broker
+npm install
+
+export MEDLIVE_DATA_PROJECT=doctor
+export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
+export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
+export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
+export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
+export MEDLIVE_R2_BUCKET="medlive-private-files"
+
+# Read-only dry-run. No KMS key is used and no records or objects are changed.
+npm run migrate:doctor-signatures -- --limit=50
+
+# Apply only after reviewing the dry-run output and confirming the staging KMS key.
+export AWS_REGION="ap-northeast-1"
+export EXPECTED_KMS_KEY_ARN="<full Doctor staging KMS key ARN>"
+npm run migrate:doctor-signatures -- --apply --limit=10
+
+# Continue a later page only when needed, using the last reviewed Doctor UUID.
+npm run migrate:doctor-signatures -- --apply --limit=10 --after="<Doctor UUID>"
+```
+
+The command reports aggregate counts only. It rechecks each Doctor profile under a database row lock, uploads a new encrypted object with a random versioned path, inserts the envelope, and calls the SQL finalizer inside one database transaction. A changed profile is skipped. A failed transaction triggers deletion of the newly staged ciphertext object, while the original plaintext signature remains untouched. The `--apply` mode requires an explicit flag; never point it at production as part of this PR's staging work.
+
+After migration, run `npm run verify:migrations` against the same Doctor staging database, KMS key and R2 bucket. The verifier validates checksums, KMS unwrap, AES-GCM authentication and image signatures. Do not delete any old plaintext signature object until verification passes, retention/rollback requirements are reviewed, and a separate cleanup operation is approved.
+
 ### Client and function configuration
 
 Set the deployed HTTPS API base URL only after AWS deployment:
@@ -269,11 +327,12 @@ This pull request contains source-level integrations for:
 - Prescription PDFs encrypted separately before private R2 storage. The PDF has its own envelope and ciphertext checksum. Patient and Doctor download paths unwrap and decrypt locally after authorisation.
 - Admin exact-resource access requests, two-person approval, ten-minute grants, one-time fresh-MFA challenges, audit events, grant revocation, and browser-side decryption of approved structured resources, including Patient profile, Health Vault metadata, CareCore logs, consultation symptoms/messages, SOAP notes, prescriptions, and transcript content.
 - Standard Admin Doctor directory, search, detail and consultation views omit private registration/contact fields and credential object paths. Credential metadata and Patient/Doctor private profiles are returned only through the exact-resource two-person approval flow. The standard Doctor dossier export lists credential status only and does not expose private file paths.
+- The Admin Medical Records page now has an exact-grant ciphertext-only binary reader for Patient Health Vault files, Doctor credential files, consultation attachments and signed prescription PDFs. The Admin Worker verifies the matching current envelope and ciphertext SHA-256, and retrieves only the encrypted R2 object using a bucket-scoped Object Read Only token. The browser consumes the existing one-time Admin key-unwrapping challenge, rechecks the digest, and decrypts AES-256-GCM locally for a temporary in-page preview. The Worker never receives or returns a plaintext data key or decrypted medical file.
 
 The following remain plaintext or are not fully converted: historic Doctor signature images, historic consultation GPS logs and session snapshots, legacy Doctor credential files, legacy consultation localities, and other legacy database/R2 records that have not been migrated. New consultation rows use the generic display name `Patient`. These historic GPS and signature categories are included in the Doctor migration inventory and keep the verifier in a non-clean state until encrypted or safely cleared. New requests use precise GPS only in the service-role-only PostGIS matching table, which has a 30-minute expiry and is deleted after a successful doctor match. New audio-call location events retain only role, event stage and timestamp. The exact matching point remains plaintext while matching runs, so this is short-lived minimisation, not application-level encryption. Admin exact-resource review supports Doctor private profile and credential metadata, but Admin binary medical-file viewing/decryption is not implemented. The Admin UI does not yet decrypt binary assets such as Health Vault PDFs/images, consultation attachments, or prescription PDFs. New Admin access requests for those binary assets and legacy index aliases are disabled until a scoped browser-side viewer is implemented. Existing plaintext database rows and legacy R2 objects remain in the migration backlog.
 
 No KMS key, AWS Lambda, Secrets Manager value or database broker-role password has been provisioned from this change. No SQL migration has been applied to any Supabase project. No production Cloudflare Worker or R2 setting has been changed. Existing plaintext database rows and legacy R2 objects have not been migrated. The migration-status SQL reports aggregate envelope-presence counts, including Health Vault metadata, but these counts are not proof of successful decryption. A separate per-record checksum, decrypt, and schema-validation job is required.
 
-New encrypted flows require the independently deployed key broker and corresponding Supabase migrations. Legacy files, notes, CareCore entries and PDFs remain readable during the migration window. Do not merge or deploy this draft until AWS staging infrastructure is provisioned, the SQL is tested on approved development branches, remaining clinical data types are converted, migration verification passes, and end-to-end/security tests pass.
+New encrypted flows require the independently deployed key broker and corresponding Supabase migrations. Legacy files, notes, CareCore entries and PDFs remain readable during the migration window. The Admin binary viewer requires the Admin Worker R2 secrets to be configured with a bucket-scoped Object Read Only token before it can be used. Do not merge or deploy this draft until AWS staging infrastructure is provisioned, the SQL is tested on approved development branches, remaining clinical data types are converted, migration verification passes, and end-to-end/security tests pass.
 
 This architecture protects a database or R2 data dump when the separate AWS security account and broker remain secure. It does not protect plaintext while a device or authorised server process is actively using it, and it is not full end-to-end encryption against compromise of the client runtime or the key-broker IAM/KMS boundary. Patient-held recipient keys and signed doctor-sharing grants remain a stronger future boundary.
