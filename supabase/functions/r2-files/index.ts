@@ -512,6 +512,94 @@ async function unwrapPrescriptionPayload(
   return JSON.parse(new TextDecoder().decode(clear)) as Record<string, unknown>;
 }
 
+async function decryptDoctorSignature(
+  r2: ReturnType<typeof getR2>,
+  accessToken: string,
+  doctorId: string,
+  storagePath: string,
+): Promise<{ bytes: Uint8Array; mimeType: "image/png" | "image/jpeg" }> {
+  const envelope = await medicalBrokerRequest<{
+    envelope_version: number;
+    algorithm: string;
+    plaintext_key_b64: string;
+    nonce_b64: string;
+    storage_path: string | null;
+    ciphertext_sha256: string | null;
+    content_type: string | null;
+  }>(accessToken, "/v1/data-keys/unwrap", {
+    project: "doctor",
+    auth_project: "doctor",
+    resource_type: "doctor_signature",
+    resource_id: doctorId,
+    patient_id: doctorId,
+    consultation_id: null,
+    purpose: "doctor_profile_management",
+  });
+  if (
+    envelope.envelope_version !== 1 ||
+    envelope.algorithm !== "AES-256-GCM" ||
+    envelope.storage_path !== storagePath ||
+    !envelope.ciphertext_sha256 ||
+    !/^[a-f0-9]{64}$/i.test(envelope.ciphertext_sha256) ||
+    !["image/png", "image/jpeg"].includes(String(envelope.content_type))
+  ) {
+    throw new ClientRequestError("The encrypted Doctor signature envelope is incomplete or mismatched.", 409);
+  }
+
+  const stored = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: storagePath }));
+  if (stored.ContentType !== "application/octet-stream") {
+    throw new ClientRequestError("The encrypted Doctor signature has an invalid storage type.", 409);
+  }
+  const ciphertext = await stored.Body?.transformToByteArray();
+  if (!ciphertext || ciphertext.length < 16 || ciphertext.length > 2 * 1024 * 1024 + 16) {
+    throw new ClientRequestError("The encrypted Doctor signature is missing or exceeds its size limit.", 409);
+  }
+  const digestBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(ciphertext)));
+  const digest = Array.from(digestBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (digest !== envelope.ciphertext_sha256.toLowerCase()) {
+    throw new ClientRequestError("The encrypted Doctor signature failed its integrity check.", 409);
+  }
+
+  const rawKey = decodeMedicalBase64(envelope.plaintext_key_b64);
+  if (rawKey.length !== 32) {
+    rawKey.fill(0);
+    throw new ClientRequestError("The Doctor signature key has an invalid size.", 409);
+  }
+  let cryptoKey: CryptoKey;
+  try {
+    cryptoKey = await crypto.subtle.importKey("raw", toArrayBuffer(rawKey), { name: "AES-GCM" }, false, ["decrypt"]);
+  } finally {
+    rawKey.fill(0);
+  }
+
+  const aad = new TextEncoder().encode(
+    "medlive:v1:doctor:doctor_signature:" + doctorId,
+  );
+  let clear: ArrayBuffer;
+  try {
+    clear = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: toArrayBuffer(decodeMedicalBase64(envelope.nonce_b64)),
+        additionalData: toArrayBuffer(aad),
+        tagLength: 128,
+      },
+      cryptoKey,
+      toArrayBuffer(ciphertext),
+    );
+  } catch {
+    throw new ClientRequestError("The Doctor signature failed authenticated decryption.", 409);
+  }
+
+  const bytes = new Uint8Array(clear);
+  const mimeType = envelope.content_type as "image/png" | "image/jpeg";
+  if (!fileSignatureMatches(mimeType, bytes)) {
+    bytes.fill(0);
+    throw new ClientRequestError("The decrypted Doctor signature does not match its recorded file type.", 409);
+  }
+  return { bytes, mimeType };
+}
+
 async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Participant, prescriptionId: string, accessToken: string) {
   if (participant.role !== "doctor") throw new ClientRequestError("Only the assigned doctor can issue a prescription.", 403);
   if (!/^[0-9a-f-]{36}$/i.test(prescriptionId)) throw new Error("A valid prescription ID is required.");
@@ -558,7 +646,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   const patientProfile = await getPatientPrescriptionProfile(String(prescription.patient_id));
 
   const doctorRowsData = await doctorRows("doctor_profiles", {
-    select: "id,full_name,registration_number,registration_council,years_experience,verification_status,signature_storage_path",
+    select: "id,full_name,registration_number,registration_council,years_experience,verification_status,signature_storage_path,signature_encrypted",
     id: `eq.${participant.id}`,
     limit: "1",
   });
@@ -604,18 +692,26 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   }
   let signatureImage: Awaited<ReturnType<typeof pdf.embedPng>> | null = null;
   if (signatureKey.startsWith(`doctors/${participant.id}/signatures/`)) {
-    const signatureObject = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: signatureKey }));
-    const signatureBytes = await signatureObject.Body?.transformToByteArray();
-    if (!signatureBytes || signatureBytes.length === 0 || signatureBytes.length > 2 * 1024 * 1024) {
-      throw new ClientRequestError("The saved doctor signature image is missing or invalid. Upload it again in your profile.", 400);
+    if (doctor.signature_encrypted === true) {
+      const decrypted = await decryptDoctorSignature(r2, accessToken, participant.id, signatureKey);
+      signatureImage = decrypted.mimeType === "image/png"
+        ? await pdf.embedPng(decrypted.bytes)
+        : await pdf.embedJpg(decrypted.bytes);
+    } else {
+      // Existing plaintext signatures remain readable until they are replaced.
+      const signatureObject = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: signatureKey }));
+      const signatureBytes = await signatureObject.Body?.transformToByteArray();
+      if (!signatureBytes || signatureBytes.length === 0 || signatureBytes.length > 2 * 1024 * 1024) {
+        throw new ClientRequestError("The saved doctor signature image is missing or invalid. Upload it again in your profile.", 400);
+      }
+      const signatureMime = signatureObject.ContentType ?? "";
+      if (!["image/png", "image/jpeg"].includes(signatureMime)) {
+        throw new ClientRequestError("The saved doctor signature must be a PNG or JPG image.", 400);
+      }
+      signatureImage = signatureMime === "image/png"
+        ? await pdf.embedPng(signatureBytes)
+        : await pdf.embedJpg(signatureBytes);
     }
-    const signatureMime = signatureObject.ContentType ?? "";
-    if (!["image/png", "image/jpeg"].includes(signatureMime)) {
-      throw new ClientRequestError("The saved doctor signature must be a PNG or JPG image.", 400);
-    }
-    signatureImage = signatureMime === "image/png"
-      ? await pdf.embedPng(signatureBytes)
-      : await pdf.embedJpg(signatureBytes);
   }
   const brandLogoBytes = Uint8Array.from(atob(MEDLIVE_LOGO_PNG_BASE64), (character) => character.charCodeAt(0));
   const brandLogo = await pdf.embedPng(brandLogoBytes);
@@ -1165,6 +1261,32 @@ Deno.serve(async (req: Request) => {
       return response(200, { rolled_back: true });
     }
 
+    if (action === "delete-doctor-signature-object") {
+      if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
+      const key = typeof input.object_key === "string" ? input.object_key.trim() : "";
+      const signaturePrefix = `doctors/${participant.id}/signatures/`;
+      if (
+        !key.startsWith(signaturePrefix) ||
+        key.startsWith("/") ||
+        key.includes("\\") ||
+        key.includes("%") ||
+        key.split("/").some((part: string) => !part || part === "." || part === "..")
+      ) {
+        return response(400, { error: "The signature object path is invalid." });
+      }
+      const profiles = await doctorRows("doctor_profiles", {
+        select: "id,signature_storage_path",
+        id: `eq.${participant.id}`,
+        limit: "1",
+      });
+      if (!profiles?.[0]) return response(404, { error: "Doctor profile not found." });
+      if (profiles[0].signature_storage_path === key) {
+        return response(409, { error: "The signature object is still attached to the active Doctor profile." });
+      }
+      await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+      return response(200, { deleted: true });
+    }
+
     if (action === "create-doctor-credential") {
       if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
       const id = typeof input.id === "string" ? input.id.trim() : "";
@@ -1213,11 +1335,18 @@ Deno.serve(async (req: Request) => {
         (kind === "patient_record" || kind === "consultation_attachment");
       const credentialEncrypted = input.credential_encrypted === true && kind === "doctor_credential";
       const metadataEncrypted = input.metadata_encrypted === true && kind === "doctor_credential";
+      const signatureEncrypted = input.signature_encrypted === true && kind === "doctor_signature";
       if (input.encrypted === true && !["patient_record", "consultation_attachment"].includes(String(kind))) {
         return response(400, { error: "Encrypted uploads are not enabled for this upload category." });
       }
       if ((input.credential_encrypted === true || input.metadata_encrypted === true) && kind !== "doctor_credential") {
         return response(400, { error: "Protected credential uploads are only valid for Doctor credentials." });
+      }
+      if (input.signature_encrypted === true && kind !== "doctor_signature") {
+        return response(400, { error: "Encrypted signature uploads are only valid for Doctor signatures." });
+      }
+      if (signatureEncrypted && participant.role !== "doctor") {
+        return response(403, { error: "Doctor account required." });
       }
       if ((credentialEncrypted || metadataEncrypted) && participant.role !== "doctor") {
         return response(403, { error: "Doctor account required." });
@@ -1231,6 +1360,13 @@ Deno.serve(async (req: Request) => {
         (!credentialEncrypted || !metadataEncrypted)
       ) {
         return response(426, { error: "This Medlive version requires encrypted Doctor credentials. Update the app." });
+      }
+      if (
+        Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
+        kind === "doctor_signature" &&
+        !signatureEncrypted
+      ) {
+        return response(426, { error: "This Medlive version requires encrypted Doctor signatures. Update the app." });
       }
       if (
         Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
@@ -1251,7 +1387,7 @@ Deno.serve(async (req: Request) => {
       }
       const baseMaxBytes = isDoctorSignature ? 2 * 1024 * 1024
         : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
-      const maxBytes = baseMaxBytes + ((encrypted || credentialEncrypted) ? 16 : 0);
+      const maxBytes = baseMaxBytes + ((encrypted || credentialEncrypted || signatureEncrypted) ? 16 : 0);
       if (!Number.isInteger(size) || size <= 0 || size > maxBytes) return response(413, { error: "The selected file exceeds the allowed size." });
 
       let key = "";
@@ -1287,8 +1423,16 @@ Deno.serve(async (req: Request) => {
         }
       } else if (kind === "doctor_signature") {
         if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
-        const extension = mime === "image/png" ? "png" : "jpg";
-        key = `doctors/${participant.id}/signatures/${crypto.randomUUID()}/signature.${extension}`;
+        if (signatureEncrypted) {
+          const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+          if (resourceId !== participant.id) {
+            return response(403, { error: "The encrypted signature resource must match the authenticated Doctor." });
+          }
+          key = `doctors/${participant.id}/signatures/${crypto.randomUUID()}/encrypted.bin`;
+        } else {
+          const extension = mime === "image/png" ? "png" : "jpg";
+          key = `doctors/${participant.id}/signatures/${crypto.randomUUID()}/signature.${extension}`;
+        }
       } else if (kind === "consultation_attachment") {
         await requireConsultation(consultationId, participant, ["in_progress"]);
         if (encrypted) {
@@ -1304,7 +1448,7 @@ Deno.serve(async (req: Request) => {
         return response(400, { error: "Unsupported upload category." });
       }
 
-      const uploadContentType = (encrypted || credentialEncrypted) ? "application/octet-stream" : mime;
+      const uploadContentType = (encrypted || credentialEncrypted || signatureEncrypted) ? "application/octet-stream" : mime;
       const uploadUrl = await getSignedUrl(
         r2.client,
         new PutObjectCommand({
@@ -1324,6 +1468,7 @@ Deno.serve(async (req: Request) => {
         encrypted,
         credential_encrypted: credentialEncrypted,
         metadata_encrypted: metadataEncrypted,
+        signature_encrypted: signatureEncrypted,
         expires_in: 300,
         max_bytes: maxBytes,
       });
@@ -1337,11 +1482,25 @@ Deno.serve(async (req: Request) => {
         (kind === "patient_record" || kind === "consultation_attachment");
       const credentialEncrypted = input.credential_encrypted === true && kind === "doctor_credential";
       const metadataEncrypted = input.metadata_encrypted === true && kind === "doctor_credential";
+      const signatureEncrypted = input.signature_encrypted === true && kind === "doctor_signature";
       if (input.encrypted === true && !["patient_record", "consultation_attachment"].includes(String(kind))) {
         return response(400, { error: "Encrypted uploads are not enabled for this upload category." });
       }
       if ((input.credential_encrypted === true || input.metadata_encrypted === true) && kind !== "doctor_credential") {
         return response(400, { error: "Protected credential upload is only valid for Doctor credentials." });
+      }
+      if (input.signature_encrypted === true && kind !== "doctor_signature") {
+        return response(400, { error: "Encrypted signature uploads are only valid for Doctor signatures." });
+      }
+      if (signatureEncrypted && participant.role !== "doctor") {
+        return response(403, { error: "Doctor account required." });
+      }
+      if (
+        Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
+        kind === "doctor_signature" &&
+        !signatureEncrypted
+      ) {
+        return response(426, { error: "This Medlive version requires encrypted Doctor signatures. Update the app." });
       }
       if ((credentialEncrypted || metadataEncrypted) && participant.role !== "doctor") {
         return response(403, { error: "Doctor account required." });
@@ -1393,6 +1552,16 @@ Deno.serve(async (req: Request) => {
           return response(403, { error: "The credential object path does not match the requested resource." });
         }
       }
+      if (signatureEncrypted) {
+        const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+        const expectedSignaturePath = new RegExp(
+          "^doctors/" + participant.id + "/signatures/[0-9a-f-]{36}/encrypted\\.bin$",
+          "i",
+        );
+        if (resourceId !== participant.id || !expectedSignaturePath.test(key)) {
+          return response(403, { error: "The encrypted signature object path does not match the authenticated Doctor." });
+        }
+      }
       if (encrypted && kind === "patient_record") {
         const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
         if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
@@ -1411,8 +1580,8 @@ Deno.serve(async (req: Request) => {
         r2,
         key,
         mime,
-        maxBytes + ((encrypted || credentialEncrypted) ? 16 : 0),
-        encrypted || credentialEncrypted,
+        maxBytes + ((encrypted || credentialEncrypted || signatureEncrypted) ? 16 : 0),
+        encrypted || credentialEncrypted || signatureEncrypted,
       );
 
       if (kind === "doctor_signature") {
@@ -1425,6 +1594,16 @@ Deno.serve(async (req: Request) => {
           await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
           throw new ClientRequestError("Complete your professional profile before uploading a prescription signature.", 409);
         }
+        if (signatureEncrypted) {
+          // The broker's transaction stores the envelope and attaches the object to the Doctor profile.
+          return response(201, {
+            signature_storage_path: key,
+            signature_encrypted: true,
+            pending_envelope: true,
+            file_size_bytes: verified.size,
+          });
+        }
+
         const previousKey = currentRows[0].signature_storage_path as string | null;
         const result = await fetch(
           `${Deno.env.get("SUPABASE_URL")}/rest/v1/doctor_profiles?id=eq.${participant.id}`,
@@ -1435,7 +1614,7 @@ Deno.serve(async (req: Request) => {
               "Content-Type": "application/json",
               Prefer: "return=representation",
             },
-            body: JSON.stringify({ signature_storage_path: key }),
+            body: JSON.stringify({ signature_storage_path: key, signature_encrypted: false }),
           },
         );
         if (!result.ok) {
@@ -1448,7 +1627,11 @@ Deno.serve(async (req: Request) => {
         if (previousKey && previousKey.startsWith(`doctors/${participant.id}/signatures/`) && previousKey !== key) {
           await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: previousKey })).catch(() => {});
         }
-        return response(201, { signature_storage_path: key, file_size_bytes: verified.size });
+        return response(201, {
+          signature_storage_path: key,
+          signature_encrypted: false,
+          file_size_bytes: verified.size,
+        });
       }
 
       if (kind === "patient_record") {
