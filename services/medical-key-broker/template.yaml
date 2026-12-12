@@ -3,6 +3,12 @@ Transform: AWS::Serverless-2016-10-31
 Description: Medlive independent medical key broker. Deploy in a separate AWS security account.
 
 Parameters:
+  Environment:
+    Type: String
+    Default: staging
+    AllowedValues:
+      - staging
+      - prod
   PatientKmsKeyArn:
     Type: String
   DoctorKmsKeyArn:
@@ -41,7 +47,7 @@ Resources:
   MedliveMedicalKeyBrokerApi:
     Type: AWS::Serverless::HttpApi
     Properties:
-      StageName: prod
+      StageName: !Ref Environment
       CorsConfiguration:
         AllowOrigins: !Split [",", !Ref AllowedOrigins]
         AllowHeaders:
@@ -72,7 +78,7 @@ Resources:
           - "@aws-sdk/client-kms"
           - "@aws-sdk/client-secrets-manager"
     Properties:
-      FunctionName: medlive-medical-key-broker-prod
+      FunctionName: !Sub "medlive-medical-key-broker-${Environment}"
       CodeUri: .
       Handler: dist/index.handler
       Environment:
@@ -126,7 +132,7 @@ Resources:
 Outputs:
   KeyBrokerBaseUrl:
     Description: Base URL for the Medlive medical key broker
-    Value: !Sub "https://${MedliveMedicalKeyBrokerApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+    Value: !Sub "https://${MedliveMedicalKeyBrokerApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}"
   BrokerExecutionRoleArn:
     Description: Grant this role only kms:GenerateDataKey and kms:Decrypt on the Patient and Doctor KMS keys
     Value: !GetAtt MedliveMedicalKeyBrokerFunctionRole.Arn
