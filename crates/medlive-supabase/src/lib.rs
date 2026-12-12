@@ -831,11 +831,15 @@ pub struct ConsultationMessage {
 #[derive(Deserialize)]
 struct ConsultationMessagesEnvelope {
     messages: Vec<ConsultationMessage>,
+    #[serde(default)]
+    patient_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ConsultationMessageEnvelope {
     message: ConsultationMessage,
+    #[serde(default)]
+    patient_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -2618,7 +2622,73 @@ impl SupabaseClient {
             .query(&[("consultation_id", consultation_id)])
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: ConsultationMessagesEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.messages))
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let patient_id = envelope.patient_id.unwrap_or_else(|| {
+            if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
+        });
+        let mut current_session = valid_session;
+        let mut messages = Vec::with_capacity(envelope.messages.len());
+
+        for mut message in envelope.messages {
+            if message.body.as_deref() == Some("[encrypted]") {
+                if self.key_broker_url.is_none() {
+                    return Err(SupabaseError::InvalidConfiguration(
+                        "Secure consultation messaging is not configured on this build.".into(),
+                    ));
+                }
+                if patient_id.is_empty() {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let scope = json!({
+                    "project": "doctor",
+                    "auth_project": auth_project,
+                    "resource_type": "consultation_message",
+                    "resource_id": message.id,
+                    "patient_id": patient_id,
+                    "consultation_id": consultation_id.trim(),
+                    "purpose": "consultation",
+                });
+                let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                    &current_session,
+                    "/v1/data-keys/unwrap",
+                    scope,
+                ).await {
+                    Ok(value) => value,
+                    // A marker-only row can remain if envelope registration failed.
+                    // It has no message content and is omitted from the conversation.
+                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => continue,
+                    Err(error) => return Err(error),
+                };
+                if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+                envelope.plaintext_key_b64.zeroize();
+                let encrypted = EncryptedEnvelope {
+                    version: envelope.envelope_version,
+                    algorithm: envelope.algorithm,
+                    nonce: envelope.nonce_b64,
+                    ciphertext: ciphertext_b64.to_string(),
+                };
+                let aad = resource_aad("doctor", "consultation_message", &message.id);
+                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The consultation message could not be authenticated or decrypted.".into()))?;
+                let clear = String::from_utf8(plaintext.to_vec())
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                if clear.trim().is_empty() {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                message.body = Some(clear);
+                current_session = unwrapped_session;
+            }
+            messages.push(message);
+        }
+        Ok((current_session, messages))
     }
 
     pub async fn send_consultation_message(
@@ -2633,22 +2703,101 @@ impl SupabaseClient {
         if body.is_empty() || body.chars().count() > 4000 {
             return Err(SupabaseError::Api("Messages must contain 1 to 4,000 characters.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "The independent medical key broker is required for secure consultation messages.".into(),
+            ));
+        }
         let valid_session = self.refresh_if_expiring(session).await?;
         let base = reqwest::Url::parse(doctor_project_url.trim())
             .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
         if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
             return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
         }
+
         let url = format!("{}/functions/v1/consultation-chat", doctor_project_url.trim().trim_end_matches('/'));
-        let response = self.http.post(url)
+        // The function returns the server-verified patient owner for this consultation.
+        let context_response = self.http.get(&url)
             .header("apikey", doctor_publishable_key.trim())
             .bearer_auth(&valid_session.access_token)
-            .json(&json!({"consultation_id": consultation_id, "body": body}))
+            .query(&[("consultation_id", consultation_id.trim())])
             .send().await.map_err(|_| SupabaseError::Network)?;
-        let envelope: ConsultationMessageEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.message))
-    }
+        let context: ConsultationMessagesEnvelope = Self::read_json(context_response).await?;
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let patient_id = context.patient_id.unwrap_or_else(|| {
+            if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
+        });
+        if patient_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
 
+        // Create a non-clinical marker row first so the broker can verify that
+        // the sender is a participant and owns this exact message resource.
+        let resource_id = uuid::Uuid::new_v4().to_string();
+        let response = self.http.post(&url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "consultation_id": consultation_id.trim(),
+                "resource_id": resource_id,
+                "encrypted": true,
+                "body": "[encrypted]",
+            }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let created: ConsultationMessageEnvelope = Self::read_json(response).await?;
+        if created.message.id != resource_id {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": auth_project,
+            "resource_type": "consultation_message",
+            "resource_id": resource_id,
+            "patient_id": patient_id,
+            "consultation_id": consultation_id.trim(),
+            "purpose": "consultation",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+            &valid_session,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let aad = resource_aad("doctor", "consultation_message", &resource_id);
+        let encrypted = encrypt_with_data_key(&data_key, body.as_bytes(), &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": auth_project,
+                "resource_type": "consultation_message",
+                "resource_id": resource_id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+                "purpose": "consultation",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "text/plain; charset=utf-8",
+            }),
+        ).await?;
+
+        let mut message = created.message;
+        message.body = Some(body.to_string());
+        Ok((registered_session, message))
+    }
 
     #[allow(clippy::too_many_arguments)]
     pub async fn send_consultation_attachment(
