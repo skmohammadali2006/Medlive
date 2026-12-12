@@ -83,10 +83,10 @@ Deno.serve(async (req: Request) => {
 
   let consultationId = "";
   let messageBody = "";
+  let input: Record<string, unknown> = {};
   if (req.method === "GET") {
     consultationId = new URL(req.url).searchParams.get("consultation_id") ?? "";
   } else {
-    let input: Record<string, unknown>;
     try { input = await req.json(); } catch { return reply(400, { error: "Invalid message request." }); }
     consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
     const encryptedMessage = input.encrypted === true;
