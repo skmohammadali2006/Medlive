@@ -18,10 +18,19 @@ grant usage on schema public to medlive_key_broker;
 alter table public.patient_profiles
   add column if not exists profile_encrypted boolean not null default false;
 
+alter table public.patient_health_records
+  add column if not exists metadata_encrypted boolean not null default false;
+
+-- Patient records are read through the owner-scoped API and created/deleted by
+-- the authenticated R2 service. Direct client writes must not bypass envelopes.
+revoke insert, update on public.patient_health_records from public, anon, authenticated;
+grant select, delete on public.patient_health_records to authenticated;
+
 create table if not exists public.medical_encryption_envelopes (
   id uuid primary key default gen_random_uuid(),
   resource_type text not null check (resource_type in (
     'patient_health_record',
+    'patient_health_vault_metadata',
     'patient_profile',
     'carecore_ai_log'
   )),
@@ -60,7 +69,7 @@ set search_path = public, pg_temp
 as $$
 begin
   delete from public.medical_encryption_envelopes
-  where resource_type = 'patient_health_record'
+  where resource_type in ('patient_health_record','patient_health_vault_metadata')
     and resource_id = old.id
     and patient_id = old.patient_id;
   return old;
@@ -161,12 +170,18 @@ begin
     return false;
   end if;
 
-  if p_resource_type = 'patient_health_record' then
-    -- New uploads receive a data key before the R2 object and metadata row
-    -- exist. Encryption remains owner-only; decryption still requires a
-    -- persisted patient record row.
+  if p_resource_type in ('patient_health_record','patient_health_vault_metadata') then
+    -- File bytes and descriptive metadata use separate envelope rows and
+    -- separate DEKs, but share the same owner-scoped Health Vault record ID.
     if p_operation = 'encrypt' then
-      return p_patient_id = p_actor_id;
+      if p_resource_type = 'patient_health_record' then
+        -- The file key is needed before its metadata row exists.
+        return p_patient_id = p_actor_id;
+      end if;
+      return exists (
+        select 1 from public.patient_health_records r
+        where r.id = p_resource_id and r.patient_id = p_actor_id
+      );
     end if;
     return exists (
       select 1 from public.patient_health_records r
@@ -214,7 +229,7 @@ security definer
 set search_path = public, pg_temp
 as $medlive$
 begin
-  if p_resource_type not in ('carecore_ai_log', 'patient_profile') then
+  if p_resource_type not in ('carecore_ai_log', 'patient_profile', 'patient_health_vault_metadata') then
     return false;
   end if;
 
@@ -227,6 +242,18 @@ begin
       and e.is_current = true
   ) then
     return false;
+  end if;
+
+  if p_resource_type = 'patient_health_vault_metadata' then
+    update public.patient_health_records
+    set record_type = 'other',
+        title = '[encrypted]',
+        mime_type = 'application/octet-stream',
+        recorded_on = null,
+        metadata_encrypted = true
+    where id = p_resource_id
+      and patient_id = p_patient_id;
+    return found;
   end if;
 
   if p_resource_type = 'patient_profile' then
