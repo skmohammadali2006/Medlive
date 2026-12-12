@@ -22,6 +22,7 @@ export interface Env {
   // Optional integration indicators (checked for presence only; raw values never returned)
   R2_ACCOUNT_ID?: string;
   R2_ACCESS_KEY_ID?: string;
+  R2_SECRET_ACCESS_KEY?: string;
   R2_BUCKET_NAME?: string;
   PAYMENT_PROVIDER_WEBHOOK_SECRET?: string;
   FCM_SERVICE_ACCOUNT_JSON?: string;
