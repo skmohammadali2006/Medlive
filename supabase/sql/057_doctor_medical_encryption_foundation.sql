@@ -19,10 +19,16 @@ alter role medlive_key_broker
 
 grant usage on schema public to medlive_key_broker;
 
+alter table public.doctor_profiles
+  add column if not exists profile_encrypted boolean not null default false;
+
+-- The broker envelope table also stores Doctor-owned self-profile envelopes.
+-- Clinical resources continue to require their exact consultation and patient.
 create table if not exists public.medical_encryption_envelopes (
   id uuid primary key default gen_random_uuid(),
   resource_type text not null check (resource_type in (
     'patient_health_vault_record',
+    'doctor_profile',
     'consultation_symptoms',
     'clinical_note',
     'prescription',
@@ -54,6 +60,9 @@ create table if not exists public.medical_encryption_envelopes (
   )
 );
 
+alter table public.medical_encryption_envelopes
+  alter column consultation_id drop not null;
+
 -- Refresh the resource allowlist if an earlier draft of this staged migration
 -- created the table before all encrypted resource types were added.
 alter table public.medical_encryption_envelopes
@@ -61,7 +70,7 @@ alter table public.medical_encryption_envelopes
 alter table public.medical_encryption_envelopes
   add constraint medical_encryption_envelopes_resource_type_check
   check (resource_type in (
-    'patient_health_vault_record','consultation_symptoms','clinical_note',
+    'patient_health_vault_record','doctor_profile','consultation_symptoms','clinical_note',
     'prescription','prescription_pdf','consultation_message',
     'consultation_attachment','transcript_segment','transcript_summary'
   ));
@@ -87,6 +96,20 @@ revoke insert (consultation_id, sender_id, message_type, body, storage_path)
 revoke update (message_type, body, storage_path)
   on table public.consultation_messages from public, anon, authenticated;
 grant select on public.consultation_messages to authenticated;
+
+-- Keep only operational/public Doctor profile fields directly writable.
+-- Phone and professional registration identifiers are stored in the private
+-- doctor_profile envelope and cleared by the broker finalizer.
+revoke insert, update on public.doctor_profiles from public, anon, authenticated;
+revoke insert (phone, registration_number, registration_council, profile_encrypted)
+  on public.doctor_profiles from public, anon, authenticated;
+revoke update (phone, registration_number, registration_council, profile_encrypted)
+  on public.doctor_profiles from public, anon, authenticated;
+grant select on public.doctor_profiles to authenticated;
+grant insert (id, full_name, bio, years_experience, max_concurrent_consultations)
+  on public.doctor_profiles to authenticated;
+grant update (full_name, bio, years_experience, is_accepting_requests, max_concurrent_consultations)
+  on public.doctor_profiles to authenticated;
 
 drop policy if exists medlive_key_broker_envelopes_select on public.medical_encryption_envelopes;
 create policy medlive_key_broker_envelopes_select
@@ -172,8 +195,23 @@ begin
      or p_actor_role not in ('patient','doctor')
      or p_operation not in ('encrypt','decrypt')
      or p_resource_id is null
-     or p_consultation_id is null
      or p_patient_id is null then
+    return false;
+  end if;
+
+  -- A Doctor may encrypt/decrypt only their own private profile. This branch
+  -- intentionally has no consultation ID and cannot authorise patient records.
+  if p_resource_type = 'doctor_profile' then
+    return p_actor_role = 'doctor'
+      and p_actor_id = p_patient_id
+      and p_resource_id = p_actor_id
+      and exists (
+        select 1 from public.doctor_profiles p
+        where p.id = p_actor_id
+      );
+  end if;
+
+  if p_consultation_id is null then
     return false;
   end if;
 
@@ -360,6 +398,30 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
+  if p_resource_type = 'doctor_profile' then
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_profile'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id = p_patient_id
+        and e.consultation_id is null
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.doctor_profiles
+    set phone = null,
+        registration_number = null,
+        registration_council = null,
+        profile_encrypted = true
+    where id = p_resource_id
+      and id = p_patient_id;
+    return found;
+  end if;
+
   if p_resource_type not in ('clinical_note','prescription','transcript_segment','transcript_summary','consultation_symptoms') then
     return false;
   end if;
