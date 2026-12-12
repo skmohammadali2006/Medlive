@@ -616,7 +616,24 @@ Deno.serve(async (req: Request) => {
 
   // Precise coordinates were already used by the transactional matching RPC,
   // which places them in the restricted, short-lived PostGIS match table.
-  // Do not duplicate them into long-lived consultation rows or location logs.
+  // Keep only a non-sensitive event marker in the long-lived timeline.
+  if (latitude !== null && longitude !== null) {
+    await fetch(`${doctorUrl}/rest/v1/consultation_location_logs`, {
+      method: "POST",
+      headers: { ...adminHeaders(serviceRoleKey), "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({
+        consultation_id: String(created.request_id),
+        participant_id: user.id,
+        participant_role: "patient",
+        event_stage: "request_created",
+        latitude: null,
+        longitude: null,
+        accuracy_meters: null,
+        locality: null,
+        captured_at: new Date().toISOString(),
+      }),
+    }).catch(() => undefined);
+  }
 
 
   if (symptomsPresent || !immediateDispatch) {
