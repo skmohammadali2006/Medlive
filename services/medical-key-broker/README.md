@@ -239,6 +239,70 @@ The values above must be the R2 S3 credential pair from the read-only token. The
 
 The binary viewer currently supports encrypted Patient Health Vault files, Doctor credential files, consultation attachments and signed prescription PDFs. It does not accept legacy plaintext objects. Those remain available through existing Patient/Doctor-authorized flows until separately migrated or retired.
 
+### Legacy Patient Health Vault file migration
+
+The Patient file migrator converts existing Patient Health Vault PDFs, JPEGs and PNGs into the same owner-bound AES-256-GCM R2 envelope format used by new uploads. It supports the existing private R2 namespace `patients/<patient-uuid>/records/<legacy-folder-uuid>/<filename>` and the older private Supabase Storage bucket `patient-health-records`, where the object key must begin with the owning Patient UUID.
+
+Prerequisites:
+
+- Apply `057_patient_medical_encryption_foundation.sql` and `058_patient_medical_encryption_migration_status.sql` to the Patient development project.
+- Provision the Patient staging KMS key and the restricted `medlive_key_broker` database connection.
+- Use a temporary R2 token scoped only to `medlive-private-files`. Dry-run needs Object Read Only. Apply needs Object Read & Write because the command writes the new encrypted object and removes that new object if its database transaction fails.
+- When migrating legacy Supabase Storage objects, provide a temporary Patient project service-role key through a secure environment variable store. R2-only batches do not need this optional key.
+
+From a secured operator workstation:
+
+```bash
+cd services/medical-key-broker
+npm install
+
+export MEDLIVE_DATA_PROJECT=patient
+export DATABASE_URL="<Patient medlive_key_broker staging connection URI>"
+export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
+export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
+export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
+export MEDLIVE_R2_BUCKET="medlive-private-files"
+
+# Read-only validation. KMS is not used.
+npm run migrate:patient-files -- --limit=50
+
+# Apply only after reviewing the dry-run.
+export AWS_REGION="ap-south-1"
+export EXPECTED_KMS_KEY_ARN="<full Patient staging KMS key ARN>"
+npm run migrate:patient-files -- --apply --limit=10
+
+# For legacy Supabase Storage source objects only, set these securely.
+export PATIENT_SUPABASE_URL="<Patient development project URL>"
+export PATIENT_SUPABASE_SERVICE_ROLE_KEY="<temporary staging Storage read key>"
+```
+
+The migrator writes each ciphertext object to `patients/<patient-uuid>/records/<record-uuid>/encrypted.bin`. It records the DEK envelope and updates the Patient record pointer/marker in one transaction. It validates MIME metadata and PDF/JPEG/PNG magic bytes before encryption. Existing plaintext objects are never deleted by this command.
+
+### Legacy Patient profile, Health Vault metadata and CareCore migration
+
+The Patient metadata migrator handles the four private fields in the Patient profile, Health Vault labels/type/MIME/date metadata, and historical CareCore prompts/responses. Each source row is locked, encrypted as JSON with a fresh Patient KMS data key and resource-bound AAD, and redacted only after its exact envelope is registered in the same database transaction.
+
+```bash
+cd services/medical-key-broker
+export MEDLIVE_DATA_PROJECT=patient
+export DATABASE_URL="<Patient medlive_key_broker staging connection URI>"
+export AWS_REGION="ap-south-1"
+export EXPECTED_KMS_KEY_ARN="<full Patient staging KMS key ARN>"
+
+# Dry-run all three metadata resource types. No KMS key is used.
+npm run migrate:patient-metadata -- --limit=100
+
+# Apply after reviewing the report.
+npm run migrate:patient-metadata -- --apply --limit=100
+
+# Or run categories independently.
+npm run migrate:patient-metadata -- --apply --only=patient_profile --limit=100
+npm run migrate:patient-metadata -- --apply --only=patient_health_vault_metadata --limit=100
+npm run migrate:patient-metadata -- --apply --only=carecore_ai_log --limit=100
+```
+
+These commands report aggregate counts only. They never print Patient IDs, prompts, responses, profile fields, filenames, key material or decrypted payloads. Use a secured SQL session to obtain a later UUID cursor for additional batches and pass it as `--after=<uuid>`. After each staging batch, run `npm run verify:migrations` with the matching Patient KMS key and R2 credentials. No plaintext cleanup is included in these migrators.
+
 ### Legacy Doctor prescription-signature migration
 
 The operator-run signature migrator converts historical plaintext Doctor signature images into the existing `doctor_signature` envelope format. It is intentionally separate from Lambda and mobile request paths. It has a dry-run default and never deletes the original plaintext object.
@@ -423,6 +487,6 @@ The following remain plaintext or are not fully converted: historic Doctor signa
 
 No KMS key, AWS Lambda, Secrets Manager value or database broker-role password has been provisioned from this change. No SQL migration has been applied to any Supabase project. No production Cloudflare Worker or R2 setting has been changed. Existing plaintext database rows and legacy R2 objects have not been migrated. The migration-status SQL reports aggregate envelope-presence counts, including Health Vault metadata, but these counts are not proof of successful decryption. A separate per-record checksum, decrypt, and schema-validation job is required.
 
-New encrypted flows require the independently deployed key broker and corresponding Supabase migrations. Legacy files, notes, CareCore entries and PDFs remain readable during the migration window. The Admin binary viewer requires the Admin Worker R2 secrets to be configured with a bucket-scoped Object Read Only token before it can be used. Do not merge or deploy this draft until AWS staging infrastructure is provisioned, the SQL is tested on approved development branches, remaining clinical data types are converted, migration verification passes, and end-to-end/security tests pass.
+New encrypted flows require the independently deployed key broker and corresponding Supabase migrations. Legacy files, notes, CareCore entries, Patient profiles, Doctor profiles and location history remain migration items until the Patient and Doctor dry-run/apply commands and the per-record verifier both pass. The Admin binary viewer requires the Admin Worker R2 secrets to be configured with a bucket-scoped Object Read Only token before it can be used. Do not merge or deploy this draft until AWS staging infrastructure is provisioned, the SQL is tested on approved development branches, remaining clinical data types are converted, migration verification passes, and end-to-end/security tests pass.
 
 This architecture protects a database or R2 data dump when the separate AWS security account and broker remain secure. It does not protect plaintext while a device or authorised server process is actively using it, and it is not full end-to-end encryption against compromise of the client runtime or the key-broker IAM/KMS boundary. Patient-held recipient keys and signed doctor-sharing grants remain a stronger future boundary.
