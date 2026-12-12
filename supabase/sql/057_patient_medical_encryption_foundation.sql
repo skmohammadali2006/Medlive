@@ -364,7 +364,7 @@ security definer
 set search_path = public, pg_temp
 as $medlive$
 begin
-  if p_resource_type not in ('carecore_ai_log', 'patient_profile', 'patient_health_vault_metadata') then
+  if p_resource_type not in ('carecore_ai_log', 'patient_profile', 'patient_health_vault_metadata', 'patient_health_record') then
     return false;
   end if;
 
@@ -670,7 +670,7 @@ security definer
 set search_path = public, pg_temp
 as $medlive$
 begin
-  if p_resource_type not in ('carecore_ai_log', 'patient_profile', 'patient_health_vault_metadata') then
+  if p_resource_type not in ('carecore_ai_log', 'patient_profile', 'patient_health_vault_metadata', 'patient_health_record') then
     return false;
   end if;
 
@@ -976,7 +976,7 @@ security definer
 set search_path = public, pg_temp
 as $medlive$
 begin
-  if p_resource_type not in ('carecore_ai_log', 'patient_profile', 'patient_health_vault_metadata') then
+  if p_resource_type not in ('carecore_ai_log', 'patient_profile', 'patient_health_vault_metadata', 'patient_health_record') then
     return false;
   end if;
 
@@ -1282,7 +1282,7 @@ security definer
 set search_path = public, pg_temp
 as $medlive$
 begin
-  if p_resource_type not in ('carecore_ai_log', 'patient_profile', 'patient_health_vault_metadata') then
+  if p_resource_type not in ('carecore_ai_log', 'patient_profile', 'patient_health_vault_metadata', 'patient_health_record') then
     return false;
   end if;
 
