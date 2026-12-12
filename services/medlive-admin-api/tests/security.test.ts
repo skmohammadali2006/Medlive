@@ -245,9 +245,9 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       }),
       devEnv,
     );
-    expect(res.status).toBe(428);
+    expect(res.status).toBe(403);
     const body = await res.json() as { error?: string };
-    expect(body.error).toContain("exact-resource access request");
+    expect(body.error).toContain("two-person grant for one exact medical resource");
     expect(upstreamRequests.some((url) =>
       url.includes("/rest/v1/clinical_notes") ||
       url.includes("/rest/v1/prescriptions") ||
