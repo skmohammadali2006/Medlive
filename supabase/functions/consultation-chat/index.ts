@@ -150,6 +150,14 @@ Deno.serve(async (req: Request) => {
       const objectPath = typeof message.storage_path === "string" ? message.storage_path : "";
       if (!objectPath) return { ...message, attachment_url: null };
       const r2Prefix = `consultations/${consultationId}/attachments/`;
+      const encrypted = message.attachment_encrypted === true;
+      const expectedEncryptedPath = `consultations/${consultationId}/attachments/${String(message.id)}/encrypted.bin`;
+      if (encrypted && objectPath !== expectedEncryptedPath) {
+        return { ...message, attachment_url: null };
+      }
+      if (!encrypted && objectPath.endsWith("/encrypted.bin")) {
+        return { ...message, attachment_url: null };
+      }
       if (objectPath.startsWith(r2Prefix)) {
         try {
           const signedURL = await signR2Object(objectPath);
