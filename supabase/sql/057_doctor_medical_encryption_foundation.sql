@@ -25,7 +25,7 @@ create table if not exists public.medical_encryption_envelopes (
   resource_id uuid not null,
   consultation_id uuid not null references public.consultation_requests(id) on delete cascade,
   patient_id uuid not null,
-  doctor_id uuid not null,
+  doctor_id uuid,
   envelope_version smallint not null default 1 check (envelope_version = 1),
   algorithm text not null default 'AES-256-GCM' check (algorithm = 'AES-256-GCM'),
   kms_key_id text not null check (char_length(kms_key_id) between 1 and 512),
@@ -61,7 +61,7 @@ create policy medlive_key_broker_envelopes_select
 drop policy if exists medlive_key_broker_envelopes_insert on public.medical_encryption_envelopes;
 create policy medlive_key_broker_envelopes_insert
   on public.medical_encryption_envelopes for insert to medlive_key_broker
-  with check (created_by is not null and doctor_id is not null and patient_id is not null);
+  with check (created_by is not null and patient_id is not null);
 drop policy if exists medlive_key_broker_envelopes_update on public.medical_encryption_envelopes;
 create policy medlive_key_broker_envelopes_update
   on public.medical_encryption_envelopes for update to medlive_key_broker
@@ -122,6 +122,7 @@ create or replace function public.medlive_authorize_medical_access(
   p_actor_role text,
   p_resource_type text,
   p_resource_id uuid,
+  p_patient_id uuid,
   p_consultation_id uuid,
   p_operation text
 )
@@ -137,7 +138,8 @@ begin
      or p_actor_role not in ('patient','doctor')
      or p_operation not in ('encrypt','decrypt')
      or p_resource_id is null
-     or p_consultation_id is null then
+     or p_consultation_id is null
+     or p_patient_id is null then
     return false;
   end if;
 
@@ -149,6 +151,9 @@ begin
     return false;
   end if;
 
+  if v_consultation.patient_id <> p_patient_id then
+    return false;
+  end if;
   if p_actor_role = 'patient' and v_consultation.patient_id <> p_actor_id then
     return false;
   end if;
@@ -216,7 +221,7 @@ begin
 end;
 $$;
 
-revoke all on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) from public, anon, authenticated;
-grant execute on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) to medlive_key_broker;
+revoke all on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,uuid,text) from public, anon, authenticated;
+grant execute on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,uuid,text) to medlive_key_broker;
 
 notify pgrst, 'reload schema';
