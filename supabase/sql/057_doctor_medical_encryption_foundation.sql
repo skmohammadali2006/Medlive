@@ -217,7 +217,22 @@ begin
       select 1 from public.consultation_transcript_segments t
       where t.id = p_resource_id
         and t.consultation_id = p_consultation_id
-        and (p_operation = 'decrypt' or p_actor_role = 'doctor')
+        and (
+          p_operation = 'decrypt'
+          or (
+            t.audio_call_session_id is not null
+            and exists (
+              select 1 from public.audio_call_sessions s
+              where s.id = t.audio_call_session_id
+                and s.consultation_id = p_consultation_id
+                and s.patient_id = p_patient_id
+                and s.doctor_id = v_consultation.doctor_id
+                and s.status = 'connected'
+                and s.started_at is not null
+                and s.ended_at is null
+            )
+          )
+        )
     );
   elsif p_resource_type = 'transcript_summary' then
     return p_resource_id = p_consultation_id
@@ -263,7 +278,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-  if p_resource_type <> 'clinical_note' then
+  if p_resource_type not in ('clinical_note','transcript_segment','transcript_summary') then
     return false;
   end if;
 
@@ -282,17 +297,37 @@ begin
     return false;
   end if;
 
-  update public.clinical_notes
-  set subjective = null,
-      objective = null,
-      assessment = null,
-      plan = null,
-      ai_draft = null,
-      updated_at = now()
-  where id = p_resource_id
-    and consultation_id = p_consultation_id;
+  if p_resource_type = 'clinical_note' then
+    update public.clinical_notes
+    set subjective = null,
+        objective = null,
+        assessment = null,
+        plan = null,
+        ai_draft = null,
+        updated_at = now()
+    where id = p_resource_id
+      and consultation_id = p_consultation_id;
+    return found;
+  elsif p_resource_type = 'transcript_segment' then
+    update public.consultation_transcript_segments
+    set speaker_name = speaker_role,
+        transcript_text = '[encrypted]',
+        english_translation = null
+    where id = p_resource_id
+      and consultation_id = p_consultation_id;
+    return found;
+  elsif p_resource_type = 'transcript_summary' then
+    update public.consultation_transcript_summaries
+    set chief_complaint = null,
+        summary_text = '[encrypted]',
+        key_points = '[]'::jsonb,
+        generated_by = 'encrypted'
+    where consultation_id = p_consultation_id
+      and p_resource_id = p_consultation_id;
+    return found;
+  end if;
 
-  return found;
+  return false;
 end;
 $$;
 
