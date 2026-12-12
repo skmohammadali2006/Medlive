@@ -553,6 +553,21 @@ async function registerEnvelope(
   if (Boolean(ciphertextB64) === Boolean(storagePath)) {
     throw new HttpError(400, "Provide exactly one of ciphertext_b64 or storage_path.");
   }
+  if (
+    input.resourceType === "doctor_signature" &&
+    (
+      input.project !== "doctor" ||
+      actor.role !== "doctor" ||
+      actor.id !== input.resourceId ||
+      input.patientId !== actor.id ||
+      input.consultationId !== null ||
+      !storagePath ||
+      ciphertextB64 !== null ||
+      !["image/png", "image/jpeg"].includes((body.content_type || "").toLowerCase())
+    )
+  ) {
+    throw new HttpError(400, "Doctor signature envelopes require the owner's PNG/JPEG object and profile-only scope.");
+  }
 
   let digest = (body.ciphertext_sha256 || "").trim().toLowerCase() || null;
   if (ciphertextB64) {
@@ -580,7 +595,7 @@ async function registerEnvelope(
     }
   }
 
-  const keyId = envString((input.project === "patient" ? env.PATIENT_KMS_KEY_ARN : env.DOCTOR_KMS_KEY_ARN), input.project.toUpperCase() + "_KMS_KEY_ARN");
+  const keyId = kmsKeyArn(input.project);
   const poolClient = await (await pool(input.project)).connect();
   try {
     await poolClient.query("begin");
@@ -627,7 +642,9 @@ async function registerEnvelope(
       if (finalized.rows[0]?.finalized !== true) {
         throw new Error(input.resourceType === "doctor_profile"
           ? "Doctor profile private fields could not be cleared after envelope registration."
-          : "Clinical or transcript plaintext could not be cleared after envelope registration.");
+          : input.resourceType === "doctor_signature"
+            ? "Doctor signature profile pointer could not be updated after envelope registration."
+            : "Clinical or transcript plaintext could not be cleared after envelope registration.");
       }
     }
     if (
