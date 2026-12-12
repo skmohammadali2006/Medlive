@@ -361,6 +361,54 @@ recordsRoutes.post("/access-requests", async (c) => {
   }, 202);
 });
 
+// The requester can poll their own approval and retrieve the short-lived
+// grant ID after a separate administrator approves it.
+recordsRoutes.get("/access-requests/:approvalId", async (c) => {
+  const ctx = c.get("adminCtx");
+  const approvalId = c.req.param("approvalId");
+  await enforcePermission(ctx, "records.access_request", {
+    action: "records.medical_access_request_status",
+    moduleKey: "medical_records",
+    targetProject: "admin",
+    targetId: approvalId,
+  });
+  const rows = await ctx.clients.admin.select<{
+    id: string;
+    action_key: string;
+    target_project: string;
+    target_id: string;
+    status: string;
+    requested_by: string;
+    approved_by: string | null;
+    execution_result: Record<string, unknown> | null;
+    expires_at: string;
+    created_at: string;
+    executed_at: string | null;
+  }>("admin_approval_requests", {
+    id: `eq.${approvalId}`,
+    requested_by: `eq.${ctx.identity.admin.id}`,
+    action_key: "eq.records.view_restricted",
+    select: "id,action_key,target_project,target_id,status,requested_by,approved_by,execution_result,expires_at,created_at,executed_at",
+    limit: "1",
+  });
+  const row = rows[0];
+  if (!row) throw new AuthorizationError(404, "Your medical access request was not found.");
+  const grantId = typeof row.execution_result?.grant_id === "string"
+    ? row.execution_result.grant_id
+    : null;
+  return c.json({
+    approval_id: row.id,
+    status: row.status,
+    approved_by: row.approved_by,
+    grant_id: grantId,
+    grant_expires_at: typeof row.execution_result?.expires_at === "string"
+      ? row.execution_result.expires_at
+      : null,
+    created_at: row.created_at,
+    executed_at: row.executed_at,
+  });
+});
+
 // Reads exactly one resource after the matching approval has executed.
 // The response is audited. No unfiltered PHI table reads are permitted here.
 recordsRoutes.get("/access-grants/:grantId", async (c) => {
