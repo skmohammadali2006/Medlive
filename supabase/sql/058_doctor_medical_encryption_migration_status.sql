@@ -287,8 +287,168 @@ as $$
         and e.consultation_id is null
         and e.is_current = true
     ))::bigint
-  from public.doctor_credentials c;
-$$;
+  from public.doctor_credentials c
+
+  union all
+
+  select
+    'doctor_signature'::text,
+    count(*) filter (where p.signature_storage_path is not null)::bigint,
+    count(*) filter (
+      where p.signature_storage_path is not null
+        and p.signature_encrypted = true
+        and exists (
+          select 1 from public.medical_encryption_envelopes e
+          where e.resource_type = 'doctor_signature'
+            and e.resource_id = p.id
+            and e.patient_id = p.id
+            and e.doctor_id = p.id
+            and e.consultation_id is null
+            and e.is_current = true
+        )
+    )::bigint,
+    count(*) filter (
+      where p.signature_storage_path is not null
+        and (p.signature_encrypted = false or not exists (
+          select 1 from public.medical_encryption_envelopes e
+          where e.resource_type = 'doctor_signature'
+            and e.resource_id = p.id
+            and e.patient_id = p.id
+            and e.doctor_id = p.id
+            and e.consultation_id is null
+            and e.is_current = true
+        ))
+    )::bigint
+  from public.doctor_profiles p
+
+  union all
+
+  select
+    'consultation_location'::text,
+    count(*)::bigint,
+    count(*) filter (
+      where l.location_encrypted = true
+        and l.latitude is null
+        and l.longitude is null
+        and l.locality is null
+        and exists (
+          select 1 from public.medical_encryption_envelopes e
+          where e.resource_type = 'consultation_location'
+            and e.resource_id = l.id
+            and e.patient_id = r.patient_id
+            and e.doctor_id is not distinct from r.doctor_id
+            and e.consultation_id = l.consultation_id
+            and e.is_current = true
+        )
+    )::bigint,
+    count(*) filter (
+      where l.location_encrypted = false
+        or l.latitude is not null
+        or l.longitude is not null
+        or l.locality is not null
+        or not exists (
+          select 1 from public.medical_encryption_envelopes e
+          where e.resource_type = 'consultation_location'
+            and e.resource_id = l.id
+            and e.patient_id = r.patient_id
+            and e.doctor_id is not distinct from r.doctor_id
+            and e.consultation_id = l.consultation_id
+            and e.is_current = true
+        )
+    )::bigint
+  from public.consultation_location_logs l
+  join public.consultation_requests r on r.id = l.consultation_id
+
+  union all
+
+  select
+    'consultation_location_state'::text,
+    count(*) filter (where
+      r.patient_live_latitude is not null or r.patient_live_longitude is not null
+      or r.doctor_live_latitude is not null or r.doctor_live_longitude is not null
+    )::bigint,
+    count(*) filter (where
+      r.live_location_encrypted = true
+      and r.patient_live_latitude is null and r.patient_live_longitude is null
+      and r.patient_live_accuracy_m is null
+      and r.doctor_live_latitude is null and r.doctor_live_longitude is null
+      and r.doctor_live_accuracy_m is null
+      and exists (
+        select 1 from public.medical_encryption_envelopes e
+        where e.resource_type = 'consultation_location_state'
+          and e.resource_id = r.id
+          and e.patient_id = r.patient_id
+          and e.doctor_id is not distinct from r.doctor_id
+          and e.consultation_id = r.id
+          and e.is_current = true
+      )
+    )::bigint,
+    count(*) filter (where
+      r.patient_live_latitude is not null or r.patient_live_longitude is not null
+      or r.patient_live_accuracy_m is not null
+      or r.doctor_live_latitude is not null or r.doctor_live_longitude is not null
+      or r.doctor_live_accuracy_m is not null
+    )::bigint
+    - count(*) filter (where
+      r.live_location_encrypted = true
+      and r.patient_live_latitude is null and r.patient_live_longitude is null
+      and r.patient_live_accuracy_m is null
+      and r.doctor_live_latitude is null and r.doctor_live_longitude is null
+      and r.doctor_live_accuracy_m is null
+      and exists (
+        select 1 from public.medical_encryption_envelopes e
+        where e.resource_type = 'consultation_location_state'
+          and e.resource_id = r.id
+          and e.patient_id = r.patient_id
+          and e.doctor_id is not distinct from r.doctor_id
+          and e.consultation_id = r.id
+          and e.is_current = true
+      )
+    )::bigint
+  from public.consultation_requests r
+
+  union all
+
+  select
+    'audio_call_location_state'::text,
+    count(*) filter (where
+      a.patient_start_latitude is not null or a.patient_start_longitude is not null
+      or a.doctor_start_latitude is not null or a.doctor_start_longitude is not null
+    )::bigint,
+    count(*) filter (where
+      a.location_encrypted = true
+      and a.patient_start_latitude is null and a.patient_start_longitude is null
+      and a.doctor_start_latitude is null and a.doctor_start_longitude is null
+      and exists (
+        select 1 from public.medical_encryption_envelopes e
+        where e.resource_type = 'audio_call_location_state'
+          and e.resource_id = a.id
+          and e.patient_id = a.patient_id
+          and e.doctor_id is not distinct from a.doctor_id
+          and e.consultation_id = a.consultation_id
+          and e.is_current = true
+      )
+    )::bigint,
+    count(*) filter (where
+      a.patient_start_latitude is not null or a.patient_start_longitude is not null
+      or a.doctor_start_latitude is not null or a.doctor_start_longitude is not null
+    )::bigint
+    - count(*) filter (where
+      a.location_encrypted = true
+      and a.patient_start_latitude is null and a.patient_start_longitude is null
+      and a.doctor_start_latitude is null and a.doctor_start_longitude is null
+      and exists (
+        select 1 from public.medical_encryption_envelopes e
+        where e.resource_type = 'audio_call_location_state'
+          and e.resource_id = a.id
+          and e.patient_id = a.patient_id
+          and e.doctor_id is not distinct from a.doctor_id
+          and e.consultation_id = a.consultation_id
+          and e.is_current = true
+      )
+    )::bigint
+  from public.audio_call_sessions a; 
+$;
 
 revoke all on function public.medlive_medical_encryption_migration_status() from public, anon, authenticated;
 grant execute on function public.medlive_medical_encryption_migration_status() to medlive_key_broker;
