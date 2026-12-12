@@ -3562,10 +3562,6 @@ impl SupabaseClient {
             ).json(&json!({
                 "consultation_id": input.consultation_id,
                 "doctor_id": doctor_id,
-                "subjective": null,
-                "objective": null,
-                "assessment": null,
-                "plan": null,
             })).send().await.map_err(|_| SupabaseError::Network)?;
             let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
             let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
