@@ -384,6 +384,66 @@ export DOCTOR_SUPABASE_SERVICE_ROLE_KEY="<temporary staging storage-read key>"
 
 The script validates the source file's MIME type and magic bytes, encrypts with a fresh KMS data key, writes to `doctors/<doctor-uuid>/credentials/<credential-uuid>/encrypted.bin`, and commits the envelope with the Doctor database marker. If the destination already exists, it stops instead of overwriting an unknown object. The original plaintext object is retained for verification and rollback. The temporary Supabase key, when used, must be rotated after the staging batch.
 
+### Legacy signed prescription PDF migration
+
+The prescription PDF migrator handles historical signed prescription PDFs stored as plaintext R2 objects under `prescriptions/<prescription-uuid>/<version-uuid>.pdf`. It reads only signed prescription rows, validates the PDF file signature, encrypts with the Doctor KMS key, writes a new versioned ciphertext object, and updates the signed prescription path/checksum in the same database transaction as the envelope registration. The old plaintext PDF remains in R2 for rollback and verification.
+
+Prerequisites:
+
+- Apply `057_doctor_medical_encryption_foundation.sql` to the Doctor development project.
+- Provision the Doctor staging KMS key and the restricted `medlive_key_broker` database role.
+- Use an R2 S3 token scoped only to `medlive-private-files`. Dry-run requires Object Read Only. Apply requires Object Read & Write.
+
+```bash
+cd services/medical-key-broker
+export MEDLIVE_DATA_PROJECT=doctor
+export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
+export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
+export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
+export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
+export MEDLIVE_R2_BUCKET="medlive-private-files"
+
+# Dry-run. Reads and validates legacy PDFs without KMS or database writes.
+npm run migrate:doctor-prescription-pdfs -- --limit=50
+
+# Apply after reviewing the dry-run and confirming the Doctor staging key.
+export AWS_REGION="ap-southeast-1"
+export EXPECTED_KMS_KEY_ARN="<full Doctor staging KMS key ARN>"
+npm run migrate:doctor-prescription-pdfs -- --apply --limit=10
+```
+
+The script updates only signed rows whose PDF path has not changed and whose current `prescription_pdf` envelope is missing. It never deletes the original PDF object.
+
+### Legacy consultation attachment migration
+
+The attachment migrator encrypts old PDF/JPEG/PNG consultation attachments referenced by `consultation_messages`. It supports old R2 paths under `consultations/<consultation-uuid>/attachments/<folder-uuid>/<filename>` and the older private Supabase Storage bucket `consultation-attachments`, where the object key must begin with the owning consultation UUID.
+
+It creates a new object at `consultations/<consultation-uuid>/attachments/<message-uuid>/encrypted.bin`, registers the matching `consultation_attachment` envelope, and changes the message row to the generic `Secure attachment` marker only after the exact current envelope is present. The source attachment remains untouched.
+
+```bash
+cd services/medical-key-broker
+export MEDLIVE_DATA_PROJECT=doctor
+export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
+export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
+export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
+export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
+export MEDLIVE_R2_BUCKET="medlive-private-files"
+
+# Dry-run R2-only files. Supabase Storage sources also need the optional key below.
+npm run migrate:doctor-attachments -- --limit=50
+
+# Apply after reviewing the dry-run.
+export AWS_REGION="ap-southeast-1"
+export EXPECTED_KMS_KEY_ARN="<full Doctor staging KMS key ARN>"
+npm run migrate:doctor-attachments -- --apply --limit=10
+
+# For legacy Supabase Storage objects, set these securely in the operator environment.
+export DOCTOR_SUPABASE_URL="<Doctor development project URL>"
+export DOCTOR_SUPABASE_SERVICE_ROLE_KEY="<temporary staging Storage read key>"
+```
+
+Use Object Read Only for dry-run and a separate Object Read & Write token for apply, both scoped only to `medlive-private-files`. The optional Supabase service-role key is used only to read legacy objects from the Doctor development Storage bucket. Rotate it immediately after the batch. No old attachment objects are deleted by this command.
+
 ### Legacy Doctor profile and credential metadata migration
 
 The metadata migrator handles old Doctor private profile fields and credential titles/types. It stores the original JSON in an inline AES-256-GCM envelope and clears the source columns only in the same transaction after verifying the exact current envelope.
