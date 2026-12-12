@@ -2874,39 +2874,131 @@ impl SupabaseClient {
         {
             return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG attachment smaller than 15 MB.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "The independent medical key broker is required for secure consultation attachments.".into(),
+            ));
+        }
+
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let chat_url = Self::doctor_function_url(
+            doctor_project_url,
+            doctor_publishable_key,
+            "consultation-chat",
+        )?;
+        let context_response = self.http.get(&chat_url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .query(&[("consultation_id", consultation_id.trim())])
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let context: ConsultationMessagesEnvelope = Self::read_json(context_response).await?;
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let patient_id = context.patient_id.unwrap_or_else(|| {
+            if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
+        });
+        if patient_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let resource_id = uuid::Uuid::new_v4().to_string();
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": auth_project,
+            "resource_type": "consultation_attachment",
+            "resource_id": resource_id,
+            "patient_id": patient_id,
+            "consultation_id": consultation_id.trim(),
+            "purpose": "consultation",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+            &valid_session,
+            "/v1/data-keys/generate",
+            scope,
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let aad = resource_aad("doctor", "consultation_attachment", &resource_id);
+        let encrypted = encrypt_with_data_key(&data_key, &bytes, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        let ciphertext_bytes = BASE64.decode(&encrypted.ciphertext)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        if ciphertext_bytes.len() != bytes.len() + 16 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_digest = Self::sha256_hex(&ciphertext_bytes);
 
         let safe_name = safe_storage_filename(file_name);
-        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
-            session,
+        let (upload_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            &generated_session,
             doctor_project_url,
             doctor_publishable_key,
             json!({
                 "action": "prepare-upload",
                 "kind": "consultation_attachment",
-                "consultation_id": consultation_id,
+                "consultation_id": consultation_id.trim(),
+                "resource_id": resource_id,
                 "file_name": safe_name,
-                "file_size": bytes.len(),
+                "file_size": ciphertext_bytes.len(),
                 "mime_type": mime_type,
+                "encrypted": true,
             }),
         ).await?;
-        if ticket.content_type != mime_type || bytes.len() as u64 > ticket.max_bytes {
-            return Err(SupabaseError::Api("The storage service rejected this attachment type or size.".into()));
+        if !ticket.encrypted || ticket.content_type != "application/octet-stream"
+            || ciphertext_bytes.len() as u64 > ticket.max_bytes {
+            return Err(SupabaseError::Api("The storage service rejected this encrypted attachment.".into()));
         }
-        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, bytes.clone()).await?;
 
-        let (updated_session, envelope): (AuthSession, R2MessageEnvelope) = self.call_r2(
-            &valid_session,
+        self.upload_r2_object(
+            &ticket.upload_url,
+            &ticket.content_type,
+            ciphertext_bytes.clone(),
+        ).await?;
+
+        let (complete_session, created): (AuthSession, R2MessageEnvelope) = self.call_r2(
+            &upload_session,
             doctor_project_url,
             doctor_publishable_key,
             json!({
                 "action": "complete-upload",
                 "kind": "consultation_attachment",
-                "consultation_id": consultation_id,
+                "consultation_id": consultation_id.trim(),
+                "resource_id": resource_id,
                 "object_key": ticket.object_key,
                 "mime_type": mime_type,
+                "encrypted": true,
             }),
         ).await?;
-        Ok((updated_session, envelope.message))
+        if created.message.id != resource_id {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &complete_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": auth_project,
+                "resource_type": "consultation_attachment",
+                "resource_id": resource_id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+                "purpose": "consultation",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "storage_path": ticket.object_key,
+                "ciphertext_sha256": ciphertext_digest,
+                "content_type": mime_type,
+            }),
+        ).await?;
+
+        Ok((registered_session, created.message))
     }
 
     pub async fn list_patient_consultations(
