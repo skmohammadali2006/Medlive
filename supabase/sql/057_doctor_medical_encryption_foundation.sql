@@ -212,6 +212,16 @@ begin
         and m.consultation_id = p_consultation_id
         and (p_operation = 'decrypt' or m.sender_id = p_actor_id)
     );
+  elsif p_resource_type = 'prescription' then
+    update public.prescriptions
+    set diagnosis = '[encrypted]',
+        medicines = '[]'::jsonb,
+        instructions = null,
+        follow_up_on = null
+    where id = p_resource_id
+      and consultation_id = p_consultation_id
+      and patient_id = p_patient_id;
+    return found;
   elsif p_resource_type = 'transcript_segment' then
     return exists (
       select 1 from public.consultation_transcript_segments t
@@ -263,6 +273,15 @@ revoke update (subjective, objective, assessment, plan, ai_draft, updated_at)
   on table public.clinical_notes from public, anon, authenticated;
 grant insert (consultation_id, doctor_id) on public.clinical_notes to authenticated;
 
+-- Prescription rows are metadata shells. Diagnosis, medicines, instructions and
+-- follow-up date are persisted only inside the encrypted envelope.
+revoke insert, update on public.prescriptions from public, anon, authenticated;
+revoke insert (diagnosis, medicines, instructions, follow_up_on)
+  on table public.prescriptions from public, anon, authenticated;
+revoke update (diagnosis, medicines, instructions, follow_up_on)
+  on table public.prescriptions from public, anon, authenticated;
+grant insert (consultation_id, doctor_id, patient_id) on public.prescriptions to authenticated;
+
 -- Called only by the independent key broker inside the envelope registration
 -- transaction. It clears the plaintext SOAP narrative only after an exact,
 -- current encrypted envelope has been inserted for this consultation/patient.
@@ -278,7 +297,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-  if p_resource_type not in ('clinical_note','transcript_segment','transcript_summary') then
+  if p_resource_type not in ('clinical_note','prescription','transcript_segment','transcript_summary') then
     return false;
   end if;
 
