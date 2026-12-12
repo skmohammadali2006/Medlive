@@ -4,7 +4,10 @@
 //! a service-role/secret key. The publishable key is public app configuration;
 //! all row access is enforced by database grants and RLS.
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use medlive_crypto::{decrypt_with_data_key, encrypt_with_data_key, resource_aad, EncryptedEnvelope};
 use reqwest::{header, Client, Response, StatusCode};
+use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -35,6 +38,7 @@ pub struct SupabaseClient {
     http: Client,
     base_url: String,
     publishable_key: String,
+    key_broker_url: Option<String>,
     refresh_state: Arc<tokio::sync::Mutex<Option<(String, AuthSession)>>>,
 }
 
@@ -1218,8 +1222,31 @@ impl SupabaseClient {
             http,
             base_url: base_url.trim().trim_end_matches('/').to_string(),
             publishable_key: publishable_key.trim().to_string(),
+            key_broker_url: None,
             refresh_state: Arc::new(tokio::sync::Mutex::new(None)),
         })
+    }
+
+    /// Attach the separately hosted medical key broker to this client.
+    /// The broker URL is public endpoint configuration, not a secret.
+    pub fn new_with_key_broker(
+        base_url: &str,
+        publishable_key: &str,
+        key_broker_url: &str,
+    ) -> Result<Self, SupabaseError> {
+        let mut client = Self::new(base_url, publishable_key)?;
+        let broker = key_broker_url.trim();
+        if !broker.is_empty() {
+            let parsed = reqwest::Url::parse(broker)
+                .map_err(|_| SupabaseError::InvalidConfiguration("the medical key broker URL is invalid".into()))?;
+            if parsed.scheme() != "https" || parsed.host_str().is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "the medical key broker must use HTTPS".into(),
+                ));
+            }
+            client.key_broker_url = Some(broker.trim_end_matches('/').to_string());
+        }
+        Ok(client)
     }
 
     fn auth_url(&self, path: &str) -> String {
