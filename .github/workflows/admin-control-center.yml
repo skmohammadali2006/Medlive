@@ -22,6 +22,11 @@ on:
       - "supabase/admin-sql/**"
       - "supabase/sql/**"
       - "supabase/functions/my-consultations/**"
+      - "supabase/functions/carecore-ai-log/**"
+      - "supabase/functions/consultation-chat/**"
+      - "supabase/functions/consultation-transcript/**"
+      - "supabase/functions/consultation-attachment/**"
+      - "supabase/functions/r2-files/**"
       - "crates/medlive-supabase/**"
       - "apps/medlive/**"
       - ".github/workflows/admin-control-center.yml"
@@ -65,8 +70,15 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Typecheck Patient consultation Edge Function
-        run: deno check supabase/functions/my-consultations/index.ts
+      - name: Typecheck encrypted medical Edge Functions
+        run: |
+          deno check \
+            supabase/functions/my-consultations/index.ts \
+            supabase/functions/carecore-ai-log/index.ts \
+            supabase/functions/consultation-chat/index.ts \
+            supabase/functions/consultation-transcript/index.ts \
+            supabase/functions/consultation-attachment/index.ts \
+            supabase/functions/r2-files/index.ts
 
       - name: Set up AWS SAM CLI for key broker template validation
         uses: aws-actions/setup-sam@v3
