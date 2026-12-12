@@ -216,8 +216,6 @@ $$;
 revoke all on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid) from public, anon, authenticated;
 grant execute on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid) to medlive_key_broker;
 
-revoke execute on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) from medlive_key_broker;
-
 -- Return a grant only when the matching approval is executed, both admins are
 -- active, neither identity is self-approved, and both have clinical authority.
 create or replace function public.medlive_admin_has_medical_grant(
