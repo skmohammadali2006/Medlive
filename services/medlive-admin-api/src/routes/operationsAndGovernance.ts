@@ -222,6 +222,7 @@ recordsRoutes.post("/access-requests", async (c) => {
 
   const patientTypes = new Set(["patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
   const doctorTypes = new Set([
+    "doctor_profile",
     "consultation_symptoms",
     "clinical_note",
     "prescription",
@@ -235,7 +236,8 @@ recordsRoutes.post("/access-requests", async (c) => {
   if (!patientTypes.has(resourceType) && !doctorTypes.has(resourceType)) {
     return c.json({ error: "Unsupported clinical resource type." }, 400);
   }
-  if (doctorTypes.has(resourceType) && (!consultationId || !uuidPattern.test(consultationId))) {
+  if (doctorTypes.has(resourceType) && resourceType !== "doctor_profile" &&
+      (!consultationId || !uuidPattern.test(consultationId))) {
     return c.json({ error: "A valid consultation_id is required for this clinical resource." }, 400);
   }
   if (["transcript_summary", "consultation_symptoms"].includes(resourceType) && consultationId !== resourceId) {
@@ -272,6 +274,16 @@ recordsRoutes.post("/access-requests", async (c) => {
       limit: "1",
     });
     if (!rows[0]) return c.json({ error: "The AI interaction does not belong to the specified patient." }, 404);
+  } else if (targetProject === "doctor" && resourceType === "doctor_profile") {
+    if (resourceId !== patientId) {
+      return c.json({ error: "A Doctor profile resource ID must equal its owning Doctor ID." }, 400);
+    }
+    const rows = await ctx.clients.doctor.select<{ id: string }>("doctor_profiles", {
+      id: `eq.${resourceId}`,
+      select: "id",
+      limit: "1",
+    });
+    if (!rows[0]) return c.json({ error: "The Doctor profile does not exist." }, 404);
   } else {
     const consultations = await ctx.clients.doctor.select<{ id: string; patient_id: string }>("consultation_requests", {
       id: `eq.${consultationId}`,
@@ -556,7 +568,15 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
   let project: "patient" | "doctor" = "patient";
   let record: Record<string, unknown> | null = null;
 
-  if (grant.resource_type === "patient_profile") {
+  if (grant.resource_type === "doctor_profile") {
+    project = "doctor";
+    const rows = await ctx.clients.doctor.select<Record<string, unknown>>("doctor_profiles", {
+      id: idFilter,
+      select: "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,profile_encrypted,created_at",
+      limit: "1",
+    });
+    record = rows[0] ?? null;
+  } else if (grant.resource_type === "patient_profile") {
     const rows = await ctx.clients.patient.select<Record<string, unknown>>("patient_profiles", {
       id: idFilter,
       select: "id,full_name,phone,date_of_birth,locality,preferred_language,profile_encrypted,created_at",
