@@ -22,6 +22,12 @@ on:
       - "supabase/admin-sql/**"
       - "supabase/sql/**"
       - "supabase/functions/my-consultations/**"
+      - "supabase/functions/request-consultation/**"
+      - "supabase/functions/consultation-chat/**"
+      - "supabase/functions/consultation-transcript/**"
+      - "supabase/functions/consultation-attachment/**"
+      - "supabase/functions/carecore-ai-log/**"
+      - "supabase/functions/r2-files/**"
       - "supabase/functions/carecore-ai-log/**"
       - "supabase/functions/consultation-chat/**"
       - "supabase/functions/consultation-transcript/**"
@@ -74,6 +80,7 @@ jobs:
         run: |
           deno check \
             supabase/functions/my-consultations/index.ts \
+            supabase/functions/request-consultation/index.ts \
             supabase/functions/carecore-ai-log/index.ts \
             supabase/functions/consultation-chat/index.ts \
             supabase/functions/consultation-transcript/index.ts \
