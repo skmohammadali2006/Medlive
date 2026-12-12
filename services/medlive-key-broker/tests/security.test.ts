@@ -35,7 +35,7 @@ describe("Medlive key broker request scoping", () => {
     })).toThrow();
   });
 
-  it("binds encryption context to project, patient and consultation", () => {
+  it("binds encryption context to project, patient and resource", () => {
     const scope = validateScope({
       ...patientScope,
       consultation_id: null,
@@ -45,7 +45,6 @@ describe("Medlive key broker request scoping", () => {
       resource_type: "patient_health_record",
       resource_id: patientScope.resource_id,
       patient_id: patientScope.patient_id,
-      consultation_id: "none",
     });
   });
 
