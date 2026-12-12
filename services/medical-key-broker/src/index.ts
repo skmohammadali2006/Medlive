@@ -580,13 +580,20 @@ async function registerEnvelope(
         throw new Error("Clinical or transcript plaintext could not be cleared after envelope registration.");
       }
     }
-    if (input.project === "patient" && input.resourceType === "carecore_ai_log") {
+    if (
+      input.project === "patient" &&
+      ["carecore_ai_log", "patient_profile"].includes(input.resourceType)
+    ) {
       const finalized = await poolClient.query<{ finalized: boolean }>(
         "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid) as finalized",
         [input.resourceType, input.resourceId, input.patientId],
       );
       if (finalized.rows[0]?.finalized !== true) {
-        throw new Error("CareCore prompt/response plaintext could not be cleared after envelope registration.");
+        throw new Error(
+          input.resourceType === "patient_profile"
+            ? "Patient profile data could not be cleared after envelope registration."
+            : "CareCore prompt/response plaintext could not be cleared after envelope registration.",
+        );
       }
     }
     await poolClient.query("commit");
