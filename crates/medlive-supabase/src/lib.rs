@@ -5095,6 +5095,38 @@ impl SupabaseClient {
         Ok((current_session, prescriptions))
     }
 
+    async fn store_doctor_credential_file_envelope(
+        &self,
+        session: &AuthSession,
+        credential_id: &str,
+        wrapped_dek_b64: &str,
+        nonce_b64: &str,
+        storage_path: &str,
+        ciphertext_sha256: &str,
+        content_type: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let payload = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_credential_file",
+            "resource_id": credential_id,
+            "patient_id": session.user.id,
+            "consultation_id": null,
+            "purpose": "doctor_credential_management",
+            "wrapped_dek_b64": wrapped_dek_b64,
+            "nonce_b64": nonce_b64,
+            "storage_path": storage_path,
+            "ciphertext_sha256": ciphertext_sha256,
+            "content_type": content_type,
+        });
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            session,
+            "/v1/envelopes/register",
+            payload,
+        ).await?;
+        Ok(registered_session)
+    }
+
     async fn store_doctor_credential_metadata(
         &self,
         session: &AuthSession,
