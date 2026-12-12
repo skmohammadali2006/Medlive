@@ -7,8 +7,6 @@ Parameters:
     Type: String
   DoctorKmsKeyArn:
     Type: String
-  AdminKmsKeyArn:
-    Type: String
   PatientDatabaseSecretArn:
     Type: String
   DoctorDatabaseSecretArn:
@@ -96,7 +94,6 @@ Resources:
           ADMIN_SUPABASE_URL: !Ref AdminSupabaseUrl
           ADMIN_SUPABASE_PUBLISHABLE_KEY: !Ref AdminSupabasePublishableKey
           ADMIN_DATABASE_SECRET_ARN: !Ref AdminDatabaseSecretArn
-          ADMIN_KMS_KEY_ARN: !Ref AdminKmsKeyArn
           ALLOWED_ORIGINS: !Ref AllowedOrigins
       Policies:
         - Statement:
@@ -108,7 +105,6 @@ Resources:
               Resource:
                 - !Ref PatientKmsKeyArn
                 - !Ref DoctorKmsKeyArn
-                - !Ref AdminKmsKeyArn
             - Sid: ReadOnlyRestrictedDatabaseConnections
               Effect: Allow
               Action:
