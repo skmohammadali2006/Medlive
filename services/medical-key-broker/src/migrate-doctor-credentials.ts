@@ -48,7 +48,7 @@ function extensionMime(path: string): SourceFile["mimeType"] | null {
 }
 
 function normalizeMime(value: string | null | undefined, path: string): SourceFile["mimeType"] {
-  const mime = (value ?? "").split(";")[0].trim().toLowerCase();
+  const mime = (value ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
   const fromPath = extensionMime(path);
   const accepted = ["application/pdf", "image/png", "image/jpeg"].includes(mime)
     ? mime as SourceFile["mimeType"]
