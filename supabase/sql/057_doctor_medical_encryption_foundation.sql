@@ -1,0 +1,222 @@
+-- Apply ONLY to the Medlive Doctor Supabase project.
+-- Staged envelope-encryption and access-audit foundation. Existing clinical
+-- text remains readable until the versioned client and KMS broker are live.
+
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'medlive_key_broker') then
+    create role medlive_key_broker
+      nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
+  end if;
+end;
+$$;
+
+create table if not exists public.medical_encryption_envelopes (
+  id uuid primary key default gen_random_uuid(),
+  resource_type text not null check (resource_type in (
+    'patient_health_vault_record',
+    'clinical_note',
+    'prescription',
+    'prescription_pdf',
+    'consultation_message',
+    'transcript_segment',
+    'transcript_summary'
+  )),
+  resource_id uuid not null,
+  consultation_id uuid not null references public.consultation_requests(id) on delete cascade,
+  patient_id uuid not null,
+  doctor_id uuid not null,
+  envelope_version smallint not null default 1 check (envelope_version = 1),
+  algorithm text not null default 'AES-256-GCM' check (algorithm = 'AES-256-GCM'),
+  kms_key_id text not null check (char_length(kms_key_id) between 1 and 512),
+  wrapped_dek_b64 text not null check (char_length(wrapped_dek_b64) between 1 and 8192),
+  nonce_b64 text not null check (char_length(nonce_b64) between 16 and 64),
+  ciphertext_b64 text,
+  storage_path text,
+  ciphertext_sha256 text check (ciphertext_sha256 is null or ciphertext_sha256 ~ '^[a-f0-9]{64}$'),
+  content_type text,
+  is_current boolean not null default true,
+  created_by uuid not null,
+  created_at timestamptz not null default now(),
+  check (
+    (ciphertext_b64 is not null and storage_path is null)
+    or (ciphertext_b64 is null and storage_path is not null)
+  )
+);
+
+create unique index if not exists medical_encryption_envelopes_current_uidx
+  on public.medical_encryption_envelopes(resource_type, resource_id)
+  where is_current;
+create index if not exists medical_encryption_envelopes_consultation_idx
+  on public.medical_encryption_envelopes(consultation_id, created_at desc);
+
+alter table public.medical_encryption_envelopes enable row level security;
+revoke all on public.medical_encryption_envelopes from public, anon, authenticated, service_role;
+grant select, insert, update on public.medical_encryption_envelopes to medlive_key_broker;
+
+drop policy if exists medlive_key_broker_envelopes_select on public.medical_encryption_envelopes;
+create policy medlive_key_broker_envelopes_select
+  on public.medical_encryption_envelopes for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_envelopes_insert on public.medical_encryption_envelopes;
+create policy medlive_key_broker_envelopes_insert
+  on public.medical_encryption_envelopes for insert to medlive_key_broker
+  with check (created_by is not null and doctor_id is not null and patient_id is not null);
+drop policy if exists medlive_key_broker_envelopes_update on public.medical_encryption_envelopes;
+create policy medlive_key_broker_envelopes_update
+  on public.medical_encryption_envelopes for update to medlive_key_broker
+  using (true) with check (true);
+
+create table if not exists public.medical_data_access_audit (
+  id uuid primary key default gen_random_uuid(),
+  actor_id uuid not null,
+  actor_role text not null check (actor_role in ('patient','doctor','admin','system')),
+  action text not null check (action in (
+    'data_key_generate','envelope_register','data_key_unwrap',
+    'ciphertext_read','migration_verify','access_denied','key_rotation'
+  )),
+  resource_type text not null,
+  resource_id uuid,
+  consultation_id uuid,
+  purpose text not null check (char_length(btrim(purpose)) between 5 and 500),
+  approval_id uuid,
+  request_id text,
+  outcome text not null check (outcome in ('success','denied','failed')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists medical_data_access_audit_created_idx
+  on public.medical_data_access_audit(created_at desc);
+create index if not exists medical_data_access_audit_resource_idx
+  on public.medical_data_access_audit(resource_type, resource_id, created_at desc);
+
+alter table public.medical_data_access_audit enable row level security;
+revoke all on public.medical_data_access_audit from public, anon, authenticated, service_role;
+grant insert on public.medical_data_access_audit to medlive_key_broker;
+
+drop policy if exists medlive_key_broker_audit_insert on public.medical_data_access_audit;
+create policy medlive_key_broker_audit_insert
+  on public.medical_data_access_audit for insert to medlive_key_broker
+  with check (true);
+
+create or replace function public.prevent_medical_data_audit_mutation()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  raise exception 'medical_data_access_audit is append-only';
+end;
+$$;
+
+drop trigger if exists medical_data_access_audit_immutable on public.medical_data_access_audit;
+create trigger medical_data_access_audit_immutable
+  before update or delete on public.medical_data_access_audit
+  for each row execute function public.prevent_medical_data_audit_mutation();
+
+-- Used by the independent key broker after it verifies the token with the
+-- originating Supabase Auth server. Doctors only get patient vault data during
+-- their exact connected consultation. Patients retain access to their own data.
+create or replace function public.medlive_authorize_medical_access(
+  p_actor_id uuid,
+  p_actor_role text,
+  p_resource_type text,
+  p_resource_id uuid,
+  p_consultation_id uuid,
+  p_operation text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_consultation public.consultation_requests%rowtype;
+begin
+  if p_actor_id is null
+     or p_actor_role not in ('patient','doctor')
+     or p_operation not in ('encrypt','decrypt')
+     or p_resource_id is null
+     or p_consultation_id is null then
+    return false;
+  end if;
+
+  select * into v_consultation
+  from public.consultation_requests r
+  where r.id = p_consultation_id;
+
+  if not found then
+    return false;
+  end if;
+
+  if p_actor_role = 'patient' and v_consultation.patient_id <> p_actor_id then
+    return false;
+  end if;
+  if p_actor_role = 'doctor' and v_consultation.doctor_id <> p_actor_id then
+    return false;
+  end if;
+
+  if p_resource_type = 'patient_health_vault_record' then
+    if not exists (
+      select 1 from public.patient_health_vault_index v
+      where v.id = p_resource_id and v.patient_id = v_consultation.patient_id
+    ) then
+      return false;
+    end if;
+    if p_actor_role = 'doctor' then
+      return exists (
+        select 1 from public.audio_call_sessions s
+        where s.consultation_id = p_consultation_id
+          and s.doctor_id = p_actor_id
+          and s.patient_id = v_consultation.patient_id
+          and s.status = 'connected'
+          and s.started_at is not null
+          and s.ended_at is null
+      );
+    end if;
+    return true;
+  elsif p_resource_type = 'clinical_note' then
+    return exists (
+      select 1 from public.clinical_notes n
+      where n.id = p_resource_id
+        and n.consultation_id = p_consultation_id
+        and (
+          (p_actor_role = 'doctor' and n.doctor_id = p_actor_id)
+          or (p_actor_role = 'patient' and n.approved_at is not null)
+        )
+    );
+  elsif p_resource_type in ('prescription','prescription_pdf') then
+    return exists (
+      select 1 from public.prescriptions p
+      where p.id = p_resource_id
+        and p.consultation_id = p_consultation_id
+        and (
+          (p_actor_role = 'doctor' and p.doctor_id = p_actor_id)
+          or (p_actor_role = 'patient' and p.status = 'signed')
+        )
+    );
+  elsif p_resource_type in ('consultation_message') then
+    return exists (
+      select 1 from public.consultation_messages m
+      where m.id = p_resource_id and m.consultation_id = p_consultation_id
+    );
+  elsif p_resource_type = 'transcript_segment' then
+    return exists (
+      select 1 from public.consultation_transcript_segments t
+      where t.id = p_resource_id and t.consultation_id = p_consultation_id
+    );
+  elsif p_resource_type = 'transcript_summary' then
+    return p_resource_id = p_consultation_id and exists (
+      select 1 from public.consultation_transcript_summaries s
+      where s.consultation_id = p_consultation_id
+    );
+  end if;
+
+  return false;
+end;
+$$;
+
+revoke all on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) from public, anon, authenticated;
+grant execute on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) to medlive_key_broker;
+
+notify pgrst, 'reload schema';
