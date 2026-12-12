@@ -3156,39 +3156,48 @@ impl SupabaseClient {
                     "consultation_id": consultation_id.trim(),
                     "purpose": "consultation",
                 });
-                let (unwrapped_session, mut key_envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                match self.call_key_broker::<BrokerUnwrappedDataKey>(
                     &current_session,
                     "/v1/data-keys/unwrap",
                     scope,
-                ).await?;
-                if key_envelope.algorithm != "AES-256-GCM" || key_envelope.envelope_version != 1 {
-                    return Err(SupabaseError::InvalidResponse);
+                ).await {
+                    Ok((unwrapped_session, mut key_envelope)) => {
+                        if key_envelope.algorithm != "AES-256-GCM" || key_envelope.envelope_version != 1 {
+                            return Err(SupabaseError::InvalidResponse);
+                        }
+                        let ciphertext_b64 = key_envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                        let data_key = Self::decode_data_key(&key_envelope.plaintext_key_b64)?;
+                        key_envelope.plaintext_key_b64.zeroize();
+                        let encrypted = EncryptedEnvelope {
+                            version: key_envelope.envelope_version,
+                            algorithm: key_envelope.algorithm,
+                            nonce: key_envelope.nonce_b64,
+                            ciphertext: ciphertext_b64.to_string(),
+                        };
+                        let aad = resource_aad("doctor", "transcript_summary", consultation_id.trim());
+                        let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+                            .map_err(|_| SupabaseError::Api("The transcript summary could not be authenticated or decrypted.".into()))?;
+                        let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+                        summary_row.chief_complaint = clear.get("chief_complaint").and_then(Value::as_str).map(str::to_string);
+                        summary_row.summary_text = clear.get("summary_text").and_then(Value::as_str)
+                            .unwrap_or_default().to_string();
+                        summary_row.key_points = clear.get("key_points").and_then(Value::as_array)
+                            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                            .unwrap_or_default();
+                        summary_row.languages_used = clear.get("languages_used").and_then(Value::as_array)
+                            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                            .unwrap_or_default();
+                        summary_row.segment_count = clear.get("segment_count").and_then(Value::as_i64)
+                            .unwrap_or(summary_row.segment_count);
+                        current_session = unwrapped_session;
+                    }
+                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                        // A marker-only summary can be left by a failed first-time registration.
+                        // It has no clinical content and must not break the transcript screen.
+                        summary = None;
+                    }
+                    Err(error) => return Err(error),
                 }
-                let ciphertext_b64 = key_envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                let data_key = Self::decode_data_key(&key_envelope.plaintext_key_b64)?;
-                key_envelope.plaintext_key_b64.zeroize();
-                let encrypted = EncryptedEnvelope {
-                    version: key_envelope.envelope_version,
-                    algorithm: key_envelope.algorithm,
-                    nonce: key_envelope.nonce_b64,
-                    ciphertext: ciphertext_b64.to_string(),
-                };
-                let aad = resource_aad("doctor", "transcript_summary", consultation_id.trim());
-                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                    .map_err(|_| SupabaseError::Api("The transcript summary could not be authenticated or decrypted.".into()))?;
-                let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-                summary_row.chief_complaint = clear.get("chief_complaint").and_then(Value::as_str).map(str::to_string);
-                summary_row.summary_text = clear.get("summary_text").and_then(Value::as_str)
-                    .unwrap_or_default().to_string();
-                summary_row.key_points = clear.get("key_points").and_then(Value::as_array)
-                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                summary_row.languages_used = clear.get("languages_used").and_then(Value::as_array)
-                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                summary_row.segment_count = clear.get("segment_count").and_then(Value::as_i64)
-                    .unwrap_or(summary_row.segment_count);
-                current_session = unwrapped_session;
             }
         }
 
@@ -4168,11 +4177,21 @@ impl SupabaseClient {
                     "consultation_id": consultation_id.trim(),
                     "purpose": "consultation",
                 });
-                let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
                     &current_session,
                     "/v1/data-keys/unwrap",
                     scope,
-                ).await?;
+                ).await {
+                    Ok(value) => value,
+                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                        // Do not fail the whole history page for a marker-only row
+                        // left behind when envelope registration did not complete.
+                        row.user_prompt.clear();
+                        row.ai_response.clear();
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
                     return Err(SupabaseError::InvalidResponse);
                 }
@@ -4981,6 +5000,7 @@ impl SupabaseClient {
                 current_session = unwrapped_session;
             }
         }
+        rows.retain(|row| !row.user_prompt.is_empty() && !row.ai_response.is_empty());
         Ok((current_session, rows))
     }
 
