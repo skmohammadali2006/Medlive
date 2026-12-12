@@ -1186,6 +1186,9 @@ Deno.serve(async (req: Request) => {
       if ((credentialEncrypted || metadataEncrypted) && participant.role !== "doctor") {
         return response(403, { error: "Doctor account required." });
       }
+      if (credentialEncrypted !== metadataEncrypted) {
+        return response(400, { error: "Doctor credential files and metadata must both use the protected upload path." });
+      }
       if (
         Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
         ["patient_record", "consultation_attachment"].includes(String(kind)) &&
@@ -1283,6 +1286,9 @@ Deno.serve(async (req: Request) => {
       }
       if ((credentialEncrypted || metadataEncrypted) && participant.role !== "doctor") {
         return response(403, { error: "Doctor account required." });
+      }
+      if (credentialEncrypted !== metadataEncrypted) {
+        return response(400, { error: "Doctor credential files and metadata must both use the protected upload path." });
       }
       if (!key || !(mime in MIME_LIMITS)) return response(400, { error: "Invalid upload metadata." });
 
