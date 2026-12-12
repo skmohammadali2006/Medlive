@@ -143,7 +143,6 @@ patientRoutes.get("/:id", async (c) => {
   const prescriptions: unknown[] = [];
 
   const [
-    authUser,
     profiles,
     consultations,
     walletRows,
@@ -159,7 +158,6 @@ patientRoutes.get("/:id", async (c) => {
     restrictions,
     auditLogs,
   ] = await Promise.all([
-    patient.getAuthUser(patientId).catch(() => null),
     patient.select("patient_profiles", {
       id: pidEq,
       select: "id,preferred_language,profile_encrypted,created_at",
@@ -184,7 +182,7 @@ patientRoutes.get("/:id", async (c) => {
     }).catch(() => []),
     patient.select("support_requests", {
       user_id: pidEq,
-      select: "id,category,subject,status,created_at",
+      select: "id,category,status,created_at",
       order: "created_at.desc",
       limit: "100",
     }).catch(() => []),
@@ -203,7 +201,6 @@ patientRoutes.get("/:id", async (c) => {
   ]);
 
   return c.json({
-    authUser,
     profile: profiles[0]
       ? {
           ...(profiles[0] as Record<string, unknown>),
