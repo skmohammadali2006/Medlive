@@ -979,6 +979,8 @@ pub struct PatientVaultRecordForDoctor {
     pub download_url: Option<String>,
     #[serde(default)]
     pub metadata_encrypted: bool,
+    #[serde(default)]
+    pub file_encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Default, Deserialize)]
