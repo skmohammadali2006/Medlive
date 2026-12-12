@@ -1944,7 +1944,7 @@ impl SupabaseClient {
             "consultation_id": consultation_id.trim(),
             "purpose": "patient_vault_view",
         });
-        let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+        let (unwrapped_session, envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
             &valid_session,
             "/v1/data-keys/unwrap",
             scope,
@@ -2017,13 +2017,6 @@ impl SupabaseClient {
         // patient_health_records by the R2 completion endpoint.
         let record_id = uuid::Uuid::new_v4().to_string();
         let patient_id = session.user.id.clone();
-        // Until the separate AWS key broker is provisioned, existing legacy
-        // Health Vault files remain available. New uploads are blocked rather
-        // than silently reverting to plaintext.
-        if self.key_broker_url.is_none() {
-            return Ok((valid_session, result.download_url));
-        }
-
         let scope = json!({
             "project": "patient",
             "auth_project": "patient",
@@ -2151,6 +2144,12 @@ impl SupabaseClient {
             doctor_publishable_key,
             json!({"action": "download-url", "kind": "patient_record", "id": valid_id}),
         ).await?;
+
+        // Keep legacy patient records readable until the broker is provisioned.
+        // New uploads still fail closed when the encryption broker is missing.
+        if self.key_broker_url.is_none() {
+            return Ok((valid_session, result.download_url));
+        }
 
         let scope = json!({
             "project": "patient",
