@@ -386,6 +386,7 @@ async function generateDataKey(input: ReturnType<typeof validateRequest>) {
   const wrapped = Buffer.from(result.CiphertextBlob);
   const responseKey = plaintext.toString("base64");
   plaintext.fill(0);
+  result.Plaintext.fill(0);
   return { responseKey, wrapped };
 }
 
@@ -403,6 +404,7 @@ async function unwrapDataKey(
   const plaintext = Buffer.from(result.Plaintext);
   const encoded = plaintext.toString("base64");
   plaintext.fill(0);
+  result.Plaintext.fill(0);
   return encoded;
 }
 
@@ -418,7 +420,7 @@ async function verifyWrappedDataKey(
   if (!result.Plaintext || result.Plaintext.length !== 32) {
     throw new HttpError(400, "The wrapped data key is invalid for this resource.");
   }
-  Buffer.from(result.Plaintext).fill(0);
+  result.Plaintext.fill(0);
 }
 
 interface EnvelopeRow {
