@@ -160,7 +160,7 @@ returns uuid
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_grant_id uuid;
 begin
@@ -211,7 +211,7 @@ begin
 
   return v_grant_id;
 end;
-$;
+$$;
 
 revoke all on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid) from public, anon, authenticated;
 grant execute on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid) to medlive_key_broker;
