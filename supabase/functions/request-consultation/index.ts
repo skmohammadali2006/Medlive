@@ -447,13 +447,19 @@ Deno.serve(async (req: Request) => {
   }
 
   const profileResponse = await fetch(
-    `${MEDLIVE_URL}/rest/v1/patient_profiles?select=full_name,locality,phone&id=eq.${encodeURIComponent(user.id)}`,
+    `${MEDLIVE_URL}/rest/v1/patient_profiles?select=id,profile_encrypted,full_name,locality&id=eq.${encodeURIComponent(user.id)}`,
     { headers: { apikey: MEDLIVE_PUBLISHABLE_KEY, Authorization: `Bearer ${accessToken}` } },
   );
   if (!profileResponse.ok) return reply(403, { error: "Complete your patient profile before requesting a consultation." });
   const profiles = await profileResponse.json();
   const profile = profiles?.[0];
-  if (!profile?.full_name) return reply(403, { error: "Complete your patient profile before requesting a consultation." });
+  if (!profile?.id || (!profile.profile_encrypted && !profile.full_name)) {
+    return reply(403, { error: "Complete your patient profile before requesting a consultation." });
+  }
+  // Never copy encrypted-profile placeholders or demographic fields into a
+  // second clinical table. Dispatch can use GPS and specialty without them.
+  const patientDisplayName = profile.profile_encrypted === true ? "Patient" : profile.full_name;
+  const patientLocality = profile.profile_encrypted === true ? null : profile.locality ?? null;
 
   const rawRequestType = typeof input.request_type === "string"
     ? input.request_type.trim().toLowerCase()
@@ -529,9 +535,9 @@ Deno.serve(async (req: Request) => {
     headers: adminHeaders(serviceRoleKey),
     body: JSON.stringify({
       p_patient_id: user.id,
-      p_patient_display_name: profile.full_name,
+      p_patient_display_name: patientDisplayName,
       p_specialty: specialty || null,
-      p_patient_locality: profile.locality ?? null,
+      p_patient_locality: patientLocality,
       p_request_type: requestType,
       p_symptoms_summary: symptoms || null,
       p_patient_latitude: latitude,
@@ -588,7 +594,7 @@ Deno.serve(async (req: Request) => {
           event_stage: "request_created",
           latitude,
           longitude,
-          locality: profile.locality ?? null,
+          locality: patientLocality,
           captured_at: nowIso,
         }),
       }).catch(() => undefined),
