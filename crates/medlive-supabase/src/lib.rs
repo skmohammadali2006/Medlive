@@ -1765,7 +1765,7 @@ impl SupabaseClient {
         if !status.is_success() {
             return Err(SupabaseError::Api("The private medical document could not be downloaded.".into()));
         }
-        if response.content_length().is_some_and(|size| size as usize > max_bytes) {
+        if response.content_length().is_some_and(|size| size > max_bytes as u64) {
             return Err(SupabaseError::Api("The encrypted medical document is larger than expected.".into()));
         }
         let bytes = response.bytes().await.map_err(|_| SupabaseError::Network)?;
@@ -1944,7 +1944,7 @@ impl SupabaseClient {
             "consultation_id": consultation_id.trim(),
             "purpose": "patient_vault_view",
         });
-        let (unwrapped_session, envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+        let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
             &valid_session,
             "/v1/data-keys/unwrap",
             scope,
@@ -2183,6 +2183,7 @@ impl SupabaseClient {
             }
         }
         let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        envelope.plaintext_key_b64.zeroize();
         let envelope_for_decrypt = EncryptedEnvelope {
             version: 1,
             algorithm: envelope.algorithm,
