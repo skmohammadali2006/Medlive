@@ -13,6 +13,8 @@ $;
 
 grant usage on schema public to medlive_key_broker;
 
+grant usage on schema public to medlive_key_broker;
+
 create table if not exists public.medical_encryption_envelopes (
   id uuid primary key default gen_random_uuid(),
   resource_type text not null check (resource_type in (
@@ -54,7 +56,8 @@ create index if not exists medical_encryption_envelopes_consultation_idx
 
 alter table public.medical_encryption_envelopes enable row level security;
 revoke all on public.medical_encryption_envelopes from public, anon, authenticated, service_role;
-grant select, insert, update on public.medical_encryption_envelopes to medlive_key_broker;
+grant select, insert on public.medical_encryption_envelopes to medlive_key_broker;
+grant update (is_current) on public.medical_encryption_envelopes to medlive_key_broker;
 
 drop policy if exists medlive_key_broker_envelopes_select on public.medical_encryption_envelopes;
 create policy medlive_key_broker_envelopes_select
