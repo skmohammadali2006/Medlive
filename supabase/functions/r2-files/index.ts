@@ -134,14 +134,20 @@ async function getPatientPrescriptionProfile(patientId: string) {
   if (!key) return null;
   const url = new URL(`${PATIENT_URL}/rest/v1/patient_profiles`);
   url.searchParams.set("id", `eq.${patientId}`);
-  url.searchParams.set("select", "id,full_name,phone,date_of_birth,locality");
+  url.searchParams.set("select", "id,full_name,phone,date_of_birth,locality,profile_encrypted");
   url.searchParams.set("limit", "1");
   const result = await fetch(url, {
     headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: "application/json" },
   }).catch(() => null);
   if (!result?.ok) return null;
   const rows = await result.json().catch(() => []);
-  return Array.isArray(rows) ? rows[0] ?? null : null;
+  if (!Array.isArray(rows)) return null;
+  const profile = rows[0] ?? null;
+  // Do not mistake encrypted-profile markers for actual identity details.
+  // Prescription PDFs omit demographics until a doctor-scoped decrypt path is
+  // available for this server-side document-generation workflow.
+  if (profile?.profile_encrypted === true) return null;
+  return profile;
 }
 
 async function syncPatientVaultIndexRow(record: {
