@@ -234,7 +234,11 @@ async function migrateOne(
     encrypted?.ciphertext.fill(0);
     encrypted?.nonce.fill(0);
     if (objectUploaded && newObjectKey) {
-      await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: newObjectKey })).catch(() => undefined);
+      try {
+        await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: newObjectKey }));
+      } catch {
+        throw new Error("Migration did not commit and the staged ciphertext object could not be cleaned up. Inspect the R2 orphan inventory before retrying.");
+      }
     }
   }
 }
@@ -349,7 +353,6 @@ async function main(): Promise<void> {
     project: "doctor",
     mode: apply ? "apply" : "dry_run",
     limit,
-    after_id: afterId,
     candidates,
     validated,
     invalid,
