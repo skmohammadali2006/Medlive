@@ -9,7 +9,7 @@ begin
       nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
   end if;
 end;
-$;
+$$;
 grant usage on schema public to medlive_key_broker;
 
 -- Existing broad clinical read permission now requires two-person approval.
