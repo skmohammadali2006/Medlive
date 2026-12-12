@@ -199,6 +199,9 @@ begin
     from public.doctor_profiles p
     where p.id = v_request.doctor_id;
 
+    delete from public.consultation_match_locations
+    where consultation_id = v_request.id;
+
     return query select
       v_request.id,
       v_request.doctor_id,
