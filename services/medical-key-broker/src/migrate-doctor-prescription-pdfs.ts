@@ -17,6 +17,7 @@ interface PrescriptionPdfRow {
   status: string;
   pdf_storage_path: string;
   pdf_sha256: string | null;
+  pdf_encrypted: boolean;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -142,7 +143,7 @@ async function readCurrentForUpdate(
   id: string,
 ): Promise<PrescriptionPdfRow | null> {
   const result = await client.query<PrescriptionPdfRow>(
-    "select id::text,consultation_id::text,patient_id::text,doctor_id::text,status,pdf_storage_path,pdf_sha256 " +
+    "select id::text,consultation_id::text,patient_id::text,doctor_id::text,status,pdf_storage_path,pdf_sha256,pdf_encrypted " +
     "from public.prescriptions where id=$1::uuid for update",
     [id],
   );
@@ -175,7 +176,8 @@ async function migrateOne(
       row.consultation_id !== candidate.consultation_id ||
       row.patient_id !== candidate.patient_id ||
       row.doctor_id !== candidate.doctor_id ||
-      row.pdf_storage_path !== candidate.pdf_storage_path
+      row.pdf_storage_path !== candidate.pdf_storage_path ||
+      row.pdf_encrypted !== false
     ) {
       await client.query("rollback");
       return "changed";
@@ -247,7 +249,7 @@ async function migrateOne(
       ],
     );
     const updated = await client.query(
-      "update public.prescriptions set pdf_storage_path=$2,pdf_sha256=$3 " +
+      "update public.prescriptions set pdf_storage_path=$2,pdf_sha256=$3,pdf_encrypted=true " +
       "where id=$1::uuid and status='signed' and pdf_storage_path=$4",
       [row.id, objectKey, encrypted.digest, row.pdf_storage_path],
     );
@@ -342,9 +344,9 @@ async function main(): Promise<void> {
   try {
     const result = await pool.query<PrescriptionPdfRow>(
       "select p.id::text,p.consultation_id::text,p.patient_id::text,p.doctor_id::text," +
-      "p.status,p.pdf_storage_path,p.pdf_sha256 " +
+      "p.status,p.pdf_storage_path,p.pdf_sha256,p.pdf_encrypted " +
       "from public.prescriptions p " +
-      "where p.status='signed' and p.pdf_storage_path is not null " +
+      "where p.status='signed' and p.pdf_storage_path is not null and p.pdf_encrypted=false " +
       "and ($1::uuid is null or p.id>$1::uuid) " +
       "and not exists (select 1 from public.medical_encryption_envelopes e " +
       "where e.resource_type='prescription_pdf' and e.resource_id=p.id " +
