@@ -1024,19 +1024,12 @@ commsRoutes.get("/lookup-users", async (c) => {
     verification_status?: string;
   }>(isDoctor ? "doctor_profiles" : "patient_profiles", query);
 
-  const candidates = await Promise.all(profiles.map(async (profile) => {
-    const auth = await client.getAuthUser(profile.id);
-    return {
-      id: profile.id,
-      full_name: isDoctor ? profile.full_name ?? null : "Patient",
-      email: auth?.email ?? null,
-      phone: null,
-      ...(isDoctor ? { verification_status: profile.verification_status ?? null } : {}),
-    };
+  const candidates = profiles.map((profile) => ({
+    id: profile.id,
+    full_name: isDoctor ? profile.full_name ?? null : "Patient",
+    ...(isDoctor ? { verification_status: profile.verification_status ?? null } : {}),
   }));
-  const filtered = q.includes("@")
-    ? candidates.filter((user) => (user.email ?? "").toLowerCase().includes(q.toLowerCase()))
-    : candidates;
+  const filtered = candidates;
   return c.json({ users: filtered.slice(0, 20) });
 });
 
