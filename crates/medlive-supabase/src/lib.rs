@@ -1351,7 +1351,7 @@ impl SupabaseClient {
             "The request could not be completed. Check your details and try again."
         };
 
-        SupabaseError::Api(format!("{safe_message} (code {status})"))
+        SupabaseError::Api(safe_message.to_string())
     }
 
     fn session_from_raw(raw: RawSession) -> AuthSession {
