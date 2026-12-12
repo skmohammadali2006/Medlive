@@ -19,10 +19,11 @@ The KMS keys are separate for Patient and Doctor projects. Keep staging and prod
 For validation, apply these migrations only to temporary Supabase development branches. Do not apply them to the live projects at this stage.
 
 1. Ensure `supabase/sql/047_patient_vault_mirror.sql` has been applied to the Doctor project. It creates the metadata mirror used by active-consultation authorisation. It is safe to rerun because the migration uses idempotent table and column creation.
-2. Apply `supabase/sql/057_patient_medical_encryption_foundation.sql` to the Patient project.
-3. Apply `supabase/sql/057_doctor_medical_encryption_foundation.sql` to the Doctor project.
-4. Apply `supabase/admin-sql/006_admin_medical_break_glass.sql` to the Admin Control Plane project.
-5. After the foundation migrations, apply `supabase/sql/058_patient_medical_encryption_migration_status.sql` to the Patient project and `supabase/sql/058_doctor_medical_encryption_migration_status.sql` to the Doctor project.
+2. Ensure `supabase/sql/048_live_location_call_logging.sql` has been applied to the Doctor project. The Doctor encryption migration adds legacy markers to its location tables and requires this schema.
+3. Apply `supabase/sql/057_patient_medical_encryption_foundation.sql` to the Patient project.
+4. Apply `supabase/sql/057_doctor_medical_encryption_foundation.sql` to the Doctor project.
+5. Apply `supabase/admin-sql/006_admin_medical_break_glass.sql` to the Admin Control Plane project.
+6. After the foundation migrations, apply `supabase/sql/058_patient_medical_encryption_migration_status.sql` to the Patient project and `supabase/sql/058_doctor_medical_encryption_migration_status.sql` to the Doctor project.
 
 After both status migrations, run this read-only aggregate check in each project:
 
@@ -31,7 +32,7 @@ select * from public.medlive_medical_encryption_migration_status()
 order by resource_type;
 ```
 
-It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records only.
+It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records, credentials, signatures, consultation GPS logs, request-level live coordinates, and audio-call start coordinates. Signature and location rows remain counted as legacy until their dedicated encryption flows are implemented.
 These are inventory counts, not proof that each encrypted object can be decrypted. A production migration must additionally fetch each ciphertext, verify its SHA-256 digest, decrypt it with the wrapped DEK, validate the original file or JSON payload, and record the verification result before any legacy plaintext is removed.
 
 ### Record-by-record verifier
@@ -264,7 +265,7 @@ This pull request contains source-level integrations for:
 - Prescription PDFs encrypted separately before private R2 storage. The PDF has its own envelope and ciphertext checksum. Patient and Doctor download paths unwrap and decrypt locally after authorisation.
 - Admin exact-resource access requests, two-person approval, ten-minute grants, one-time fresh-MFA challenges, audit events, grant revocation, and browser-side decryption of approved structured resources, including Patient profile, Health Vault metadata, CareCore logs, consultation symptoms/messages, SOAP notes, prescriptions, and transcript content.
 
-The following remain plaintext or are not fully converted: sensitive live location/session metadata, legacy Doctor credential files, legacy consultation display-name/locality fields, and other legacy database/R2 records that have not been migrated. Admin exact-resource review supports Doctor private profile and credential metadata, but Admin binary medical-file viewing/decryption is not implemented. The Admin UI does not yet decrypt binary assets such as Health Vault PDFs/images, consultation attachments, or prescription PDFs. New Admin access requests for those binary assets and legacy index aliases are disabled until a scoped browser-side viewer is implemented. Existing plaintext database rows and legacy R2 objects remain in the migration backlog.
+The following remain plaintext or are not fully converted: Doctor signature images, consultation GPS logs and live/session location snapshots, legacy Doctor credential files, legacy consultation display-name/locality fields, and other legacy database/R2 records that have not been migrated. These GPS and signature categories are now included in the Doctor migration inventory and keep the verifier in a non-clean state until encrypted. Admin exact-resource review supports Doctor private profile and credential metadata, but Admin binary medical-file viewing/decryption is not implemented. The Admin UI does not yet decrypt binary assets such as Health Vault PDFs/images, consultation attachments, or prescription PDFs. New Admin access requests for those binary assets and legacy index aliases are disabled until a scoped browser-side viewer is implemented. Existing plaintext database rows and legacy R2 objects remain in the migration backlog.
 
 No KMS key, AWS Lambda, Secrets Manager value or database broker-role password has been provisioned from this change. No SQL migration has been applied to any Supabase project. No production Cloudflare Worker or R2 setting has been changed. Existing plaintext database rows and legacy R2 objects have not been migrated. The migration-status SQL reports aggregate envelope-presence counts, including Health Vault metadata, but these counts are not proof of successful decryption. A separate per-record checksum, decrypt, and schema-validation job is required.
 
