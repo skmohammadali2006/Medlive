@@ -137,6 +137,12 @@ begin
   end if;
 
   if p_resource_type = 'patient_health_record' then
+    -- New uploads receive a data key before the R2 object and metadata row
+    -- exist. Encryption remains owner-only; decryption still requires a
+    -- persisted patient record row.
+    if p_operation = 'encrypt' then
+      return p_patient_id = p_actor_id;
+    end if;
     return exists (
       select 1 from public.patient_health_records r
       where r.id = p_resource_id and r.patient_id = p_actor_id
