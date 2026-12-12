@@ -613,13 +613,17 @@ fn App() -> Element {
             option_env!("MEDLIVE_SUPABASE_URL"),
             option_env!("MEDLIVE_SUPABASE_PUBLISHABLE_KEY"),
         ) {
-            (Some(url), Some(key)) => SupabaseClient::new(url, key),
+            (Some(url), Some(key)) => SupabaseClient::new_with_key_broker(
+                url, key, option_env!("MEDLIVE_KEY_BROKER_URL").unwrap_or(""),
+            ),
             _ => Err(SupabaseError::ConfigurationMissing),
         }
     });
     let doctor_directory_client = use_signal(|| {
         let (doctor_url, doctor_key) = doctor_endpoint_config();
-        SupabaseClient::new(&doctor_url, &doctor_key)
+        SupabaseClient::new_with_key_broker(
+            &doctor_url, &doctor_key, option_env!("MEDLIVE_KEY_BROKER_URL").unwrap_or(""),
+        )
     });
     let mut screen = use_signal(|| Screen::SignIn);
     let mut onboarding_open = use_signal(|| false);
