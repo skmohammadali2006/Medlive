@@ -259,6 +259,12 @@ function validateRequest(body: RequestBody) {
   if (!body.purpose || !ALLOWED_PURPOSES.has(body.purpose)) {
     throw new HttpError(400, "A supported purpose code is required. Do not include medical details in it.");
   }
+  if (
+    resourceType === "doctor_signature" &&
+    (project !== "doctor" || resourceId !== patientId || consultationId !== null || body.purpose !== "doctor_profile_management")
+  ) {
+    throw new HttpError(400, "Doctor signatures require the owner's profile-only encryption scope.");
+  }
   return {
     project,
     authProject,
