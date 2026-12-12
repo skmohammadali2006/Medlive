@@ -400,6 +400,7 @@ export function MedicalRecordsPage() {
     | "patient_profile"
     | "carecore_ai_log"
     | "patient_health_vault_record"
+    | "consultation_symptoms"
     | "clinical_note"
     | "prescription"
     | "prescription_pdf"
@@ -423,6 +424,7 @@ export function MedicalRecordsPage() {
 
   const doctorResource = [
     "patient_health_vault_record",
+    "consultation_symptoms",
     "clinical_note",
     "prescription",
     "prescription_pdf",
@@ -564,13 +566,14 @@ export function MedicalRecordsPage() {
       } else if (
         response.resource &&
         typeof response.resource === "object" &&
-        ["patient_profile", "carecore_ai_log", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
+        ["patient_profile", "carecore_ai_log", "consultation_symptoms", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
       ) {
         const resourceType = String(response.resource_type);
         const resource = response.resource as Record<string, unknown>;
         const encryptedFields: Record<string, string[]> = {
           patient_profile: ["full_name"],
           carecore_ai_log: ["user_prompt", "ai_response"],
+          consultation_symptoms: ["symptoms_summary"],
           prescription: ["diagnosis", "medicines", "instructions"],
           consultation_message: ["body"],
           transcript_segment: ["transcript_text", "english_translation"],
@@ -656,6 +659,7 @@ export function MedicalRecordsPage() {
               <option value="patient_profile">Patient personal profile</option>
               <option value="carecore_ai_log">CareCore AI interaction log</option>
               <option value="patient_health_vault_record">Doctor-side Health Vault index</option>
+              <option value="consultation_symptoms">Consultation symptoms</option>
               <option value="clinical_note">Clinical SOAP note</option>
               <option value="prescription">Prescription</option>
               <option value="prescription_pdf">Prescription PDF</option>
