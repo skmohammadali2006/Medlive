@@ -397,6 +397,7 @@ export function WalkEarnPage({ identity }: { identity: AdminIdentity }) {
 export function MedicalRecordsPage() {
   type ResourceType =
     | "doctor_profile"
+    | "doctor_credential_metadata"
     | "patient_health_vault_metadata"
     | "patient_profile"
     | "carecore_ai_log"
@@ -563,12 +564,13 @@ export function MedicalRecordsPage() {
       } else if (
         response.resource &&
         typeof response.resource === "object" &&
-        ["doctor_profile", "patient_health_vault_metadata", "patient_profile", "carecore_ai_log", "consultation_symptoms", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
+        ["doctor_profile", "doctor_credential_metadata", "patient_health_vault_metadata", "patient_profile", "carecore_ai_log", "consultation_symptoms", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
       ) {
         const resourceType = String(response.resource_type);
         const resource = response.resource as Record<string, unknown>;
         const encryptedFields: Record<string, string[]> = {
           doctor_profile: ["phone", "registration_number", "registration_council"],
+          doctor_credential_metadata: ["title", "credential_type"],
           patient_health_vault_metadata: ["title"],
           patient_profile: ["full_name"],
           carecore_ai_log: ["user_prompt", "ai_response"],
@@ -581,7 +583,9 @@ export function MedicalRecordsPage() {
         const markerFields = encryptedFields[resourceType] ?? [];
         const isMarkerOnly = ["patient_profile", "doctor_profile"].includes(resourceType)
           ? resource.profile_encrypted === true
-          : markerFields.some((key) => resource[key] === "[encrypted]");
+          : resourceType === "doctor_credential_metadata"
+            ? resource.metadata_encrypted === true
+            : markerFields.some((key) => resource[key] === "[encrypted]");
         if (isMarkerOnly) {
           const project = ["patient_health_vault_metadata", "patient_profile", "carecore_ai_log"].includes(resourceType) ? "patient" : "doctor";
           const envelope = await medicalKeyBrokerRequest<{
@@ -648,13 +652,14 @@ export function MedicalRecordsPage() {
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
           <label style={{ display: "grid", gap: 6 }}>
-            <span className="kpi-meta">{resourceType === "doctor_profile" ? "Doctor owner UUID" : "Patient UUID"}</span>
-            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder={resourceType === "doctor_profile" ? "Doctor UUID" : "Patient UUID"} />
+            <span className="kpi-meta">{["doctor_profile", "doctor_credential_metadata"].includes(resourceType) ? "Doctor owner UUID" : "Patient UUID"}</span>
+            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder={["doctor_profile", "doctor_credential_metadata"].includes(resourceType) ? "Doctor UUID" : "Patient UUID"} />
           </label>
           <label style={{ display: "grid", gap: 6 }}>
             <span className="kpi-meta">Medical resource type</span>
             <select className="input" value={resourceType} onChange={(e) => setResourceType(e.target.value as ResourceType)}>
               <option value="doctor_profile">Doctor private profile</option>
+              <option value="doctor_credential_metadata">Doctor credential metadata</option>
               <option value="patient_health_vault_metadata">Patient Health Vault metadata</option>
               <option value="patient_profile">Patient personal profile</option>
               <option value="carecore_ai_log">CareCore AI interaction log</option>
