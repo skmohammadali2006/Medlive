@@ -399,7 +399,7 @@ doctorRoutes.get("/", async (c) => {
   const onlineFilter = (c.req.query("online") ?? "all").trim();
 
   const query: Record<string, string> = {
-    select: "id,full_name,phone,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,created_at,updated_at",
+    select: "id,full_name,avatar_path,years_experience,verification_status,is_accepting_requests,max_concurrent_consultations,created_at,updated_at",
     order: "created_at.desc",
     limit: "150",
   };
@@ -408,14 +408,14 @@ doctorRoutes.get("/", async (c) => {
   }
   if (q.length >= 2) {
     const clean = q.replace(/[*(),]/g, "");
-    query.or = `(full_name.ilike.*${clean}*,registration_number.ilike.*${clean}*,registration_council.ilike.*${clean}*)`;
+    query.full_name = `ilike.*${clean}*`;
   }
 
   const [doctors, restrictions] = await Promise.all([
     ctx.clients.doctor
       .select<{ id: string; is_online: boolean }>("doctor_profiles", {
         ...query,
-        select: "id,full_name,phone,years_experience,registration_number,registration_council,verification_status,is_online:is_accepting_requests,max_concurrent_consultations,created_at,updated_at",
+        select: "id,full_name,avatar_path,years_experience,verification_status,is_online:is_accepting_requests,max_concurrent_consultations,created_at,updated_at",
       })
       ,
     ctx.clients.admin
