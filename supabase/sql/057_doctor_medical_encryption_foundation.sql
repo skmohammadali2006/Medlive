@@ -20,6 +20,7 @@ create table if not exists public.medical_encryption_envelopes (
     'prescription',
     'prescription_pdf',
     'consultation_message',
+    'consultation_attachment',
     'transcript_segment',
     'transcript_summary'
   )),
@@ -211,6 +212,19 @@ begin
       where m.id = p_resource_id
         and m.consultation_id = p_consultation_id
         and (p_operation = 'decrypt' or m.sender_id = p_actor_id)
+    );
+  elsif p_resource_type = 'consultation_attachment' then
+    if p_operation = 'encrypt' then
+      -- The attachment object is encrypted before its metadata row is created.
+      -- The consultation owner/doctor membership was checked above.
+      return v_consultation.status = 'in_progress';
+    end if;
+    return exists (
+      select 1 from public.consultation_messages m
+      where m.id = p_resource_id
+        and m.consultation_id = p_consultation_id
+        and m.storage_path is not null
+        and m.message_type in ('image','document')
     );
   elsif p_resource_type = 'transcript_segment' then
     return exists (
