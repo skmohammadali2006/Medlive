@@ -33,6 +33,7 @@ order by resource_type;
 ```
 
 It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records only.
+These are inventory counts, not proof that each encrypted object can be decrypted. A production migration must additionally fetch each ciphertext, verify its SHA-256 digest, decrypt it with the wrapped DEK, validate the original file or JSON payload, and record the verification result before any legacy plaintext is removed.
 
 Each migration creates a restricted `NOLOGIN` role named `medlive_key_broker`. In a secure SQL session for each Supabase project, assign a long random password and enable login:
 
