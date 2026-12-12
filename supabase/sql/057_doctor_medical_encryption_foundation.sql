@@ -39,6 +39,10 @@ drop policy if exists medlive_key_broker_doctor_signature_pointer on public.doct
 create policy medlive_key_broker_doctor_signature_pointer
   on public.doctor_profiles for select to medlive_key_broker
   using (true);
+drop policy if exists medlive_key_broker_doctor_profile_migration_update on public.doctor_profiles;
+create policy medlive_key_broker_doctor_profile_migration_update
+  on public.doctor_profiles for update to medlive_key_broker
+  using (true) with check (true);
 
 alter table public.doctor_credentials
   add column if not exists metadata_encrypted boolean not null default false,
@@ -83,6 +87,10 @@ drop policy if exists medlive_key_broker_doctor_credential_file on public.doctor
 create policy medlive_key_broker_doctor_credential_file
   on public.doctor_credentials for select to medlive_key_broker
   using (true);
+drop policy if exists medlive_key_broker_doctor_credential_migration_update on public.doctor_credentials;
+create policy medlive_key_broker_doctor_credential_migration_update
+  on public.doctor_credentials for update to medlive_key_broker
+  using (true) with check (true);
 
 alter table public.consultation_requests enable row level security;
 grant select (
@@ -97,6 +105,10 @@ drop policy if exists medlive_key_broker_consultation_location_state on public.c
 create policy medlive_key_broker_consultation_location_state
   on public.consultation_requests for select to medlive_key_broker
   using (true);
+drop policy if exists medlive_key_broker_consultation_location_state_update on public.consultation_requests;
+create policy medlive_key_broker_consultation_location_state_update
+  on public.consultation_requests for update to medlive_key_broker
+  using (true) with check (true);
 
 alter table public.audio_call_sessions enable row level security;
 grant select (
@@ -110,6 +122,10 @@ drop policy if exists medlive_key_broker_audio_call_location_state on public.aud
 create policy medlive_key_broker_audio_call_location_state
   on public.audio_call_sessions for select to medlive_key_broker
   using (true);
+drop policy if exists medlive_key_broker_audio_call_location_state_update on public.audio_call_sessions;
+create policy medlive_key_broker_audio_call_location_state_update
+  on public.audio_call_sessions for update to medlive_key_broker
+  using (true) with check (true);
 
 grant select (
   id, consultation_id, audio_call_session_id, participant_id, participant_role,
@@ -121,6 +137,10 @@ drop policy if exists medlive_key_broker_consultation_location_log on public.con
 create policy medlive_key_broker_consultation_location_log
   on public.consultation_location_logs for select to medlive_key_broker
   using (true);
+drop policy if exists medlive_key_broker_consultation_location_log_update on public.consultation_location_logs;
+create policy medlive_key_broker_consultation_location_log_update
+  on public.consultation_location_logs for update to medlive_key_broker
+  using (true) with check (true);
 
 -- Exact GPS is used only for the matching operation. The match table is RLS
 -- protected and service-role-only. Purge expired points on a schedule when
