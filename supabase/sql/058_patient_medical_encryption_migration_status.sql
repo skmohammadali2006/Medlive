@@ -36,6 +36,27 @@ as $$
   union all
 
   select
+    'patient_health_vault_metadata'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_health_vault_metadata'
+        and e.resource_id = r.id
+        and e.patient_id = r.patient_id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_health_vault_metadata'
+        and e.resource_id = r.id
+        and e.patient_id = r.patient_id
+        and e.is_current = true
+    ))::bigint
+  from public.patient_health_records r
+
+  union all
+
+  select
     'patient_profile'::text,
     count(*)::bigint,
     count(*) filter (where exists (
