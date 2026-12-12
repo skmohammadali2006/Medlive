@@ -21,6 +21,7 @@ on:
       - "apps/medlive-admin/**"
       - "supabase/admin-sql/**"
       - "supabase/sql/**"
+      - "supabase/functions/my-consultations/**"
       - "crates/medlive-supabase/**"
       - "apps/medlive/**"
       - ".github/workflows/admin-control-center.yml"
@@ -57,6 +58,14 @@ jobs:
 
       - name: Install Admin workspace dependencies
         run: pnpm install --no-frozen-lockfile
+
+      - name: Set up Deno for Patient consultation Edge Function
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Typecheck Patient consultation Edge Function
+        run: deno check supabase/functions/my-consultations/index.ts
 
       - name: Typecheck shared contract, Worker API & Admin Web UI
         run: |
