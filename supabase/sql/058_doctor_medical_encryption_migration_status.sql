@@ -325,7 +325,11 @@ as $$
 
   select
     'consultation_location'::text,
-    count(*)::bigint,
+    count(*) filter (where
+      l.latitude is not null or l.longitude is not null
+      or l.accuracy_meters is not null or l.locality is not null
+      or l.location_encrypted = true
+    )::bigint,
     count(*) filter (
       where l.location_encrypted = true
         and l.latitude is null
@@ -342,11 +346,18 @@ as $$
         )
     )::bigint,
     count(*) filter (
-      where l.location_encrypted = false
-        or l.latitude is not null
-        or l.longitude is not null
-        or l.locality is not null
-        or not exists (
+      where (
+        l.latitude is not null or l.longitude is not null
+        or l.accuracy_meters is not null or l.locality is not null
+        or l.location_encrypted = true
+      )
+      and not (
+        l.location_encrypted = true
+        and l.latitude is null
+        and l.longitude is null
+        and l.accuracy_meters is null
+        and l.locality is null
+        and exists (
           select 1 from public.medical_encryption_envelopes e
           where e.resource_type = 'consultation_location'
             and e.resource_id = l.id
@@ -355,6 +366,7 @@ as $$
             and e.consultation_id = l.consultation_id
             and e.is_current = true
         )
+      )
     )::bigint
   from public.consultation_location_logs l
   join public.consultation_requests r on r.id = l.consultation_id
