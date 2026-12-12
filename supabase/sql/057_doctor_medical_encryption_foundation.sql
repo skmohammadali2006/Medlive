@@ -48,6 +48,9 @@ alter table public.doctor_credentials
   add column if not exists metadata_encrypted boolean not null default false,
   add column if not exists file_encrypted boolean not null default false;
 
+alter table public.consultation_messages
+  add column if not exists attachment_encrypted boolean not null default false;
+
 -- 048_live_location_call_logging.sql must be applied before this staged migration.
 -- Location snapshots stay marked as legacy until their exact-resource encryption
 -- and retention path is deployed. The markers prevent a false clean inventory.
@@ -261,6 +264,37 @@ revoke insert (consultation_id, sender_id, message_type, body, storage_path)
 revoke update (message_type, body, storage_path)
   on table public.consultation_messages from public, anon, authenticated;
 grant select on public.consultation_messages to authenticated;
+
+-- Narrow read/update access for the restricted migration and key-broker role.
+grant select (
+  id, consultation_id, sender_id, message_type, body, storage_path,
+  attachment_encrypted, created_at
+) on public.consultation_messages to medlive_key_broker;
+grant update (body, storage_path, attachment_encrypted)
+  on public.consultation_messages to medlive_key_broker;
+drop policy if exists medlive_key_broker_consultation_messages_select on public.consultation_messages;
+create policy medlive_key_broker_consultation_messages_select
+  on public.consultation_messages for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_consultation_messages_update on public.consultation_messages;
+create policy medlive_key_broker_consultation_messages_update
+  on public.consultation_messages for update to medlive_key_broker
+  using (true) with check (true);
+
+-- The same restricted role can migrate signed prescription PDF object pointers.
+grant select (
+  id, consultation_id, doctor_id, patient_id, status, pdf_storage_path, pdf_sha256
+) on public.prescriptions to medlive_key_broker;
+grant update (pdf_storage_path, pdf_sha256)
+  on public.prescriptions to medlive_key_broker;
+drop policy if exists medlive_key_broker_prescriptions_select on public.prescriptions;
+create policy medlive_key_broker_prescriptions_select
+  on public.prescriptions for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_prescriptions_update on public.prescriptions;
+create policy medlive_key_broker_prescriptions_update
+  on public.prescriptions for update to medlive_key_broker
+  using (true) with check (true);
 
 -- Keep only operational/public Doctor profile fields directly writable.
 -- Phone and professional registration identifiers are stored in the private
@@ -755,6 +789,49 @@ begin
         metadata_encrypted = true
     where id = p_resource_id
       and doctor_id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'consultation_attachment' then
+    if p_consultation_id is null then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      join public.consultation_requests r on r.id = e.consultation_id
+      join public.consultation_messages m on m.id = e.resource_id
+      where e.resource_type = 'consultation_attachment'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.consultation_id = p_consultation_id
+        and (e.doctor_id is null or e.doctor_id = r.doctor_id)
+        and r.patient_id = p_patient_id
+        and m.id = p_resource_id
+        and m.consultation_id = p_consultation_id
+        and e.storage_path = 'consultations/' || p_consultation_id::text || '/attachments/' || p_resource_id::text || '/encrypted.bin'
+        and e.ciphertext_sha256 is not null
+        and e.content_type in ('application/pdf','image/png','image/jpeg')
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.consultation_messages m
+    set body = 'Secure attachment',
+        storage_path = e.storage_path,
+        attachment_encrypted = true
+    from public.medical_encryption_envelopes e
+    where m.id = p_resource_id
+      and m.consultation_id = p_consultation_id
+      and e.resource_type = 'consultation_attachment'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.consultation_id = p_consultation_id
+      and e.storage_path = 'consultations/' || p_consultation_id::text || '/attachments/' || p_resource_id::text || '/encrypted.bin'
+      and e.ciphertext_sha256 is not null
+      and e.content_type in ('application/pdf','image/png','image/jpeg')
+      and e.is_current = true;
     return found;
   end if;
 
