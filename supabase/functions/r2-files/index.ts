@@ -1361,7 +1361,13 @@ Deno.serve(async (req: Request) => {
         order: "signed_at.desc,created_at.desc",
         limit: "100",
       });
-      return response(200, { prescriptions: rows });
+      const prescriptions = Array.isArray(rows)
+        ? rows.map((row: Record<string, unknown>) => ({
+            ...row,
+            encrypted: row.diagnosis === "[encrypted]",
+          }))
+        : [];
+      return response(200, { prescriptions });
     }
 
     if (action === "sync-patient-vault-index") {
