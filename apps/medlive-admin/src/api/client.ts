@@ -1,6 +1,7 @@
 const API_BASE = (import.meta.env.VITE_ADMIN_API_BASE_URL?.trim() || "").replace(/\/+$/, "");
 const SUPABASE_URL = (import.meta.env.VITE_ADMIN_SUPABASE_URL ?? "").replace(/\/+$/, "");
 const SUPABASE_ANON_KEY = import.meta.env.VITE_ADMIN_SUPABASE_ANON_KEY ?? "";
+const MEDICAL_KEY_BROKER_URL = (import.meta.env.VITE_MEDLIVE_KEY_BROKER_URL ?? "").replace(/\\/+$/, "");
 const SESSION_KEY = "medlive_admin_auth_session";
 const LEGACY_SESSION_KEY = SESSION_KEY;
 
@@ -169,6 +170,35 @@ export class ApiError extends Error {
     this.requiresFreshMfa = requiresFreshMfa;
     this.invitationPending = invitationPending;
   }
+}
+
+/** Direct, browser-to-broker request for scoped medical key operations.
+ * The Admin Cloudflare Worker never receives the unwrapped DEK.
+ */
+export async function medicalKeyBrokerRequest<T>(
+  path: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  if (!MEDICAL_KEY_BROKER_URL) {
+    throw new Error("The independent medical key broker is not configured for this Admin build.");
+  }
+  const token = await getAccessToken();
+  if (!token) throw new ApiError(401, "Sign in again before accessing an approved medical record.");
+  const response = await fetch(`${MEDICAL_KEY_BROKER_URL}${path.startsWith("/") ? path : `/${path}`}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+  });
+  const body = await response.json().catch(() => ({})) as { error?: string };
+  if (!response.ok) {
+    throw new ApiError(response.status, body.error ?? "The secure medical key service rejected this request.");
+  }
+  return body as T;
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
