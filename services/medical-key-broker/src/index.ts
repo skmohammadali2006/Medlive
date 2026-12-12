@@ -569,7 +569,7 @@ async function registerEnvelope(
     }
     if (
       input.project === "doctor" &&
-      ["clinical_note", "transcript_segment", "transcript_summary"].includes(input.resourceType)
+      ["clinical_note", "prescription", "transcript_segment", "transcript_summary"].includes(input.resourceType)
     ) {
       const finalized = await poolClient.query<{ finalized: boolean }>(
         "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid,$4::uuid) as finalized",
