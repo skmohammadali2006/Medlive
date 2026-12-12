@@ -23,7 +23,8 @@ alter table public.doctor_profiles
   add column if not exists profile_encrypted boolean not null default false;
 
 alter table public.doctor_credentials
-  add column if not exists metadata_encrypted boolean not null default false;
+  add column if not exists metadata_encrypted boolean not null default false,
+  add column if not exists file_encrypted boolean not null default false;
 
 -- The broker envelope table also stores Doctor-owned self-profile envelopes.
 -- Clinical resources continue to require their exact consultation and patient.
@@ -73,7 +74,7 @@ alter table public.medical_encryption_envelopes
 alter table public.medical_encryption_envelopes
   add constraint medical_encryption_envelopes_resource_type_check
   check (resource_type in (
-    'patient_health_vault_record','doctor_profile','doctor_credential_metadata','consultation_symptoms','clinical_note',
+    'patient_health_vault_record','doctor_profile','doctor_credential_metadata','doctor_credential_file','consultation_symptoms','clinical_note',
     'prescription','prescription_pdf','consultation_message',
     'consultation_attachment','transcript_segment','transcript_summary'
   ));
@@ -208,7 +209,7 @@ begin
 
   -- A Doctor may encrypt/decrypt only their own private profile. This branch
   -- intentionally has no consultation ID and cannot authorise patient records.
-  if p_resource_type in ('doctor_profile','doctor_credential_metadata') then
+  if p_resource_type in ('doctor_profile','doctor_credential_metadata','doctor_credential_file') then
     return p_actor_role = 'doctor'
       and p_actor_id = p_patient_id
       and (
@@ -216,7 +217,7 @@ begin
           and p_resource_id = p_actor_id
           and exists (select 1 from public.doctor_profiles p where p.id = p_actor_id))
         or
-        (p_resource_type = 'doctor_credential_metadata'
+        (p_resource_type in ('doctor_credential_metadata','doctor_credential_file')
           and exists (
             select 1 from public.doctor_credentials c
             where c.id = p_resource_id and c.doctor_id = p_actor_id
