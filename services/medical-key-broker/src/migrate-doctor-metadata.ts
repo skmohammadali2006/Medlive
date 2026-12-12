@@ -7,6 +7,7 @@ type MetadataResource = "doctor_profile" | "doctor_credential_metadata";
 interface Candidate {
   id: string;
   doctor_id: string;
+  marker_encrypted: boolean;
   payload: Record<string, unknown>;
 }
 
@@ -35,7 +36,17 @@ function kmsContext(resourceType: MetadataResource, id: string, doctorId: string
 }
 
 function hasPayload(payload: Record<string, unknown>): boolean {
-  return Object.values(payload).some((value) => value !== undefined);
+  return Object.values(payload).some((value) =>
+    value !== undefined && value !== null && value !== ""
+  );
+}
+
+function hasOrphanedRedaction(row: Candidate, resourceType: MetadataResource): boolean {
+  if (row.marker_encrypted) return true;
+  if (resourceType === "doctor_credential_metadata") {
+    return row.payload.title === "[encrypted]";
+  }
+  return Object.values(row.payload).some((value) => value === "[encrypted]" || value === "Encrypted profile");
 }
 
 async function readCandidates(
@@ -50,8 +61,9 @@ async function readCandidates(
       phone: string | null;
       registration_number: string | null;
       registration_council: string | null;
+      profile_encrypted: boolean;
     }>(
-      "select p.id::text,p.phone,p.registration_number,p.registration_council " +
+      "select p.id::text,p.phone,p.registration_number,p.registration_council,p.profile_encrypted " +
       "from public.doctor_profiles p " +
       "where (p.profile_encrypted=false or not exists (" +
       "select 1 from public.medical_encryption_envelopes e where e.resource_type='doctor_profile' " +
@@ -63,6 +75,7 @@ async function readCandidates(
     return result.rows.map((row) => ({
       id: row.id,
       doctor_id: row.id,
+      marker_encrypted: row.profile_encrypted,
       payload: {
         phone: row.phone,
         registration_number: row.registration_number,
@@ -76,8 +89,9 @@ async function readCandidates(
     doctor_id: string;
     credential_type: string | null;
     title: string | null;
+    metadata_encrypted: boolean;
   }>(
-    "select c.id::text,c.doctor_id::text,c.credential_type,c.title " +
+    "select c.id::text,c.doctor_id::text,c.credential_type,c.title,c.metadata_encrypted " +
     "from public.doctor_credentials c " +
     "where (c.metadata_encrypted=false or not exists (" +
     "select 1 from public.medical_encryption_envelopes e where e.resource_type='doctor_credential_metadata' " +
@@ -90,6 +104,7 @@ async function readCandidates(
   return result.rows.map((row) => ({
     id: row.id,
     doctor_id: row.doctor_id,
+    marker_encrypted: row.metadata_encrypted,
     payload: { title: row.title, credential_type: row.credential_type },
   }));
 }
@@ -105,8 +120,9 @@ async function readCurrentForUpdate(
       phone: string | null;
       registration_number: string | null;
       registration_council: string | null;
+      profile_encrypted: boolean;
     }>(
-      "select id::text,phone,registration_number,registration_council " +
+      "select id::text,phone,registration_number,registration_council,profile_encrypted " +
       "from public.doctor_profiles where id=$1::uuid for update",
       [resourceId],
     );
@@ -115,6 +131,7 @@ async function readCurrentForUpdate(
     return {
       id: row.id,
       doctor_id: row.id,
+      marker_encrypted: row.profile_encrypted,
       payload: {
         phone: row.phone,
         registration_number: row.registration_number,
@@ -128,8 +145,9 @@ async function readCurrentForUpdate(
     doctor_id: string;
     credential_type: string | null;
     title: string | null;
+    metadata_encrypted: boolean;
   }>(
-    "select id::text,doctor_id::text,credential_type,title " +
+    "select id::text,doctor_id::text,credential_type,title,metadata_encrypted " +
     "from public.doctor_credentials where id=$1::uuid for update",
     [resourceId],
   );
@@ -138,6 +156,7 @@ async function readCurrentForUpdate(
   return {
     id: row.id,
     doctor_id: row.doctor_id,
+    marker_encrypted: row.metadata_encrypted,
     payload: { title: row.title, credential_type: row.credential_type },
   };
 }
@@ -196,7 +215,13 @@ async function migrateOne(
       [resourceType, candidate.id],
     );
     const row = await readCurrentForUpdate(client, resourceType, candidate.id);
-    if (!row || row.doctor_id !== candidate.doctor_id || !hasPayload(row.payload)) {
+    if (
+      !row ||
+      row.doctor_id !== candidate.doctor_id ||
+      row.marker_encrypted ||
+      hasOrphanedRedaction(row, resourceType) ||
+      !hasPayload(row.payload)
+    ) {
       await client.query("rollback");
       return "empty";
     }
@@ -302,7 +327,13 @@ async function main(): Promise<void> {
       const totals = { candidates: rows.length, validated: 0, migrated: 0, changed: 0, invalid: 0 };
       for (const candidate of rows) {
         try {
-          if (!UUID.test(candidate.id) || !UUID.test(candidate.doctor_id) || !hasPayload(candidate.payload)) {
+          if (
+            !UUID.test(candidate.id) ||
+            !UUID.test(candidate.doctor_id) ||
+            candidate.marker_encrypted ||
+            hasOrphanedRedaction(candidate, resourceType) ||
+            !hasPayload(candidate.payload)
+          ) {
             totals.invalid += 1;
             invalid += 1;
             continue;
