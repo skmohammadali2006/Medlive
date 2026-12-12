@@ -24,6 +24,7 @@ type Purpose =
   | "consultation"
   | "ai_clinical_processing"
   | "patient_profile_management"
+  | "doctor_profile_management"
   | "migration"
   | "key_rotation";
 
@@ -90,6 +91,7 @@ const PATIENT_RESOURCES = new Set([
 ]);
 const DOCTOR_RESOURCES = new Set([
   "patient_health_vault_record",
+  "doctor_profile",
   "consultation_symptoms",
   "clinical_note",
   "prescription",
@@ -213,7 +215,12 @@ function validateRequest(body: RequestBody) {
   const resourceId = requireUuid(body.resource_id, "resource_id");
   const patientId = requireUuid(body.patient_id, "patient_id");
   const consultationId = body.consultation_id ? requireUuid(body.consultation_id, "consultation_id") : null;
-  if (project === "doctor" && !consultationId) throw new HttpError(400, "consultation_id is required.");
+  if (project === "doctor" && resourceType !== "doctor_profile" && !consultationId) {
+    throw new HttpError(400, "consultation_id is required for consultation-scoped Doctor resources.");
+  }
+  if (resourceType === "doctor_profile" && (project !== "doctor" || authProject !== "doctor" || consultationId)) {
+    throw new HttpError(400, "Doctor profile encryption is restricted to the owning Doctor session.");
+  }
   if (project === "patient" && authProject === "doctor" && !consultationId) {
     throw new HttpError(400, "Doctor access to a Patient Vault record requires an active consultation.");
   }
@@ -489,7 +496,7 @@ async function readEnvelope(input: ReturnType<typeof validateRequest>): Promise<
       "select id,envelope_version,algorithm,kms_key_id,wrapped_dek_b64,nonce_b64," +
       "ciphertext_b64,storage_path,ciphertext_sha256,content_type " +
       "from public.medical_encryption_envelopes " +
-      "where resource_type=$1 and resource_id=$2 and consultation_id=$3 and patient_id=$4 and is_current=true limit 1",
+      "where resource_type=$1 and resource_id=$2 and consultation_id is not distinct from $3 and patient_id=$4 and is_current=true limit 1",
       [input.resourceType, input.resourceId, input.consultationId, input.patientId],
     );
   const envelope = result.rows[0];
@@ -574,14 +581,16 @@ async function registerEnvelope(
     }
     if (
       input.project === "doctor" &&
-      ["clinical_note", "prescription", "transcript_segment", "transcript_summary", "consultation_symptoms"].includes(input.resourceType)
+      ["doctor_profile", "clinical_note", "prescription", "transcript_segment", "transcript_summary", "consultation_symptoms"].includes(input.resourceType)
     ) {
       const finalized = await poolClient.query<{ finalized: boolean }>(
         "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid,$4::uuid) as finalized",
         [input.resourceType, input.resourceId, input.consultationId, input.patientId],
       );
       if (finalized.rows[0]?.finalized !== true) {
-        throw new Error("Clinical or transcript plaintext could not be cleared after envelope registration.");
+        throw new Error(input.resourceType === "doctor_profile"
+          ? "Doctor profile private fields could not be cleared after envelope registration."
+          : "Clinical or transcript plaintext could not be cleared after envelope registration.");
       }
     }
     if (
