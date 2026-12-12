@@ -102,12 +102,27 @@ class HttpError extends Error {
 }
 
 const env = process.env as BrokerEnv;
-const region = env.AWS_REGION || "ap-south-1";
+const region = env.AWS_REGION?.trim() || "";
+if (!region) throw new Error("AWS_REGION must be supplied by the Lambda runtime.");
 const kms = new KMSClient({ region });
 const secrets = new SecretsManagerClient({ region });
 const pools = new Map<Project | "admin", Pool>();
 let secretCache: DatabaseSecrets | null = null;
 let secretLoad: Promise<DatabaseSecrets> | null = null;
+
+function assertArnRegion(value: string, service: "kms" | "secretsmanager", label: string): void {
+  const parts = value.split(":");
+  if (
+    parts.length < 6 ||
+    parts[0] !== "arn" ||
+    parts[2] !== service ||
+    parts[3] !== region ||
+    !/^\d{12}$/.test(parts[4]) ||
+    !parts.slice(5).join(":")
+  ) {
+    throw new Error(label + " must be a full " + service + " ARN in the Lambda AWS_REGION.");
+  }
+}
 
 function envString(value: string | undefined, name: string, max = 512): string {
   const clean = (value || "").trim();
@@ -216,6 +231,7 @@ async function loadSecrets(): Promise<DatabaseSecrets> {
   if (!secretLoad) {
     secretLoad = (async () => {
       const secretId = envString(env.MEDLIVE_DATABASE_SECRET_ARN, "MEDLIVE_DATABASE_SECRET_ARN");
+      assertArnRegion(secretId, "secretsmanager", "MEDLIVE_DATABASE_SECRET_ARN");
       const result = await secrets.send(new GetSecretValueCommand({ SecretId: secretId }));
       if (!result.SecretString) throw new Error("Database secret has no text payload.");
       secretCache = JSON.parse(result.SecretString) as DatabaseSecrets;
@@ -274,10 +290,15 @@ async function authenticate(authProject: AuthProject, token: string): Promise<Ac
 }
 
 function kmsKeyArn(project: Project): string {
-  return envString(
+  const arn = envString(
     project === "patient" ? env.PATIENT_KMS_KEY_ARN : env.DOCTOR_KMS_KEY_ARN,
     project.toUpperCase() + "_KMS_KEY_ARN",
   );
+  assertArnRegion(arn, "kms", project.toUpperCase() + "_KMS_KEY_ARN");
+  if (!arn.split(":").slice(5).join(":").startsWith("key/")) {
+    throw new Error(project.toUpperCase() + "_KMS_KEY_ARN must identify a key ARN, not an alias.");
+  }
+  return arn;
 }
 
 function kmsContext(input: ReturnType<typeof validateRequest>): Record<string, string> {
