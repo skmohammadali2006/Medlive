@@ -1,0 +1,185 @@
+-- Apply ONLY to the Medlive Doctor Supabase project.
+-- Read-only aggregate verification for the staged medical-data encryption rollout.
+-- Returns counts only. It never returns patient identifiers or record contents.
+
+create or replace function public.medlive_medical_encryption_migration_status()
+returns table (
+  resource_type text,
+  total_records bigint,
+  encrypted_records bigint,
+  legacy_records bigint
+)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    'patient_health_vault_record'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_health_vault_record'
+        and e.resource_id = v.id
+        and e.patient_id = v.patient_id
+        and e.consultation_id = v.consultation_id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_health_vault_record'
+        and e.resource_id = v.id
+        and e.patient_id = v.patient_id
+        and e.consultation_id = v.consultation_id
+        and e.is_current = true
+    ))::bigint
+  from public.patient_health_vault_index v
+
+  union all
+
+  select
+    'clinical_note'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'clinical_note'
+        and e.resource_id = n.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = n.consultation_id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'clinical_note'
+        and e.resource_id = n.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = n.consultation_id
+        and e.is_current = true
+    ))::bigint
+  from public.clinical_notes n
+  join public.consultation_requests r on r.id = n.consultation_id
+
+  union all
+
+  select
+    'prescription'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'prescription'
+        and e.resource_id = p.id
+        and e.patient_id = p.patient_id
+        and e.consultation_id = p.consultation_id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'prescription'
+        and e.resource_id = p.id
+        and e.patient_id = p.patient_id
+        and e.consultation_id = p.consultation_id
+        and e.is_current = true
+    ))::bigint
+  from public.prescriptions p
+
+  union all
+
+  select
+    'prescription_pdf'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'prescription_pdf'
+        and e.resource_id = p.id
+        and e.patient_id = p.patient_id
+        and e.consultation_id = p.consultation_id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'prescription_pdf'
+        and e.resource_id = p.id
+        and e.patient_id = p.patient_id
+        and e.consultation_id = p.consultation_id
+        and e.is_current = true
+    ))::bigint
+  from public.prescriptions p
+  where p.pdf_storage_path is not null
+
+  union all
+
+  select
+    'consultation_message'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'consultation_message'
+        and e.resource_id = m.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = m.consultation_id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'consultation_message'
+        and e.resource_id = m.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = m.consultation_id
+        and e.is_current = true
+    ))::bigint
+  from public.consultation_messages m
+  join public.consultation_requests r on r.id = m.consultation_id
+
+  union all
+
+  select
+    'transcript_segment'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'transcript_segment'
+        and e.resource_id = t.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = t.consultation_id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'transcript_segment'
+        and e.resource_id = t.id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = t.consultation_id
+        and e.is_current = true
+    ))::bigint
+  from public.consultation_transcript_segments t
+  join public.consultation_requests r on r.id = t.consultation_id
+
+  union all
+
+  select
+    'transcript_summary'::text,
+    count(*)::bigint,
+    count(*) filter (where exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'transcript_summary'
+        and e.resource_id = s.consultation_id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = s.consultation_id
+        and e.is_current = true
+    ))::bigint,
+    count(*) filter (where not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'transcript_summary'
+        and e.resource_id = s.consultation_id
+        and e.patient_id = r.patient_id
+        and e.consultation_id = s.consultation_id
+        and e.is_current = true
+    ))::bigint
+  from public.consultation_transcript_summaries s
+  join public.consultation_requests r on r.id = s.consultation_id;
+$$;
+
+revoke all on function public.medlive_medical_encryption_migration_status() from public, anon, authenticated;
+grant execute on function public.medlive_medical_encryption_migration_status() to medlive_key_broker;
+
+notify pgrst, 'reload schema';
