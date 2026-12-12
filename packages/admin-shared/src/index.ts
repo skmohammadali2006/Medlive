@@ -31,6 +31,8 @@ export type PermissionKey =
   | "walk.moderate"
   | "walk.config_change"
   | "records.view_restricted"
+  | "records.access_request"
+  | "records.decrypt_approved"
   | "records.export_sensitive"
   | "ai.view"
   | "ai.config_change"
@@ -92,7 +94,9 @@ export const PERMISSION_CATALOG: PermissionMeta[] = [
   { key: "walk.view", module: "walk_earn", description: "Inspect Walk&Earn steps, coins and risk flags", requiresTwoPersonApproval: false, requiresFreshMfa: false },
   { key: "walk.moderate", module: "walk_earn", description: "Clear or freeze suspicious Walk&Earn step records", requiresTwoPersonApproval: false, requiresFreshMfa: false },
   { key: "walk.config_change", module: "walk_earn", description: "Modify reward rates, caps or pause Walk&Earn", requiresTwoPersonApproval: true, requiresFreshMfa: true },
-  { key: "records.view_restricted", module: "medical_records", description: "Unlock medical vault & Rx details with mandatory logged reason", requiresTwoPersonApproval: false, requiresFreshMfa: true },
+  { key: "records.view_restricted", module: "medical_records", description: "Unlock one approved medical resource after separate approval", requiresTwoPersonApproval: true, requiresFreshMfa: true },
+  { key: "records.access_request", module: "medical_records", description: "Request time-limited access to one exact medical resource", requiresTwoPersonApproval: false, requiresFreshMfa: true },
+  { key: "records.decrypt_approved", module: "medical_records", description: "Read one resource covered by a live two-person access grant", requiresTwoPersonApproval: false, requiresFreshMfa: true },
   { key: "records.export_sensitive", module: "medical_records", description: "Export authorized clinical records for legal/privacy compliance", requiresTwoPersonApproval: true, requiresFreshMfa: true },
   { key: "ai.view", module: "carecore_ai", description: "Monitor CareCore AI traffic, latency and flagged triage logs", requiresTwoPersonApproval: false, requiresFreshMfa: false },
   { key: "ai.config_change", module: "carecore_ai", description: "Update or rollback CareCore AI prompt versions and safety pause", requiresTwoPersonApproval: true, requiresFreshMfa: true },
@@ -170,6 +174,8 @@ export const ROLE_PERMISSION_MATRIX: Record<AdminRoleKey, PermissionKey[]> = {
     "doctors.view",
     "consultations.view",
     "records.view_restricted",
+    "records.access_request",
+    "records.decrypt_approved",
     "records.export_sensitive",
     "audit.view",
   ],
