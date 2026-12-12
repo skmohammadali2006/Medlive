@@ -89,20 +89,22 @@ as $$
   select
     'prescription_pdf'::text,
     count(*)::bigint,
-    count(*) filter (where exists (
+    count(*) filter (where p.pdf_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'prescription_pdf'
         and e.resource_id = p.id
         and e.patient_id = p.patient_id
         and e.consultation_id = p.consultation_id
+        and e.storage_path = p.pdf_storage_path
         and e.is_current = true
     ))::bigint,
-    count(*) filter (where not exists (
+    count(*) filter (where p.pdf_encrypted = false or not exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'prescription_pdf'
         and e.resource_id = p.id
         and e.patient_id = p.patient_id
         and e.consultation_id = p.consultation_id
+        and e.storage_path = p.pdf_storage_path
         and e.is_current = true
     ))::bigint
   from public.prescriptions p
