@@ -357,16 +357,18 @@ async function writeAudit(
 }
 
 async function writeAdminAudit(
-  grantId: string,
+  grantId: string | null,
   actor: Actor,
   input: ReturnType<typeof validateRequest>,
   requestId: string,
+  action: "decrypt" | "denied",
+  outcome: "success" | "denied",
 ): Promise<void> {
   await (await pool("admin")).query(
     "insert into public.admin_medical_access_audit " +
     "(grant_id,admin_user_id,action,patient_id,resource_type,resource_id,reason,request_id,outcome) " +
-    "values ($1,$2,'decrypt',$3,$4,$5,$6,$7,'success')",
-    [grantId, actor.id, input.patientId, input.resourceType, input.resourceId, input.purpose, requestId],
+    "values ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    [grantId, actor.id, action, input.patientId, input.resourceType, input.resourceId, input.purpose, requestId, outcome],
   );
 }
 
@@ -595,7 +597,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const envelope = await readEnvelope(input);
       const encoded = await unwrapDataKey(Buffer.from(envelope.wrapped_dek_b64, "base64"), input);
       await writeAudit(input, actor, "data_key_unwrap", requestId, "success", grantId);
-      if (actor.role === "admin" && grantId) await writeAdminAudit(grantId, actor, input, requestId);
+      if (actor.role === "admin" && grantId) await writeAdminAudit(grantId, actor, input, requestId, "decrypt", "success");
       return json(200, {
         envelope_id: envelope.id,
         envelope_version: envelope.envelope_version,
@@ -614,6 +616,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   } catch (error) {
     if (actor && input) {
       await writeAudit(input, actor, "access_denied", requestId, "denied", null).catch(() => undefined);
+      if (actor.role === "admin") {
+        await writeAdminAudit(null, actor, input, requestId, "denied", "denied").catch(() => undefined);
+      }
     }
     if (error instanceof HttpError) return json(error.status, { error: error.message, request_id: requestId }, origin);
     console.error("Medical key broker request failed", {
