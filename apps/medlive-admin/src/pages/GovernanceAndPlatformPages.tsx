@@ -328,6 +328,8 @@ export function MedicalRecordsPage() {
   const [reason, setReason] = useState("");
   const [grantId, setGrantId] = useState("");
   const [approvalId, setApprovalId] = useState<string | null>(null);
+  const [approvalStatus, setApprovalStatus] = useState<string | null>(null);
+  const [grantExpiry, setGrantExpiry] = useState<string | null>(null);
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -349,6 +351,8 @@ export function MedicalRecordsPage() {
     setError(null);
     setResult(null);
     setApprovalId(null);
+    setApprovalStatus(null);
+    setGrantExpiry(null);
     setLoading(true);
     try {
       const response = await apiRequest<{
@@ -366,10 +370,38 @@ export function MedicalRecordsPage() {
         }),
       });
       setApprovalId(response.approval_id);
+      setApprovalStatus(response.status);
       setNotice(response.message || "Access request submitted for separate approval.");
       setGrantId("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "The medical access request could not be submitted.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const checkApprovalStatus = async () => {
+    if (!approvalId) return;
+    setNotice(null);
+    setError(null);
+    setLoading(true);
+    try {
+      const response = await apiRequest<{
+        approval_id: string;
+        status: string;
+        grant_id: string | null;
+        grant_expires_at: string | null;
+      }>(`/api/records/access-requests/${encodeURIComponent(approvalId)}`);
+      setApprovalStatus(response.status);
+      setGrantExpiry(response.grant_expires_at);
+      if (response.grant_id) {
+        setGrantId(response.grant_id);
+        setNotice("The approval executed. The short-lived grant ID has been filled into the access form below.");
+      } else {
+        setNotice(`Approval status: ${response.status}. A separate authorised administrator must approve the request.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The approval status could not be checked.");
     } finally {
       setLoading(false);
     }
@@ -457,8 +489,17 @@ export function MedicalRecordsPage() {
           </button>
         </div>
         {approvalId ? (
-          <div className="banner info" style={{ marginTop: 12 }}>
-            Approval request ID: <span className="mono">{approvalId}</span>. A separate authorised administrator must approve this request.
+          <div className="banner info" style={{ marginTop: 12, display: "grid", gap: 8 }}>
+            <div>
+              Approval request ID: <span className="mono">{approvalId}</span>.
+              {approvalStatus ? ` Current status: ${approvalStatus}.` : ""}
+              {grantExpiry ? ` Grant expires: ${new Date(grantExpiry).toLocaleString()}.` : ""}
+            </div>
+            <div>
+              <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => void checkApprovalStatus()}>
+                {loading ? "Checking..." : "Check approval status"}
+              </button>
+            </div>
           </div>
         ) : null}
       </form>
