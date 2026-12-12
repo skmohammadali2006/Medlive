@@ -45,8 +45,11 @@ interface MigrationStatusRow {
 }
 
 class VerificationFailure extends Error {
-  constructor(readonly code: FailureCode) {
+  readonly code: FailureCode;
+
+  constructor(code: FailureCode) {
     super(code);
+    this.code = code;
   }
 }
 
