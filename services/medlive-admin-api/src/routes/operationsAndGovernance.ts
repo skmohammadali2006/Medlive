@@ -195,6 +195,242 @@ walkEarnRoutes.post("/config/propose", async (c) => {
 /* ============================================================================
  * 2) Medical Records, Prescriptions & R2 Document Audit
  * ========================================================================== */
+
+// A clinical administrator requests one exact record. A second active
+// clinical administrator or Owner / Root Admin must approve it.
+recordsRoutes.post("/access-requests", async (c) => {
+  const ctx = c.get("adminCtx");
+  await enforcePermission(ctx, "records.access_request", {
+    action: "records.medical_access_request",
+    moduleKey: "medical_records",
+    targetProject: "admin",
+  });
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    patient_id?: string;
+    resource_type?: string;
+    resource_id?: string;
+    consultation_id?: string;
+    reason?: string;
+  };
+  const patientId = (body.patient_id ?? "").trim();
+  const resourceType = (body.resource_type ?? "").trim();
+  const resourceId = (body.resource_id ?? "").trim();
+  const consultationId = (body.consultation_id ?? "").trim() || null;
+  const reason = (body.reason ?? "").trim();
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+  const patientTypes = new Set(["patient_health_record", "carecore_ai_log"]);
+  const doctorTypes = new Set([
+    "patient_health_vault_record",
+    "clinical_note",
+    "prescription",
+    "prescription_pdf",
+    "consultation_message",
+    "transcript_segment",
+    "transcript_summary",
+  ]);
+  if (!uuidPattern.test(patientId) || !uuidPattern.test(resourceId) || !reason || reason.length < 10 || reason.length > 500) {
+    return c.json({ error: "A valid patient UUID, resource UUID and documented reason (10 to 500 characters) are required." }, 400);
+  }
+  if (!patientTypes.has(resourceType) && !doctorTypes.has(resourceType)) {
+    return c.json({ error: "Unsupported clinical resource type." }, 400);
+  }
+  if (doctorTypes.has(resourceType) && (!consultationId || !uuidPattern.test(consultationId))) {
+    return c.json({ error: "A valid consultation_id is required for this clinical resource." }, 400);
+  }
+  if (resourceType === "transcript_summary" && consultationId !== resourceId) {
+    return c.json({ error: "For a transcript summary, resource_id must equal consultation_id." }, 400);
+  }
+
+  const targetProject = patientTypes.has(resourceType) ? "patient" : "doctor";
+  const approval = await createApprovalRequest(ctx, {
+    actionKey: "records.view_restricted",
+    moduleKey: "medical_records",
+    targetProject,
+    targetId: resourceId,
+    summary: `Time-limited access to ${resourceType} for patient ${patientId}`,
+    reason,
+    payload: {
+      patient_id: patientId,
+      resource_type: resourceType,
+      resource_id: resourceId,
+      consultation_id: consultationId,
+    },
+  });
+
+  await ctx.clients.admin.insert("admin_medical_access_audit", {
+    grant_id: null,
+    admin_user_id: ctx.identity.admin.id,
+    action: "request",
+    patient_id: patientId,
+    resource_type: resourceType,
+    resource_id: resourceId,
+    reason,
+    request_id: approval.id,
+    outcome: "success",
+  }).catch(() => undefined);
+
+  return c.json({
+    approval_id: approval.id,
+    status: approval.status,
+    resource_type: resourceType,
+    resource_id: resourceId,
+    message: "The request is queued. The same administrator cannot approve it.",
+  }, 202);
+});
+
+// Reads exactly one resource after the matching approval has executed.
+// The response is audited. No unfiltered PHI table reads are permitted here.
+recordsRoutes.get("/access-grants/:grantId", async (c) => {
+  const ctx = c.get("adminCtx");
+  const grantId = c.req.param("grantId");
+  await enforcePermission(ctx, "records.decrypt_approved", {
+    action: "records.medical_access_read",
+    moduleKey: "medical_records",
+    targetProject: "admin",
+    targetId: grantId,
+  });
+
+  const grants = await ctx.clients.admin.select<{
+    id: string;
+    approval_request_id: string;
+    requested_by: string;
+    patient_id: string;
+    resource_type: string;
+    resource_id: string;
+    consultation_id: string | null;
+    reason: string;
+    status: string;
+    expires_at: string;
+  }>("admin_medical_access_grants", {
+    id: `eq.${grantId}`,
+    requested_by: `eq.${ctx.identity.admin.id}`,
+    status: "eq.active",
+    expires_at: `gt.${new Date().toISOString()}`,
+    select: "id,approval_request_id,requested_by,patient_id,resource_type,resource_id,consultation_id,reason,status,expires_at",
+    limit: "1",
+  });
+  const grant = grants[0];
+  if (!grant) {
+    await ctx.clients.admin.insert("admin_medical_access_audit", {
+      grant_id: grantId,
+      admin_user_id: ctx.identity.admin.id,
+      action: "denied",
+      request_id: c.req.header("x-request-id") ?? null,
+      outcome: "denied",
+    }).catch(() => undefined);
+    throw new AuthorizationError(403, "No active, matching, approved medical access grant was found.");
+  }
+
+  const idFilter = `eq.${grant.resource_id}`;
+  const patientFilter = `eq.${grant.patient_id}`;
+  const consultationFilter = grant.consultation_id ? `eq.${grant.consultation_id}` : undefined;
+  let project: "patient" | "doctor" = "patient";
+  let record: Record<string, unknown> | null = null;
+
+  if (grant.resource_type === "patient_health_record") {
+    const rows = await ctx.clients.patient.select<Record<string, unknown>>("patient_health_records", {
+      id: idFilter,
+      patient_id: patientFilter,
+      select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at",
+      limit: "1",
+    });
+    record = rows[0] ?? null;
+  } else if (grant.resource_type === "carecore_ai_log") {
+    const rows = await ctx.clients.patient.select<Record<string, unknown>>("carecore_ai_logs", {
+      id: idFilter,
+      patient_id: patientFilter,
+      select: "id,patient_id,user_prompt,ai_response,detected_specialty,urgency_level,model_name,created_at",
+      limit: "1",
+    });
+    record = rows[0] ?? null;
+  } else {
+    project = "doctor";
+    if (grant.resource_type === "patient_health_vault_record") {
+      const rows = await ctx.clients.doctor.select<Record<string, unknown>>("patient_health_vault_index", {
+        id: idFilter,
+        patient_id: patientFilter,
+        select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at",
+        limit: "1",
+      });
+      record = rows[0] ?? null;
+    } else if (grant.resource_type === "clinical_note") {
+      const rows = await ctx.clients.doctor.select<Record<string, unknown>>("clinical_notes", {
+        id: idFilter,
+        consultation_id: consultationFilter!,
+        select: "id,consultation_id,doctor_id,subjective,objective,assessment,plan,ai_draft,ai_draft_status,approved_at,created_at,updated_at",
+        limit: "1",
+      });
+      record = rows[0] ?? null;
+    } else if (grant.resource_type === "prescription" || grant.resource_type === "prescription_pdf") {
+      const rows = await ctx.clients.doctor.select<Record<string, unknown>>("prescriptions", {
+        id: idFilter,
+        consultation_id: consultationFilter!,
+        patient_id: patientFilter,
+        select: "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,pdf_storage_path,signed_at,created_at",
+        limit: "1",
+      });
+      record = rows[0] ?? null;
+    } else if (grant.resource_type === "consultation_message") {
+      const rows = await ctx.clients.doctor.select<Record<string, unknown>>("consultation_messages", {
+        id: idFilter,
+        consultation_id: consultationFilter!,
+        select: "id,consultation_id,sender_id,message_type,body,storage_path,created_at",
+        limit: "1",
+      });
+      record = rows[0] ?? null;
+    } else if (grant.resource_type === "transcript_segment") {
+      const rows = await ctx.clients.doctor.select<Record<string, unknown>>("consultation_transcript_segments", {
+        id: idFilter,
+        consultation_id: consultationFilter!,
+        select: "id,consultation_id,seq,speaker_id,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
+        limit: "1",
+      });
+      record = rows[0] ?? null;
+    } else if (grant.resource_type === "transcript_summary") {
+      const rows = await ctx.clients.doctor.select<Record<string, unknown>>("consultation_transcript_summaries", {
+        consultation_id: `eq.${grant.resource_id}`,
+        select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at",
+        limit: "1",
+      });
+      record = rows[0] ?? null;
+    }
+  }
+
+  if (!record) throw new AuthorizationError(404, "The approved medical resource was not found.");
+
+  await ctx.clients.admin.insert("admin_medical_access_audit", {
+    grant_id: grant.id,
+    admin_user_id: ctx.identity.admin.id,
+    action: "read",
+    patient_id: grant.patient_id,
+    resource_type: grant.resource_type,
+    resource_id: grant.resource_id,
+    reason: grant.reason,
+    request_id: c.req.header("x-request-id") ?? null,
+    outcome: "success",
+  });
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "records.scoped_resource_read",
+    moduleKey: "medical_records",
+    targetProject: project,
+    targetId: grant.resource_id,
+    reason: grant.reason,
+    approvalId: grant.approval_request_id,
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+
+  return c.json({
+    grant_id: grant.id,
+    expires_at: grant.expires_at,
+    resource_type: grant.resource_type,
+    resource: record,
+  });
+});
+
 recordsRoutes.get("/", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "records.view_restricted", {
@@ -2381,6 +2617,68 @@ async function executeApprovedAction(
         "admin_user_id,permission_key",
       );
       return { target_admin_id: targetAdminId, permission_key: p.permission_key, effect: p.effect, expires_at: p.expires_at ?? null };
+    }
+
+    case "records.view_restricted": {
+      const resourceType = String(p.resource_type ?? "");
+      const resourceId = String(p.resource_id ?? approval.target_id);
+      const patientId = String(p.patient_id ?? "");
+      const consultationId = p.consultation_id ? String(p.consultation_id) : null;
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      const patientTypes = new Set(["patient_health_record", "carecore_ai_log"]);
+      const doctorTypes = new Set([
+        "patient_health_vault_record", "clinical_note", "prescription",
+        "prescription_pdf", "consultation_message", "transcript_segment", "transcript_summary",
+      ]);
+      const expectedProject = patientTypes.has(resourceType) ? "patient" : doctorTypes.has(resourceType) ? "doctor" : null;
+      if (!expectedProject || approval.target_project !== expectedProject
+        || !uuidPattern.test(patientId) || !uuidPattern.test(resourceId)
+        || (doctorTypes.has(resourceType) && (!consultationId || !uuidPattern.test(consultationId)))) {
+        throw new AuthorizationError(400, "Approved clinical resource scope is invalid.");
+      }
+      if (resourceType === "transcript_summary" && consultationId !== resourceId) {
+        throw new AuthorizationError(400, "Transcript summary scope does not match its consultation.");
+      }
+      if (approval.requested_by === ctx.identity.admin.id) {
+        throw new AuthorizationError(403, "The requesting administrator cannot approve their own clinical access request.");
+      }
+
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      const inserted = await ctx.clients.admin.insert<{ id: string }>("admin_medical_access_grants", {
+        approval_request_id: approval.id,
+        requested_by: approval.requested_by,
+        approved_by: ctx.identity.admin.id,
+        patient_id: patientId,
+        resource_type: resourceType,
+        resource_id: resourceId,
+        consultation_id: consultationId,
+        reason: approval.reason,
+        status: "active",
+        expires_at: expiresAt,
+      });
+      const grant = inserted[0];
+      if (!grant?.id) throw new Error("The approved clinical access grant could not be created.");
+
+      await ctx.clients.admin.insert("admin_medical_access_audit", {
+        grant_id: grant.id,
+        admin_user_id: ctx.identity.admin.id,
+        action: "approve",
+        patient_id: patientId,
+        resource_type: resourceType,
+        resource_id: resourceId,
+        reason: approval.reason,
+        request_id: approval.id,
+        outcome: "success",
+      });
+
+      return {
+        grant_id: grant.id,
+        patient_id: patientId,
+        resource_type: resourceType,
+        resource_id: resourceId,
+        expires_at: expiresAt,
+        approved_by: ctx.identity.admin.id,
+      };
     }
 
     case "records.export_sensitive": {
