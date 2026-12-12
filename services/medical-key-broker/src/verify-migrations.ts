@@ -95,7 +95,9 @@ function assertSafeObjectPath(project: DataProject, row: EnvelopeRow): string {
     throw new VerificationFailure("unsupported_envelope");
   }
 
-  const patientRecord = path.startsWith(`patients/${row.patient_id}/records/`);
+  const patientRecord = project === "patient" &&
+    row.resource_type === "patient_health_record" &&
+    path === `patients/${row.patient_id}/records/${row.resource_id}/encrypted.bin`;
   const doctorCredential = project === "doctor" &&
     row.resource_type === "doctor_credential_file" &&
     path === `doctors/${row.patient_id}/credentials/${row.resource_id}/encrypted.bin`;
@@ -210,10 +212,28 @@ function verifyPlaintext(row: EnvelopeRow, plaintext: Buffer): void {
       throw new VerificationFailure("schema_invalid");
     }
     const fields: Record<string, string[]> = {
-      patient_profile: ["full_name"],
+      patient_profile: ["full_name", "phone", "date_of_birth", "locality"],
       doctor_profile: ["phone", "registration_number", "registration_council"],
       patient_health_vault_metadata: ["title", "record_type", "mime_type", "recorded_on"],
       doctor_credential_metadata: ["title", "credential_type"],
+      carecore_ai_log: ["user_prompt", "ai_response"],
+      consultation_location: ["participant_id", "participant_role", "event_stage", "latitude", "longitude", "accuracy_meters", "locality", "captured_at"],
+      consultation_location_state: [
+        "patient_display_name", "patient_locality", "patient_live_latitude",
+        "patient_live_longitude", "patient_live_accuracy_m", "patient_location_updated_at",
+        "doctor_live_latitude", "doctor_live_longitude", "doctor_live_accuracy_m",
+        "doctor_location_updated_at",
+      ],
+      audio_call_location_state: [
+        "patient_start_latitude", "patient_start_longitude",
+        "doctor_start_latitude", "doctor_start_longitude",
+      ],
+      consultation_symptoms: ["symptoms_summary"],
+      clinical_note: ["subjective", "objective", "assessment", "plan"],
+      prescription: ["diagnosis", "medicines", "instructions", "follow_up_on"],
+      consultation_message: ["body"],
+      transcript_segment: ["transcript_text", "english_translation"],
+      transcript_summary: ["summary_text"],
     };
     const required = fields[row.resource_type] ?? [];
     for (const field of required) {
