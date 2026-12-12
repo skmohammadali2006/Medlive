@@ -186,4 +186,46 @@ $$;
 revoke all on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) from public, anon, authenticated;
 grant execute on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) to medlive_key_broker;
 
+-- Persist CareCore interaction metadata without the prompt or model response.
+-- The broker calls this only after inserting and validating the wrapped DEK.
+create or replace function public.medlive_finalize_medical_encryption(
+  p_resource_type text,
+  p_resource_id uuid,
+  p_patient_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+begin
+  if p_resource_type <> 'carecore_ai_log' then
+    return false;
+  end if;
+
+  if not exists (
+    select 1
+    from public.medical_encryption_envelopes e
+    where e.resource_type = p_resource_type
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.is_current = true
+  ) then
+    return false;
+  end if;
+
+  update public.carecore_ai_logs
+  set user_prompt = '[encrypted]',
+      ai_response = '[encrypted]',
+      metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('envelope_version', 1)
+  where id = p_resource_id
+    and patient_id = p_patient_id;
+
+  return found;
+end;
+$;
+
+revoke all on function public.medlive_finalize_medical_encryption(text,uuid,uuid) from public, anon, authenticated;
+grant execute on function public.medlive_finalize_medical_encryption(text,uuid,uuid) to medlive_key_broker;
+
 notify pgrst, 'reload schema';
