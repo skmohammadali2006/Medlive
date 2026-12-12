@@ -122,7 +122,7 @@ async function decryptApprovedClinicalNote(
 }
 const cors = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info, x-medlive-local-decryption",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
   "Content-Type": "application/json",
 };
@@ -142,6 +142,9 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "GET") return reply(405, { error: "Method not allowed" });
   const authorization = req.headers.get("Authorization") ?? "";
+  // New native clients opt in to device-side decryption. Older clients retain the
+  // compatibility path while the application rollout is in progress.
+  const localDecryptRequested = req.headers.get("x-medlive-local-decryption") === "v1";
   const accessToken = authorization.replace(/^Bearer\s+/i, "").trim();
   if (!accessToken || accessToken === authorization) return reply(401, { error: "A Medlive patient session is required." });
 
@@ -213,7 +216,13 @@ Deno.serve(async (req: Request) => {
     const docRows = docRes && docRes.ok ? await docRes.json() : [];
     const noteRows = noteRes && noteRes.ok ? await noteRes.json() : [];
     let clinicalNote = Array.isArray(noteRows) ? (noteRows[0] ?? null) : null;
-    if (clinicalNote) {
+    const clinicalNoteHasLegacyPlaintext = Boolean(clinicalNote && [
+      "subjective", "objective", "assessment", "plan",
+    ].some((field) => typeof (clinicalNote as Record<string, unknown>)[field] === "string" &&
+      String((clinicalNote as Record<string, unknown>)[field]).trim().length > 0));
+    const clinicalNoteEncrypted = Boolean(clinicalNote && !clinicalNoteHasLegacyPlaintext);
+
+    if (clinicalNote && (!localDecryptRequested || !clinicalNoteEncrypted)) {
       try {
         clinicalNote = await decryptApprovedClinicalNote(
           clinicalNote as Record<string, unknown>,
@@ -244,6 +253,7 @@ Deno.serve(async (req: Request) => {
       consultation,
       doctor: Array.isArray(docRows) ? (docRows[0] ?? null) : null,
       clinical_note: clinicalNote,
+      clinical_note_encrypted: clinicalNoteEncrypted,
       prescriptions: patientSafePrescriptions,
       messages: Array.isArray(messages) ? messages : [],
       transcript_segments: Array.isArray(transcriptSegments) ? transcriptSegments : [],
