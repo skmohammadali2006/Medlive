@@ -298,23 +298,31 @@ recordsRoutes.post("/access-requests", async (c) => {
     if (resourceType === "doctor_profile" && resourceId !== patientId) {
       return c.json({ error: "A Doctor profile resource ID must equal its owning Doctor ID." }, 400);
     }
-    const rows = resourceType === "doctor_profile"
-      ? await ctx.clients.doctor.select<{ id: string }>("doctor_profiles", {
-          id: `eq.${resourceId}`,
-          select: "id",
-          limit: "1",
-        })
-      : await ctx.clients.doctor.select<{ id: string; file_encrypted?: boolean; storage_path?: string | null }>("doctor_credentials", {
-          id: `eq.${resourceId}`,
-          doctor_id: `eq.${patientId}`,
-          select: "id,file_encrypted,storage_path",
-          limit: "1",
-        });
-    if (!rows[0]) return c.json({ error: "The Doctor-owned resource does not exist or does not belong to this Doctor." }, 404);
-    if (resourceType === "doctor_credential_file") {
-      const expected = `doctors/${patientId}/credentials/${resourceId}/encrypted.bin`;
-      if (rows[0].file_encrypted !== true || rows[0].storage_path !== expected) {
-        return c.json({ error: "This credential is not stored as a verified encrypted object." }, 409);
+    if (resourceType === "doctor_profile") {
+      const rows = await ctx.clients.doctor.select<{ id: string }>("doctor_profiles", {
+        id: `eq.${resourceId}`,
+        select: "id",
+        limit: "1",
+      });
+      if (!rows[0]) return c.json({ error: "The Doctor profile does not exist." }, 404);
+    } else {
+      const rows = await ctx.clients.doctor.select<{
+        id: string;
+        file_encrypted?: boolean;
+        storage_path?: string | null;
+      }>("doctor_credentials", {
+        id: `eq.${resourceId}`,
+        doctor_id: `eq.${patientId}`,
+        select: "id,file_encrypted,storage_path",
+        limit: "1",
+      });
+      const credential = rows[0];
+      if (!credential) return c.json({ error: "The Doctor-owned credential does not exist or does not belong to this Doctor." }, 404);
+      if (resourceType === "doctor_credential_file") {
+        const expected = `doctors/${patientId}/credentials/${resourceId}/encrypted.bin`;
+        if (credential.file_encrypted !== true || credential.storage_path !== expected) {
+          return c.json({ error: "This credential is not stored as a verified encrypted object." }, 409);
+        }
       }
     }
   } else {
@@ -359,11 +367,12 @@ recordsRoutes.post("/access-requests", async (c) => {
         select: "id,status,pdf_storage_path",
         limit: "1",
       });
-      exists = Boolean(rows[0]) && (resourceType !== "prescription_pdf" ||
-        (rows[0].status === "signed" && typeof rows[0].pdf_storage_path === "string" &&
-          rows[0].pdf_storage_path.startsWith(`prescriptions/${resourceId}/`) &&
-          rows[0].pdf_storage_path.endsWith(".pdf") &&
-          isSafeR2ObjectKey(rows[0].pdf_storage_path)));
+      const prescription = rows[0];
+      exists = Boolean(prescription) && (resourceType !== "prescription_pdf" ||
+        (prescription!.status === "signed" && typeof prescription!.pdf_storage_path === "string" &&
+          prescription!.pdf_storage_path.startsWith(`prescriptions/${resourceId}/`) &&
+          prescription!.pdf_storage_path.endsWith(".pdf") &&
+          isSafeR2ObjectKey(prescription!.pdf_storage_path)));
     } else if (resourceType === "consultation_attachment" || resourceType === "consultation_message") {
       const rows = await ctx.clients.doctor.select<{ id: string; storage_path?: string | null }>("consultation_messages", {
         id: `eq.${resourceId}`,
@@ -371,11 +380,12 @@ recordsRoutes.post("/access-requests", async (c) => {
         select: "id,storage_path",
         limit: "1",
       });
+      const message = rows[0];
       if (resourceType === "consultation_attachment") {
         const expectedPath = `consultations/${consultationId}/attachments/${resourceId}/encrypted.bin`;
-        exists = Boolean(rows[0]) && rows[0].storage_path === expectedPath;
+        exists = Boolean(message) && message!.storage_path === expectedPath;
       } else {
-        exists = Boolean(rows[0]);
+        exists = Boolean(message);
       }
     } else if (resourceType === "transcript_segment") {
       const rows = await ctx.clients.doctor.select<{ id: string }>("consultation_transcript_segments", {
@@ -3306,20 +3316,22 @@ async function executeApprovedAction(
             id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, patient_id: `eq.${patientId}`,
             select: "id,status,pdf_storage_path", limit: "1",
           });
-          resourceExists = Boolean(prescriptionRows[0]) && (resourceType !== "prescription_pdf" ||
-            (prescriptionRows[0].status === "signed" &&
-              Boolean(prescriptionRows[0].pdf_storage_path?.startsWith(`prescriptions/${resourceId}/`)) &&
-              Boolean(prescriptionRows[0].pdf_storage_path?.endsWith(".pdf")) &&
-              isSafeR2ObjectKey(prescriptionRows[0].pdf_storage_path ?? "")));
+          const prescription = prescriptionRows[0];
+          resourceExists = Boolean(prescription) && (resourceType !== "prescription_pdf" ||
+            (prescription!.status === "signed" &&
+              Boolean(prescription!.pdf_storage_path?.startsWith(`prescriptions/${resourceId}/`)) &&
+              Boolean(prescription!.pdf_storage_path?.endsWith(".pdf")) &&
+              isSafeR2ObjectKey(prescription!.pdf_storage_path ?? "")));
         } else if (resourceType === "consultation_attachment" || resourceType === "consultation_message") {
           const messageRows = await ctx.clients.doctor.select<{ id: string; storage_path: string | null }>("consultation_messages", {
             id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id,storage_path", limit: "1",
           });
+          const message = messageRows[0];
           if (resourceType === "consultation_attachment") {
             const expectedPath = `consultations/${consultationId}/attachments/${resourceId}/encrypted.bin`;
-            resourceExists = Boolean(messageRows[0]) && messageRows[0].storage_path === expectedPath;
+            resourceExists = Boolean(message) && message!.storage_path === expectedPath;
           } else {
-            resourceExists = Boolean(messageRows[0]);
+            resourceExists = Boolean(message);
           }
         } else if (resourceType === "transcript_segment") {
           resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("consultation_transcript_segments", {
