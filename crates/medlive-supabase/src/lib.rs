@@ -1675,8 +1675,10 @@ impl SupabaseClient {
                 ciphertext: ciphertext_b64.to_string(),
             };
             let aad = resource_aad("patient", "patient_profile", &valid_session.user.id);
-            let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                .map_err(|_| SupabaseError::Api("The Patient profile could not be authenticated or decrypted.".into()))?;
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The Patient profile could not be authenticated or decrypted.".into()))?,
+            );
             let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
             profile.full_name = clear.get("full_name").and_then(Value::as_str)
                 .ok_or(SupabaseError::InvalidResponse)?.to_string();
@@ -1721,13 +1723,22 @@ impl SupabaseClient {
         let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
         key_material.plaintext_key_b64.zeroize();
 
-        let profile_payload = json!({
-            "full_name": input.full_name.trim(),
-            "phone": input.phone,
-            "date_of_birth": input.date_of_birth,
-            "locality": input.locality,
-        });
-        let plaintext = serde_json::to_vec(&profile_payload).map_err(|_| SupabaseError::InvalidResponse)?;
+        #[derive(Serialize)]
+        struct PatientProfilePayload<'a> {
+            full_name: &'a str,
+            phone: &'a Option<String>,
+            date_of_birth: &'a Option<String>,
+            locality: &'a Option<String>,
+        }
+        let profile_payload = PatientProfilePayload {
+            full_name: input.full_name.trim(),
+            phone: &input.phone,
+            date_of_birth: &input.date_of_birth,
+            locality: &input.locality,
+        };
+        let plaintext = Zeroizing::new(
+            serde_json::to_vec(&profile_payload).map_err(|_| SupabaseError::InvalidResponse)?,
+        );
         let aad = resource_aad("patient", "patient_profile", &profile_id);
         let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
             .map_err(|_| SupabaseError::InvalidResponse)?;
@@ -3251,9 +3262,11 @@ impl SupabaseClient {
             ciphertext: ciphertext_b64.to_string(),
         };
         let aad = resource_aad("doctor", "consultation_symptoms", &request.id);
-        let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-            .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?;
-        let symptoms = String::from_utf8(plaintext)
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?,
+        );
+        let symptoms = String::from_utf8(plaintext.to_vec())
             .map_err(|_| SupabaseError::InvalidResponse)?;
         request.symptoms_summary = Some(symptoms);
         Ok(unwrapped_session)
@@ -5078,10 +5091,12 @@ impl SupabaseClient {
                     ciphertext: ciphertext_b64.to_string(),
                 };
                 let aad = resource_aad("doctor", "consultation_symptoms", &request.id);
-                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                    .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?;
+                let plaintext = Zeroizing::new(
+                    decrypt_with_data_key(&data_key, &encrypted, &aad)
+                        .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?,
+                );
                 request.symptoms_summary = Some(
-                    String::from_utf8(plaintext).map_err(|_| SupabaseError::InvalidResponse)?
+                    String::from_utf8(plaintext.to_vec()).map_err(|_| SupabaseError::InvalidResponse)?
                 );
                 current_session = unwrapped_session;
             }
@@ -5125,8 +5140,10 @@ impl SupabaseClient {
                 ciphertext: ciphertext_b64.to_string(),
             };
             let aad = resource_aad("patient", "patient_profile", &request.patient_id);
-            let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                .map_err(|_| SupabaseError::Api("The Patient profile could not be authenticated or decrypted.".into()))?;
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The Patient profile could not be authenticated or decrypted.".into()))?,
+            );
             let profile: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
             if let Some(name) = profile.get("full_name").and_then(Value::as_str)
                 .map(str::trim)
