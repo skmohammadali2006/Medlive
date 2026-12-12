@@ -407,6 +407,26 @@ export function MedicalRecordsPage() {
     }
   };
 
+  const revokeApprovedGrant = async () => {
+    if (!grantId.trim()) return;
+    setNotice(null);
+    setError(null);
+    setResult(null);
+    setLoading(true);
+    try {
+      await apiRequest<{ revoked: boolean }>(
+        `/api/records/access-grants/${encodeURIComponent(grantId.trim())}/revoke`,
+        { method: "POST" },
+      );
+      setNotice("The medical access grant was revoked. Further key unwrap requests will be denied.");
+      setGrantExpiry(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The medical access grant could not be revoked.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const openApprovedGrant = async (event: React.FormEvent) => {
     event.preventDefault();
     setNotice(null);
@@ -513,6 +533,9 @@ export function MedicalRecordsPage() {
           <input className="input" style={{ flex: "1 1 360px" }} value={grantId} onChange={(e) => setGrantId(e.target.value)} required placeholder="Approved medical access grant UUID" />
           <button type="submit" className="btn btn-primary" disabled={loading || !grantId.trim()}>
             {loading ? "Opening..." : "Open approved record"}
+          </button>
+          <button type="button" className="btn btn-secondary" disabled={loading || !grantId.trim()} onClick={() => void revokeApprovedGrant()}>
+            Revoke grant
           </button>
         </div>
       </form>
