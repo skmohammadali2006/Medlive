@@ -8,12 +8,14 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/index.mjs --packages=external"
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/index.mjs --packages=external",
+    "verify:migrations": "node --experimental-strip-types src/verify-migrations.ts"
   },
   "dependencies": {
     "@aws-sdk/client-kms": "^3.750.0",
     "@aws-sdk/client-secrets-manager": "^3.750.0",
-    "pg": "^8.13.1"
+    "pg": "^8.13.1",
+    "@aws-sdk/client-s3": "^3.750.0"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.147",
