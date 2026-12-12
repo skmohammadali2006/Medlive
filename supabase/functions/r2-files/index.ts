@@ -129,6 +129,30 @@ async function patientAdminRows(path: string) {
   return await res.json().catch(() => null);
 }
 
+// The caller authenticates the Patient JWT and verifies ownership before
+// using this narrowly scoped service-role write. The SQL migration revokes
+// direct client INSERT/UPDATE on patient_health_records so a user cannot create
+// Health Vault rows outside the R2 upload and envelope-registration workflow.
+async function patientAdminWriteRows(method: string, path: string, body: unknown) {
+  const key = Deno.env.get("PATIENT_SUPABASE_SERVICE_ROLE_KEY");
+  if (!key) throw new Error("Patient service-role access is required for secure Health Vault metadata writes.");
+  const res = await fetch(`${PATIENT_URL}/rest/v1/${path}`, {
+    method,
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+      Prefer: "return=representation",
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(`Patient Health Vault metadata write failed: ${detail.slice(0, 300)}`);
+  }
+  return res.status === 204 ? [] : await res.json();
+}
+
 async function getPatientPrescriptionProfile(patientId: string) {
   const key = Deno.env.get("PATIENT_SUPABASE_SERVICE_ROLE_KEY");
   if (!key) return null;
@@ -1313,7 +1337,7 @@ Deno.serve(async (req: Request) => {
           return response(400, { error: "A valid record title and type are required." });
         }
         const resourceId = encrypted ? String(input.resource_id) : "";
-        const created = await patientRows(token, "POST", "patient_health_records", {
+        const created = await patientAdminWriteRows("POST", "patient_health_records", {
           ...(encrypted ? { id: resourceId } : {}),
           patient_id: participant.id,
           record_type: encrypted ? "other" : type,
@@ -1649,6 +1673,7 @@ Deno.serve(async (req: Request) => {
           mime_type: typeof r.mime_type === "string" ? r.mime_type : null,
           recorded_on: typeof r.recorded_on === "string" ? r.recorded_on : null,
           created_at: typeof r.created_at === "string" ? r.created_at : null,
+          metadata_encrypted: r.metadata_encrypted === true,
         });
       }
       return response(200, { synced: true });
