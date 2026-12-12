@@ -117,6 +117,74 @@ create policy medlive_key_broker_envelopes_update
   on public.medical_encryption_envelopes for update to medlive_key_broker
   using (true) with check (true);
 
+
+-- Record-by-record cryptographic migration verification. Results contain no
+-- plaintext medical content, wrapped keys, or decrypted data.
+create table if not exists public.medical_encryption_verification_results (
+  id uuid primary key default gen_random_uuid(),
+  envelope_id uuid not null,
+  resource_type text not null,
+  resource_id uuid not null,
+  patient_id uuid not null,
+  ciphertext_sha256 text not null check (ciphertext_sha256 ~ '^[a-f0-9]{64}$'),
+  verification_status text not null check (verification_status in ('verified','failed')),
+  failure_code text check (failure_code in (
+    'kms_key_mismatch',
+    'ciphertext_digest_mismatch',
+    'r2_object_unavailable',
+    'kms_decrypt_failed',
+    'gcm_authentication_failed',
+    'schema_invalid',
+    'file_signature_mismatch',
+    'ciphertext_missing',
+    'unsupported_envelope'
+  )),
+  verified_at timestamptz not null default now(),
+  check (
+    (verification_status = 'verified' and failure_code is null)
+    or (verification_status = 'failed' and failure_code is not null)
+  )
+);
+
+create index if not exists medical_encryption_verification_resource_idx
+  on public.medical_encryption_verification_results(resource_type, resource_id, verified_at desc);
+
+create index if not exists medical_encryption_verification_status_idx
+  on public.medical_encryption_verification_results(verification_status, verified_at desc);
+
+alter table public.medical_encryption_verification_results enable row level security;
+revoke all on public.medical_encryption_verification_results from public, anon, authenticated, service_role;
+grant select, insert on public.medical_encryption_verification_results to medlive_key_broker;
+
+drop policy if exists medlive_key_broker_verification_select on public.medical_encryption_verification_results;
+create policy medlive_key_broker_verification_select
+  on public.medical_encryption_verification_results for select to medlive_key_broker
+  using (true);
+
+drop policy if exists medlive_key_broker_verification_insert on public.medical_encryption_verification_results;
+create policy medlive_key_broker_verification_insert
+  on public.medical_encryption_verification_results for insert to medlive_key_broker
+  with check (
+    resource_id is not null
+    and patient_id is not null
+    and char_length(ciphertext_sha256) = 64
+  );
+
+create or replace function public.prevent_medical_verification_mutation()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  raise exception 'medical_encryption_verification_results is append-only';
+end;
+$$;
+
+drop trigger if exists medical_encryption_verification_immutable on public.medical_encryption_verification_results;
+create trigger medical_encryption_verification_immutable
+  before update or delete on public.medical_encryption_verification_results
+  for each row execute function public.prevent_medical_verification_mutation();
+
 create table if not exists public.medical_data_access_audit (
   id uuid primary key default gen_random_uuid(),
   actor_id uuid not null,
