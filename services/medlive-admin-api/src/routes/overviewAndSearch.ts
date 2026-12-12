@@ -242,7 +242,7 @@ overviewRoutes.get("/search", async (c) => {
       ? doctor.select("patient_wallet_transactions", { description: ilike, select: "id,patient_id,entry_type,amount_paise,description,created_at", limit: "8" }).catch(() => [])
       : Promise.resolve([]),
     canSupport
-      ? patient.select("support_requests", { subject: ilike, select: "id,subject,category,status,created_at", limit: "8" }).catch(() => [])
+      ? patient.select("support_requests", { category: ilike, select: "id,category,status,created_at", limit: "8" }).catch(() => [])
       : Promise.resolve([]),
   ]);
 
