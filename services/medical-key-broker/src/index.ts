@@ -1,0 +1,553 @@
+import {
+  DecryptCommand,
+  GenerateDataKeyCommand,
+  KMSClient,
+} from "@aws-sdk/client-kms";
+import {
+  GetSecretValueCommand,
+  SecretsManagerClient,
+} from "@aws-sdk/client-secrets-manager";
+import type {
+  APIGatewayProxyEventV2,
+  APIGatewayProxyStructuredResultV2,
+} from "aws-lambda";
+import { createHash, randomUUID } from "node:crypto";
+import { Pool } from "pg";
+
+type Project = "patient" | "doctor";
+type AuthProject = "patient" | "doctor" | "admin";
+type Purpose =
+  | "patient_vault_upload"
+  | "patient_vault_view"
+  | "doctor_clinical_document"
+  | "consultation"
+  | "ai_clinical_processing"
+  | "migration"
+  | "key_rotation";
+
+interface Actor {
+  id: string;
+  role: AuthProject;
+}
+
+interface RequestBody {
+  project?: Project;
+  auth_project?: AuthProject;
+  resource_type?: string;
+  resource_id?: string;
+  patient_id?: string;
+  consultation_id?: string | null;
+  purpose?: Purpose;
+  wrapped_dek_b64?: string;
+  nonce_b64?: string;
+  ciphertext_b64?: string | null;
+  storage_path?: string | null;
+  ciphertext_sha256?: string | null;
+  content_type?: string | null;
+}
+
+interface DatabaseSecrets {
+  PATIENT_DATABASE_URL?: string;
+  DOCTOR_DATABASE_URL?: string;
+  ADMIN_DATABASE_URL?: string;
+}
+
+interface BrokerEnv {
+  AWS_REGION?: string;
+  MEDLIVE_DATABASE_SECRET_ARN?: string;
+  MEDLIVE_KMS_KEY_ARN?: string;
+  PATIENT_SUPABASE_URL?: string;
+  PATIENT_SUPABASE_PUBLISHABLE_KEY?: string;
+  DOCTOR_SUPABASE_URL?: string;
+  DOCTOR_SUPABASE_PUBLISHABLE_KEY?: string;
+  ADMIN_SUPABASE_URL?: string;
+  ADMIN_SUPABASE_PUBLISHABLE_KEY?: string;
+  MEDLIVE_ALLOWED_ORIGINS?: string;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const ALLOWED_PURPOSES = new Set<Purpose>([
+  "patient_vault_upload",
+  "patient_vault_view",
+  "doctor_clinical_document",
+  "consultation",
+  "ai_clinical_processing",
+  "migration",
+  "key_rotation",
+]);
+const PATIENT_RESOURCES = new Set([
+  "patient_health_record",
+  "patient_profile",
+  "carecore_ai_log",
+]);
+const DOCTOR_RESOURCES = new Set([
+  "patient_health_vault_record",
+  "clinical_note",
+  "prescription",
+  "prescription_pdf",
+  "consultation_message",
+  "transcript_segment",
+  "transcript_summary",
+]);
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+const env = process.env as BrokerEnv;
+const region = env.AWS_REGION || "ap-south-1";
+const kms = new KMSClient({ region });
+const secrets = new SecretsManagerClient({ region });
+const pools = new Map<Project | "admin", Pool>();
+let secretCache: DatabaseSecrets | null = null;
+let secretLoad: Promise<DatabaseSecrets> | null = null;
+
+function envString(value: string | undefined, name: string, max = 512): string {
+  const clean = (value || "").trim();
+  if (!clean || clean.length > max) throw new Error(name + " is missing or invalid.");
+  return clean;
+}
+
+function json(
+  statusCode: number,
+  body: Record<string, unknown>,
+  origin?: string,
+): APIGatewayProxyStructuredResultV2 {
+  const allowed = new Set(
+    (env.MEDLIVE_ALLOWED_ORIGINS || "").split(",").map((v) => v.trim()).filter(Boolean),
+  );
+  const headers: Record<string, string> = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store, max-age=0",
+    pragma: "no-cache",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    vary: "Origin",
+  };
+  if (origin && allowed.has(origin)) {
+    headers["access-control-allow-origin"] = origin;
+    headers["access-control-allow-headers"] = "authorization,content-type";
+    headers["access-control-allow-methods"] = "POST,OPTIONS";
+  }
+  return { statusCode, headers, body: JSON.stringify(body) };
+}
+
+function parseBody(event: APIGatewayProxyEventV2): RequestBody {
+  if (!event.body) throw new HttpError(400, "A JSON request body is required.");
+  const raw = event.isBase64Encoded ? Buffer.from(event.body, "base64").toString("utf8") : event.body;
+  if (Buffer.byteLength(raw, "utf8") > 512 * 1024) {
+    throw new HttpError(413, "Request body is too large. Store encrypted file bytes in private R2.");
+  }
+  try {
+    const value = JSON.parse(raw) as RequestBody;
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid");
+    return value;
+  } catch {
+    throw new HttpError(400, "The request body must be a JSON object.");
+  }
+}
+
+function required(value: string | undefined, label: string, max = 200): string {
+  const clean = (value || "").trim();
+  if (!clean || clean.length > max) throw new HttpError(400, label + " is missing or invalid.");
+  return clean;
+}
+
+function requireUuid(value: string | undefined, label: string): string {
+  const clean = required(value, label, 36);
+  if (!UUID.test(clean)) throw new HttpError(400, label + " must be a UUID.");
+  return clean.toLowerCase();
+}
+
+function base64(value: string | undefined, label: string, minBytes: number, maxBytes: number): Buffer {
+  const encoded = required(value, label, Math.ceil(maxBytes * 4 / 3) + 8);
+  if (!BASE64.test(encoded)) throw new HttpError(400, label + " must be base64 encoded.");
+  const decoded = Buffer.from(encoded, "base64");
+  if (decoded.length < minBytes || decoded.length > maxBytes) {
+    throw new HttpError(400, label + " has an invalid length.");
+  }
+  return decoded;
+}
+
+function validateRequest(body: RequestBody) {
+  const project = body.project;
+  const authProject = body.auth_project;
+  if (project !== "patient" && project !== "doctor") throw new HttpError(400, "Invalid data project.");
+  if (authProject !== "patient" && authProject !== "doctor" && authProject !== "admin") {
+    throw new HttpError(400, "Invalid authentication project.");
+  }
+  const resourceType = required(body.resource_type, "resource_type", 80);
+  if (project === "patient" && !PATIENT_RESOURCES.has(resourceType)) {
+    throw new HttpError(400, "Resource type does not belong to the Patient project.");
+  }
+  if (project === "doctor" && !DOCTOR_RESOURCES.has(resourceType)) {
+    throw new HttpError(400, "Resource type does not belong to the Doctor project.");
+  }
+  const resourceId = requireUuid(body.resource_id, "resource_id");
+  const patientId = requireUuid(body.patient_id, "patient_id");
+  const consultationId = body.consultation_id ? requireUuid(body.consultation_id, "consultation_id") : null;
+  if (project === "doctor" && !consultationId) throw new HttpError(400, "consultation_id is required.");
+  if (project === "patient" && authProject === "doctor" && !consultationId) {
+    throw new HttpError(400, "Doctor access to a Patient Vault record requires an active consultation.");
+  }
+  if (!body.purpose || !ALLOWED_PURPOSES.has(body.purpose)) {
+    throw new HttpError(400, "A supported purpose code is required. Do not include medical details in it.");
+  }
+  return {
+    project,
+    authProject,
+    resourceType,
+    resourceId,
+    patientId,
+    consultationId,
+    purpose: body.purpose,
+  };
+}
+
+async function loadSecrets(): Promise<DatabaseSecrets> {
+  if (secretCache) return secretCache;
+  if (!secretLoad) {
+    secretLoad = (async () => {
+      const secretId = envString(env.MEDLIVE_DATABASE_SECRET_ARN, "MEDLIVE_DATABASE_SECRET_ARN");
+      const result = await secrets.send(new GetSecretValueCommand({ SecretId: secretId }));
+      if (!result.SecretString) throw new Error("Database secret has no text payload.");
+      secretCache = JSON.parse(result.SecretString) as DatabaseSecrets;
+      return secretCache;
+    })().catch((error) => {
+      secretLoad = null;
+      throw error;
+    });
+  }
+  return secretLoad;
+}
+
+async function pool(project: Project | "admin"): Promise<Pool> {
+  const current = pools.get(project);
+  if (current) return current;
+  const values = await loadSecrets();
+  const connection =
+    project === "patient" ? values.PATIENT_DATABASE_URL :
+    project === "doctor" ? values.DOCTOR_DATABASE_URL :
+    values.ADMIN_DATABASE_URL;
+  if (!connection || !connection.startsWith("postgresql://")) {
+    throw new Error("Database connection is not configured for " + project + ".");
+  }
+  const created = new Pool({
+    connectionString: connection,
+    max: 3,
+    idleTimeoutMillis: 15000,
+    connectionTimeoutMillis: 8000,
+    ssl: { rejectUnauthorized: true },
+    application_name: "medlive-medical-key-broker",
+  });
+  pools.set(project, created);
+  return created;
+}
+
+async function authenticate(authProject: AuthProject, token: string): Promise<Actor> {
+  const base =
+    authProject === "patient" ? env.PATIENT_SUPABASE_URL :
+    authProject === "doctor" ? env.DOCTOR_SUPABASE_URL :
+    env.ADMIN_SUPABASE_URL;
+  const apiKey =
+    authProject === "patient" ? env.PATIENT_SUPABASE_PUBLISHABLE_KEY :
+    authProject === "doctor" ? env.DOCTOR_SUPABASE_PUBLISHABLE_KEY :
+    env.ADMIN_SUPABASE_PUBLISHABLE_KEY;
+  const url = envString(base, authProject + "_SUPABASE_URL").replace(/\/+$/, "");
+  const key = envString(apiKey, authProject + "_SUPABASE_PUBLISHABLE_KEY");
+  const response = await fetch(url + "/auth/v1/user", {
+    method: "GET",
+    headers: { apikey: key, authorization: "Bearer " + token, accept: "application/json" },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new HttpError(401, "The Medlive session is invalid or expired.");
+  const value = await response.json() as { id?: string };
+  if (!value.id || !UUID.test(value.id)) throw new HttpError(401, "Session identity is invalid.");
+  return { id: value.id.toLowerCase(), role: authProject };
+}
+
+function kmsContext(input: ReturnType<typeof validateRequest>): Record<string, string> {
+  return {
+    application: "medlive",
+    schema_version: "1",
+    project: input.project,
+    resource_type: input.resourceType,
+    resource_id: input.resourceId,
+    consultation_id: input.consultationId || "none",
+  };
+}
+
+async function authorize(input: ReturnType<typeof validateRequest>, actor: Actor): Promise<string | null> {
+  if (actor.role === "admin") {
+    const result = await (await pool("admin")).query<{ grant_id: string | null }>(
+      "select public.medlive_admin_has_medical_grant($1,$2,$3,$4,$5) as grant_id",
+      [actor.id, input.patientId, input.resourceType, input.resourceId, input.consultationId],
+    );
+    const grantId = result.rows[0] && result.rows[0].grant_id;
+    if (!grantId) throw new HttpError(403, "No active two-person access grant covers this exact resource.");
+    return grantId;
+  }
+
+  if (input.project === "patient" && actor.role === "patient") {
+    const result = await (await pool("patient")).query<{ allowed: boolean }>(
+      "select public.medlive_authorize_medical_access($1,$2,$3,$4,$5,$6) as allowed",
+      [actor.id, "patient", input.resourceType, input.resourceId, input.patientId, "decrypt"],
+    );
+    if (!result.rows[0] || result.rows[0].allowed !== true) {
+      throw new HttpError(403, "Patient may only access their own record.");
+    }
+    return null;
+  }
+
+  const mappedType =
+    input.project === "patient" && input.resourceType === "patient_health_record"
+      ? "patient_health_vault_record"
+      : input.resourceType;
+  const result = await (await pool("doctor")).query<{ allowed: boolean }>(
+    "select public.medlive_authorize_medical_access($1,$2,$3,$4,$5,$6,$7) as allowed",
+    [
+      actor.id,
+      actor.role,
+      mappedType,
+      input.resourceId,
+      input.patientId,
+      input.consultationId,
+      "decrypt",
+    ],
+  );
+  if (!result.rows[0] || result.rows[0].allowed !== true) {
+    throw new HttpError(403, "The resource is outside the authenticated consultation scope.");
+  }
+  return null;
+}
+
+async function writeAudit(
+  input: ReturnType<typeof validateRequest>,
+  actor: Actor,
+  action: string,
+  requestId: string,
+  outcome: "success" | "denied" | "failed",
+  grantId: string | null,
+): Promise<void> {
+  await (await pool(input.project)).query(
+    "insert into public.medical_data_access_audit " +
+    "(actor_id,actor_role,action,resource_type,resource_id,consultation_id,purpose,approval_id,request_id,outcome) " +
+    "values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+    [
+      actor.id, actor.role, action, input.resourceType, input.resourceId,
+      input.consultationId, input.purpose, grantId, requestId, outcome,
+    ],
+  );
+}
+
+async function writeAdminAudit(
+  grantId: string,
+  actor: Actor,
+  input: ReturnType<typeof validateRequest>,
+  requestId: string,
+): Promise<void> {
+  await (await pool("admin")).query(
+    "insert into public.admin_medical_access_audit " +
+    "(grant_id,admin_user_id,action,patient_id,resource_type,resource_id,reason,request_id,outcome) " +
+    "values ($1,$2,'decrypt',$3,$4,$5,$6,$7,'success')",
+    [grantId, actor.id, input.patientId, input.resourceType, input.resourceId, input.purpose, requestId],
+  );
+}
+
+async function generateDataKey(input: ReturnType<typeof validateRequest>) {
+  const keyId = envString(env.MEDLIVE_KMS_KEY_ARN, "MEDLIVE_KMS_KEY_ARN");
+  const result = await kms.send(new GenerateDataKeyCommand({
+    KeyId: keyId,
+    KeySpec: "AES_256",
+    EncryptionContext: kmsContext(input),
+  }));
+  if (!result.Plaintext || !result.CiphertextBlob || result.Plaintext.length !== 32) {
+    throw new Error("AWS KMS returned an invalid AES-256 data key.");
+  }
+  const plaintext = Buffer.from(result.Plaintext);
+  const wrapped = Buffer.from(result.CiphertextBlob);
+  const responseKey = plaintext.toString("base64");
+  plaintext.fill(0);
+  return { responseKey, wrapped };
+}
+
+async function unwrapDataKey(
+  wrapped: Buffer,
+  input: ReturnType<typeof validateRequest>,
+): Promise<string> {
+  const keyId = envString(env.MEDLIVE_KMS_KEY_ARN, "MEDLIVE_KMS_KEY_ARN");
+  const result = await kms.send(new DecryptCommand({
+    KeyId: keyId,
+    CiphertextBlob: wrapped,
+    EncryptionContext: kmsContext(input),
+  }));
+  if (!result.Plaintext || result.Plaintext.length !== 32) throw new Error("AWS KMS returned an invalid data key.");
+  const plaintext = Buffer.from(result.Plaintext);
+  const encoded = plaintext.toString("base64");
+  plaintext.fill(0);
+  return encoded;
+}
+
+async function readWrappedKey(input: ReturnType<typeof validateRequest>): Promise<Buffer> {
+  const result = input.project === "patient"
+    ? await (await pool("patient")).query<{ wrapped_dek_b64: string }>(
+      "select wrapped_dek_b64 from public.medical_encryption_envelopes " +
+      "where resource_type=$1 and resource_id=$2 and patient_id=$3 and is_current=true limit 1",
+      [input.resourceType, input.resourceId, input.patientId],
+    )
+    : await (await pool("doctor")).query<{ wrapped_dek_b64: string }>(
+      "select wrapped_dek_b64 from public.medical_encryption_envelopes " +
+      "where resource_type=$1 and resource_id=$2 and consultation_id=$3 and patient_id=$4 and is_current=true limit 1",
+      [input.resourceType, input.resourceId, input.consultationId, input.patientId],
+    );
+  const value = result.rows[0] && result.rows[0].wrapped_dek_b64;
+  if (!value || !BASE64.test(value)) throw new HttpError(404, "Encrypted key envelope was not found.");
+  return Buffer.from(value, "base64");
+}
+
+async function registerEnvelope(
+  input: ReturnType<typeof validateRequest>,
+  actor: Actor,
+  body: RequestBody,
+  wrappedKey: Buffer,
+): Promise<string> {
+  const nonce = base64(body.nonce_b64, "nonce_b64", 12, 12);
+  const ciphertextB64 = (body.ciphertext_b64 || "").trim() || null;
+  const storagePath = (body.storage_path || "").trim() || null;
+  if (Boolean(ciphertextB64) === Boolean(storagePath)) {
+    throw new HttpError(400, "Provide exactly one of ciphertext_b64 or storage_path.");
+  }
+
+  let digest = (body.ciphertext_sha256 || "").trim().toLowerCase() || null;
+  if (ciphertextB64) {
+    const bytes = base64(ciphertextB64, "ciphertext_b64", 16, 384 * 1024);
+    digest = createHash("sha256").update(bytes).digest("hex");
+  } else {
+    if (!digest || !/^[a-f0-9]{64}$/.test(digest)) throw new HttpError(400, "Encrypted R2 objects require a SHA-256 digest.");
+    const prefix = input.project === "patient" ? "patients/" + input.patientId + "/records/" : "patients/" + input.patientId + "/";
+    if (!storagePath || !storagePath.startsWith(prefix) || storagePath.includes("..") || storagePath.startsWith("/") || storagePath.includes("%")) {
+      throw new HttpError(400, "Encrypted object path is outside the patient's private namespace.");
+    }
+  }
+
+  const keyId = envString(env.MEDLIVE_KMS_KEY_ARN, "MEDLIVE_KMS_KEY_ARN");
+  const poolClient = await (await pool(input.project)).connect();
+  try {
+    await poolClient.query("begin");
+    await poolClient.query("select pg_advisory_xact_lock(hashtext($1),hashtext($2))", [input.resourceType, input.resourceId]);
+    await poolClient.query(
+      "update public.medical_encryption_envelopes set is_current=false " +
+      "where resource_type=$1 and resource_id=$2 and is_current=true",
+      [input.resourceType, input.resourceId],
+    );
+
+    let rows;
+    if (input.project === "patient") {
+      rows = await poolClient.query<{ id: string }>(
+        "insert into public.medical_encryption_envelopes " +
+        "(resource_type,resource_id,patient_id,envelope_version,algorithm,kms_key_id,wrapped_dek_b64,nonce_b64," +
+        "ciphertext_b64,storage_path,ciphertext_sha256,content_type,is_current,created_by) " +
+        "values ($1,$2,$3,1,'AES-256-GCM',$4,$5,$6,$7,$8,$9,$10,true,$11) returning id",
+        [
+          input.resourceType, input.resourceId, input.patientId, keyId, wrappedKey.toString("base64"),
+          nonce.toString("base64"), ciphertextB64, storagePath, digest, body.content_type || null, actor.id,
+        ],
+      );
+    } else {
+      rows = await poolClient.query<{ id: string }>(
+        "insert into public.medical_encryption_envelopes " +
+        "(resource_type,resource_id,consultation_id,patient_id,doctor_id,envelope_version,algorithm,kms_key_id," +
+        "wrapped_dek_b64,nonce_b64,ciphertext_b64,storage_path,ciphertext_sha256,content_type,is_current,created_by) " +
+        "values ($1,$2,$3,$4,$5,1,'AES-256-GCM',$6,$7,$8,$9,$10,$11,$12,true,$13) returning id",
+        [
+          input.resourceType, input.resourceId, input.consultationId, input.patientId,
+          actor.role === "doctor" ? actor.id : null, keyId, wrappedKey.toString("base64"),
+          nonce.toString("base64"), ciphertextB64, storagePath, digest, body.content_type || null, actor.id,
+        ],
+      );
+    }
+    await poolClient.query("commit");
+    return rows.rows[0] ? rows.rows[0].id : "";
+  } catch (error) {
+    await poolClient.query("rollback").catch(() => undefined);
+    throw error;
+  } finally {
+    poolClient.release();
+  }
+}
+
+function bearerToken(event: APIGatewayProxyEventV2): string {
+  const header = event.headers.authorization || event.headers.Authorization || "";
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  if (!match || !match[1]) throw new HttpError(401, "A valid Medlive bearer token is required.");
+  return match[1].trim();
+}
+
+export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
+  const origin = event.headers.origin;
+  const allowed = new Set((env.MEDLIVE_ALLOWED_ORIGINS || "").split(",").map((v) => v.trim()).filter(Boolean));
+  if (origin && !allowed.has(origin)) return json(403, { error: "Origin is not allowed." });
+
+  if (event.requestContext.http.method === "OPTIONS") return json(204, {}, origin);
+  if (event.requestContext.http.method !== "POST") return json(405, { error: "Method not allowed." }, origin);
+
+  const requestId = event.requestContext.requestId || randomUUID();
+  let actor: Actor | null = null;
+  let input: ReturnType<typeof validateRequest> | null = null;
+  try {
+    const body = parseBody(event);
+    input = validateRequest(body);
+    actor = await authenticate(input.authProject, bearerToken(event));
+    const grantId = await authorize(input, actor);
+    const path = event.rawPath.replace(/\/+$/, "");
+
+    if (path.endsWith("/v1/data-keys/generate")) {
+      const generated = await generateDataKey(input);
+      await writeAudit(input, actor, "data_key_generate", requestId, "success", grantId);
+      return json(200, {
+        plaintext_key_b64: generated.responseKey,
+        wrapped_dek_b64: generated.wrapped.toString("base64"),
+        algorithm: "AES-256-GCM",
+        key_bytes: 32,
+        nonce_bytes: 12,
+        request_id: requestId,
+      }, origin);
+    }
+
+    if (path.endsWith("/v1/envelopes/register")) {
+      const wrapped = base64(body.wrapped_dek_b64, "wrapped_dek_b64", 32, 8192);
+      const validationKey = await unwrapDataKey(wrapped, input);
+      if (!validationKey) throw new Error("Wrapped key verification failed.");
+      const envelopeId = await registerEnvelope(input, actor, body, wrapped);
+      await writeAudit(input, actor, "envelope_register", requestId, "success", grantId);
+      return json(201, { envelope_id: envelopeId, registered: true, request_id: requestId }, origin);
+    }
+
+    if (path.endsWith("/v1/data-keys/unwrap")) {
+      const wrapped = await readWrappedKey(input);
+      const encoded = await unwrapDataKey(wrapped, input);
+      await writeAudit(input, actor, "data_key_unwrap", requestId, "success", grantId);
+      if (actor.role === "admin" && grantId) await writeAdminAudit(grantId, actor, input, requestId);
+      return json(200, {
+        plaintext_key_b64: encoded,
+        algorithm: "AES-256-GCM",
+        request_id: requestId,
+      }, origin);
+    }
+
+    return json(404, { error: "Unknown key-broker endpoint.", request_id: requestId }, origin);
+  } catch (error) {
+    if (actor && input) {
+      await writeAudit(input, actor, "access_denied", requestId, "denied", null).catch(() => undefined);
+    }
+    if (error instanceof HttpError) return json(error.status, { error: error.message, request_id: requestId }, origin);
+    console.error("Medical key broker request failed", {
+      requestId,
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+    return json(500, { error: "Medical key service is temporarily unavailable.", request_id: requestId }, origin);
+  }
+}
