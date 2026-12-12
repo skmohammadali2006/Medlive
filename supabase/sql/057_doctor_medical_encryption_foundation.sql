@@ -182,7 +182,7 @@ create policy medlive_key_broker_verification_insert
   with check (
     resource_id is not null
     and patient_id is not null
-    and char_length(ciphertext_sha256) = 64
+    and (ciphertext_sha256 is null or char_length(ciphertext_sha256) = 64)
   );
 
 create or replace function public.prevent_medical_verification_mutation()
