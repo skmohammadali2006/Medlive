@@ -97,7 +97,7 @@ create policy medlive_key_broker_doctor_credential_migration_update
 
 alter table public.consultation_requests enable row level security;
 grant select (
-  id, patient_id, doctor_id, patient_display_name, patient_locality,
+  id, patient_id, doctor_id, symptoms_summary, patient_display_name, patient_locality,
   patient_live_latitude, patient_live_longitude, patient_live_accuracy_m,
   patient_location_updated_at, doctor_live_latitude, doctor_live_longitude,
   doctor_live_accuracy_m, doctor_location_updated_at, live_location_encrypted
@@ -653,6 +653,23 @@ revoke update (subjective, objective, assessment, plan, ai_draft, updated_at)
   on table public.clinical_notes from public, anon, authenticated;
 grant insert (consultation_id, doctor_id) on public.clinical_notes to authenticated;
 
+-- The broker may read only the clinical columns needed to migrate and unwrap
+-- SOAP notes. UPDATE is limited to the operational timestamp for row locking.
+alter table public.clinical_notes enable row level security;
+grant select (
+  id, consultation_id, doctor_id, subjective, objective, assessment, plan,
+  ai_draft, ai_draft_status, approved_at, created_at, updated_at
+) on public.clinical_notes to medlive_key_broker;
+grant update (updated_at) on public.clinical_notes to medlive_key_broker;
+drop policy if exists medlive_key_broker_clinical_notes_select on public.clinical_notes;
+create policy medlive_key_broker_clinical_notes_select
+  on public.clinical_notes for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_clinical_notes_update on public.clinical_notes;
+create policy medlive_key_broker_clinical_notes_update
+  on public.clinical_notes for update to medlive_key_broker
+  using (true) with check (true);
+
 -- Prescription rows are metadata shells. Diagnosis, medicines, instructions and
 -- follow-up date are persisted only inside the encrypted envelope.
 revoke insert, update on public.prescriptions from public, anon, authenticated;
@@ -661,6 +678,52 @@ revoke insert (diagnosis, medicines, instructions, follow_up_on)
 revoke update (diagnosis, medicines, instructions, follow_up_on)
   on table public.prescriptions from public, anon, authenticated;
 grant insert (id, consultation_id, doctor_id, patient_id) on public.prescriptions to authenticated;
+alter table public.prescriptions enable row level security;
+grant select (
+  id, consultation_id, doctor_id, patient_id, diagnosis, medicines,
+  instructions, follow_up_on, status, pdf_storage_path, pdf_sha256
+) on public.prescriptions to medlive_key_broker;
+drop policy if exists medlive_key_broker_prescriptions_select on public.prescriptions;
+create policy medlive_key_broker_prescriptions_select
+  on public.prescriptions for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_prescriptions_update on public.prescriptions;
+create policy medlive_key_broker_prescriptions_update
+  on public.prescriptions for update to medlive_key_broker
+  using (true) with check (true);
+
+-- Restrict broker reads of transcripts to the fields that are encrypted. The
+-- timestamp-only UPDATE grants exist solely to support SELECT FOR UPDATE locks.
+alter table public.consultation_transcript_segments enable row level security;
+grant select (
+  id, consultation_id, audio_call_session_id, seq, speaker_id, speaker_role,
+  speaker_name, language_mode, detected_language, transcript_text,
+  english_translation, started_at_ms, created_at
+) on public.consultation_transcript_segments to medlive_key_broker;
+grant update (created_at) on public.consultation_transcript_segments to medlive_key_broker;
+drop policy if exists medlive_key_broker_transcript_segments_select on public.consultation_transcript_segments;
+create policy medlive_key_broker_transcript_segments_select
+  on public.consultation_transcript_segments for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_transcript_segments_update on public.consultation_transcript_segments;
+create policy medlive_key_broker_transcript_segments_update
+  on public.consultation_transcript_segments for update to medlive_key_broker
+  using (true) with check (true);
+
+alter table public.consultation_transcript_summaries enable row level security;
+grant select (
+  consultation_id, chief_complaint, summary_text, key_points,
+  languages_used, segment_count, updated_at
+) on public.consultation_transcript_summaries to medlive_key_broker;
+grant update (updated_at) on public.consultation_transcript_summaries to medlive_key_broker;
+drop policy if exists medlive_key_broker_transcript_summaries_select on public.consultation_transcript_summaries;
+create policy medlive_key_broker_transcript_summaries_select
+  on public.consultation_transcript_summaries for select to medlive_key_broker
+  using (true);
+drop policy if exists medlive_key_broker_transcript_summaries_update on public.consultation_transcript_summaries;
+create policy medlive_key_broker_transcript_summaries_update
+  on public.consultation_transcript_summaries for update to medlive_key_broker
+  using (true) with check (true);
 
 -- Called only by the independent key broker inside the envelope registration
 -- transaction. It clears the plaintext SOAP narrative only after an exact,
@@ -789,6 +852,38 @@ begin
         metadata_encrypted = true
     where id = p_resource_id
       and doctor_id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'consultation_message' then
+    if p_consultation_id is null then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      join public.consultation_requests r on r.id = e.consultation_id
+      join public.consultation_messages m on m.id = e.resource_id
+      where e.resource_type = 'consultation_message'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.consultation_id = p_consultation_id
+        and (e.doctor_id is null or e.doctor_id = r.doctor_id)
+        and r.patient_id = p_patient_id
+        and m.id = p_resource_id
+        and m.consultation_id = p_consultation_id
+        and e.ciphertext_b64 is not null
+        and e.storage_path is null
+        and e.content_type like 'text/plain%'
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.consultation_messages m
+    set body = '[encrypted]'
+    where m.id = p_resource_id
+      and m.consultation_id = p_consultation_id;
     return found;
   end if;
 
