@@ -279,13 +279,23 @@ recordsRoutes.post("/access-requests", async (c) => {
     });
     if (!rows[0]) return c.json({ error: "The Patient profile does not exist." }, 404);
   } else if (targetProject === "patient" && ["patient_health_record", "patient_health_vault_metadata"].includes(resourceType)) {
-    const rows = await ctx.clients.patient.select<{ id: string }>("patient_health_records", {
+    const rows = await ctx.clients.patient.select<{
+      id: string;
+      storage_path: string | null;
+      file_encrypted: boolean;
+    }>("patient_health_records", {
       id: `eq.${resourceId}`,
       patient_id: `eq.${patientId}`,
-      select: "id",
+      select: "id,storage_path,file_encrypted",
       limit: "1",
     });
     if (!rows[0]) return c.json({ error: "The medical record does not belong to the specified patient." }, 404);
+    if (resourceType === "patient_health_record") {
+      const expectedPath = `patients/${patientId}/records/${resourceId}/encrypted.bin`;
+      if (rows[0].file_encrypted !== true || rows[0].storage_path !== expectedPath) {
+        return c.json({ error: "The Patient Health Vault file is not registered as an encrypted object." }, 409);
+      }
+    }
   } else if (targetProject === "patient" && resourceType === "carecore_ai_log") {
     const rows = await ctx.clients.patient.select<{ id: string }>("carecore_ai_logs", {
       id: `eq.${resourceId}`,
@@ -360,30 +370,40 @@ recordsRoutes.post("/access-requests", async (c) => {
       });
       exists = Boolean(rows[0]);
     } else if (resourceType === "prescription" || resourceType === "prescription_pdf") {
-      const rows = await ctx.clients.doctor.select<{ id: string; status?: string; pdf_storage_path?: string | null }>("prescriptions", {
+      const rows = await ctx.clients.doctor.select<{
+        id: string;
+        status?: string;
+        pdf_storage_path?: string | null;
+        pdf_encrypted?: boolean;
+      }>("prescriptions", {
         id: `eq.${resourceId}`,
         consultation_id: `eq.${consultationId}`,
         patient_id: `eq.${patientId}`,
-        select: "id,status,pdf_storage_path",
+        select: "id,status,pdf_storage_path,pdf_encrypted",
         limit: "1",
       });
       const prescription = rows[0];
       exists = Boolean(prescription) && (resourceType !== "prescription_pdf" ||
-        (prescription!.status === "signed" && typeof prescription!.pdf_storage_path === "string" &&
+        (prescription!.status === "signed" && prescription!.pdf_encrypted === true &&
+          typeof prescription!.pdf_storage_path === "string" &&
           prescription!.pdf_storage_path.startsWith(`prescriptions/${resourceId}/`) &&
           prescription!.pdf_storage_path.endsWith(".pdf") &&
           isSafeR2ObjectKey(prescription!.pdf_storage_path)));
     } else if (resourceType === "consultation_attachment" || resourceType === "consultation_message") {
-      const rows = await ctx.clients.doctor.select<{ id: string; storage_path?: string | null }>("consultation_messages", {
+      const rows = await ctx.clients.doctor.select<{
+        id: string;
+        storage_path?: string | null;
+        attachment_encrypted?: boolean;
+      }>("consultation_messages", {
         id: `eq.${resourceId}`,
         consultation_id: `eq.${consultationId}`,
-        select: "id,storage_path",
+        select: "id,storage_path,attachment_encrypted",
         limit: "1",
       });
       const message = rows[0];
       if (resourceType === "consultation_attachment") {
         const expectedPath = `consultations/${consultationId}/attachments/${resourceId}/encrypted.bin`;
-        exists = Boolean(message) && message!.storage_path === expectedPath;
+        exists = Boolean(message) && message!.attachment_encrypted === true && message!.storage_path === expectedPath;
       } else {
         exists = Boolean(message);
       }
@@ -854,16 +874,21 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
   let objectKey = "";
   const project = targetProject;
   if (grant.resource_type === "patient_health_record") {
-    const rows = await ctx.clients.patient.select<{ id: string; storage_path: string | null; mime_type: string | null }>("patient_health_records", {
+    const rows = await ctx.clients.patient.select<{
+      id: string;
+      storage_path: string | null;
+      mime_type: string | null;
+      file_encrypted: boolean;
+    }>("patient_health_records", {
       id: "eq." + grant.resource_id,
       patient_id: "eq." + grant.patient_id,
-      select: "id,storage_path,mime_type",
+      select: "id,storage_path,mime_type,file_encrypted",
       limit: "1",
     });
     const row = rows[0];
     const prefix = "patients/" + grant.patient_id + "/records/" + grant.resource_id + "/";
     objectKey = row?.storage_path ?? "";
-    if (!row || !objectKey.startsWith(prefix) || !objectKey.endsWith("/encrypted.bin") || !isSafeR2ObjectKey(objectKey)) {
+    if (!row || row.file_encrypted !== true || objectKey !== prefix + "encrypted.bin" || !isSafeR2ObjectKey(objectKey)) {
       throw new AuthorizationError(409, "The Patient Health Vault object is not stored as an approved encrypted object.");
     }
   } else {
@@ -895,29 +920,30 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
         throw new AuthorizationError(409, "The Doctor credential is not marked as an encrypted object.");
       }
     } else if (grant.resource_type === "consultation_attachment") {
-      const rows = await ctx.clients.doctor.select<{ id: string; storage_path: string | null }>("consultation_messages", {
+      const rows = await ctx.clients.doctor.select<{ id: string; storage_path: string | null; attachment_encrypted: boolean }>("consultation_messages", {
         id: "eq." + grant.resource_id,
         consultation_id: "eq." + grant.consultation_id,
-        select: "id,storage_path",
+        select: "id,storage_path,attachment_encrypted",
         limit: "1",
       });
       objectKey = rows[0]?.storage_path ?? "";
       const expected = "consultations/" + grant.consultation_id + "/attachments/" + grant.resource_id + "/encrypted.bin";
-      if (!rows[0] || objectKey !== expected) {
+      if (!rows[0] || rows[0].attachment_encrypted !== true || objectKey !== expected) {
         throw new AuthorizationError(409, "The consultation attachment is not stored as an encrypted object.");
       }
     } else if (grant.resource_type === "prescription_pdf") {
-      const rows = await ctx.clients.doctor.select<{ id: string; status: string; pdf_storage_path: string | null }>("prescriptions", {
+      const rows = await ctx.clients.doctor.select<{ id: string; status: string; pdf_storage_path: string | null; pdf_encrypted: boolean }>("prescriptions", {
         id: "eq." + grant.resource_id,
         consultation_id: "eq." + grant.consultation_id,
         patient_id: "eq." + grant.patient_id,
-        select: "id,status,pdf_storage_path",
+        select: "id,status,pdf_storage_path,pdf_encrypted",
         limit: "1",
       });
       objectKey = rows[0]?.pdf_storage_path ?? "";
       if (
         !rows[0] ||
         rows[0].status !== "signed" ||
+        rows[0].pdf_encrypted !== true ||
         !objectKey.startsWith("prescriptions/" + grant.resource_id + "/") ||
         !objectKey.endsWith(".pdf") ||
         !isSafeR2ObjectKey(objectKey)
@@ -3319,25 +3345,25 @@ async function executeApprovedAction(
           }))[0]);
         } else if (resourceType === "prescription" || resourceType === "prescription_pdf") {
           const prescriptionRows = await ctx.clients.doctor.select<{
-            id: string; status: string; pdf_storage_path: string | null;
+            id: string; status: string; pdf_storage_path: string | null; pdf_encrypted: boolean;
           }>("prescriptions", {
             id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, patient_id: `eq.${patientId}`,
-            select: "id,status,pdf_storage_path", limit: "1",
+            select: "id,status,pdf_storage_path,pdf_encrypted", limit: "1",
           });
           const prescription = prescriptionRows[0];
           resourceExists = Boolean(prescription) && (resourceType !== "prescription_pdf" ||
-            (prescription!.status === "signed" &&
+            (prescription!.status === "signed" && prescription!.pdf_encrypted === true &&
               Boolean(prescription!.pdf_storage_path?.startsWith(`prescriptions/${resourceId}/`)) &&
               Boolean(prescription!.pdf_storage_path?.endsWith(".pdf")) &&
               isSafeR2ObjectKey(prescription!.pdf_storage_path ?? "")));
         } else if (resourceType === "consultation_attachment" || resourceType === "consultation_message") {
-          const messageRows = await ctx.clients.doctor.select<{ id: string; storage_path: string | null }>("consultation_messages", {
-            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id,storage_path", limit: "1",
+          const messageRows = await ctx.clients.doctor.select<{ id: string; storage_path: string | null; attachment_encrypted: boolean }>("consultation_messages", {
+            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id,storage_path,attachment_encrypted", limit: "1",
           });
           const message = messageRows[0];
           if (resourceType === "consultation_attachment") {
             const expectedPath = `consultations/${consultationId}/attachments/${resourceId}/encrypted.bin`;
-            resourceExists = Boolean(message) && message!.storage_path === expectedPath;
+            resourceExists = Boolean(message) && message!.attachment_encrypted === true && message!.storage_path === expectedPath;
           } else {
             resourceExists = Boolean(message);
           }
