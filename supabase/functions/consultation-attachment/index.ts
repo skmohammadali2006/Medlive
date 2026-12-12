@@ -83,6 +83,9 @@ async function resolveParticipant(token: string, doctorUrl: string) {
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return reply(405, { error: "Method not allowed" });
+  if (Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true") {
+    return reply(410, { error: "Plaintext consultation attachments are retired. Use the secure R2 attachment flow." });
+  }
 
   const authorization = req.headers.get("Authorization") ?? "";
   const token = authorization.replace(/^Bearer\s+/i, "").trim();
