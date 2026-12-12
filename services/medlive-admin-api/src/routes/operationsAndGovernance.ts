@@ -703,62 +703,12 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
 });
 
 recordsRoutes.get("/", async (c) => {
-  const ctx = c.get("adminCtx");
-  await enforcePermission(ctx, "records.view_restricted", {
-    action: "records.queue_view",
-    moduleKey: "medical_records",
-  });
-
-  const unlockReason = (c.req.query("reason") ?? "").trim();
-  if (unlockReason.length < 5) {
-    return c.json({ error: "A documented compliance or clinical reason (>= 5 characters) is required to access patient medical records." }, 400);
-  }
-  const [vaultDocs, prescriptions, notes, transcriptSegments, transcriptSummaries] = await Promise.all([
-    ctx.clients.patient.select("patient_health_records", {
-      select: "id,patient_id,title,record_type,file_name,mime_type,storage_path,created_at",
-      order: "created_at.desc",
-      limit: "60",
-    }),
-    ctx.clients.doctor.select("prescriptions", {
-      select: "id,consultation_id,doctor_id,patient_id,pdf_storage_path,signed_at,created_at",
-      order: "created_at.desc",
-      limit: "60",
-    }),
-    ctx.clients.doctor.select("clinical_notes", {
-      select: "id,consultation_id,doctor_id,assessment,created_at",
-      order: "created_at.desc",
-      limit: "60",
-    }),
-    ctx.clients.doctor.select("consultation_transcript_segments", {
-      select: "id,consultation_id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
-      order: "created_at.desc",
-      limit: "120",
-    }),
-    ctx.clients.doctor.select("consultation_transcript_summaries", {
-      select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at",
-      order: "updated_at.desc",
-      limit: "60",
-    }),
-  ]);
-
-  await recordAuditLog(ctx.clients, {
-    admin: ctx.identity.admin,
-    action: "records.restricted_audit_access",
-    moduleKey: "medical_records",
-    targetProject: "patient",
-    reason: unlockReason,
-    ipAddress: ctx.ipAddress,
-    result: "success",
-  });
-
+  // Legacy unscoped medical-record batch reads are intentionally retired.
+  // Restricted records must be requested one resource at a time, approved by
+  // a second administrator, and opened with a fresh-MFA challenge.
   return c.json({
-    vault_documents: vaultDocs,
-    prescriptions,
-    clinical_notes: notes,
-    transcript_segments: transcriptSegments,
-    transcript_summaries: transcriptSummaries,
-    r2_binding_configured: Boolean(ctx.env.R2_BUCKET_NAME && ctx.env.R2_ACCOUNT_ID),
-  });
+    error: "Unscoped medical-record batch reads are disabled. Request access to one exact resource and obtain separate approval.",
+  }, 410);
 });
 
 /* ============================================================================
@@ -770,10 +720,10 @@ carecoreRoutes.get("/", async (c) => {
 
   const { patient, admin } = ctx.clients;
   const [logs, promptVersions, safetyReviews] = await Promise.all([
-    patient.select<{ id: string; patient_id: string; detected_specialty?: string; urgency_level?: string; model_name?: string; user_prompt?: string; ai_response?: string; created_at: string }>(
+    patient.select<{ id: string; detected_specialty?: string; urgency_level?: string; model_name?: string; created_at: string }>(
       "carecore_ai_logs",
       {
-        select: "id,patient_id,detected_specialty,urgency_level,model_name,user_prompt,ai_response,created_at",
+        select: "id,detected_specialty,urgency_level,model_name,created_at",
         order: "created_at.desc",
         limit: "100",
       },
