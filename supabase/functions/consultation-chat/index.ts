@@ -89,8 +89,14 @@ Deno.serve(async (req: Request) => {
     let input: Record<string, unknown>;
     try { input = await req.json(); } catch { return reply(400, { error: "Invalid message request." }); }
     consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
+    const encryptedMessage = input.encrypted === true;
     messageBody = typeof input.body === "string" ? input.body.trim() : "";
-    if (!messageBody || [...messageBody].length > 4000) {
+    if (encryptedMessage) {
+      if (messageBody !== "[encrypted]" || typeof input.resource_id !== "string" ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.resource_id)) {
+        return reply(400, { error: "A valid encrypted message resource is required." });
+      }
+    } else if (!messageBody || [...messageBody].length > 4000) {
       return reply(400, { error: "Messages must contain 1 to 4,000 characters." });
     }
   }
@@ -170,7 +176,7 @@ Deno.serve(async (req: Request) => {
         : null;
       return { ...message, attachment_url: signedURL };
     }));
-    return reply(200, { messages });
+    return reply(200, { messages, patient_id: String(consultation.patient_id) });
   }
 
   const insertResponse = await fetch(`${doctorUrl}/rest/v1/consultation_messages`, {
@@ -182,6 +188,7 @@ Deno.serve(async (req: Request) => {
       Prefer: "return=representation",
     },
     body: JSON.stringify({
+      ...(input.encrypted === true ? { id: String(input.resource_id) } : {}),
       consultation_id: consultationId,
       sender_id: participant.id,
       message_type: "text",
@@ -195,7 +202,9 @@ Deno.serve(async (req: Request) => {
     const recipientIsDoctor = participant.role === "patient";
     const recipientId = recipientIsDoctor ? consultation.doctor_id : consultation.patient_id;
     if (recipientId) {
-      const preview = messageBody.length > 90 ? `${messageBody.slice(0, 87)}...` : messageBody;
+      const preview = input.encrypted === true
+        ? "New secure consultation message"
+        : (messageBody.length > 90 ? messageBody.slice(0, 87) + "..." : messageBody);
       await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
         method: "POST",
         headers: {
@@ -220,5 +229,8 @@ Deno.serve(async (req: Request) => {
   } catch (err) {
     console.error("Chat push dispatch warning:", err);
   }
-  return reply(201, { message: { ...message, attachment_url: null } });
+  return reply(201, {
+    message: { ...message, attachment_url: null },
+    patient_id: String(consultation.patient_id),
+  });
 });
