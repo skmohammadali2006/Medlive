@@ -1203,7 +1203,16 @@ Deno.serve(async (req: Request) => {
         key = `patients/${participant.id}/records/${encrypted ? resourceId : crypto.randomUUID()}/${fileName}`;
       } else if (kind === "doctor_credential") {
         if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
-        key = `doctors/${participant.id}/credentials/${crypto.randomUUID()}/${fileName}`;
+        if (input.metadata_encrypted === true) {
+          const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+          if (!/^[0-9a-f-]{36}$/i.test(resourceId)) {
+            return response(400, { error: "A valid credential resource ID is required for protected metadata." });
+          }
+          const extension = mime === "application/pdf" ? "pdf" : mime === "image/png" ? "png" : "jpg";
+          key = `doctors/${participant.id}/credentials/${resourceId}/credential.${extension}`;
+        } else {
+          key = `doctors/${participant.id}/credentials/${crypto.randomUUID()}/${fileName}`;
+        }
       } else if (kind === "doctor_signature") {
         if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
         const extension = mime === "image/png" ? "png" : "jpg";
@@ -1252,8 +1261,12 @@ Deno.serve(async (req: Request) => {
       const mime = typeof input.mime_type === "string" ? input.mime_type : "";
       const encrypted = input.encrypted === true &&
         (kind === "patient_record" || kind === "consultation_attachment");
+      const metadataEncrypted = input.metadata_encrypted === true && kind === "doctor_credential";
       if (input.encrypted === true && !["patient_record", "consultation_attachment"].includes(String(kind))) {
         return response(400, { error: "Encrypted uploads are not enabled for this upload category." });
+      }
+      if (input.metadata_encrypted === true && kind !== "doctor_credential") {
+        return response(400, { error: "Protected metadata upload is only valid for Doctor credentials." });
       }
       if (!key || !(mime in MIME_LIMITS)) return response(400, { error: "Invalid upload metadata." });
 
@@ -1276,6 +1289,14 @@ Deno.serve(async (req: Request) => {
       if (!key.startsWith(expectedPrefix)) return response(403, { error: "Object key does not belong to this account or consultation." });
       const maxBytes = kind === "doctor_signature" ? 2 * 1024 * 1024
         : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
+      if (metadataEncrypted && kind === "doctor_credential") {
+        const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+        const extension = mime === "application/pdf" ? "pdf" : mime === "image/png" ? "png" : "jpg";
+        if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
+            key !== `doctors/${participant.id}/credentials/${resourceId}/credential.${extension}`) {
+          return response(403, { error: "The credential object path does not match the requested resource." });
+        }
+      }
       if (encrypted && kind === "patient_record") {
         const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
         if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
@@ -1371,13 +1392,15 @@ Deno.serve(async (req: Request) => {
           await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
           return response(400, { error: "A valid credential title and type are required." });
         }
+        const resourceId = metadataEncrypted ? String(input.resource_id) : null;
         const result = await fetch(`${Deno.env.get("SUPABASE_URL")}/rest/v1/doctor_credentials`, {
           method: "POST",
           headers: { ...doctorAdminHeaders(), "Content-Type": "application/json", Prefer: "return=representation" },
           body: JSON.stringify({
+            ...(resourceId ? { id: resourceId } : {}),
             doctor_id: participant.id,
-            credential_type: type,
-            title,
+            credential_type: metadataEncrypted ? "other" : type,
+            title: metadataEncrypted ? "[encrypted]" : title,
             storage_path: key,
           }),
         });
@@ -1552,6 +1575,33 @@ Deno.serve(async (req: Request) => {
         patient_id: prescriptionPatientId,
         consultation_id: prescriptionConsultationId,
       });
+    }
+
+    if (action === "delete-doctor-credential") {
+      if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
+      const id = typeof input.id === "string" ? input.id.trim() : "";
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return response(400, { error: "A valid credential ID is required." });
+      const rows = await doctorRows("doctor_credentials", {
+        id: `eq.${id}`,
+        doctor_id: `eq.${participant.id}`,
+        select: "id,storage_path",
+        limit: "1",
+      });
+      const key = typeof rows?.[0]?.storage_path === "string" ? rows[0].storage_path : "";
+      if (!key || !key.startsWith(`doctors/${participant.id}/credentials/`) ||
+          key.startsWith("/") || key.includes("\\") ||
+          key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
+        return response(404, { error: "Doctor credential not found or storage path invalid." });
+      }
+      await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+      const doctorUrl = Deno.env.get("SUPABASE_URL") ?? "";
+      const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+      const deleted = await fetch(
+        `${doctorUrl}/rest/v1/doctor_credentials?id=eq.${encodeURIComponent(id)}&doctor_id=eq.${encodeURIComponent(participant.id)}`,
+        { method: "DELETE", headers: { apikey: serviceRoleKey, Authorization: "Bearer " + serviceRoleKey } },
+      );
+      if (!deleted.ok) return response(502, { error: "The credential file was removed, but its metadata row could not be cleared." });
+      return response(200, { deleted: true });
     }
 
     if (action === "delete-patient-record") {
