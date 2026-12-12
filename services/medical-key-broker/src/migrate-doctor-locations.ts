@@ -13,6 +13,7 @@ interface Candidate {
   consultation_id: string;
   patient_id: string;
   doctor_id: string | null;
+  marker_encrypted: boolean;
   payload: Record<string, unknown>;
 }
 
@@ -21,6 +22,7 @@ interface MigratedRow {
   consultation_id: string;
   patient_id: string;
   doctor_id: string | null;
+  marker_encrypted: boolean;
   payload: Record<string, unknown>;
 }
 
@@ -88,10 +90,11 @@ async function readCandidateBatch(
       accuracy_meters: number | null;
       locality: string | null;
       captured_at: string;
+      location_encrypted: boolean;
     }>(
       "select l.id::text,l.consultation_id::text,r.patient_id::text,r.doctor_id::text," +
       "l.audio_call_session_id::text,l.participant_id::text,l.participant_role,l.event_stage," +
-      "l.latitude,l.longitude,l.accuracy_meters,l.locality,l.captured_at " +
+      "l.latitude,l.longitude,l.accuracy_meters,l.locality,l.captured_at,l.location_encrypted " +
       "from public.consultation_location_logs l " +
       "join public.consultation_requests r on r.id=l.consultation_id " +
       "where (l.latitude is not null or l.longitude is not null or l.accuracy_meters is not null " +
@@ -109,6 +112,7 @@ async function readCandidateBatch(
       consultation_id: row.consultation_id,
       patient_id: row.patient_id,
       doctor_id: row.doctor_id,
+      marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
       payload: {
         audio_call_session_id: row.audio_call_session_id,
         participant_id: row.participant_id,
@@ -138,10 +142,11 @@ async function readCandidateBatch(
       doctor_live_longitude: number | null;
       doctor_live_accuracy_m: number | null;
       doctor_location_updated_at: string | null;
+      live_location_encrypted: boolean;
     }>(
       "select r.id::text,r.patient_id::text,r.doctor_id::text,r.patient_display_name,r.patient_locality," +
       "r.patient_live_latitude,r.patient_live_longitude,r.patient_live_accuracy_m,r.patient_location_updated_at," +
-      "r.doctor_live_latitude,r.doctor_live_longitude,r.doctor_live_accuracy_m,r.doctor_location_updated_at " +
+      "r.doctor_live_latitude,r.doctor_live_longitude,r.doctor_live_accuracy_m,r.doctor_location_updated_at,r.live_location_encrypted " +
       "from public.consultation_requests r " +
       "where (r.patient_live_latitude is not null or r.patient_live_longitude is not null " +
       "or r.patient_live_accuracy_m is not null or r.doctor_live_latitude is not null " +
@@ -162,6 +167,7 @@ async function readCandidateBatch(
       consultation_id: row.id,
       patient_id: row.patient_id,
       doctor_id: row.doctor_id,
+      marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
       payload: {
         patient_display_name: row.patient_display_name,
         patient_locality: row.patient_locality,
@@ -186,9 +192,10 @@ async function readCandidateBatch(
     patient_start_longitude: number | null;
     doctor_start_latitude: number | null;
     doctor_start_longitude: number | null;
+    location_encrypted: boolean;
   }>(
     "select a.id::text,a.consultation_id::text,a.patient_id::text,a.doctor_id::text," +
-    "a.patient_start_latitude,a.patient_start_longitude,a.doctor_start_latitude,a.doctor_start_longitude " +
+    "a.patient_start_latitude,a.patient_start_longitude,a.doctor_start_latitude,a.doctor_start_longitude,a.location_encrypted " +
     "from public.audio_call_sessions a " +
     "where (a.patient_start_latitude is not null or a.patient_start_longitude is not null " +
     "or a.doctor_start_latitude is not null or a.doctor_start_longitude is not null or a.location_encrypted=true) " +
@@ -205,6 +212,7 @@ async function readCandidateBatch(
     consultation_id: row.consultation_id,
     patient_id: row.patient_id,
     doctor_id: row.doctor_id,
+    marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
     payload: {
       patient_start_latitude: row.patient_start_latitude,
       patient_start_longitude: row.patient_start_longitude,
@@ -234,10 +242,11 @@ async function readCurrentRowForUpdate(
       accuracy_meters: number | null;
       locality: string | null;
       captured_at: string;
+      location_encrypted: boolean;
     }>(
       "select l.id::text,l.consultation_id::text,r.patient_id::text,r.doctor_id::text," +
       "l.audio_call_session_id::text,l.participant_id::text,l.participant_role,l.event_stage," +
-      "l.latitude,l.longitude,l.accuracy_meters,l.locality,l.captured_at " +
+      "l.latitude,l.longitude,l.accuracy_meters,l.locality,l.captured_at,l.location_encrypted " +
       "from public.consultation_location_logs l " +
       "join public.consultation_requests r on r.id=l.consultation_id " +
       "where l.id=$1::uuid for update of l",
@@ -250,6 +259,7 @@ async function readCurrentRowForUpdate(
       consultation_id: row.consultation_id,
       patient_id: row.patient_id,
       doctor_id: row.doctor_id,
+      marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
       payload: {
         audio_call_session_id: row.audio_call_session_id,
         participant_id: row.participant_id,
@@ -279,10 +289,11 @@ async function readCurrentRowForUpdate(
       doctor_live_longitude: number | null;
       doctor_live_accuracy_m: number | null;
       doctor_location_updated_at: string | null;
+      live_location_encrypted: boolean;
     }>(
       "select r.id::text,r.patient_id::text,r.doctor_id::text,r.patient_display_name,r.patient_locality," +
       "r.patient_live_latitude,r.patient_live_longitude,r.patient_live_accuracy_m,r.patient_location_updated_at," +
-      "r.doctor_live_latitude,r.doctor_live_longitude,r.doctor_live_accuracy_m,r.doctor_location_updated_at " +
+      "r.doctor_live_latitude,r.doctor_live_longitude,r.doctor_live_accuracy_m,r.doctor_location_updated_at,r.live_location_encrypted " +
       "from public.consultation_requests r where r.id=$1::uuid for update",
       [resourceId],
     );
@@ -293,6 +304,7 @@ async function readCurrentRowForUpdate(
       consultation_id: row.id,
       patient_id: row.patient_id,
       doctor_id: row.doctor_id,
+      marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
       payload: {
         patient_display_name: row.patient_display_name,
         patient_locality: row.patient_locality,
@@ -317,9 +329,10 @@ async function readCurrentRowForUpdate(
     patient_start_longitude: number | null;
     doctor_start_latitude: number | null;
     doctor_start_longitude: number | null;
+    location_encrypted: boolean;
   }>(
     "select a.id::text,a.consultation_id::text,a.patient_id::text,a.doctor_id::text," +
-    "a.patient_start_latitude,a.patient_start_longitude,a.doctor_start_latitude,a.doctor_start_longitude " +
+    "a.patient_start_latitude,a.patient_start_longitude,a.doctor_start_latitude,a.doctor_start_longitude,a.location_encrypted " +
     "from public.audio_call_sessions a where a.id=$1::uuid for update",
     [resourceId],
   );
@@ -330,6 +343,7 @@ async function readCurrentRowForUpdate(
     consultation_id: row.consultation_id,
     patient_id: row.patient_id,
     doctor_id: row.doctor_id,
+    marker_encrypted: row.location_encrypted ?? row.live_location_encrypted,
     payload: {
       patient_start_latitude: row.patient_start_latitude,
       patient_start_longitude: row.patient_start_longitude,
@@ -394,7 +408,7 @@ async function migrateOne(
       [candidate.resource_type, candidate.id],
     );
     const current = await readCurrentRowForUpdate(client, candidate.resource_type, candidate.id);
-    if (!current || !hasSensitiveValues(current.payload)) {
+    if (!current || current.marker_encrypted || !hasSensitiveValues(current.payload)) {
       await client.query("rollback");
       return "empty";
     }
@@ -516,6 +530,7 @@ async function main(): Promise<void> {
         try {
           if (!UUID.test(candidate.id) || !UUID.test(candidate.consultation_id) || !UUID.test(candidate.patient_id) ||
               (candidate.doctor_id !== null && !UUID.test(candidate.doctor_id)) ||
+              candidate.marker_encrypted ||
               !hasSensitiveValues(candidate.payload)) {
             current.invalid += 1;
             invalid += 1;
