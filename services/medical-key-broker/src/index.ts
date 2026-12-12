@@ -261,7 +261,7 @@ function validateRequest(body: RequestBody) {
   }
   if (
     resourceType === "doctor_signature" &&
-    (project !== "doctor" || resourceId !== patientId || consultationId !== null || body.purpose !== "doctor_profile_management")
+    (project !== "doctor" || authProject !== "doctor" || resourceId !== patientId || consultationId !== null || body.purpose !== "doctor_profile_management")
   ) {
     throw new HttpError(400, "Doctor signatures require the owner's profile-only encryption scope.");
   }
