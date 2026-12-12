@@ -117,6 +117,7 @@ create or replace function public.medlive_authorize_medical_access(
   p_actor_role text,
   p_resource_type text,
   p_resource_id uuid,
+  p_patient_id uuid,
   p_operation text
 )
 returns boolean
@@ -128,7 +129,8 @@ begin
   if p_actor_id is null
      or p_actor_role <> 'patient'
      or p_operation not in ('encrypt','decrypt')
-     or p_resource_id is null then
+     or p_resource_id is null
+     or p_patient_id is distinct from p_actor_id then
     return false;
   end if;
 
@@ -153,7 +155,7 @@ begin
 end;
 $$;
 
-revoke all on function public.medlive_authorize_medical_access(uuid,text,text,uuid,text) from public, anon, authenticated;
-grant execute on function public.medlive_authorize_medical_access(uuid,text,text,uuid,text) to medlive_key_broker;
+revoke all on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) from public, anon, authenticated;
+grant execute on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) to medlive_key_broker;
 
 notify pgrst, 'reload schema';
