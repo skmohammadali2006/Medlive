@@ -13,6 +13,16 @@ end;
 $$;
 grant usage on schema public to medlive_key_broker;
 
+-- Phone, birth date and locality must only enter the Patient database in
+-- encrypted envelopes. Display name and language remain available to app flows.
+revoke insert, update on public.patient_profiles from public, anon, authenticated;
+revoke insert (phone, date_of_birth, locality)
+  on table public.patient_profiles from public, anon, authenticated;
+revoke update (phone, date_of_birth, locality)
+  on table public.patient_profiles from public, anon, authenticated;
+grant insert (id, full_name, preferred_language) on public.patient_profiles to authenticated;
+grant update (full_name, preferred_language) on public.patient_profiles to authenticated;
+
 create table if not exists public.medical_encryption_envelopes (
   id uuid primary key default gen_random_uuid(),
   resource_type text not null check (resource_type in (
@@ -168,6 +178,10 @@ begin
       where r.id = p_resource_id and r.patient_id = p_actor_id
     );
   elsif p_resource_type = 'patient_profile' then
+    if p_operation = 'encrypt' then
+      -- Profile creation can generate its first DEK before the profile row exists.
+      return p_resource_id = p_actor_id;
+    end if;
     return exists (
       select 1 from public.patient_profiles p
       where p.id = p_resource_id and p.id = p_actor_id
@@ -199,7 +213,7 @@ security definer
 set search_path = public, pg_temp
 as $medlive$
 begin
-  if p_resource_type <> 'carecore_ai_log' then
+  if p_resource_type not in ('carecore_ai_log','patient_profile') then
     return false;
   end if;
 
@@ -214,14 +228,26 @@ begin
     return false;
   end if;
 
-  update public.carecore_ai_logs
-  set user_prompt = '[encrypted]',
-      ai_response = '[encrypted]',
-      metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('envelope_version', 1)
-  where id = p_resource_id
-    and patient_id = p_patient_id;
+  if p_resource_type = 'carecore_ai_log' then
+    update public.carecore_ai_logs
+    set user_prompt = '[encrypted]',
+        ai_response = '[encrypted]',
+        metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('envelope_version', 1)
+    where id = p_resource_id
+      and patient_id = p_patient_id;
+    return found;
+  elsif p_resource_type = 'patient_profile' then
+    update public.patient_profiles
+    set phone = '[encrypted]',
+        date_of_birth = null,
+        locality = null,
+        updated_at = now()
+    where id = p_resource_id
+      and id = p_patient_id;
+    return found;
+  end if;
 
-  return found;
+  return false;
 end;
 $medlive$;
 
