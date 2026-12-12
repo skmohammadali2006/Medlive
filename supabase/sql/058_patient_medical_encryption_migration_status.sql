@@ -17,20 +17,20 @@ as $$
   select
     'patient_health_record'::text,
     count(*)::bigint,
-    count(*) filter (where exists (
+    count(*) filter (where r.file_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'patient_health_record'
         and e.resource_id = r.id
         and e.patient_id = r.patient_id
         and e.is_current = true
     ))::bigint,
-    count(*) filter (where not exists (
+    count(*) filter (where not (r.file_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'patient_health_record'
         and e.resource_id = r.id
         and e.patient_id = r.patient_id
         and e.is_current = true
-    ))::bigint
+    )))::bigint
   from public.patient_health_records r
 
   union all
@@ -38,20 +38,20 @@ as $$
   select
     'patient_health_vault_metadata'::text,
     count(*)::bigint,
-    count(*) filter (where exists (
+    count(*) filter (where r.metadata_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'patient_health_vault_metadata'
         and e.resource_id = r.id
         and e.patient_id = r.patient_id
         and e.is_current = true
     ))::bigint,
-    count(*) filter (where not exists (
+    count(*) filter (where not (r.metadata_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'patient_health_vault_metadata'
         and e.resource_id = r.id
         and e.patient_id = r.patient_id
         and e.is_current = true
-    ))::bigint
+    )))::bigint
   from public.patient_health_records r
 
   union all
@@ -59,20 +59,20 @@ as $$
   select
     'patient_profile'::text,
     count(*)::bigint,
-    count(*) filter (where exists (
+    count(*) filter (where p.profile_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'patient_profile'
         and e.resource_id = p.id
         and e.patient_id = p.id
         and e.is_current = true
     ))::bigint,
-    count(*) filter (where not exists (
+    count(*) filter (where not (p.profile_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'patient_profile'
         and e.resource_id = p.id
         and e.patient_id = p.id
         and e.is_current = true
-    ))::bigint
+    )))::bigint
   from public.patient_profiles p
 
   union all
@@ -80,20 +80,20 @@ as $$
   select
     'carecore_ai_log'::text,
     count(*)::bigint,
-    count(*) filter (where exists (
+    count(*) filter (where l.content_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'carecore_ai_log'
         and e.resource_id = l.id
         and e.patient_id = l.patient_id
         and e.is_current = true
     ))::bigint,
-    count(*) filter (where not exists (
+    count(*) filter (where not (l.content_encrypted = true and exists (
       select 1 from public.medical_encryption_envelopes e
       where e.resource_type = 'carecore_ai_log'
         and e.resource_id = l.id
         and e.patient_id = l.patient_id
         and e.is_current = true
-    ))::bigint
+    )))::bigint
   from public.carecore_ai_logs l;
 $$;
 
