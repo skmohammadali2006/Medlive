@@ -173,6 +173,8 @@ pub struct PatientHealthRecord {
     pub mime_type: Option<String>,
     pub recorded_on: Option<String>,
     pub created_at: Option<String>,
+    #[serde(default)]
+    pub metadata_encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -963,6 +965,8 @@ pub struct PatientVaultRecordForDoctor {
     pub created_at: Option<String>,
     #[serde(default)]
     pub download_url: Option<String>,
+    #[serde(default)]
+    pub metadata_encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Default, Deserialize)]
@@ -1957,15 +1961,75 @@ impl SupabaseClient {
         let response = self.authenticated_headers(
             self.http.get(self.rest_url("patient_health_records"))
                 .query(&[
-                    ("select", "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at"),
+                    ("select", "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted"),
                     ("patient_id", patient_filter.as_str()),
                     ("order", "created_at.desc"),
                     ("limit", "100"),
                 ]),
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
-        let rows: Vec<PatientHealthRecord> = Self::read_json(response).await?;
-        Ok((valid_session, rows))
+        let mut rows: Vec<PatientHealthRecord> = Self::read_json(response).await?;
+        let mut current_session = valid_session;
+
+        for record in rows.iter_mut().filter(|row| row.metadata_encrypted) {
+            if self.key_broker_url.is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Secure Health Vault metadata requires MEDLIVE_KEY_BROKER_URL.".into(),
+                ));
+            }
+            let scope = json!({
+                "project": "patient",
+                "auth_project": "patient",
+                "resource_type": "patient_health_vault_metadata",
+                "resource_id": record.id,
+                "patient_id": current_session.user.id,
+                "consultation_id": null,
+                "purpose": "patient_vault_view",
+            });
+            let (unwrapped_session, mut envelope) =
+                self.call_key_broker::<BrokerUnwrappedDataKey>(
+                    &current_session,
+                    "/v1/data-keys/unwrap",
+                    scope,
+                ).await?;
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let ciphertext_b64 = envelope.ciphertext_b64.as_deref()
+                .ok_or(SupabaseError::InvalidResponse)?;
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: ciphertext_b64.to_string(),
+            };
+            let aad = resource_aad("patient", "patient_health_vault_metadata", &record.id);
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("Health Vault metadata could not be authenticated or decrypted.".into()))?,
+            );
+            let metadata: Value = serde_json::from_slice(&plaintext)
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let title = metadata.get("title").and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty() && value.chars().count() <= 160)
+                .ok_or(SupabaseError::InvalidResponse)?;
+            let record_type = metadata.get("record_type").and_then(Value::as_str)
+                .filter(|value| matches!(*value, "lab_report" | "prescription" | "imaging" | "discharge_summary" | "other"))
+                .ok_or(SupabaseError::InvalidResponse)?;
+            let mime_type = metadata.get("mime_type").and_then(Value::as_str)
+                .filter(|value| matches!(*value, "application/pdf" | "image/jpeg" | "image/png"))
+                .ok_or(SupabaseError::InvalidResponse)?;
+            record.title = title.to_string();
+            record.record_type = record_type.to_string();
+            record.mime_type = Some(mime_type.to_string());
+            record.recorded_on = metadata.get("recorded_on")
+                .and_then(Value::as_str).map(str::to_string);
+            current_session = unwrapped_session;
+        }
+
+        Ok((current_session, rows))
     }
 
     /// Mirrors a patient's Health Vault record index to Doctor Supabase so a treating physician can view them only during an active call.
@@ -1985,11 +2049,12 @@ impl SupabaseClient {
             .map(|r| {
                 json!({
                     "id": r.id,
-                    "record_type": r.record_type,
-                    "title": r.title,
+                    "record_type": if r.metadata_encrypted { "other" } else { r.record_type.as_str() },
+                    "title": if r.metadata_encrypted { "[encrypted]" } else { r.title.as_str() },
                     "storage_path": r.storage_path,
-                    "mime_type": r.mime_type,
-                    "recorded_on": r.recorded_on,
+                    "mime_type": if r.metadata_encrypted { Some("application/octet-stream") } else { r.mime_type.as_deref() },
+                    "recorded_on": if r.metadata_encrypted { None } else { r.recorded_on.as_deref() },
+                    "metadata_encrypted": r.metadata_encrypted,
                     "created_at": r.created_at,
                 })
             })
@@ -2015,16 +2080,76 @@ impl SupabaseClient {
     ) -> Result<(AuthSession, DoctorPatientContextResponse), SupabaseError> {
         let base = self.base_url.clone();
         let key = self.publishable_key.clone();
-        self.call_r2(
-            session,
-            &base,
-            &key,
-            json!({
-                "action": "doctor-patient-context",
-                "consultation_id": consultation_id.trim(),
-            }),
-        )
-        .await
+        let (mut current_session, mut context): (AuthSession, DoctorPatientContextResponse) =
+            self.call_r2(
+                session,
+                &base,
+                &key,
+                json!({
+                    "action": "doctor-patient-context",
+                    "consultation_id": consultation_id.trim(),
+                }),
+            ).await?;
+
+        for record in context.health_vault.iter_mut().filter(|item| item.metadata_encrypted) {
+            if self.key_broker_url.is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Secure Health Vault metadata access requires MEDLIVE_KEY_BROKER_URL.".into(),
+                ));
+            }
+            let scope = json!({
+                "project": "patient",
+                "auth_project": "doctor",
+                "resource_type": "patient_health_vault_metadata",
+                "resource_id": record.id,
+                "patient_id": context.patient_id,
+                "consultation_id": context.consultation_id,
+                "purpose": "patient_vault_view",
+            });
+            let (unwrapped_session, mut envelope) =
+                self.call_key_broker::<BrokerUnwrappedDataKey>(
+                    &current_session,
+                    "/v1/data-keys/unwrap",
+                    scope,
+                ).await?;
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let ciphertext_b64 = envelope.ciphertext_b64.as_deref()
+                .ok_or(SupabaseError::InvalidResponse)?;
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: ciphertext_b64.to_string(),
+            };
+            let aad = resource_aad("patient", "patient_health_vault_metadata", &record.id);
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("Patient Health Vault metadata could not be authenticated or decrypted.".into()))?,
+            );
+            let metadata: Value = serde_json::from_slice(&plaintext)
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let title = metadata.get("title").and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty() && value.chars().count() <= 160)
+                .ok_or(SupabaseError::InvalidResponse)?;
+            let record_type = metadata.get("record_type").and_then(Value::as_str)
+                .filter(|value| matches!(*value, "lab_report" | "prescription" | "imaging" | "discharge_summary" | "other"))
+                .ok_or(SupabaseError::InvalidResponse)?;
+            let mime_type = metadata.get("mime_type").and_then(Value::as_str)
+                .filter(|value| matches!(*value, "application/pdf" | "image/jpeg" | "image/png"))
+                .ok_or(SupabaseError::InvalidResponse)?;
+            record.title = title.to_string();
+            record.record_type = record_type.to_string();
+            record.mime_type = Some(mime_type.to_string());
+            record.recorded_on = metadata.get("recorded_on")
+                .and_then(Value::as_str).map(str::to_string);
+            current_session = unwrapped_session;
+        }
+
+        Ok((current_session, context))
     }
 
     /// Opens an active-call Health Vault document. New encrypted records are
@@ -2247,7 +2372,7 @@ impl SupabaseClient {
                 "kind": "patient_record",
                 "encrypted": true,
                 "resource_id": record_id,
-                "file_name": safe_storage_filename(&input.file_name),
+                "file_name": "encrypted.bin",
                 "file_size": ciphertext_bytes.len(),
                 "mime_type": input.mime_type,
             }),
@@ -2303,13 +2428,97 @@ impl SupabaseClient {
                 "content_type": input.mime_type,
             }),
         ).await;
-        match register_result {
-            Ok((registered_session, _)) => Ok((registered_session, result.record)),
+        let registered_session = match register_result {
+            Ok((registered_session, _)) => registered_session,
             Err(error) => {
                 // Do not leave a newly uploaded document visible without its
                 // key envelope. The R2 endpoint also removes the object.
                 let _ = self.call_r2::<Value>(
                     &completed_session,
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    json!({"action": "delete-patient-record", "id": record_id}),
+                ).await;
+                return Err(error);
+            }
+        };
+
+        let metadata_registration: Result<(AuthSession, Value), SupabaseError> = async {
+            let metadata_scope = json!({
+                "project": "patient",
+                "auth_project": "patient",
+                "resource_type": "patient_health_vault_metadata",
+                "resource_id": record_id,
+                "patient_id": patient_id,
+                "consultation_id": null,
+                "purpose": "patient_vault_upload",
+            });
+            let (metadata_session, mut metadata_key): (AuthSession, BrokerGeneratedDataKey) =
+                self.call_key_broker(
+                    &registered_session,
+                    "/v1/data-keys/generate",
+                    metadata_scope.clone(),
+                ).await?;
+            if metadata_key.algorithm != "AES-256-GCM" {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let metadata_data_key = Self::decode_data_key(&metadata_key.plaintext_key_b64)?;
+            metadata_key.plaintext_key_b64.zeroize();
+            let metadata_plaintext = Zeroizing::new(
+                serde_json::to_vec(&json!({
+                    "title": title,
+                    "record_type": input.record_type,
+                    "mime_type": input.mime_type,
+                    "recorded_on": input.recorded_on,
+                })).map_err(|_| SupabaseError::InvalidResponse)?,
+            );
+            let metadata_aad = resource_aad(
+                "patient",
+                "patient_health_vault_metadata",
+                &record_id,
+            );
+            let encrypted_metadata = encrypt_with_data_key(
+                &metadata_data_key,
+                &metadata_plaintext,
+                &metadata_aad,
+            ).map_err(|_| SupabaseError::InvalidResponse)?;
+
+            self.call_key_broker(
+                &metadata_session,
+                "/v1/envelopes/register",
+                json!({
+                    "project": "patient",
+                    "auth_project": "patient",
+                    "resource_type": "patient_health_vault_metadata",
+                    "resource_id": record_id,
+                    "patient_id": patient_id,
+                    "consultation_id": null,
+                    "purpose": "patient_vault_upload",
+                    "wrapped_dek_b64": metadata_key.wrapped_dek_b64,
+                    "nonce_b64": encrypted_metadata.nonce,
+                    "ciphertext_b64": encrypted_metadata.ciphertext,
+                    "content_type": "application/json",
+                }),
+            ).await
+        }.await;
+
+        match metadata_registration {
+            Ok((metadata_session, _)) => {
+                let mut record = result.record;
+                // Return this newly entered metadata only to the local Patient UI.
+                // Both Supabase projects persist marker values, not the metadata.
+                record.metadata_encrypted = true;
+                record.title = title.to_string();
+                record.record_type = input.record_type.clone();
+                record.mime_type = Some(input.mime_type.clone());
+                record.recorded_on = input.recorded_on.clone();
+                Ok((metadata_session, record))
+            }
+            Err(error) => {
+                // Remove the object and Patient row if the second envelope fails.
+                // The Patient-side cleanup trigger removes the first envelope too.
+                let _ = self.call_r2::<Value>(
+                    &registered_session,
                     doctor_project_url,
                     doctor_publishable_key,
                     json!({"action": "delete-patient-record", "id": record_id}),
