@@ -223,6 +223,7 @@ recordsRoutes.post("/access-requests", async (c) => {
   const patientTypes = new Set(["patient_health_record", "carecore_ai_log", "patient_profile"]);
   const doctorTypes = new Set([
     "patient_health_vault_record",
+    "consultation_symptoms",
     "clinical_note",
     "prescription",
     "prescription_pdf",
@@ -239,8 +240,8 @@ recordsRoutes.post("/access-requests", async (c) => {
   if (doctorTypes.has(resourceType) && (!consultationId || !uuidPattern.test(consultationId))) {
     return c.json({ error: "A valid consultation_id is required for this clinical resource." }, 400);
   }
-  if (resourceType === "transcript_summary" && consultationId !== resourceId) {
-    return c.json({ error: "For a transcript summary, resource_id must equal consultation_id." }, 400);
+  if (["transcript_summary", "consultation_symptoms"].includes(resourceType) && consultationId !== resourceId) {
+    return c.json({ error: "For this resource, resource_id must equal consultation_id." }, 400);
   }
 
   const targetProject = patientTypes.has(resourceType) ? "patient" : "doctor";
@@ -283,7 +284,15 @@ recordsRoutes.post("/access-requests", async (c) => {
     if (!consultations[0]) return c.json({ error: "The consultation does not belong to the specified patient." }, 404);
 
     let exists = false;
-    if (resourceType === "patient_health_vault_record") {
+    if (resourceType === "consultation_symptoms") {
+      const rows = await ctx.clients.doctor.select<{ id: string }>("consultation_requests", {
+        id: `eq.${resourceId}`,
+        patient_id: `eq.${patientId}`,
+        select: "id",
+        limit: "1",
+      });
+      exists = Boolean(rows[0]);
+    } else if (resourceType === "patient_health_vault_record") {
       const rows = await ctx.clients.doctor.select<{ id: string }>("patient_health_vault_index", {
         id: `eq.${resourceId}`,
         patient_id: `eq.${patientId}`,
@@ -583,7 +592,15 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     if (!consultations[0]) {
       throw new AuthorizationError(403, "The approved consultation no longer matches this patient.");
     }
-    if (grant.resource_type === "patient_health_vault_record") {
+    if (grant.resource_type === "consultation_symptoms") {
+      const rows = await ctx.clients.doctor.select<Record<string, unknown>>("consultation_requests", {
+        id: consultationFilter!,
+        patient_id: patientFilter,
+        select: "id,patient_id,symptoms_summary,status,specialty,created_at",
+        limit: "1",
+      });
+      record = rows[0] ?? null;
+    } else if (grant.resource_type === "patient_health_vault_record") {
       const rows = await ctx.clients.doctor.select<Record<string, unknown>>("patient_health_vault_index", {
         id: idFilter,
         patient_id: patientFilter,
@@ -2881,7 +2898,7 @@ async function executeApprovedAction(
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
       const patientTypes = new Set(["patient_health_record", "carecore_ai_log", "patient_profile"]);
       const doctorTypes = new Set([
-        "patient_health_vault_record", "clinical_note", "prescription",
+        "patient_health_vault_record", "consultation_symptoms", "clinical_note", "prescription",
         "prescription_pdf", "consultation_message", "transcript_segment", "transcript_summary",
       ]);
       const expectedProject = patientTypes.has(resourceType) ? "patient" : doctorTypes.has(resourceType) ? "doctor" : null;
@@ -2890,8 +2907,8 @@ async function executeApprovedAction(
         || (doctorTypes.has(resourceType) && (!consultationId || !uuidPattern.test(consultationId)))) {
         throw new AuthorizationError(400, "Approved clinical resource scope is invalid.");
       }
-      if (resourceType === "transcript_summary" && consultationId !== resourceId) {
-        throw new AuthorizationError(400, "Transcript summary scope does not match its consultation.");
+      if (["transcript_summary", "consultation_symptoms"].includes(resourceType) && consultationId !== resourceId) {
+        throw new AuthorizationError(400, "This resource ID must equal its consultation ID.");
       }
       if (approval.requested_by === ctx.identity.admin.id) {
         throw new AuthorizationError(403, "The requesting administrator cannot approve their own clinical access request.");
@@ -2938,7 +2955,9 @@ async function executeApprovedAction(
         if (!consultRows[0]) throw new AuthorizationError(403, "The consultation no longer matches the requested patient.");
 
         let resourceExists = false;
-        if (resourceType === "patient_health_vault_record") {
+        if (resourceType === "consultation_symptoms") {
+          resourceExists = resourceId === consultationId;
+        } else if (resourceType === "patient_health_vault_record") {
           resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("patient_health_vault_index", {
             id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
           }))[0]);
