@@ -16,7 +16,7 @@ The KMS keys are separate for Patient and Doctor projects. Admins do not receive
 
 ## Database role provisioning
 
-Apply these migrations first:
+For validation, apply these migrations only to temporary Supabase development branches. Do not apply them to the live projects at this stage:
 
 - `supabase/sql/057_patient_medical_encryption_foundation.sql` to the Patient project.
 - `supabase/sql/057_doctor_medical_encryption_foundation.sql` to the Doctor project.
@@ -47,13 +47,13 @@ Create one AWS Secrets Manager secret containing the three dedicated Postgres co
 
 ```json
 {
-  "PATIENT_DATABASE_URL": "postgresql://medlive_key_broker:<password>@<patient-pooler-host>:6543/postgres?sslmode=require",
-  "DOCTOR_DATABASE_URL": "postgresql://medlive_key_broker:<password>@<doctor-pooler-host>:6543/postgres?sslmode=require",
-  "ADMIN_DATABASE_URL": "postgresql://medlive_key_broker:<password>@<admin-pooler-host>:6543/postgres?sslmode=require"
+  "PATIENT_DATABASE_URL": "postgresql://medlive_key_broker.<patient-project-ref>:<patient-password>@<patient-pooler-host>:6543/postgres?sslmode=require",
+  "DOCTOR_DATABASE_URL": "postgresql://medlive_key_broker.<doctor-project-ref>:<doctor-password>@<doctor-pooler-host>:6543/postgres?sslmode=require",
+  "ADMIN_DATABASE_URL": "postgresql://medlive_key_broker.<admin-project-ref>:<admin-password>@<admin-pooler-host>:6543/postgres?sslmode=require"
 }
 ```
 
-Use the actual pooler hosts and region-specific ports shown by each Supabase project. Do not commit the secret values.
+Use the actual shared transaction-pooler host and port shown in each project's **Connect** dialog. For shared Supavisor pooler connections, the custom-role username is `medlive_key_broker.<project-ref>`. Copy the host and port from the dashboard, do not derive them from the Region. Do not commit the secret values.
 
 ## Exact AWS Console setup
 
@@ -88,7 +88,7 @@ Open **AWS Secrets Manager → Store a new secret → Other type of secret → P
 }
 ```
 
-Name it `medlive/medical-key-broker/prod/database-connections`. Use the actual transaction-pooler host shown by each project's **Connect** dialog. The shared Supabase pooler requires the custom-role username format `medlive_key_broker.<project-ref>`, as shown above. Do not invent the pooler hostname from the project region. Use the actual host and port copied from the Dashboard. Do not use a Supabase service-role key or the `postgres` database owner for these connections.
+For the first deployment, name the staging secret `medlive/medical-key-broker/staging/database-connections`. Create a separate `medlive/medical-key-broker/prod/database-connections` secret only after staging validation and production migration approval. Use the actual transaction-pooler host shown by each project's **Connect** dialog. The shared Supabase pooler requires the custom-role username format `medlive_key_broker.<project-ref>`, as shown above. Do not invent the pooler hostname from the project region. Use the actual host and port copied from the Dashboard. Do not use a Supabase service-role key or the `postgres` database owner for these connections.
 
 The three `medlive_key_broker` roles must be created by applying and reviewing the corresponding SQL migrations in each project first. Then, in a secure SQL session for each project, enable login and set a unique long random password:
 
@@ -145,31 +145,6 @@ Use the deployed `KeyBrokerBaseUrl` as the value for:
 Set the Edge Function secret in the Patient Supabase project. Do not put the KMS key ARNs, database URLs, database passwords, or the Lambda execution role credentials into these client settings. The KMS ARNs and database secret ARN belong only in the SAM deployment parameters.
 
 Before production use, verify that the Lambda role can access the two intended KMS keys and the one Secrets Manager secret, and has no `kms:CreateKey`, `kms:PutKeyPolicy`, `kms:ScheduleKeyDeletion`, `secretsmanager:PutSecretValue`, or broad database-owner privileges. Enable CloudTrail management-event logging and alert on KMS decrypt activity, key-policy changes, key disablement and deletion scheduling. Apply API throttling and an AWS WAF policy before production traffic.
-
-## AWS setup
-
-1. Create two symmetric customer-managed KMS keys, one for Patient envelopes and one for Doctor envelopes, in a dedicated AWS security account.
-2. Set key policies so only the broker Lambda execution role can call `kms:GenerateDataKey` and `kms:Decrypt`. Keep KMS key administrators separate from Medlive Cloudflare and Supabase administrators.
-3. Enable KMS automatic rotation. Enable CloudTrail management events and alerts for decrypt volume, key-policy changes, disablement and scheduled deletion.
-4. Add the Secrets Manager secret above. Grant the Lambda execution role `secretsmanager:GetSecretValue` only for that secret.
-5. Deploy the SAM template with the two key ARNs, secret ARN, the three Supabase URLs and their publishable keys, and the allowed origins.
-6. Apply API Gateway throttling and AWS WAF rules before production traffic is allowed.
-
-The template grants no KMS key administration permissions to the Lambda. If the KMS keys are in a separate account, their key policies must explicitly allow the broker execution role from that account. Keep the role ARN in the key policy and review it before deploying.
-
-## Build and deploy
-
-From this directory:
-
-```bash
-npm install
-npm run typecheck
-npm run build
-sam build
-sam deploy --guided
-```
-
-Store the deployed API URL as `MEDLIVE_KEY_BROKER_URL` in the application configuration. Never put database credentials, KMS key material or key-administration credentials in a mobile build, GitHub source, or Cloudflare Worker secret.
 
 ### Client and function configuration
 
