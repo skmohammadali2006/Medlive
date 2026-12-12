@@ -292,6 +292,26 @@ async function notifyDoctorIncomingOffer(
   });
 }
 
+async function hasCurrentSymptomsEnvelope(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  requestId: string,
+  patientId: string,
+): Promise<boolean> {
+  const url = new URL(`${doctorUrl}/rest/v1/medical_encryption_envelopes`);
+  url.searchParams.set("select", "id");
+  url.searchParams.set("resource_type", "eq.consultation_symptoms");
+  url.searchParams.set("resource_id", `eq.${requestId}`);
+  url.searchParams.set("consultation_id", `eq.${requestId}`);
+  url.searchParams.set("patient_id", `eq.${patientId}`);
+  url.searchParams.set("is_current", "eq.true");
+  url.searchParams.set("limit", "1");
+  const response = await fetch(url, { headers: adminHeaders(serviceRoleKey) }).catch(() => null);
+  if (!response?.ok) return false;
+  const rows = await response.json().catch(() => []);
+  return Array.isArray(rows) && rows.length === 1 && typeof rows[0]?.id === "string";
+}
+
 async function offerNextDoctor(
   doctorUrl: string,
   serviceRoleKey: string,
@@ -425,6 +445,20 @@ Deno.serve(async (req: Request) => {
     const current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
     if (!current || current.patient_id !== user.id) return reply(404, { error: "Consultation request not found." });
     if (!["pending", "offered", "declined"].includes(current.status) || !["paid", "deferred"].includes(current.payment_status)) {
+    if (current.symptoms_summary === "[encrypted]") {
+      const envelopeReady = await hasCurrentSymptomsEnvelope(
+        doctorUrl,
+        serviceRoleKey,
+        requestId,
+        String(user.id),
+      );
+      if (!envelopeReady) {
+        return reply(409, {
+          error: "Secure consultation details are not ready yet. The request has not been sent to a doctor.",
+          code: "SECURE_SYMPTOMS_NOT_REGISTERED",
+        });
+      }
+    }
       return reply(409, { error: "This consultation is not ready for doctor matching." });
     }
     const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
