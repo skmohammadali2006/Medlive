@@ -223,6 +223,7 @@ recordsRoutes.post("/access-requests", async (c) => {
   const patientTypes = new Set(["patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
   const doctorTypes = new Set([
     "doctor_profile",
+    "doctor_credential_metadata",
     "consultation_symptoms",
     "clinical_note",
     "prescription",
@@ -236,7 +237,7 @@ recordsRoutes.post("/access-requests", async (c) => {
   if (!patientTypes.has(resourceType) && !doctorTypes.has(resourceType)) {
     return c.json({ error: "Unsupported clinical resource type." }, 400);
   }
-  if (doctorTypes.has(resourceType) && resourceType !== "doctor_profile" &&
+  if (doctorTypes.has(resourceType) && !["doctor_profile", "doctor_credential_metadata"].includes(resourceType) &&
       (!consultationId || !uuidPattern.test(consultationId))) {
     return c.json({ error: "A valid consultation_id is required for this clinical resource." }, 400);
   }
@@ -274,16 +275,23 @@ recordsRoutes.post("/access-requests", async (c) => {
       limit: "1",
     });
     if (!rows[0]) return c.json({ error: "The AI interaction does not belong to the specified patient." }, 404);
-  } else if (targetProject === "doctor" && resourceType === "doctor_profile") {
-    if (resourceId !== patientId) {
+  } else if (targetProject === "doctor" && ["doctor_profile", "doctor_credential_metadata"].includes(resourceType)) {
+    if (resourceType === "doctor_profile" && resourceId !== patientId) {
       return c.json({ error: "A Doctor profile resource ID must equal its owning Doctor ID." }, 400);
     }
-    const rows = await ctx.clients.doctor.select<{ id: string }>("doctor_profiles", {
-      id: `eq.${resourceId}`,
-      select: "id",
-      limit: "1",
-    });
-    if (!rows[0]) return c.json({ error: "The Doctor profile does not exist." }, 404);
+    const rows = resourceType === "doctor_profile"
+      ? await ctx.clients.doctor.select<{ id: string }>("doctor_profiles", {
+          id: `eq.${resourceId}`,
+          select: "id",
+          limit: "1",
+        })
+      : await ctx.clients.doctor.select<{ id: string }>("doctor_credentials", {
+          id: `eq.${resourceId}`,
+          doctor_id: `eq.${patientId}`,
+          select: "id",
+          limit: "1",
+        });
+    if (!rows[0]) return c.json({ error: "The Doctor-owned resource does not exist or does not belong to this Doctor." }, 404);
   } else {
     const consultations = await ctx.clients.doctor.select<{ id: string; patient_id: string }>("consultation_requests", {
       id: `eq.${consultationId}`,
@@ -573,6 +581,15 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     const rows = await ctx.clients.doctor.select<Record<string, unknown>>("doctor_profiles", {
       id: idFilter,
       select: "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,profile_encrypted,created_at",
+      limit: "1",
+    });
+    record = rows[0] ?? null;
+  } else if (grant.resource_type === "doctor_credential_metadata") {
+    project = "doctor";
+    const rows = await ctx.clients.doctor.select<Record<string, unknown>>("doctor_credentials", {
+      id: idFilter,
+      doctor_id: patientFilter,
+      select: "id,doctor_id,credential_type,title,storage_path,review_status,reviewer_note,submitted_at,reviewed_at,metadata_encrypted",
       limit: "1",
     });
     record = rows[0] ?? null;
