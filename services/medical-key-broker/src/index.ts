@@ -81,6 +81,8 @@ const ALLOWED_PURPOSES = new Set<Purpose>([
   "consultation",
   "ai_clinical_processing",
   "patient_profile_management",
+  "doctor_profile_management",
+  "doctor_credential_management",
   "migration",
   "key_rotation",
 ]);
