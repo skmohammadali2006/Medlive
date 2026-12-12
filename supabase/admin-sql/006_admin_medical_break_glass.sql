@@ -82,7 +82,7 @@ create table if not exists public.admin_medical_access_audit (
   id uuid primary key default gen_random_uuid(),
   grant_id uuid references public.admin_medical_access_grants(id),
   admin_user_id uuid,
-  action text not null check (action in ('request','approve','decrypt','denied','revoke','expired')),
+  action text not null check (action in ('request','approve','read','decrypt','denied','revoke','expired')),
   patient_id uuid,
   resource_type text,
   resource_id uuid,
@@ -96,7 +96,7 @@ create index if not exists admin_medical_access_audit_created_idx
   on public.admin_medical_access_audit(created_at desc);
 alter table public.admin_medical_access_audit enable row level security;
 revoke all on public.admin_medical_access_audit from public, anon, authenticated;
-grant select on public.admin_medical_access_audit to service_role;
+grant select, insert on public.admin_medical_access_audit to service_role;
 grant insert on public.admin_medical_access_audit to medlive_key_broker;
 
 drop policy if exists admin_medical_access_audit_service_select on public.admin_medical_access_audit;
