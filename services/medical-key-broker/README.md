@@ -466,6 +466,36 @@ npm run migrate:doctor-metadata -- --apply --only=doctor_profile --limit=100
 npm run migrate:doctor-metadata -- --apply --only=doctor_credential_metadata --limit=100
 ```
 
+### Legacy Doctor clinical text migration
+
+The clinical-data migrator handles historical SOAP notes, prescriptions, consultation symptoms, transcript segments, transcript summaries and text chat messages. It stores each payload in an inline AES-256-GCM envelope with a fresh Doctor KMS data key and resource-bound AAD. The SQL finalizer replaces the source text with the encrypted marker only after the matching envelope has been inserted and checked in the same transaction.
+
+The migrator does not process binary files. Use the separate attachment and prescription-PDF commands for those. It also refuses to re-encrypt a redaction marker when its original envelope is missing. Those records require manual data-integrity review.
+
+```bash
+cd services/medical-key-broker
+export MEDLIVE_DATA_PROJECT=doctor
+export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
+
+# Dry-run all supported clinical text categories. No KMS calls or writes.
+npm run migrate:doctor-clinical-data -- --limit=100
+
+# Apply only after reviewing the dry-run and confirming the Doctor staging KMS key.
+export AWS_REGION="ap-northeast-1"
+export EXPECTED_KMS_KEY_ARN="<full Doctor staging KMS key ARN>"
+npm run migrate:doctor-clinical-data -- --apply --limit=25
+
+# Process one resource type at a time.
+npm run migrate:doctor-clinical-data -- --apply --only=clinical_note --limit=25
+npm run migrate:doctor-clinical-data -- --apply --only=prescription --limit=25
+npm run migrate:doctor-clinical-data -- --apply --only=consultation_symptoms --limit=25
+npm run migrate:doctor-clinical-data -- --apply --only=transcript_segment --limit=25
+npm run migrate:doctor-clinical-data -- --apply --only=transcript_summary --limit=25
+npm run migrate:doctor-clinical-data -- --apply --only=consultation_message --limit=25
+```
+
+The command locks the exact source row and consultation, verifies the patient relationship, writes the encrypted envelope and invokes the resource-specific SQL finalizer before committing. It reports aggregate counts only. It does not print clinical content or identifiers. Run `npm run verify:migrations` after each staging batch. No plaintext backup cleanup is part of this migration command.
+
 ### Legacy Doctor GPS and location migration
 
 The location migrator converts precise coordinates and location context from three source tables into inline JSON envelopes: `consultation_location` for history log rows, `consultation_location_state` for consultation request snapshots (including old locality/display-name duplicates), and `audio_call_location_state` for call-start snapshots.
