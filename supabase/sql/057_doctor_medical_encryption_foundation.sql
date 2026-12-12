@@ -235,6 +235,13 @@ $$;
 revoke all on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,uuid,text) from public, anon, authenticated;
 grant execute on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,uuid,text) to medlive_key_broker;
 
+-- Authenticated Doctor clients may create a metadata-only clinical note shell.
+-- Narrative fields must enter the database only as encrypted envelopes registered
+-- through the independent broker. This overrides the older migration's broad
+-- insert/update column grants.
+revoke insert, update on public.clinical_notes from public, anon, authenticated;
+grant insert (consultation_id, doctor_id) on public.clinical_notes to authenticated;
+
 -- Called only by the independent key broker inside the envelope registration
 -- transaction. It clears the plaintext SOAP narrative only after an exact,
 -- current encrypted envelope has been inserted for this consultation/patient.
