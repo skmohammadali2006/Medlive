@@ -1032,7 +1032,29 @@ struct R2UploadTicket {
     upload_url: String,
     object_key: String,
     content_type: String,
+    #[serde(default)]
+    media_content_type: String,
+    #[serde(default)]
+    encrypted: bool,
     max_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct BrokerGeneratedDataKey {
+    plaintext_key_b64: String,
+    wrapped_dek_b64: String,
+    algorithm: String,
+}
+
+#[derive(Deserialize)]
+struct BrokerUnwrappedDataKey {
+    plaintext_key_b64: String,
+    algorithm: String,
+    nonce_b64: String,
+    ciphertext_b64: Option<String>,
+    storage_path: Option<String>,
+    ciphertext_sha256: Option<String>,
+    content_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1707,6 +1729,61 @@ impl SupabaseClient {
             .send().await.map_err(|_| SupabaseError::Network)?;
         let parsed: T = Self::read_json(response).await?;
         Ok((valid_session, parsed))
+    }
+
+    async fn call_key_broker<T: DeserializeOwned>(
+        &self,
+        session: &AuthSession,
+        endpoint: &str,
+        payload: Value,
+    ) -> Result<(AuthSession, T), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = self.key_broker_url.as_deref().ok_or_else(|| {
+            SupabaseError::InvalidConfiguration(
+                "the independent medical key broker is not configured; set MEDLIVE_KEY_BROKER_URL and rebuild".into(),
+            )
+        })?;
+        let url = format!("{}/{}", base.trim_end_matches('/'), endpoint.trim_start_matches('/'));
+        let response = self.http.post(url)
+            .bearer_auth(&valid_session.access_token)
+            .header(header::ACCEPT, "application/json")
+            .json(&payload)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let parsed: T = Self::read_json(response).await?;
+        Ok((valid_session, parsed))
+    }
+
+    async fn download_r2_object(&self, download_url: &str, max_bytes: usize) -> Result<Vec<u8>, SupabaseError> {
+        let parsed = reqwest::Url::parse(download_url).map_err(|_| SupabaseError::InvalidResponse)?;
+        let host = parsed.host_str().unwrap_or_default();
+        if parsed.scheme() != "https" || !host.ends_with(".r2.cloudflarestorage.com") {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let response = self.http.get(parsed).send().await.map_err(|_| SupabaseError::Network)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(SupabaseError::Api("The private medical document could not be downloaded.".into()));
+        }
+        if response.content_length().is_some_and(|size| size as usize > max_bytes) {
+            return Err(SupabaseError::Api("The encrypted medical document is larger than expected.".into()));
+        }
+        let bytes = response.bytes().await.map_err(|_| SupabaseError::Network)?;
+        if bytes.is_empty() || bytes.len() > max_bytes {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        Ok(bytes.to_vec())
+    }
+
+    fn decode_data_key(value: &str) -> Result<Vec<u8>, SupabaseError> {
+        let key = BASE64.decode(value).map_err(|_| SupabaseError::InvalidResponse)?;
+        if key.len() != 32 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        Ok(key)
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
     }
 
     async fn upload_r2_object(
