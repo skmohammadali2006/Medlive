@@ -216,11 +216,12 @@ begin
         and (p_operation = 'decrypt' or m.sender_id = p_actor_id)
     );
   elsif p_resource_type = 'transcript_segment' then
-    return p_operation = 'decrypt' or p_actor_role = 'doctor'
-      and exists (
-        select 1 from public.consultation_transcript_segments t
-        where t.id = p_resource_id and t.consultation_id = p_consultation_id
-      );
+    return exists (
+      select 1 from public.consultation_transcript_segments t
+      where t.id = p_resource_id
+        and t.consultation_id = p_consultation_id
+        and (p_operation = 'decrypt' or p_actor_role = 'doctor')
+    );
   elsif p_resource_type = 'transcript_summary' then
     return p_resource_id = p_consultation_id
       and (p_operation = 'decrypt' or p_actor_role = 'doctor')
