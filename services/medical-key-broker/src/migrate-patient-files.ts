@@ -386,14 +386,14 @@ async function main(): Promise<void> {
 
   try {
     const result = await pool.query<PatientFileRow>(
-      "select id::text,patient_id::text,storage_path,file_encrypted " +
-      "from public.patient_health_records " +
-      "where storage_path is not null and file_encrypted=false " +
-      "and ($1::uuid is null or id>$1::uuid) " +
+      "select r.id::text,r.patient_id::text,r.storage_path,r.file_encrypted " +
+      "from public.patient_health_records r " +
+      "where r.storage_path is not null and r.file_encrypted=false " +
+      "and ($1::uuid is null or r.id>$1::uuid) " +
       "and not exists (select 1 from public.medical_encryption_envelopes e " +
-      "where e.resource_type='patient_health_record' and e.resource_id=id " +
-      "and e.patient_id=patient_health_records.patient_id and e.is_current=true) " +
-      "order by id asc limit $2",
+      "where e.resource_type='patient_health_record' and e.resource_id=r.id " +
+      "and e.patient_id=r.patient_id and e.is_current=true) " +
+      "order by r.id asc limit $2",
       [afterId, limit],
     );
     candidates = result.rows.length;
