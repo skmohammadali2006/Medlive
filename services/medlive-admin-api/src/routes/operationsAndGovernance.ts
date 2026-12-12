@@ -411,6 +411,68 @@ recordsRoutes.get("/access-requests/:approvalId", async (c) => {
 
 // Reads exactly one resource after the matching approval has executed.
 // The response is audited. No unfiltered PHI table reads are permitted here.
+recordsRoutes.post("/access-grants/:grantId/revoke", async (c) => {
+  const ctx = c.get("adminCtx");
+  const grantId = c.req.param("grantId");
+  await enforcePermission(ctx, "records.decrypt_approved", {
+    action: "records.medical_access_revoke",
+    moduleKey: "medical_records",
+    targetProject: "admin",
+    targetId: grantId,
+  });
+
+  const grants = await ctx.clients.admin.select<{
+    id: string;
+    patient_id: string;
+    resource_type: string;
+    resource_id: string;
+    reason: string;
+  }>("admin_medical_access_grants", {
+    id: `eq.${grantId}`,
+    status: "eq.active",
+    expires_at: `gt.${new Date().toISOString()}`,
+    select: "id,patient_id,resource_type,resource_id,reason",
+    limit: "1",
+  });
+  const grant = grants[0];
+  if (!grant) throw new AuthorizationError(404, "No active medical access grant was found.");
+
+  const now = new Date().toISOString();
+  const updated = await ctx.clients.admin.update("admin_medical_access_grants", {
+    id: `eq.${grantId}`,
+    status: "eq.active",
+    expires_at: `gt.${now}`,
+  }, {
+    status: "revoked",
+    revoked_at: now,
+    revoked_by: ctx.identity.admin.id,
+  });
+  if (!updated.length) throw new AuthorizationError(409, "The access grant expired or was revoked by another administrator.");
+
+  await ctx.clients.admin.insert("admin_medical_access_audit", {
+    grant_id: grant.id,
+    admin_user_id: ctx.identity.admin.id,
+    action: "revoke",
+    patient_id: grant.patient_id,
+    resource_type: grant.resource_type,
+    resource_id: grant.resource_id,
+    reason: "Medical access grant revoked by administrator.",
+    request_id: c.req.header("x-request-id") ?? null,
+    outcome: "success",
+  });
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "records.medical_access_revoked",
+    moduleKey: "medical_records",
+    targetProject: "admin",
+    targetId: grantId,
+    reason: "Short-lived medical access grant revoked.",
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+  return c.json({ revoked: true, grant_id: grantId, revoked_at: now });
+});
+
 recordsRoutes.get("/access-grants/:grantId", async (c) => {
   const ctx = c.get("adminCtx");
   const grantId = c.req.param("grantId");
