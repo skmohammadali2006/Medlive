@@ -35,6 +35,11 @@ as $$
     ))::bigint
   from public.clinical_notes n
   join public.consultation_requests r on r.id = n.consultation_id
+  where n.subjective is not null
+     or n.objective is not null
+     or n.assessment is not null
+     or n.plan is not null
+     or n.ai_draft is not null
 
   union all
 
@@ -58,6 +63,10 @@ as $$
         and e.is_current = true
     ))::bigint
   from public.prescriptions p
+  where p.diagnosis is not null
+     or p.medicines <> '[]'::jsonb
+     or p.instructions is not null
+     or p.follow_up_on is not null
 
   union all
 
