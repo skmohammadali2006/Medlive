@@ -1082,6 +1082,51 @@ Deno.serve(async (req: Request) => {
     const r2 = getR2();
     const action = typeof input.action === "string" ? input.action : "";
 
+    if (action === "rollback-encrypted-attachment") {
+      const consultationId = typeof input.consultation_id === "string" ? input.consultation_id.trim() : "";
+      const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+      const objectKey = typeof input.object_key === "string" ? input.object_key.trim() : "";
+      if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
+          !/^[0-9a-f-]{36}$/i.test(consultationId) ||
+          objectKey !== `consultations/${consultationId}/attachments/${resourceId}/encrypted.bin`) {
+        return response(400, { error: "A valid encrypted attachment rollback reference is required." });
+      }
+      await requireConsultation(consultationId, participant, ["in_progress"]);
+      const existingRows = await doctorRows("consultation_messages", {
+        id: `eq.${resourceId}`,
+        consultation_id: `eq.${consultationId}`,
+        select: "id,sender_id,body,storage_path",
+        limit: "1",
+      });
+      const existing = existingRows?.[0];
+      if (existing && (
+        String(existing.sender_id) !== participant.id ||
+        String(existing.storage_path ?? "") !== objectKey ||
+        String(existing.body ?? "") !== "Secure attachment"
+      )) {
+        return response(403, { error: "This attachment cannot be rolled back by the current account." });
+      }
+      await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: objectKey })).catch(() => undefined);
+      if (existing) {
+        const doctorUrl = Deno.env.get("SUPABASE_URL") ?? "";
+        const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+        const deletion = await fetch(
+          `${doctorUrl}/rest/v1/consultation_messages?id=eq.${encodeURIComponent(resourceId)}&consultation_id=eq.${encodeURIComponent(consultationId)}&sender_id=eq.${encodeURIComponent(participant.id)}`,
+          {
+            method: "DELETE",
+            headers: {
+              apikey: serviceRoleKey,
+              Authorization: "Bearer " + serviceRoleKey,
+            },
+          },
+        );
+        if (!deletion.ok) {
+          return response(502, { error: "The encrypted attachment object was removed, but its marker row could not be cleared." });
+        }
+      }
+      return response(200, { rolled_back: true });
+    }
+
     if (action === "prepare-upload") {
       const kind = input.kind;
       const mime = typeof input.mime_type === "string" ? input.mime_type : "";
