@@ -3,6 +3,100 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 const MEDLIVE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
 const MEDLIVE_PUBLISHABLE_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
 const DOCTOR_PUBLISHABLE_KEY = "sb_publishable_1ziIYspoY0SIm44ka4MkEw_7XcrRh-J";
+const MEDICAL_KEY_BROKER_URL = (Deno.env.get("MEDLIVE_KEY_BROKER_URL") ?? "").replace(/\\/+$/, "");
+
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+async function decryptApprovedClinicalNote(
+  note: Record<string, unknown>,
+  patientId: string,
+  consultationId: string,
+  accessToken: string,
+): Promise<Record<string, unknown>> {
+  if (!MEDICAL_KEY_BROKER_URL) {
+    const hasLegacyText = ["subjective", "objective", "assessment", "plan"]
+      .some((key) => typeof note[key] === "string" && String(note[key]).length > 0);
+    if (hasLegacyText) return note;
+    throw new Error("Secure clinical-note access is not configured.");
+  }
+
+  const response = await fetch(`${MEDICAL_KEY_BROKER_URL}/v1/data-keys/unwrap`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      project: "doctor",
+      auth_project: "patient",
+      resource_type: "clinical_note",
+      resource_id: String(note.id),
+      patient_id: patientId,
+      consultation_id: consultationId,
+      purpose: "consultation",
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  const payload = await response.json().catch(() => ({})) as {
+    error?: string;
+    plaintext_key_b64?: string;
+    algorithm?: string;
+    envelope_version?: number;
+    nonce_b64?: string;
+    ciphertext_b64?: string | null;
+  };
+
+  if (!response.ok) {
+    if (response.status === 404 && (payload.error ?? "").includes("Encrypted key envelope was not found")) {
+      return note;
+    }
+    throw new Error(payload.error ?? "The secure note service could not authorize this record.");
+  }
+  if (
+    payload.algorithm !== "AES-256-GCM" ||
+    payload.envelope_version !== 1 ||
+    !payload.plaintext_key_b64 ||
+    !payload.nonce_b64 ||
+    !payload.ciphertext_b64
+  ) {
+    throw new Error("The encrypted clinical note envelope is incomplete.");
+  }
+
+  const rawKey = decodeBase64(payload.plaintext_key_b64);
+  if (rawKey.length !== 32) throw new Error("The clinical note data key has an invalid size.");
+  const key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["decrypt"]);
+  rawKey.fill(0);
+
+  const additionalData = new TextEncoder().encode(
+    `medlive:v1:doctor:clinical_note:${String(note.id)}`,
+  );
+  const plaintext = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: decodeBase64(payload.nonce_b64),
+      additionalData,
+      tagLength: 128,
+    },
+    key,
+    decodeBase64(payload.ciphertext_b64),
+  );
+
+  const clear = JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown>;
+  return {
+    ...note,
+    subjective: typeof clear.subjective === "string" ? clear.subjective : null,
+    objective: typeof clear.objective === "string" ? clear.objective : null,
+    assessment: typeof clear.assessment === "string" ? clear.assessment : null,
+    plan: typeof clear.plan === "string" ? clear.plan : null,
+  };
+}
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
@@ -95,6 +189,19 @@ Deno.serve(async (req: Request) => {
 
     const docRows = docRes && docRes.ok ? await docRes.json() : [];
     const noteRows = noteRes && noteRes.ok ? await noteRes.json() : [];
+    let clinicalNote = Array.isArray(noteRows) ? (noteRows[0] ?? null) : null;
+    if (clinicalNote) {
+      try {
+        clinicalNote = await decryptApprovedClinicalNote(
+          clinicalNote as Record<string, unknown>,
+          String(user.id),
+          consultationId,
+          accessToken,
+        );
+      } catch {
+        return reply(503, { error: "The approved clinical note is temporarily unavailable through the secure record service." });
+      }
+    }
     const prescriptions = rxRes && rxRes.ok ? await rxRes.json() : [];
     const chatPayload = msgRes && msgRes.ok ? await msgRes.json().catch(() => null) : null;
     const messages = Array.isArray(chatPayload?.messages) ? chatPayload.messages : [];
@@ -113,7 +220,7 @@ Deno.serve(async (req: Request) => {
     return reply(200, {
       consultation,
       doctor: Array.isArray(docRows) ? (docRows[0] ?? null) : null,
-      clinical_note: Array.isArray(noteRows) ? (noteRows[0] ?? null) : null,
+      clinical_note: clinicalNote,
       prescriptions: patientSafePrescriptions,
       messages: Array.isArray(messages) ? messages : [],
       transcript_segments: Array.isArray(transcriptSegments) ? transcriptSegments : [],
