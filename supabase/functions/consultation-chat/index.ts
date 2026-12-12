@@ -135,7 +135,7 @@ Deno.serve(async (req: Request) => {
   }
 
   const messagesUrl = new URL(`${doctorUrl}/rest/v1/consultation_messages`);
-  messagesUrl.searchParams.set("select", "id,consultation_id,sender_id,message_type,body,storage_path,created_at");
+  messagesUrl.searchParams.set("select", "id,consultation_id,sender_id,message_type,body,storage_path,attachment_encrypted,created_at");
   messagesUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
   messagesUrl.searchParams.set("order", "created_at.asc");
   messagesUrl.searchParams.set("limit", "200");
