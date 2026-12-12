@@ -45,7 +45,7 @@ create table if not exists public.admin_medical_access_grants (
   approved_by uuid not null references public.admin_users(id),
   patient_id uuid not null,
   resource_type text not null check (resource_type in (
-    'patient_health_record','patient_profile','patient_health_vault_record','consultation_symptoms','clinical_note',
+    'patient_health_record','patient_health_vault_metadata','patient_profile','patient_health_vault_record','consultation_symptoms','clinical_note',
     'prescription','prescription_pdf','consultation_message',
     'transcript_segment','transcript_summary','carecore_ai_log'
   )),
@@ -69,7 +69,7 @@ alter table public.admin_medical_access_grants
 alter table public.admin_medical_access_grants
   add constraint admin_medical_access_grants_resource_type_check
   check (resource_type in (
-    'patient_health_record','patient_profile','patient_health_vault_record',
+    'patient_health_record','patient_health_vault_metadata','patient_profile','patient_health_vault_record',
     'consultation_symptoms','clinical_note','prescription','prescription_pdf','consultation_message',
     'transcript_segment','transcript_summary','carecore_ai_log'
   ));
@@ -187,7 +187,7 @@ begin
    and ar.approved_by = g.approved_by
    and ar.target_id = g.resource_id::text
    and ar.target_project = case
-     when g.resource_type in ('patient_health_record','carecore_ai_log','patient_profile') then 'patient'
+     when g.resource_type in ('patient_health_record','patient_health_vault_metadata','carecore_ai_log','patient_profile') then 'patient'
      else 'doctor'
    end
   join public.admin_users requester
@@ -252,7 +252,7 @@ as $$
    and ar.approved_by = g.approved_by
    and ar.target_id = g.resource_id::text
    and ar.target_project = case
-     when g.resource_type in ('patient_health_record','carecore_ai_log','patient_profile') then 'patient'
+     when g.resource_type in ('patient_health_record','patient_health_vault_metadata','carecore_ai_log','patient_profile') then 'patient'
      else 'doctor'
    end
   join public.admin_users requester
