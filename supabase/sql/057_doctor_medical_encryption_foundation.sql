@@ -569,7 +569,7 @@ begin
     elsif tg_table_name = 'doctor_credentials' then
       delete from public.medical_encryption_envelopes
       where resource_id = v_resource_id
-        and resource_type = 'doctor_credential_metadata';
+        and resource_type in ('doctor_credential_metadata','doctor_credential_file');
     end if;
   end if;
   return old;
