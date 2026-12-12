@@ -3197,15 +3197,18 @@ async function executeApprovedAction(
       const patientId = String(p.patient_id ?? "");
       const consultationId = p.consultation_id ? String(p.consultation_id) : null;
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const patientTypes = new Set(["patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
+      const patientTypes = new Set(["patient_health_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
       const doctorTypes = new Set([
-        "consultation_symptoms", "clinical_note", "prescription",
-        "consultation_message", "transcript_segment", "transcript_summary",
+        "doctor_profile", "doctor_credential_metadata", "doctor_credential_file",
+        "consultation_symptoms", "clinical_note", "prescription", "prescription_pdf",
+        "consultation_attachment", "consultation_message", "transcript_segment", "transcript_summary",
       ]);
       const expectedProject = patientTypes.has(resourceType) ? "patient" : doctorTypes.has(resourceType) ? "doctor" : null;
       if (!expectedProject || approval.target_project !== expectedProject
         || !uuidPattern.test(patientId) || !uuidPattern.test(resourceId)
-        || (doctorTypes.has(resourceType) && (!consultationId || !uuidPattern.test(consultationId)))) {
+        || (doctorTypes.has(resourceType) &&
+          !["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) &&
+          (!consultationId || !uuidPattern.test(consultationId)))) {
         throw new AuthorizationError(400, "Approved clinical resource scope is invalid.");
       }
       if (["transcript_summary", "consultation_symptoms"].includes(resourceType) && consultationId !== resourceId) {
@@ -3249,6 +3252,36 @@ async function executeApprovedAction(
           id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
         });
         if (!rows[0]) throw new AuthorizationError(404, "The requested CareCore AI log no longer exists.");
+      } else if (expectedProject === "doctor" &&
+        ["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType)) {
+        if (resourceType === "doctor_profile") {
+          if (resourceId !== patientId) {
+            throw new AuthorizationError(400, "Doctor profile resource ID must equal its owning Doctor ID.");
+          }
+          const profileRows = await ctx.clients.doctor.select<{ id: string }>("doctor_profiles", {
+            id: `eq.${resourceId}`, select: "id", limit: "1",
+          });
+          if (!profileRows[0]) throw new AuthorizationError(404, "The requested Doctor profile no longer exists.");
+        } else {
+          const credentialRows = await ctx.clients.doctor.select<{
+            id: string;
+            file_encrypted?: boolean;
+            storage_path?: string | null;
+          }>("doctor_credentials", {
+            id: `eq.${resourceId}`,
+            doctor_id: `eq.${patientId}`,
+            select: "id,file_encrypted,storage_path",
+            limit: "1",
+          });
+          const credential = credentialRows[0];
+          if (!credential) throw new AuthorizationError(404, "The requested Doctor credential no longer exists.");
+          if (resourceType === "doctor_credential_file") {
+            const expectedPath = `doctors/${patientId}/credentials/${resourceId}/encrypted.bin`;
+            if (credential.file_encrypted !== true || credential.storage_path !== expectedPath) {
+              throw new AuthorizationError(409, "The Doctor credential is not marked as an encrypted file.");
+            }
+          }
+        }
       } else {
         const consultRows = await ctx.clients.doctor.select<{ id: string }>("consultation_requests", {
           id: `eq.${consultationId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
@@ -3267,13 +3300,27 @@ async function executeApprovedAction(
             id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id", limit: "1",
           }))[0]);
         } else if (resourceType === "prescription" || resourceType === "prescription_pdf") {
-          resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("prescriptions", {
-            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
-          }))[0]);
-        } else if (resourceType === "consultation_message") {
-          resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("consultation_messages", {
-            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id", limit: "1",
-          }))[0]);
+          const prescriptionRows = await ctx.clients.doctor.select<{
+            id: string; status: string; pdf_storage_path: string | null;
+          }>("prescriptions", {
+            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, patient_id: `eq.${patientId}`,
+            select: "id,status,pdf_storage_path", limit: "1",
+          });
+          resourceExists = Boolean(prescriptionRows[0]) && (resourceType !== "prescription_pdf" ||
+            (prescriptionRows[0].status === "signed" &&
+              Boolean(prescriptionRows[0].pdf_storage_path?.startsWith(`prescriptions/${resourceId}/`)) &&
+              Boolean(prescriptionRows[0].pdf_storage_path?.endsWith(".pdf")) &&
+              isSafeR2ObjectKey(prescriptionRows[0].pdf_storage_path ?? "")));
+        } else if (resourceType === "consultation_attachment" || resourceType === "consultation_message") {
+          const messageRows = await ctx.clients.doctor.select<{ id: string; storage_path: string | null }>("consultation_messages", {
+            id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id,storage_path", limit: "1",
+          });
+          if (resourceType === "consultation_attachment") {
+            const expectedPath = `consultations/${consultationId}/attachments/${resourceId}/encrypted.bin`;
+            resourceExists = Boolean(messageRows[0]) && messageRows[0].storage_path === expectedPath;
+          } else {
+            resourceExists = Boolean(messageRows[0]);
+          }
         } else if (resourceType === "transcript_segment") {
           resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("consultation_transcript_segments", {
             id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id", limit: "1",
