@@ -3635,13 +3635,20 @@ impl SupabaseClient {
         }
         let valid_session = self.refresh_if_expiring(session).await?;
         let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "request-consultation")?;
+        let symptoms = input.symptoms_summary.as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let symptoms_present = symptoms.is_some();
         let response = self.http.post(url)
             .header("apikey", doctor_publishable_key.trim())
             .bearer_auth(&valid_session.access_token)
             .json(&json!({
                 "request_type": input.request_type,
                 "specialty": input.specialty,
-                "symptoms_summary": input.symptoms_summary,
+                // Never send new-client clinical symptoms in plaintext.
+                "symptoms_present": symptoms_present,
+                "symptoms_summary": null,
                 "patient_latitude": input.patient_latitude,
                 "patient_longitude": input.patient_longitude,
                 "immediate_dispatch": input.immediate_dispatch,
@@ -3649,7 +3656,93 @@ impl SupabaseClient {
             }))
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: ConsultationRequestEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.request))
+        let mut created = envelope.request;
+
+        if let Some(symptoms) = symptoms.filter(|_| created.reused_active != Some(true)) {
+            let request_id = created.request_id.clone();
+            let registration = async {
+                let scope = json!({
+                    "project": "doctor",
+                    "auth_project": "patient",
+                    "resource_type": "consultation_symptoms",
+                    "resource_id": request_id,
+                    "patient_id": valid_session.user.id,
+                    "consultation_id": request_id,
+                    "purpose": "consultation",
+                });
+                let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) =
+                    self.call_key_broker(
+                        &valid_session,
+                        "/v1/data-keys/generate",
+                        scope.clone(),
+                    ).await?;
+                if key_material.algorithm != "AES-256-GCM" {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+                key_material.plaintext_key_b64.zeroize();
+                let plaintext = Zeroizing::new(symptoms.into_bytes());
+                let aad = resource_aad("doctor", "consultation_symptoms", &request_id);
+                let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+                    &generated_session,
+                    "/v1/envelopes/register",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "patient",
+                        "resource_type": "consultation_symptoms",
+                        "resource_id": request_id,
+                        "patient_id": valid_session.user.id,
+                        "consultation_id": request_id,
+                        "purpose": "consultation",
+                        "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                        "nonce_b64": encrypted.nonce,
+                        "ciphertext_b64": encrypted.ciphertext,
+                        "content_type": "text/plain; charset=utf-8",
+                    }),
+                ).await?;
+                Ok::<AuthSession, SupabaseError>(registered_session)
+            }.await;
+
+            let registered_session = match registration {
+                Ok(session) => session,
+                Err(error) => {
+                    // The request is created without dispatch when symptoms are
+                    // present. A failed envelope registration therefore cancels
+                    // the pending request and lets the server refund as usual.
+                    let _ = self.cancel_consultation_request(
+                        &valid_session,
+                        doctor_project_url,
+                        doctor_publishable_key,
+                        &request_id,
+                    ).await;
+                    return Err(error);
+                }
+            };
+
+            if input.immediate_dispatch {
+                let resume_url = Self::doctor_function_url(
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    "request-consultation",
+                )?;
+                let resume_response = self.http.post(resume_url)
+                    .header("apikey", doctor_publishable_key.trim())
+                    .bearer_auth(&registered_session.access_token)
+                    .json(&json!({
+                        "action": "resume",
+                        "request_id": request_id,
+                    }))
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::Network)?;
+                let _: Value = Self::read_json(resume_response).await?;
+            }
+            return Ok((registered_session, created));
+        }
+
+        Ok((valid_session, created))
     }
 
     pub async fn get_consultation_call_status(
