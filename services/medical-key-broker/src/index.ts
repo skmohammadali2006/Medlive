@@ -55,7 +55,8 @@ interface DatabaseSecrets {
 interface BrokerEnv {
   AWS_REGION?: string;
   MEDLIVE_DATABASE_SECRET_ARN?: string;
-  MEDLIVE_KMS_KEY_ARN?: string;
+  PATIENT_KMS_KEY_ARN?: string;
+  DOCTOR_KMS_KEY_ARN?: string;
   PATIENT_SUPABASE_URL?: string;
   PATIENT_SUPABASE_PUBLISHABLE_KEY?: string;
   DOCTOR_SUPABASE_URL?: string;
@@ -269,6 +270,13 @@ async function authenticate(authProject: AuthProject, token: string): Promise<Ac
   return { id: value.id.toLowerCase(), role: authProject };
 }
 
+function kmsKeyArn(project: Project): string {
+  return envString(
+    project === "patient" ? env.PATIENT_KMS_KEY_ARN : env.DOCTOR_KMS_KEY_ARN,
+    project.toUpperCase() + "_KMS_KEY_ARN",
+  );
+}
+
 function kmsContext(input: ReturnType<typeof validateRequest>): Record<string, string> {
   return {
     application: "medlive",
@@ -363,7 +371,7 @@ async function writeAdminAudit(
 }
 
 async function generateDataKey(input: ReturnType<typeof validateRequest>) {
-  const keyId = envString(env.MEDLIVE_KMS_KEY_ARN, "MEDLIVE_KMS_KEY_ARN");
+  const keyId = kmsKeyArn(input.project);
   const result = await kms.send(new GenerateDataKeyCommand({
     KeyId: keyId,
     KeySpec: "AES_256",
@@ -396,21 +404,43 @@ async function unwrapDataKey(
   return encoded;
 }
 
-async function readWrappedKey(input: ReturnType<typeof validateRequest>): Promise<Buffer> {
+interface EnvelopeRow {
+  id: string;
+  envelope_version: number;
+  algorithm: string;
+  kms_key_id: string;
+  wrapped_dek_b64: string;
+  nonce_b64: string;
+  ciphertext_b64: string | null;
+  storage_path: string | null;
+  ciphertext_sha256: string | null;
+  content_type: string | null;
+}
+
+async function readEnvelope(input: ReturnType<typeof validateRequest>): Promise<EnvelopeRow> {
   const result = input.project === "patient"
-    ? await (await pool("patient")).query<{ wrapped_dek_b64: string }>(
-      "select wrapped_dek_b64 from public.medical_encryption_envelopes " +
+    ? await (await pool("patient")).query<EnvelopeRow>(
+      "select id,envelope_version,algorithm,kms_key_id,wrapped_dek_b64,nonce_b64," +
+      "ciphertext_b64,storage_path,ciphertext_sha256,content_type " +
+      "from public.medical_encryption_envelopes " +
       "where resource_type=$1 and resource_id=$2 and patient_id=$3 and is_current=true limit 1",
       [input.resourceType, input.resourceId, input.patientId],
     )
-    : await (await pool("doctor")).query<{ wrapped_dek_b64: string }>(
-      "select wrapped_dek_b64 from public.medical_encryption_envelopes " +
+    : await (await pool("doctor")).query<EnvelopeRow>(
+      "select id,envelope_version,algorithm,kms_key_id,wrapped_dek_b64,nonce_b64," +
+      "ciphertext_b64,storage_path,ciphertext_sha256,content_type " +
+      "from public.medical_encryption_envelopes " +
       "where resource_type=$1 and resource_id=$2 and consultation_id=$3 and patient_id=$4 and is_current=true limit 1",
       [input.resourceType, input.resourceId, input.consultationId, input.patientId],
     );
-  const value = result.rows[0] && result.rows[0].wrapped_dek_b64;
-  if (!value || !BASE64.test(value)) throw new HttpError(404, "Encrypted key envelope was not found.");
-  return Buffer.from(value, "base64");
+  const envelope = result.rows[0];
+  if (!envelope || !BASE64.test(envelope.wrapped_dek_b64)) {
+    throw new HttpError(404, "Encrypted key envelope was not found.");
+  }
+  if (envelope.kms_key_id !== kmsKeyArn(input.project) || envelope.algorithm !== "AES-256-GCM" || envelope.envelope_version !== 1) {
+    throw new HttpError(409, "The resource encryption envelope uses an unsupported key or version.");
+  }
+  return envelope;
 }
 
 async function registerEnvelope(
@@ -432,9 +462,18 @@ async function registerEnvelope(
     digest = createHash("sha256").update(bytes).digest("hex");
   } else {
     if (!digest || !/^[a-f0-9]{64}$/.test(digest)) throw new HttpError(400, "Encrypted R2 objects require a SHA-256 digest.");
-    const prefix = input.project === "patient" ? "patients/" + input.patientId + "/records/" : "patients/" + input.patientId + "/";
-    if (!storagePath || !storagePath.startsWith(prefix) || storagePath.includes("..") || storagePath.startsWith("/") || storagePath.includes("%")) {
-      throw new HttpError(400, "Encrypted object path is outside the patient's private namespace.");
+    const allowedPath = input.project === "patient"
+      ? storagePath?.startsWith("patients/" + input.patientId + "/records/")
+      : input.resourceType === "patient_health_vault_record"
+        ? storagePath?.startsWith("patients/" + input.patientId + "/records/")
+        : input.resourceType === "prescription_pdf"
+          ? storagePath?.startsWith("prescriptions/" + input.resourceId + "/")
+          : input.resourceType === "consultation_message"
+            ? Boolean(input.consultationId && storagePath?.startsWith("consultations/" + input.consultationId + "/attachments/"))
+            : false;
+    if (!allowedPath || !storagePath || storagePath.includes("..") || storagePath.startsWith("/") ||
+        storagePath.includes("%") || storagePath.includes("\\")) {
+      throw new HttpError(400, "Encrypted object path is outside the authorised private namespace.");
     }
   }
 
@@ -539,13 +578,20 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     }
 
     if (path.endsWith("/v1/data-keys/unwrap")) {
-      const wrapped = await readWrappedKey(input);
-      const encoded = await unwrapDataKey(wrapped, input);
+      const envelope = await readEnvelope(input);
+      const encoded = await unwrapDataKey(Buffer.from(envelope.wrapped_dek_b64, "base64"), input);
       await writeAudit(input, actor, "data_key_unwrap", requestId, "success", grantId);
       if (actor.role === "admin" && grantId) await writeAdminAudit(grantId, actor, input, requestId);
       return json(200, {
+        envelope_id: envelope.id,
+        envelope_version: envelope.envelope_version,
+        algorithm: envelope.algorithm,
+        nonce_b64: envelope.nonce_b64,
+        ciphertext_b64: envelope.ciphertext_b64,
+        storage_path: envelope.storage_path,
+        ciphertext_sha256: envelope.ciphertext_sha256,
+        content_type: envelope.content_type,
         plaintext_key_b64: encoded,
-        algorithm: "AES-256-GCM",
         request_id: requestId,
       }, origin);
     }
