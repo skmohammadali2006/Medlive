@@ -32,26 +32,27 @@ const projectConfig = {
     url: requiredEnv("PATIENT_SUPABASE_URL"),
     publishableKey: requiredEnv("PATIENT_SUPABASE_PUBLISHABLE_KEY"),
     dbSecretArn: requiredEnv("PATIENT_DATABASE_SECRET_ARN"),
-    kmsKeyArn: requiredEnv("PATIENT_KMS_KEY_ARN"),
   },
   doctor: {
     url: requiredEnv("DOCTOR_SUPABASE_URL"),
     publishableKey: requiredEnv("DOCTOR_SUPABASE_PUBLISHABLE_KEY"),
     dbSecretArn: requiredEnv("DOCTOR_DATABASE_SECRET_ARN"),
-    kmsKeyArn: requiredEnv("DOCTOR_KMS_KEY_ARN"),
   },
   admin: {
     url: requiredEnv("ADMIN_SUPABASE_URL"),
     publishableKey: requiredEnv("ADMIN_SUPABASE_PUBLISHABLE_KEY"),
     dbSecretArn: requiredEnv("ADMIN_DATABASE_SECRET_ARN"),
-    kmsKeyArn: requiredEnv("ADMIN_KMS_KEY_ARN"),
   },
 } satisfies Record<ActorProject, {
   url: string;
   publishableKey: string;
   dbSecretArn: string;
-  kmsKeyArn: string;
 }>;
+
+const kmsKeyArns: Record<ResourceProject, string> = {
+  patient: requiredEnv("PATIENT_KMS_KEY_ARN"),
+  doctor: requiredEnv("DOCTOR_KMS_KEY_ARN"),
+};
 
 const allowedOrigins = new Set(
   (process.env.ALLOWED_ORIGINS ?? "https://medlive.tech,https://admin.medlive.tech")
@@ -288,7 +289,7 @@ async function authorize(
 }
 
 function keyArn(project: ResourceProject): string {
-  return projectConfig[project].kmsKeyArn;
+  return kmsKeyArns[project];
 }
 
 function contextFor(scope: AccessScope): Record<string, string> {
