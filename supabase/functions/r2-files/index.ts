@@ -184,6 +184,7 @@ async function syncPatientVaultIndexRow(record: {
   recorded_on?: string | null;
   created_at?: string | null;
   metadata_encrypted?: boolean;
+  file_encrypted?: boolean;
 }) {
   const doctorUrl = Deno.env.get("SUPABASE_URL");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -205,6 +206,7 @@ async function syncPatientVaultIndexRow(record: {
       mime_type: record.metadata_encrypted ? "application/octet-stream" : (record.mime_type ?? null),
       recorded_on: record.metadata_encrypted ? null : (record.recorded_on ?? null),
       metadata_encrypted: record.metadata_encrypted === true,
+      file_encrypted: record.file_encrypted === true,
       created_at: record.created_at ?? new Date().toISOString(),
     }),
   }).catch(() => {});
@@ -1164,7 +1166,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
         "Content-Type": "application/json",
         Prefer: "return=representation",
       },
-      body: JSON.stringify({ status: "signed", signed_at: new Date().toISOString(), pdf_storage_path: key, pdf_sha256: finalHash }),
+      body: JSON.stringify({ status: "signed", signed_at: new Date().toISOString(), pdf_storage_path: key, pdf_sha256: finalHash, pdf_encrypted: true }),
     },
   );
   if (!update.ok) {
@@ -2023,6 +2025,7 @@ Deno.serve(async (req: Request) => {
           recorded_on: typeof r.recorded_on === "string" ? r.recorded_on : null,
           created_at: typeof r.created_at === "string" ? r.created_at : null,
           metadata_encrypted: r.metadata_encrypted === true,
+          file_encrypted: r.file_encrypted === true,
         });
       }
       return response(200, { synced: true });
@@ -2046,7 +2049,7 @@ Deno.serve(async (req: Request) => {
       // 1) Load patient Health Vault records (Patient service role if present + Doctor mirror + R2 object prefix fallback).
       const vaultByPath = new Map<string, Record<string, unknown>>();
       const remoteVault = await patientAdminRows(
-        `patient_health_records?patient_id=eq.${encodeURIComponent(patientId)}&select=id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted&order=created_at.desc&limit=50`,
+        `patient_health_records?patient_id=eq.${encodeURIComponent(patientId)}&select=id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted,file_encrypted&order=created_at.desc&limit=50`,
       );
       if (Array.isArray(remoteVault)) {
         for (const rec of remoteVault) {
@@ -2057,7 +2060,7 @@ Deno.serve(async (req: Request) => {
       }
       const indexedVault = await doctorRows("patient_health_vault_index", {
         patient_id: `eq.${patientId}`,
-        select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted",
+        select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted,file_encrypted",
         order: "created_at.desc",
         limit: "50",
       }).catch(() => []);
