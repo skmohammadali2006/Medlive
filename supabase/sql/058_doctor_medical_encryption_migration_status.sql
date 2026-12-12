@@ -365,7 +365,10 @@ as $$
     'consultation_location_state'::text,
     count(*) filter (where
       r.patient_live_latitude is not null or r.patient_live_longitude is not null
+      or r.patient_live_accuracy_m is not null
       or r.doctor_live_latitude is not null or r.doctor_live_longitude is not null
+      or r.doctor_live_accuracy_m is not null
+      or r.live_location_encrypted = true
     )::bigint,
     count(*) filter (where
       r.live_location_encrypted = true
@@ -414,6 +417,7 @@ as $$
     count(*) filter (where
       a.patient_start_latitude is not null or a.patient_start_longitude is not null
       or a.doctor_start_latitude is not null or a.doctor_start_longitude is not null
+      or a.location_encrypted = true
     )::bigint,
     count(*) filter (where
       a.location_encrypted = true
