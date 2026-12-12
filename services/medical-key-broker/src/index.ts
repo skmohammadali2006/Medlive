@@ -117,7 +117,7 @@ function assertArnRegion(value: string, service: "kms" | "secretsmanager", label
     parts[0] !== "arn" ||
     parts[2] !== service ||
     parts[3] !== region ||
-    !/^\d{12}$/.test(parts[4]) ||
+    !/^\d{12}$/.test(parts[4] ?? "") ||
     !parts.slice(5).join(":")
   ) {
     throw new Error(label + " must be a full " + service + " ARN in the Lambda AWS_REGION.");
