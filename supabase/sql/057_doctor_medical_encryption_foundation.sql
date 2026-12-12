@@ -23,6 +23,17 @@ alter table public.doctor_profiles
   add column if not exists profile_encrypted boolean not null default false,
   add column if not exists signature_encrypted boolean not null default false;
 
+-- The restricted migration/verifier role may read only the profile ID and
+-- signature pointer/marker needed to migrate Doctor-owned signature objects.
+-- It cannot read Doctor names, phone numbers, registration data or biographies.
+alter table public.doctor_profiles enable row level security;
+grant select (id, signature_storage_path, signature_encrypted)
+  on public.doctor_profiles to medlive_key_broker;
+drop policy if exists medlive_key_broker_doctor_signature_pointer on public.doctor_profiles;
+create policy medlive_key_broker_doctor_signature_pointer
+  on public.doctor_profiles for select to medlive_key_broker
+  using (true);
+
 alter table public.doctor_credentials
   add column if not exists metadata_encrypted boolean not null default false,
   add column if not exists file_encrypted boolean not null default false;
