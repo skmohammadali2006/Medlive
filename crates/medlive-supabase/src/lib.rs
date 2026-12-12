@@ -1796,8 +1796,17 @@ impl SupabaseClient {
         .map_err(|_| SupabaseError::Network)?;
         Self::expect_success(response).await?;
 
-        let (profile_session, profile) = self.get_patient_profile(&registered_session).await?;
-        Ok((profile_session, profile.ok_or(SupabaseError::InvalidResponse)?))
+        let profile = PatientProfile {
+            id: valid_session.user.id.clone(),
+            full_name: input.full_name.trim().to_string(),
+            phone: input.phone.clone(),
+            date_of_birth: input.date_of_birth.clone(),
+            locality: input.locality.clone(),
+            preferred_language: input.preferred_language.clone(),
+            profile_encrypted: true,
+            created_at: None,
+        };
+        Ok((registered_session, profile))
     }
 
 
@@ -3688,7 +3697,7 @@ impl SupabaseClient {
             }))
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: ConsultationRequestEnvelope = Self::read_json(response).await?;
-        let mut created = envelope.request;
+        let created = envelope.request;
 
         if let Some(symptoms) = symptoms.filter(|_| created.reused_active != Some(true)) {
             let request_id = created.request_id.clone();
