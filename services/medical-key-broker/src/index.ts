@@ -20,6 +20,7 @@ type Purpose =
   | "patient_vault_upload"
   | "patient_vault_view"
   | "doctor_clinical_document"
+  | "admin_medical_review"
   | "consultation"
   | "ai_clinical_processing"
   | "migration"
@@ -73,6 +74,7 @@ const ALLOWED_PURPOSES = new Set<Purpose>([
   "patient_vault_upload",
   "patient_vault_view",
   "doctor_clinical_document",
+  "admin_medical_review",
   "consultation",
   "ai_clinical_processing",
   "migration",
