@@ -777,6 +777,243 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
   });
 });
 
+recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
+  const ctx = c.get("adminCtx");
+  const grantId = c.req.param("grantId");
+  await enforcePermission(ctx, "records.decrypt_approved", {
+    action: "records.medical_binary_ciphertext_read",
+    moduleKey: "medical_records",
+    targetProject: "admin",
+    targetId: grantId,
+  });
+
+  const grants = await ctx.clients.admin.select<{
+    id: string;
+    approval_request_id: string;
+    requested_by: string;
+    approved_by: string;
+    patient_id: string;
+    resource_type: string;
+    resource_id: string;
+    consultation_id: string | null;
+    reason: string;
+    status: string;
+    expires_at: string;
+  }>("admin_medical_access_grants", {
+    id: "eq." + grantId,
+    requested_by: "eq." + ctx.identity.admin.id,
+    status: "eq.active",
+    expires_at: "gt." + new Date().toISOString(),
+    select: "id,approval_request_id,requested_by,approved_by,patient_id,resource_type,resource_id,consultation_id,reason,status,expires_at",
+    limit: "1",
+  });
+  const grant = grants[0];
+  if (!grant || !ENCRYPTED_BINARY_RESOURCE_TYPES.has(grant.resource_type)) {
+    throw new AuthorizationError(403, "No active binary medical-file grant matches this administrator.");
+  }
+
+  const approvals = await ctx.clients.admin.select<ApprovalRequestRecord>("admin_approval_requests", {
+    id: "eq." + grant.approval_request_id,
+    status: "eq.executed",
+    requested_by: "eq." + grant.requested_by,
+    approved_by: "eq." + grant.approved_by,
+    select: "id,status,requested_by,approved_by,target_id,target_project,action_key",
+    limit: "1",
+  });
+  const approval = approvals[0];
+  const targetProject = grant.resource_type === "patient_health_record" ? "patient" : "doctor";
+  if (
+    !approval ||
+    grant.requested_by === grant.approved_by ||
+    approval.action_key !== "records.view_restricted" ||
+    approval.target_id !== grant.resource_id ||
+    approval.target_project !== targetProject
+  ) {
+    throw new AuthorizationError(403, "The associated two-person approval is not executed or does not match this binary resource.");
+  }
+
+  let objectKey = "";
+  const project = targetProject;
+  if (grant.resource_type === "patient_health_record") {
+    const rows = await ctx.clients.patient.select<{ id: string; storage_path: string | null; mime_type: string | null }>("patient_health_records", {
+      id: "eq." + grant.resource_id,
+      patient_id: "eq." + grant.patient_id,
+      select: "id,storage_path,mime_type",
+      limit: "1",
+    });
+    const row = rows[0];
+    const prefix = "patients/" + grant.patient_id + "/records/" + grant.resource_id + "/";
+    objectKey = row?.storage_path ?? "";
+    if (!row || !objectKey.startsWith(prefix) || !objectKey.endsWith("/encrypted.bin") || !isSafeR2ObjectKey(objectKey)) {
+      throw new AuthorizationError(409, "The Patient Health Vault object is not stored as an approved encrypted object.");
+    }
+  } else {
+    if (!grant.consultation_id && grant.resource_type !== "doctor_credential_file") {
+      throw new AuthorizationError(409, "A consultation-scoped binary resource requires its consultation ID.");
+    }
+    if (grant.consultation_id) {
+      const consultations = await ctx.clients.doctor.select<{ id: string }>("consultation_requests", {
+        id: "eq." + grant.consultation_id,
+        patient_id: "eq." + grant.patient_id,
+        select: "id",
+        limit: "1",
+      });
+      if (!consultations[0]) {
+        throw new AuthorizationError(403, "The approved consultation no longer matches this patient.");
+      }
+    }
+
+    if (grant.resource_type === "doctor_credential_file") {
+      const rows = await ctx.clients.doctor.select<{ id: string; file_encrypted: boolean; storage_path: string | null }>("doctor_credentials", {
+        id: "eq." + grant.resource_id,
+        doctor_id: "eq." + grant.patient_id,
+        select: "id,file_encrypted,storage_path",
+        limit: "1",
+      });
+      objectKey = rows[0]?.storage_path ?? "";
+      const expected = "doctors/" + grant.patient_id + "/credentials/" + grant.resource_id + "/encrypted.bin";
+      if (!rows[0] || rows[0].file_encrypted !== true || objectKey !== expected) {
+        throw new AuthorizationError(409, "The Doctor credential is not marked as an encrypted object.");
+      }
+    } else if (grant.resource_type === "consultation_attachment") {
+      const rows = await ctx.clients.doctor.select<{ id: string; storage_path: string | null }>("consultation_messages", {
+        id: "eq." + grant.resource_id,
+        consultation_id: "eq." + grant.consultation_id,
+        select: "id,storage_path",
+        limit: "1",
+      });
+      objectKey = rows[0]?.storage_path ?? "";
+      const expected = "consultations/" + grant.consultation_id + "/attachments/" + grant.resource_id + "/encrypted.bin";
+      if (!rows[0] || objectKey !== expected) {
+        throw new AuthorizationError(409, "The consultation attachment is not stored as an encrypted object.");
+      }
+    } else if (grant.resource_type === "prescription_pdf") {
+      const rows = await ctx.clients.doctor.select<{ id: string; status: string; pdf_storage_path: string | null }>("prescriptions", {
+        id: "eq." + grant.resource_id,
+        consultation_id: "eq." + grant.consultation_id,
+        patient_id: "eq." + grant.patient_id,
+        select: "id,status,pdf_storage_path",
+        limit: "1",
+      });
+      objectKey = rows[0]?.pdf_storage_path ?? "";
+      if (
+        !rows[0] ||
+        rows[0].status !== "signed" ||
+        !objectKey.startsWith("prescriptions/" + grant.resource_id + "/") ||
+        !objectKey.endsWith(".pdf") ||
+        !isSafeR2ObjectKey(objectKey)
+      ) {
+        throw new AuthorizationError(409, "The signed prescription PDF is not available as an encrypted object.");
+      }
+    }
+  }
+
+  if (!isSafeR2ObjectKey(objectKey)) {
+    throw new AuthorizationError(409, "The encrypted medical object path is invalid.");
+  }
+
+  const envelopeRows = await (project === "patient" ? ctx.clients.patient : ctx.clients.doctor)
+    .select<{
+      algorithm: string;
+      envelope_version: number;
+      storage_path: string | null;
+      ciphertext_sha256: string | null;
+      content_type: string | null;
+      is_current: boolean;
+    }>("medical_encryption_envelopes", {
+      resource_type: "eq." + grant.resource_type,
+      resource_id: "eq." + grant.resource_id,
+      patient_id: "eq." + grant.patient_id,
+      ...(grant.consultation_id ? { consultation_id: "eq." + grant.consultation_id } : { consultation_id: "is.null" }),
+      storage_path: "eq." + objectKey,
+      is_current: "eq.true",
+      select: "algorithm,envelope_version,storage_path,ciphertext_sha256,content_type,is_current",
+      limit: "1",
+    });
+  const envelope = envelopeRows[0];
+  const allowedMimeTypes = new Set(["application/pdf", "image/png", "image/jpeg"]);
+  if (
+    !envelope ||
+    envelope.algorithm !== "AES-256-GCM" ||
+    envelope.envelope_version !== 1 ||
+    envelope.storage_path !== objectKey ||
+    !envelope.ciphertext_sha256 ||
+    !/^[a-f0-9]{64}$/i.test(envelope.ciphertext_sha256) ||
+    !envelope.content_type ||
+    !allowedMimeTypes.has(envelope.content_type)
+  ) {
+    throw new AuthorizationError(409, "The encrypted binary envelope is incomplete or does not match this resource.");
+  }
+
+  const accountId = ctx.env.R2_ACCOUNT_ID?.trim() ?? "";
+  const accessKeyId = ctx.env.R2_ACCESS_KEY_ID?.trim() ?? "";
+  const secretAccessKey = ctx.env.R2_SECRET_ACCESS_KEY?.trim() ?? "";
+  const bucket = ctx.env.R2_BUCKET_NAME?.trim() || "medlive-private-files";
+  if (!accountId || !accessKeyId || !secretAccessKey) {
+    throw new AuthorizationError(503, "The Admin binary ciphertext reader is not configured.");
+  }
+
+  const r2 = new S3Client({
+    region: "auto",
+    endpoint: "https://" + accountId + ".r2.cloudflarestorage.com",
+    credentials: { accessKeyId, secretAccessKey },
+  });
+  const stored = await r2.send(new GetObjectCommand({ Bucket: bucket, Key: objectKey }));
+  if (stored.ContentType !== "application/octet-stream") {
+    throw new AuthorizationError(409, "The R2 object is not stored as encrypted ciphertext.");
+  }
+  const storedLength = stored.ContentLength ?? 0;
+  if (storedLength < 16 || storedLength > 20 * 1024 * 1024 + 16) {
+    throw new AuthorizationError(409, "The encrypted medical object is empty or exceeds the allowed size.");
+  }
+  const ciphertext = await stored.Body?.transformToByteArray();
+  if (!ciphertext || ciphertext.byteLength !== storedLength) {
+    throw new AuthorizationError(503, "The encrypted medical object could not be read completely.");
+  }
+  const digest = await crypto.subtle.digest("SHA-256", ciphertext);
+  const digestHex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (digestHex !== envelope.ciphertext_sha256.toLowerCase()) {
+    throw new AuthorizationError(409, "The encrypted medical object failed its integrity check.");
+  }
+
+  const responseBuffer = new ArrayBuffer(ciphertext.byteLength);
+  new Uint8Array(responseBuffer).set(ciphertext);
+  await ctx.clients.admin.insert("admin_medical_access_audit", {
+    grant_id: grant.id,
+    admin_user_id: ctx.identity.admin.id,
+    action: "read",
+    patient_id: grant.patient_id,
+    resource_type: grant.resource_type,
+    resource_id: grant.resource_id,
+    reason: grant.reason,
+    request_id: c.req.header("x-request-id") ?? null,
+    outcome: "success",
+  });
+  await recordAuditLog(ctx.clients, {
+    admin: ctx.identity.admin,
+    action: "records.scoped_binary_ciphertext_read",
+    moduleKey: "medical_records",
+    targetProject: project,
+    targetId: grant.resource_id,
+    reason: grant.reason,
+    approvalId: grant.approval_request_id,
+    ipAddress: ctx.ipAddress,
+    result: "success",
+  });
+
+  return new Response(responseBuffer, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Cache-Control": "private, no-store, max-age=0",
+      "Pragma": "no-cache",
+      "X-Medlive-Ciphertext-Sha256": digestHex,
+      "X-Medlive-Content-Type": envelope.content_type,
+      "X-Medlive-Envelope-Version": String(envelope.envelope_version),
+    },
+  });
+});
+
 recordsRoutes.get("/", async (c) => {
   // Legacy unscoped medical-record batch reads are intentionally retired.
   // Restricted records must be requested one resource at a time, approved by
