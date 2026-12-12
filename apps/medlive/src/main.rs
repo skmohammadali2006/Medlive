@@ -6,9 +6,9 @@ use medlive_design_system::{
     clinical_stylesheet, filter_concerns, infer_specialty_for_query, BentoHeroTile, BentoSubTile,
     BottomTabButton, ChatBubble, ClinicalIcon, ClinicalWordmarkFooter, ConcernArtwork, ContactPage,
     ContactRequestData, Emergency112Banner, EmptyState, InformationPage, InlineAlert,
-    LiveAudioTranscriberCard, OnboardingCarousel, OnboardingSlide, PeekBannerItem, PeekBannerTone,
-    PeekLiveBannerRail, AccountMenuRow, SectionHeading, StatusPill, SvgIcon,
-    TranscriptSummaryView, TranscriptTurnView, CLINICAL_CONCERNS,
+    LiveAudioTranscriberCard, NoInternetScreen, OnboardingCarousel, OnboardingSlide,
+    PeekBannerItem, PeekBannerTone, PeekLiveBannerRail, AccountMenuRow, SectionHeading,
+    StatusPill, SvgIcon, TranscriptSummaryView, TranscriptTurnView, CLINICAL_CONCERNS,
 };
 use medlive_location::{Geolocation, PositionOptions, SecureSessionStore};
 use medlive_supabase::{
@@ -742,6 +742,9 @@ fn App() -> Element {
     let mut delete_modal_open = use_signal(|| false);
     let mut delete_confirmed = use_signal(|| false);
     let mut delete_busy = use_signal(|| false);
+    let mut is_network_offline = use_signal(|| false);
+    let mut offline_retry_busy = use_signal(|| false);
+    let mut offline_status_msg = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
     let mut notice = use_signal(|| None::<String>);
 
@@ -1385,6 +1388,13 @@ fn App() -> Element {
 
     use_effect(move || {
         medlive_location::install_back_handler();
+        if let Some(client) = api.peek().as_ref().ok().cloned() {
+            spawn(async move {
+                if !client.is_reachable().await {
+                    is_network_offline.set(true);
+                }
+            });
+        }
         spawn(async move {
             let mut eval = document::eval(medlive_design_system::MOBILE_NAVIGATION_AND_PTR_JS);
             while let Ok(event) = eval.recv::<String>().await {
@@ -1477,6 +1487,23 @@ fn App() -> Element {
                                 session.set(Some(active_session));
                             }
                         });
+                    }
+                    "net_offline" => {
+                        is_network_offline.set(true);
+                        offline_status_msg.set(None);
+                    }
+                    "net_online" => {
+                        if let Some(client) = api.peek().as_ref().ok().cloned() {
+                            spawn(async move {
+                                if client.is_reachable().await {
+                                    is_network_offline.set(false);
+                                    offline_status_msg.set(None);
+                                }
+                            });
+                        } else {
+                            is_network_offline.set(false);
+                            offline_status_msg.set(None);
+                        }
                     }
                     other if other.starts_with("push:") => {
                         let raw_json = other.strip_prefix("push:").unwrap_or("").to_string();
@@ -3079,9 +3106,9 @@ fn App() -> Element {
                                                         }
                                                     }
                                                     if online_now {
-                                                        StatusPill { label: crate::i18n::tr(&language(), "Consult").to_string(), tone: Some("success".to_string()) }
+                                                        StatusPill { label: crate::i18n::tr(&language(), "Consult").to_string(), tone: Some("info".to_string()) }
                                                     } else {
-                                                        StatusPill { label: crate::i18n::tr(&language(), "Verified").to_string(), tone: Some("info".to_string()) }
+                                                        StatusPill { label: crate::i18n::tr(&language(), "Verified").to_string(), tone: Some("neutral".to_string()) }
                                                     }
                                                 }
                                             }
@@ -3466,7 +3493,6 @@ fn App() -> Element {
                                 div {
                                     div { style: "display:flex;align-items:center;gap:6px;",
                                         strong { class: "ml-small", {crate::i18n::tr(&language(), "Need medical advice?")} }
-                                        StatusPill { label: crate::i18n::tr(&language(), "Online").to_string(), tone: Some("success".to_string()) }
                                     }
                                     p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Speak directly with an available verified doctor")} }
                                 }
@@ -3482,10 +3508,11 @@ fn App() -> Element {
                                 let title = crate::i18n::tr(&language(), title_raw.as_str()).to_string();
                                 let status_key = item.status.replace('_', " ");
                                 let status_label = crate::i18n::tr(&language(), status_key.as_str()).to_uppercase();
+                                let show_status_pill = item.status != "completed";
                                 let tone = match item.status.as_str() {
-                                    "in_progress" | "accepted" | "completed" => "success",
+                                    "in_progress" | "accepted" => "info",
                                     "declined" | "expired" | "cancelled" => "danger",
-                                    _ => "info",
+                                    _ => "neutral",
                                 };
                                 let subtitle = item.symptoms_summary.clone().unwrap_or_else(|| crate::i18n::tr(&language(), "Verified consultation record").to_string());
                                 let item_id_home = item.id.clone();
@@ -3510,7 +3537,9 @@ fn App() -> Element {
                                         },
                                         div { class: "ml-request-head",
                                             strong { class: "ml-small", "{title}" }
-                                            StatusPill { label: status_label, tone: Some(tone.to_string()) }
+                                            if show_status_pill {
+                                                StatusPill { label: status_label, tone: Some(tone.to_string()) }
+                                            }
                                         }
                                         p { class: "ml-small ml-muted", "{subtitle}" }
                                         div { class: "ml-divider" }
@@ -3567,9 +3596,11 @@ fn App() -> Element {
                                                     span { class: "ml-small", style: "font-weight:700;", {crate::i18n::tr(&language(), "Community Question")} }
                                                     span { class: "ml-small ml-muted", "· {q_time}" }
                                                 }
-                                                StatusPill {
-                                                    label: crate::i18n::tr(&language(), if is_answered { "Answered" } else { "Open" }).to_string(),
-                                                    tone: Some(if is_answered { "success" } else { "warning" }.to_string()),
+                                                if !is_answered {
+                                                    StatusPill {
+                                                        label: crate::i18n::tr(&language(), "Open").to_string(),
+                                                        tone: Some("warning".to_string()),
+                                                    }
                                                 }
                                             }
                                             p { class: "ml-qa-qtext", "{q.question}" }
@@ -3844,13 +3875,15 @@ fn App() -> Element {
                             SvgIcon { icon: ClinicalIcon::Back, size: 18 }
                         }
                         if let Some(d) = consultation_detail() {
-                            StatusPill {
-                                label: crate::i18n::tr(&language(), d.consultation.status.replace('_', " ").as_str()).to_uppercase(),
-                                tone: Some(match d.consultation.status.as_str() {
-                                    "completed" | "in_progress" | "accepted" => "success".to_string(),
-                                    "declined" | "expired" | "cancelled" => "danger".to_string(),
-                                    _ => "info".to_string(),
-                                }),
+                            if d.consultation.status != "completed" {
+                                StatusPill {
+                                    label: crate::i18n::tr(&language(), d.consultation.status.replace('_', " ").as_str()).to_uppercase(),
+                                    tone: Some(match d.consultation.status.as_str() {
+                                        "in_progress" | "accepted" => "info".to_string(),
+                                        "declined" | "expired" | "cancelled" => "danger".to_string(),
+                                        _ => "neutral".to_string(),
+                                    }),
+                                }
                             }
                         }
                     }
@@ -4016,7 +4049,7 @@ fn App() -> Element {
                                                     div { key: "{rx.id}", class: "ml-list", style: "padding:12px;border:1px solid var(--color-border);border-radius:14px;background:var(--color-background-surface);",
                                                         div { class: "ml-request-head",
                                                             strong { class: "ml-small", {rx.diagnosis.clone().unwrap_or_else(|| crate::i18n::tr(&language(), "Issued Prescription").to_string())} }
-                                                            StatusPill { label: crate::i18n::tr(&language(), "Issued").to_string(), tone: Some("success".to_string()) }
+                                                            StatusPill { label: crate::i18n::tr(&language(), "Issued").to_string(), tone: Some("neutral".to_string()) }
                                                         }
                                                         if !meds.is_empty() {
                                                             for (m_idx, med) in meds.iter().enumerate() {
@@ -5002,7 +5035,7 @@ fn App() -> Element {
                             div { class: "ml-request-card",
                                 div { class: "ml-request-head",
                                     strong { "{diagnosis}" }
-                                    span { class: "ml-pill ml-pill--success", {crate::i18n::tr(&language(), "ISSUED")} }
+                                    span { class: "ml-pill ml-pill--neutral", {crate::i18n::tr(&language(), "Issued")} }
                                 }
                                 p { class: "ml-small ml-muted", {format!("{}: {issued_date}", crate::i18n::tr(&language(), "Issued"))} }
                                 if !medicine_lines.is_empty() {
@@ -5352,6 +5385,71 @@ fn App() -> Element {
                         img { class: "ml-splash-logo", src: asset!("/assets/medlive-patient-icon.png"), alt: "MedLive", decoding: "async" }
                         span { class: "ml-splash-title is-patient", "MedLive" }
                     }
+                }
+            } else if is_network_offline() {
+                NoInternetScreen {
+                    checking: offline_retry_busy(),
+                    status_message: offline_status_msg(),
+                    show_emergency: true,
+                    on_retry: move |_| {
+                        if *offline_retry_busy.peek() {
+                            return;
+                        }
+                        let client = api.read().as_ref().ok().cloned();
+                        let active_session = (*session.peek()).clone();
+                        let chat_id = (*selected_chat_id.peek()).clone();
+                        offline_retry_busy.set(true);
+                        offline_status_msg.set(None);
+                        spawn(async move {
+                            let reachable = match client.as_ref() {
+                                Some(client_ref) => client_ref.is_reachable().await,
+                                None => false,
+                            };
+                            if reachable {
+                                is_network_offline.set(false);
+                                offline_status_msg.set(None);
+                                if let (Some(client), Some(mut active_session)) = (client, active_session) {
+                                    let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                    let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                    let initial_token = active_session.access_token.clone();
+                                    if let Ok((updated_session, rows)) = client.list_patient_consultations(&active_session, &doctor_url, &doctor_key).await {
+                                        active_session = updated_session;
+                                        consultations.set(rows);
+                                        consultation_error.set(None);
+                                    }
+                                    if let Some(consultation_id) = chat_id {
+                                        if let Ok((updated_session, messages)) = client.list_consultation_messages(&active_session, &doctor_url, &doctor_key, &consultation_id).await {
+                                            active_session = updated_session;
+                                            chat_messages.set(messages);
+                                        }
+                                    }
+                                    if let Ok((updated_session, docs)) = client.list_patient_health_records(&active_session).await {
+                                        active_session = updated_session;
+                                        client.sync_patient_vault_index(&active_session, &doctor_url, &doctor_key, &docs).await;
+                                        health_records.set(docs);
+                                        health_error.set(None);
+                                    }
+                                    if let Ok((updated_session, rx)) = client.list_patient_prescriptions(&active_session, &doctor_url, &doctor_key).await {
+                                        active_session = updated_session;
+                                        patient_prescriptions.set(rx);
+                                    }
+                                    if let Ok((updated_session, summary)) = client.get_patient_wallet_summary(&active_session, &doctor_url, &doctor_key).await {
+                                        active_session = updated_session;
+                                        patient_wallet.set(Some(summary));
+                                    }
+                                    if active_session.access_token != initial_token {
+                                        session.set(Some(active_session));
+                                    }
+                                }
+                            } else {
+                                offline_status_msg.set(Some("Still offline. Check your Wi-Fi or mobile data and try again.".to_string()));
+                            }
+                            offline_retry_busy.set(false);
+                        });
+                    },
+                    on_emergency: move |_| {
+                        let _ = medlive_location::open_dialer("112");
+                    },
                 }
             } else if screen() != Screen::Main && onboarding_open() {
                 OnboardingCarousel {
@@ -6041,9 +6139,11 @@ fn App() -> Element {
                                         div { key: "{item.id}", class: "ml-card ml-list",
                                             div { class: "ml-qa-card-top",
                                                 span { class: "ml-small ml-muted", {format!("{} · {}", item.author_label, crate::i18n::tr(&language(), item.specialty.as_str()))} }
-                                                StatusPill {
-                                                    label: crate::i18n::tr(&language(), if !item.answers.is_empty() || item.status == "answered" { "Answered" } else { "Open" }).to_string(),
-                                                    tone: Some(if !item.answers.is_empty() || item.status == "answered" { "success" } else { "warning" }.to_string()),
+                                                if !(!item.answers.is_empty() || item.status == "answered") {
+                                                    StatusPill {
+                                                        label: crate::i18n::tr(&language(), "Open").to_string(),
+                                                        tone: Some("warning".to_string()),
+                                                    }
                                                 }
                                             }
                                             h3 { class: "ml-section-title", "{item.question}" }
@@ -6245,11 +6345,9 @@ fn App() -> Element {
                                     (iso, short_day, ring_offset, steps >= daily_goal)
                                 })
                                 .collect();
-                            let sensor_granted = dev_snap.permission == medlive_location::PermissionState::Granted || !cfg!(target_os = "android");
-
                             rsx! {
                                 section { class: "ml-main is-subtab", key: "{123}",
-                                    // Clean Top Header & Auto-Sync Status Pill
+                                    // Clean Top Header
                                     div { class: "ml-walk-header",
                                         div { class: "ml-walk-header-left",
                                             button {
@@ -6264,17 +6362,6 @@ fn App() -> Element {
                                                 span { class: "ml-walk-header-sub",
                                                     {format!("{lifetime_steps} {} · {streak_days}d streak", crate::i18n::tr(&language(), "all-time"))}
                                                 }
-                                            }
-                                        }
-                                        span {
-                                            class: if sensor_granted { "ml-walk-sensor-pill" } else { "ml-walk-sensor-pill is-pending" },
-                                            span { class: "ml-walk-sensor-dot" }
-                                            if walk_auto_syncing() || walk_busy() {
-                                                {crate::i18n::tr(&language(), "Syncing…")}
-                                            } else if sensor_granted {
-                                                {crate::i18n::tr(&language(), "Auto-sync")}
-                                            } else {
-                                                {crate::i18n::tr(&language(), "Sync paused")}
                                             }
                                         }
                                     }
@@ -6814,13 +6901,16 @@ fn App() -> Element {
                                                                 {format!("{} {} · {}", w.coins_spent, crate::i18n::tr(&language(), "coins"), medlive_design_system::format_short_datetime(w.created_at.as_deref().unwrap_or("")))}
                                                             }
                                                         }
-                                                        StatusPill {
-                                                            label: match w.status.as_str() {
-                                                                "completed" | "paid" => crate::i18n::tr(&language(), "Completed").to_string(),
-                                                                "pending_review" => crate::i18n::tr(&language(), "Processing").to_string(),
-                                                                _ => w.status.clone(),
-                                                            },
-                                                            tone: Some(if w.status == "completed" || w.status == "paid" { "success".to_string() } else { "info".to_string() }),
+                                                        if w.status != "completed" && w.status != "paid" {
+                                                            StatusPill {
+                                                                label: match w.status.as_str() {
+                                                                    "pending_review" => crate::i18n::tr(&language(), "Processing").to_string(),
+                                                                    _ => w.status.clone(),
+                                                                },
+                                                                tone: Some("info".to_string()),
+                                                            }
+                                                        } else {
+                                                            span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Settled")} }
                                                         }
                                                     }
                                                 }

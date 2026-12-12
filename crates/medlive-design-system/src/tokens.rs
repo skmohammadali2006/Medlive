@@ -799,8 +799,8 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #4ADE80;
-  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.28);
+  background: #FFFFFF;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.28);
   animation: mlLiveDot 1.6s ease-in-out infinite;
 }}
 @keyframes mlLiveDot {{
@@ -2246,7 +2246,7 @@ button:disabled {{ cursor: not-allowed; opacity: .55; }}
 .ml-forgot-link {{ align-self: flex-end; font-size: 13px; }}
 
 /* Inputs */
-input:not([type="checkbox"]):not([type="file"]), textarea, select, .ml-input, .ml-textarea, .ml-settings-select {{
+input:not([type="checkbox"]):not([type="file"]):not(.ml-auth-input-ctrl), textarea, select, .ml-input, .ml-textarea, .ml-settings-select {{
   width: 100%;
   min-height: 46px;
   padding: 10px 13px;
@@ -2257,7 +2257,7 @@ input:not([type="checkbox"]):not([type="file"]), textarea, select, .ml-input, .m
   font-size: 15px;
   transition: border-color var(--duration-fast) var(--ease-standard);
 }}
-input:not([type="checkbox"]):not([type="file"]):focus, textarea:focus, select:focus {{
+input:not([type="checkbox"]):not([type="file"]):not(.ml-auth-input-ctrl):focus, textarea:focus, select:focus {{
   border-color: var(--color-accent);
   outline: none;
 }}
@@ -2345,12 +2345,10 @@ input[type="file"] {{
   border: 1px solid var(--color-border);
   white-space: nowrap;
 }}
-.ml-pill--success,
 .ml-pill--warning,
 .ml-pill--danger {{
   position: relative;
 }}
-.ml-pill--success::before,
 .ml-pill--warning::before,
 .ml-pill--danger::before {{
   content: "";
@@ -2361,9 +2359,9 @@ input[type="file"] {{
   flex-shrink: 0;
 }}
 .ml-pill--success {{
-  background: rgba(5, 150, 105, 0.09);
-  color: #047857;
-  border-color: rgba(5, 150, 105, 0.22);
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  border-color: var(--color-border);
 }}
 .ml-pill--warning {{
   background: rgba(217, 119, 6, 0.09);
@@ -2416,9 +2414,9 @@ input[type="file"] {{
 }}
 @media (prefers-color-scheme: dark) {{
 .ml-pill--success {{
-  background: rgba(16, 185, 129, 0.14);
-  color: #34D399;
-  border-color: rgba(52, 211, 153, 0.25);
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  border-color: var(--color-border);
 }}
 .ml-pill--warning {{
   background: rgba(245, 158, 11, 0.14);
@@ -2975,14 +2973,14 @@ input[type="file"] {{
   letter-spacing: -0.02em;
 }}
 .ml-txn-amt.is-credit {{
-  color: #059669;
+  color: var(--color-text-primary);
 }}
 .ml-txn-amt.is-debit {{
   color: var(--color-text-primary);
 }}
 @media (prefers-color-scheme: dark) {{
 .ml-txn-amt.is-credit {{
-  color: #34D399;
+  color: #F8FAFC;
 }}
 }}
 .ml-txn-status {{
@@ -2994,11 +2992,11 @@ input[type="file"] {{
   color: var(--color-text-secondary);
 }}
 .ml-txn-status.is-credit {{
-  color: #059669;
+  color: var(--color-text-secondary);
 }}
 @media (prefers-color-scheme: dark) {{
 .ml-txn-status.is-credit {{
-  color: #34D399;
+  color: var(--color-text-secondary);
 }}
 }}
 
@@ -3303,13 +3301,16 @@ input[type="file"] {{
 .ml-auth-input-ctrl {{
   flex: 1;
   min-width: 0;
-  border: none;
+  width: 100%;
+  min-height: 46px;
+  border: 0;
   outline: none;
+  box-shadow: none;
   background: transparent;
   color: var(--color-text-primary);
   font-size: 14.5px;
   font-weight: 600;
-  padding: 12px 0;
+  padding: 10px 0;
 }}
 .ml-auth-input-ctrl::placeholder {{
   color: var(--color-text-tertiary);
@@ -4862,6 +4863,11 @@ input[type="file"] {{
 .ml-online-morph-label.is-online {{
   color: #059669;
 }}
+@media (prefers-color-scheme: dark) {{
+.ml-online-morph-label.is-online {{
+  color: #34D399;
+}}
+}}
 
 /* Mobbin-inspired Clinical Queue & Workspace Grouped Surfaces */
 .ml-care-group-head {{
@@ -4912,8 +4918,8 @@ input[type="file"] {{
   color: var(--color-clinical-indigo);
 }}
 .ml-care-live-pill.is-ringing {{
-  background: #ECFDF5;
-  color: #047857;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 12%, var(--color-background-surface));
+  color: var(--color-clinical-indigo);
 }}
 .ml-care-live-dot {{
   width: 7px;
@@ -4975,8 +4981,8 @@ button.ml-care-row:active {{
   color: var(--color-clinical-indigo);
 }}
 .ml-care-avatar.is-completed {{
-  background: #ECFDF5;
-  color: #059669;
+  background: var(--color-background-subtle);
+  color: var(--color-text-primary);
 }}
 .ml-care-avatar.is-closed {{
   background: var(--color-background-subtle);
@@ -5032,8 +5038,8 @@ button.ml-care-row:active {{
   flex-shrink: 0;
 }}
 .ml-care-status-badge.is-completed {{
-  background: #ECFDF5;
-  color: #047857;
+  background: var(--color-background-subtle);
+  color: var(--color-text-secondary);
 }}
 .ml-care-status-badge.is-live {{
   background: color-mix(in srgb, var(--color-clinical-indigo) 11%, var(--color-background-subtle));
@@ -5057,7 +5063,7 @@ button.ml-care-row:active {{
   letter-spacing: -0.015em;
 }}
 .ml-care-fee.is-paid {{
-  color: #059669;
+  color: var(--color-text-primary);
 }}
 .ml-care-fee.is-muted {{
   color: var(--color-text-secondary);
@@ -5112,23 +5118,285 @@ button.ml-care-row:active {{
   color: #93C5FD;
 }}
 .ml-care-live-pill.is-ringing {{
-  background: rgba(16, 185, 129, 0.16);
-  color: #34D399;
+  background: rgba(59, 130, 246, 0.20);
+  color: #93C5FD;
 }}
 .ml-care-avatar.is-completed {{
-  background: rgba(16, 185, 129, 0.16);
-  color: #34D399;
+  background: rgba(148, 163, 184, 0.14);
+  color: #E2E8F0;
 }}
 .ml-care-status-badge.is-completed {{
-  background: rgba(16, 185, 129, 0.16);
-  color: #34D399;
+  background: rgba(148, 163, 184, 0.14);
+  color: #CBD5E1;
 }}
 .ml-care-status-badge.is-live {{
   background: rgba(59, 130, 246, 0.18);
   color: #93C5FD;
 }}
 .ml-care-fee.is-paid {{
-  color: #34D399;
+  color: #F8FAFC;
+}}
+}}
+
+/* Hallmark Clinical Register Architecture (Doctor Queue & Clinical Workspace) */
+.ml-hallmark-trays {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}}
+.ml-hallmark-tray {{
+  border-radius: 14px;
+  padding: 11px 12px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 1px 2px rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}}
+.ml-hallmark-tray.is-tint-indigo {{
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(238, 242, 255, 0.75));
+  border-color: rgba(35, 51, 142, 0.16);
+}}
+.ml-hallmark-tray.is-tint-cyan {{
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(236, 254, 255, 0.78));
+  border-color: rgba(20, 190, 240, 0.22);
+}}
+.ml-hallmark-tray-code {{
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}}
+.ml-hallmark-tray-val {{
+  font-size: 18px;
+  font-weight: 850;
+  letter-spacing: -0.025em;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}}
+.ml-hallmark-slip {{
+  border-radius: 18px;
+  padding: 15px 16px;
+  background: var(--color-background-surface);
+  border: 1px solid color-mix(in srgb, var(--color-clinical-indigo) 26%, var(--color-border));
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}}
+.ml-hallmark-slip-head {{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--color-border);
+}}
+.ml-hallmark-slip-tag {{
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-clinical-indigo);
+}}
+.ml-hallmark-stamp {{
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border: 1.5px solid color-mix(in srgb, var(--color-clinical-indigo) 55%, transparent);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-clinical-indigo);
+}}
+.ml-hallmark-slip-meta {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}}
+.ml-hallmark-register {{
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.035);
+  overflow: hidden;
+}}
+.ml-hallmark-row {{
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  transition: background-color 140ms ease;
+}}
+button.ml-hallmark-row {{
+  cursor: pointer;
+}}
+button.ml-hallmark-row:active {{
+  background: var(--color-background-subtle);
+}}
+.ml-hallmark-row + .ml-hallmark-row {{
+  border-top: 1px solid var(--color-border);
+}}
+.ml-hallmark-idx {{
+  width: 28px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-tertiary);
+}}
+.ml-hallmark-row-body {{
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}}
+.ml-hallmark-row-top {{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}}
+.ml-hallmark-row-name {{
+  font-size: 14.5px;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+.ml-hallmark-row-sub {{
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+.ml-hallmark-row-meta {{
+  font-size: 11.5px;
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}}
+.ml-hallmark-row-end {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}}
+.ml-hallmark-fee {{
+  font-size: 14px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+  letter-spacing: -0.01em;
+}}
+.ml-hallmark-fee.is-muted {{
+  color: var(--color-text-tertiary);
+  font-weight: 700;
+}}
+.ml-hallmark-emr-bar {{
+  border-radius: 18px;
+  padding: 14px 16px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.04);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-hallmark-tray {{
+  box-shadow: none;
+}}
+.ml-hallmark-tray.is-tint-indigo {{
+  background: rgba(30, 41, 75, 0.55);
+  border-color: rgba(147, 197, 253, 0.22);
+}}
+.ml-hallmark-tray.is-tint-cyan {{
+  background: rgba(15, 42, 58, 0.55);
+  border-color: rgba(56, 189, 248, 0.22);
+}}
+.ml-hallmark-slip {{
+  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.42);
+  border-color: rgba(147, 197, 253, 0.26);
+}}
+.ml-hallmark-slip-tag,
+.ml-hallmark-stamp {{
+  color: #93C5FD;
+  border-color: rgba(147, 197, 253, 0.36);
+}}
+}}
+
+/* Offline / No Internet State Screen */
+.ml-offline-shell {{
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 18px;
+  background: var(--color-background-body);
+}}
+.ml-offline-card {{
+  width: 100%;
+  max-width: 390px;
+  border-radius: 24px;
+  padding: 28px 22px;
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}}
+.ml-offline-orb {{
+  width: 68px;
+  height: 68px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--color-clinical-indigo) 9%, var(--color-background-subtle));
+  color: var(--color-clinical-indigo);
+  display: grid;
+  place-items: center;
+}}
+.ml-offline-title {{
+  margin: 0;
+  font-size: 20px;
+  font-weight: 850;
+  letter-spacing: -0.025em;
+  color: var(--color-text-primary);
+}}
+.ml-offline-sub {{
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  max-width: 32ch;
+}}
+@media (prefers-color-scheme: dark) {{
+.ml-offline-orb {{
+  background: rgba(59, 130, 246, 0.16);
+  color: #93C5FD;
 }}
 }}
 

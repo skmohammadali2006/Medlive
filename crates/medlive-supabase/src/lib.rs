@@ -1234,6 +1234,17 @@ impl SupabaseClient {
         format!("{}/rest/v1/rpc/{}", self.base_url, fn_name.trim_start_matches('/'))
     }
 
+    /// Performs a bounded 4-second connectivity check against the Supabase endpoint.
+    pub async fn is_reachable(&self) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(&self.auth_url("health")) else {
+            return false;
+        };
+        let req = self
+            .public_headers(self.http.get(parsed))
+            .timeout(std::time::Duration::from_secs(4));
+        req.send().await.is_ok()
+    }
+
     fn public_headers(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         request
             .header("apikey", &self.publishable_key)
