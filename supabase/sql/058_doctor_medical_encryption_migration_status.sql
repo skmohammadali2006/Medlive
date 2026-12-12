@@ -299,7 +299,7 @@ as $$
     0::bigint,
     count(*)::bigint
   from public.consultation_requests r
-  where lower(btrim(coalesce(r.patient_display_name, ''))) <> 'patient'
+  where lower(btrim(coalesce(r.patient_display_name, 'Patient'))) <> 'patient'
      or nullif(btrim(r.patient_locality), '') is not null
 
   union all
@@ -393,6 +393,8 @@ as $$
       or r.patient_live_accuracy_m is not null
       or r.doctor_live_latitude is not null or r.doctor_live_longitude is not null
       or r.doctor_live_accuracy_m is not null
+      or r.patient_location_updated_at is not null
+      or r.doctor_location_updated_at is not null
       or r.live_location_encrypted = true
     )::bigint,
     count(*) filter (where
@@ -401,6 +403,8 @@ as $$
       and r.patient_live_accuracy_m is null
       and r.doctor_live_latitude is null and r.doctor_live_longitude is null
       and r.doctor_live_accuracy_m is null
+      and r.patient_location_updated_at is null
+      and r.doctor_location_updated_at is null
       and exists (
         select 1 from public.medical_encryption_envelopes e
         where e.resource_type = 'consultation_location_state'
@@ -417,6 +421,8 @@ as $$
         or r.patient_live_accuracy_m is not null
         or r.doctor_live_latitude is not null or r.doctor_live_longitude is not null
         or r.doctor_live_accuracy_m is not null
+      or r.patient_location_updated_at is not null
+      or r.doctor_location_updated_at is not null
         or r.live_location_encrypted = true
       )
       and not (
@@ -425,6 +431,8 @@ as $$
         and r.patient_live_accuracy_m is null
         and r.doctor_live_latitude is null and r.doctor_live_longitude is null
         and r.doctor_live_accuracy_m is null
+      and r.patient_location_updated_at is null
+      and r.doctor_location_updated_at is null
         and exists (
           select 1 from public.medical_encryption_envelopes e
           where e.resource_type = 'consultation_location_state'
