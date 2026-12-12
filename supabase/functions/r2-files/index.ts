@@ -307,20 +307,31 @@ async function signGet(r2: ReturnType<typeof getR2>, key: string) {
   );
 }
 
-async function verifyUploadedObject(r2: ReturnType<typeof getR2>, key: string, mime: string, maxBytes: number) {
+async function verifyUploadedObject(
+  r2: ReturnType<typeof getR2>,
+  key: string,
+  mime: string,
+  maxBytes: number,
+  encrypted = false,
+) {
   const head = await r2.client.send(new HeadObjectCommand({ Bucket: r2.bucket, Key: key }));
   const size = head.ContentLength ?? 0;
-  if (size <= 0) throw new ClientRequestError("The uploaded object is empty.", 400);
+  if (size <= (encrypted ? 16 : 0)) throw new ClientRequestError("The uploaded object is empty or not a valid encrypted payload.", 400);
   if (size > maxBytes) throw new ClientRequestError("The uploaded object exceeds the allowed size.", 413);
-  if (head.ContentType !== mime) throw new ClientRequestError("Uploaded content type does not match the requested type.", 415);
-  const sample = await r2.client.send(new GetObjectCommand({
-    Bucket: r2.bucket,
-    Key: key,
-    Range: "bytes=0-15",
-  }));
-  const bytes = await sample.Body?.transformToByteArray();
-  if (!bytes || !fileSignatureMatches(mime, bytes)) {
-    throw new ClientRequestError("The uploaded file signature does not match PDF, JPEG or PNG.", 415);
+  const expectedContentType = encrypted ? "application/octet-stream" : mime;
+  if (head.ContentType !== expectedContentType) {
+    throw new ClientRequestError("Uploaded content type does not match the requested type.", 415);
+  }
+  if (!encrypted) {
+    const sample = await r2.client.send(new GetObjectCommand({
+      Bucket: r2.bucket,
+      Key: key,
+      Range: "bytes=0-15",
+    }));
+    const bytes = await sample.Body?.transformToByteArray();
+    if (!bytes || !fileSignatureMatches(mime, bytes)) {
+      throw new ClientRequestError("The uploaded file signature does not match PDF, JPEG or PNG.", 415);
+    }
   }
   return { size, etag: head.ETag ?? null };
 }
@@ -914,17 +925,26 @@ Deno.serve(async (req: Request) => {
       const size = Number(input.file_size ?? 0);
       const consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
       const isDoctorSignature = kind === "doctor_signature";
+      const encrypted = input.encrypted === true && kind === "patient_record";
+      if (input.encrypted === true && kind !== "patient_record") {
+        return response(400, { error: "Encrypted uploads are not enabled for this upload category yet." });
+      }
       if (isDoctorSignature && (participant.role !== "doctor" || !["image/jpeg", "image/png"].includes(mime))) {
         return response(403, { error: "Only doctors can upload a PNG or JPG prescription signature." });
       }
-      const maxBytes = isDoctorSignature ? 2 * 1024 * 1024
+      const baseMaxBytes = isDoctorSignature ? 2 * 1024 * 1024
         : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
+      const maxBytes = baseMaxBytes + (encrypted ? 16 : 0);
       if (!Number.isInteger(size) || size <= 0 || size > maxBytes) return response(413, { error: "The selected file exceeds the allowed size." });
 
       let key = "";
       if (kind === "patient_record") {
         if (participant.role !== "patient") return response(403, { error: "Patient account required." });
-        key = `patients/${participant.id}/records/${crypto.randomUUID()}/${fileName}`;
+        const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+        if (encrypted && !/^[0-9a-f-]{36}$/i.test(resourceId)) {
+          return response(400, { error: "A valid medical record ID is required for encrypted upload." });
+        }
+        key = `patients/${participant.id}/records/${encrypted ? resourceId : crypto.randomUUID()}/${fileName}`;
       } else if (kind === "doctor_credential") {
         if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
         key = `doctors/${participant.id}/credentials/${crypto.randomUUID()}/${fileName}`;
@@ -939,12 +959,13 @@ Deno.serve(async (req: Request) => {
         return response(400, { error: "Unsupported upload category." });
       }
 
+      const uploadContentType = encrypted ? "application/octet-stream" : mime;
       const uploadUrl = await getSignedUrl(
         r2.client,
         new PutObjectCommand({
           Bucket: r2.bucket,
           Key: key,
-          ContentType: mime,
+          ContentType: uploadContentType,
           ContentLength: size,
           CacheControl: "private, no-store",
         }),
@@ -953,7 +974,9 @@ Deno.serve(async (req: Request) => {
       return response(200, {
         upload_url: uploadUrl,
         object_key: key,
-        content_type: mime,
+        content_type: uploadContentType,
+        media_content_type: mime,
+        encrypted,
         expires_in: 300,
         max_bytes: maxBytes,
       });
@@ -963,6 +986,10 @@ Deno.serve(async (req: Request) => {
       const kind = input.kind;
       const key = typeof input.object_key === "string" ? input.object_key : "";
       const mime = typeof input.mime_type === "string" ? input.mime_type : "";
+      const encrypted = input.encrypted === true && kind === "patient_record";
+      if (input.encrypted === true && kind !== "patient_record") {
+        return response(400, { error: "Encrypted uploads are not enabled for this upload category yet." });
+      }
       if (!key || !(mime in MIME_LIMITS)) return response(400, { error: "Invalid upload metadata." });
 
       let expectedPrefix = "";
@@ -984,7 +1011,14 @@ Deno.serve(async (req: Request) => {
       if (!key.startsWith(expectedPrefix)) return response(403, { error: "Object key does not belong to this account or consultation." });
       const maxBytes = kind === "doctor_signature" ? 2 * 1024 * 1024
         : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
-      const verified = await verifyUploadedObject(r2, key, mime, maxBytes);
+      if (encrypted) {
+        const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
+        if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
+            key !== `patients/${participant.id}/records/${resourceId}/${safeName(key.split("/").pop() ?? "document")}`) {
+          return response(403, { error: "The encrypted object key does not match the requested medical record." });
+        }
+      }
+      const verified = await verifyUploadedObject(r2, key, mime, maxBytes + (encrypted ? 16 : 0), encrypted);
 
       if (kind === "doctor_signature") {
         const currentRows = await doctorRows("doctor_profiles", {
@@ -1030,7 +1064,9 @@ Deno.serve(async (req: Request) => {
           await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
           return response(400, { error: "A valid record title and type are required." });
         }
+        const resourceId = encrypted ? String(input.resource_id) : "";
         const created = await patientRows(token, "POST", "patient_health_records", {
+          ...(encrypted ? { id: resourceId } : {}),
           patient_id: participant.id,
           record_type: type,
           title,
