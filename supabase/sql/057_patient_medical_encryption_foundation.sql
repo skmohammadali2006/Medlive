@@ -10,7 +10,7 @@ begin
       nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
   end if;
 end;
-$;
+$$;
 grant usage on schema public to medlive_key_broker;
 
 create table if not exists public.medical_encryption_envelopes (
@@ -104,7 +104,7 @@ as $$
 begin
   raise exception 'medical_data_access_audit is append-only';
 end;
-$;
+$$;
 
 drop trigger if exists medical_data_access_audit_immutable on public.medical_data_access_audit;
 create trigger medical_data_access_audit_immutable
