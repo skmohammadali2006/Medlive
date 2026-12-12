@@ -13,22 +13,18 @@ patientRoutes.get("/", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "patients.view", { action: "patients.list", moduleKey: "patients" });
   const q = (c.req.query("q") ?? "").trim();
-  const locality = (c.req.query("locality") ?? "").trim();
   const language = (c.req.query("language") ?? "").trim();
   const statusFilter = (c.req.query("status") ?? "all").trim();
 
   const query: Record<string, string> = {
-    select: "id,full_name,phone,date_of_birth,locality,preferred_language,created_at",
+    select: "id,preferred_language,profile_encrypted,created_at",
     order: "created_at.desc",
     limit: "150",
   };
-  if (q.length >= 2) {
-    const clean = q.replace(/[*(),]/g, "");
-    query.or = `(full_name.ilike.*${clean}*,phone.ilike.*${clean}*,locality.ilike.*${clean}*)`;
-  }
-  if (locality) {
-    query.locality = `ilike.*${locality.replace(/[*(),]/g, "")}*`;
-  }
+  // General Admin search may resolve an exact UUID only. Names, phone numbers
+  // and locality are personal data and are not searchable from the broad list.
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (uuidPattern.test(q)) query.id = `eq.${q}`;
   if (language && language !== "all") {
     query.preferred_language = `eq.${language}`;
   }
@@ -49,6 +45,10 @@ patientRoutes.get("/", async (c) => {
       const restr = restrictionMap.get(p.id);
       return {
         ...p,
+        full_name: "Patient",
+        phone: null,
+        date_of_birth: null,
+        locality: null,
         account_status: restr?.status ?? "active",
         restriction_reason: restr?.reason ?? null,
       };
@@ -133,48 +133,14 @@ patientRoutes.get("/:id", async (c) => {
   const canViewAudit = ctx.identity.effectivePermissions.includes("audit.view");
   const pidEq = `eq.${patientId}`;
   const includeRecords = c.req.query("unlock_records") === "true";
-  const reason = (c.req.query("reason") ?? "").trim();
-
-  let records: unknown[] = [];
-  let prescriptions: unknown[] = [];
   if (includeRecords) {
-    await enforcePermission(ctx, "records.view_restricted", {
-      action: "patients.records_unlock",
-      moduleKey: "medical_records",
-      targetProject: "patient",
-      targetId: patientId,
-    });
-    if (reason.length < 5) {
-      return c.json({ error: "A documented clinical/support reason (>= 5 chars) is required to unlock medical records and prescriptions." }, 400);
-    }
-    [records, prescriptions] = await Promise.all([
-      patient
-        .select("patient_health_records", {
-          patient_id: pidEq,
-          select: "id,title,record_type,file_name,mime_type,storage_path,created_at",
-          order: "created_at.desc",
-          limit: "150",
-        })
-        .catch(() => []),
-      doctor
-        .select("prescriptions", {
-          patient_id: pidEq,
-          order: "created_at.desc",
-          limit: "150",
-        })
-        .catch(() => []),
-    ]);
-    await recordAuditLog(ctx.clients, {
-      admin: ctx.identity.admin,
-      action: "patients.medical_records_viewed",
-      moduleKey: "medical_records",
-      targetProject: "patient",
-      targetId: patientId,
-      reason,
-      ipAddress: ctx.ipAddress,
-      result: "success",
-    });
+    return c.json({
+      error: "Bulk medical-record access is disabled. Request a two-person grant for one exact resource.",
+    }, 403);
   }
+
+  const records: unknown[] = [];
+  const prescriptions: unknown[] = [];
 
   const [
     authUser,
@@ -194,18 +160,42 @@ patientRoutes.get("/:id", async (c) => {
     auditLogs,
   ] = await Promise.all([
     patient.getAuthUser(patientId).catch(() => null),
-    patient.select("patient_profiles", { id: pidEq, limit: "1" }),
-    doctor.select("consultation_requests", { patient_id: pidEq, order: "created_at.desc", limit: "200" }).catch(() => []),
+    patient.select("patient_profiles", {
+      id: pidEq,
+      select: "id,preferred_language,profile_encrypted,created_at",
+      limit: "1",
+    }),
+    doctor.select("consultation_requests", {
+      patient_id: pidEq,
+      select: "id,doctor_id,specialty,request_type,status,payment_status,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at",
+      order: "created_at.desc",
+      limit: "200",
+    }).catch(() => []),
     doctor.select("patient_wallets", { patient_id: pidEq, limit: "1" }).catch(() => []),
     doctor.select("patient_wallet_transactions", { patient_id: pidEq, order: "created_at.desc", limit: "200" }).catch(() => []),
     patient.select("patient_walk_balances", { patient_id: pidEq, limit: "1" }).catch(() => []),
     patient.select("patient_walk_daily_logs", { patient_id: pidEq, order: "activity_date.desc", limit: "120" }).catch(() => []),
     patient.select("patient_walk_withdrawals", { patient_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
-    patient.select("carecore_ai_logs", { patient_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
-    patient.select("support_requests", { user_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
+    patient.select("carecore_ai_logs", {
+      patient_id: pidEq,
+      select: "id,detected_specialty,urgency_level,model_name,created_at",
+      order: "created_at.desc",
+      limit: "100",
+    }).catch(() => []),
+    patient.select("support_requests", {
+      user_id: pidEq,
+      select: "id,category,subject,status,created_at",
+      order: "created_at.desc",
+      limit: "100",
+    }).catch(() => []),
     patient.select("patient_consent_events", { patient_id: pidEq, order: "created_at.desc", limit: "100" }).catch(() => []),
     patient.select("patient_favorite_doctors", { patient_id: pidEq, limit: "50" }).catch(() => []),
-    doctor.select("consultation_location_logs", { participant_id: pidEq, order: "captured_at.desc", limit: "100" }).catch(() => []),
+    doctor.select("consultation_location_logs", {
+      participant_id: pidEq,
+      select: "id,consultation_id,participant_role,event_stage,captured_at",
+      order: "captured_at.desc",
+      limit: "100",
+    }).catch(() => []),
     admin.select("admin_account_restrictions", { target_project: "eq.patient", user_id: pidEq, limit: "1" }).catch(() => []),
     canViewAudit
       ? admin.select("admin_audit_logs", { target_id: pidEq, order: "created_at.desc", limit: "100" })
@@ -214,7 +204,15 @@ patientRoutes.get("/:id", async (c) => {
 
   return c.json({
     authUser,
-    profile: profiles[0] ?? null,
+    profile: profiles[0]
+      ? {
+          ...(profiles[0] as Record<string, unknown>),
+          full_name: "Patient",
+          phone: null,
+          date_of_birth: null,
+          locality: null,
+        }
+      : null,
     restriction: restrictions[0] ?? { status: "active", reason: null },
     consultations,
     prescriptions,
@@ -232,7 +230,7 @@ patientRoutes.get("/:id", async (c) => {
     locationLogs,
     auditLogs: canViewAudit ? auditLogs : [],
     records,
-    recordsLocked: !includeRecords,
+    recordsLocked: true,
   });
 });
 
