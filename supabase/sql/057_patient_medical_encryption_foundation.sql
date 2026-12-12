@@ -323,7 +323,13 @@ begin
     end if;
     return exists (
       select 1 from public.patient_health_records r
-      where r.id = p_resource_id and r.patient_id = p_actor_id
+      where r.id = p_resource_id
+        and r.patient_id = p_actor_id
+        and (
+          (p_resource_type = 'patient_health_record' and r.file_encrypted = true)
+          or
+          (p_resource_type = 'patient_health_vault_metadata' and r.metadata_encrypted = true)
+        )
     );
   elsif p_resource_type = 'patient_profile' then
     if p_resource_id <> p_actor_id then
@@ -343,7 +349,9 @@ begin
   elsif p_resource_type = 'carecore_ai_log' then
     return exists (
       select 1 from public.carecore_ai_logs l
-      where l.id = p_resource_id and l.patient_id = p_actor_id
+      where l.id = p_resource_id
+        and l.patient_id = p_actor_id
+        and (p_operation = 'encrypt' or l.content_encrypted = true)
     );
   end if;
 
