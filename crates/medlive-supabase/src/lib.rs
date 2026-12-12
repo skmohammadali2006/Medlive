@@ -5248,6 +5248,9 @@ impl SupabaseClient {
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
         let mut rows: Vec<DoctorCredential> = Self::read_json(response).await?;
+        // Hide incomplete upload placeholders if an app process was terminated
+        // before its encrypted object and both envelopes were committed.
+        rows.retain(|credential| !(credential.title == "[pending]" && !credential.file_encrypted));
         let mut current_session = valid_session;
 
         for credential in rows.iter_mut() {
