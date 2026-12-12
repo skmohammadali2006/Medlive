@@ -14,8 +14,49 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { apiRequest, badgeTone, formatDateTime, formatInr, shortId } from "../api/client";
+import { apiRequest, badgeTone, formatDateTime, formatInr, medicalKeyBrokerRequest, shortId } from "../api/client";
 import { DataTable, KeyValueCard, ReasonActionModal, TimelineList } from "../components/UiPrimitives";
+
+function decodeMedicalBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+async function decryptAdminClinicalNote(
+  envelope: {
+    plaintext_key_b64: string;
+    envelope_version: number;
+    algorithm: string;
+    nonce_b64: string;
+    ciphertext_b64?: string | null;
+  },
+  resourceId: string,
+): Promise<Record<string, unknown>> {
+  if (
+    envelope.algorithm !== "AES-256-GCM" ||
+    envelope.envelope_version !== 1 ||
+    !envelope.ciphertext_b64
+  ) {
+    throw new Error("The approved clinical-note encryption envelope is incomplete.");
+  }
+  const rawKey = decodeMedicalBase64(envelope.plaintext_key_b64);
+  if (rawKey.length !== 32) throw new Error("The clinical-note data key has an invalid size.");
+  const key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["decrypt"]);
+  rawKey.fill(0);
+  const clear = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: decodeMedicalBase64(envelope.nonce_b64),
+      additionalData: new TextEncoder().encode(`medlive:v1:doctor:clinical_note:${resourceId}`),
+      tagLength: 128,
+    },
+    key,
+    decodeMedicalBase64(envelope.ciphertext_b64),
+  );
+  return JSON.parse(new TextDecoder().decode(clear)) as Record<string, unknown>;
+}
 
 /* ============================================================================
  * 6) Walk & Earn Governance (Section F)
@@ -437,7 +478,45 @@ export function MedicalRecordsPage() {
       const response = await apiRequest<Record<string, unknown>>(
         `/api/records/access-grants/${encodeURIComponent(grantId.trim())}`,
       );
-      setResult(response);
+      let displayResponse = response;
+      if (response.resource_type === "clinical_note" && response.resource && typeof response.resource === "object") {
+        const resource = response.resource as Record<string, unknown>;
+        const hasLegacyPlaintext = ["subjective", "objective", "assessment", "plan"]
+          .some((key) => typeof resource[key] === "string" && String(resource[key]).length > 0);
+        if (!hasLegacyPlaintext) {
+          const envelope = await medicalKeyBrokerRequest<{
+            plaintext_key_b64: string;
+            envelope_version: number;
+            algorithm: string;
+            nonce_b64: string;
+            ciphertext_b64?: string | null;
+          }>("/v1/data-keys/unwrap", {
+            project: "doctor",
+            auth_project: "admin",
+            resource_type: "clinical_note",
+            resource_id: String(resource.id ?? ""),
+            patient_id: String(response.patient_id ?? ""),
+            consultation_id: String(response.consultation_id ?? resource.consultation_id ?? ""),
+            purpose: String(response.reason ?? "Approved clinical record review"),
+          });
+          const decrypted = await decryptAdminClinicalNote(envelope, String(resource.id ?? ""));
+          displayResponse = {
+            ...response,
+            resource: {
+              ...resource,
+              subjective: decrypted.subjective ?? null,
+              objective: decrypted.objective ?? null,
+              assessment: decrypted.assessment ?? null,
+              plan: decrypted.plan ?? null,
+              ai_draft: decrypted.ai_draft ?? null,
+            },
+            decryption: "AES-256-GCM, decrypted in this browser",
+          };
+        } else {
+          displayResponse = { ...response, decryption: "Legacy plaintext record, read under scoped approval" };
+        }
+      }
+      setResult(displayResponse);
       setNotice("The approved, resource-scoped record was opened and audited.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "The approved medical record could not be opened.");
