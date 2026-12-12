@@ -121,6 +121,103 @@ create trigger admin_medical_access_audit_immutable
   before update or delete on public.admin_medical_access_audit
   for each row execute function public.prevent_admin_medical_audit_mutation();
 
+-- One-time, short-lived step-up challenge. The Admin API creates this
+-- only after enforcing a fresh Cloudflare Access MFA assertion. The broker
+-- consumes it atomically when it unwraps the DEK.
+create table if not exists public.admin_medical_decrypt_challenges (
+  id uuid primary key default gen_random_uuid(),
+  grant_id uuid not null references public.admin_medical_access_grants(id) on delete cascade,
+  admin_user_id uuid not null references public.admin_users(id),
+  request_id text,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  consumed_at timestamptz,
+  check (expires_at > created_at and expires_at <= created_at + interval '2 minutes')
+);
+
+create index if not exists admin_medical_decrypt_challenges_expiry_idx
+  on public.admin_medical_decrypt_challenges(expires_at)
+  where consumed_at is null;
+
+alter table public.admin_medical_decrypt_challenges enable row level security;
+revoke all on public.admin_medical_decrypt_challenges from public, anon, authenticated;
+grant select, insert, update on public.admin_medical_decrypt_challenges to service_role;
+
+drop policy if exists admin_medical_decrypt_challenges_service_role on public.admin_medical_decrypt_challenges;
+create policy admin_medical_decrypt_challenges_service_role
+  on public.admin_medical_decrypt_challenges for all to service_role
+  using (true) with check (true);
+
+create or replace function public.medlive_admin_consume_medical_decrypt_challenge(
+  p_admin_user_id uuid,
+  p_challenge_id uuid,
+  p_patient_id uuid,
+  p_resource_type text,
+  p_resource_id uuid,
+  p_consultation_id uuid
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_grant_id uuid;
+begin
+  update public.admin_medical_decrypt_challenges c
+  set consumed_at = now()
+  from public.admin_medical_access_grants g
+  join public.admin_approval_requests ar
+    on ar.id = g.approval_request_id
+   and ar.status = 'executed'
+   and ar.action_key = 'records.view_restricted'
+   and ar.requested_by = g.requested_by
+   and ar.approved_by = g.approved_by
+   and ar.target_id = g.resource_id::text
+   and ar.target_project = case
+     when g.resource_type in ('patient_health_record','carecore_ai_log') then 'patient'
+     else 'doctor'
+   end
+  join public.admin_users requester
+    on requester.id = g.requested_by
+   and requester.status = 'active'
+   and requester.role_key in ('clinical_admin','owner_root')
+  join public.admin_users approver
+    on approver.id = g.approved_by
+   and approver.status = 'active'
+  where c.grant_id = g.id
+    and c.id = p_challenge_id
+    and c.admin_user_id = p_admin_user_id
+    and c.consumed_at is null
+    and c.expires_at > now()
+    and g.requested_by = p_admin_user_id
+    and g.patient_id = p_patient_id
+    and g.resource_type = p_resource_type
+    and g.resource_id = p_resource_id
+    and g.consultation_id is not distinct from p_consultation_id
+    and g.status = 'active'
+    and g.expires_at > now()
+    and g.revoked_at is null
+    and g.requested_by <> g.approved_by
+    and (
+      approver.role_key = 'owner_root'
+      or exists (
+        select 1 from public.admin_role_permissions rp
+        where rp.role_key = approver.role_key
+          and rp.permission_key = 'records.view_restricted'
+      )
+    )
+  returning c.grant_id into v_grant_id;
+
+  return v_grant_id;
+end;
+$;
+
+revoke all on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid) from public, anon, authenticated;
+grant execute on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid) to medlive_key_broker;
+
+revoke execute on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) from medlive_key_broker;
+
 -- Return a grant only when the matching approval is executed, both admins are
 -- active, neither identity is self-approved, and both have clinical authority.
 create or replace function public.medlive_admin_has_medical_grant(
