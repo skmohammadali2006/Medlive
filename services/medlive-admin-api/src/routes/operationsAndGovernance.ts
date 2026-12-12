@@ -244,6 +244,87 @@ recordsRoutes.post("/access-requests", async (c) => {
   }
 
   const targetProject = patientTypes.has(resourceType) ? "patient" : "doctor";
+
+  // Validate the exact patient/resource relationship before a request reaches
+  // the approval queue. Never grant access using caller-supplied IDs alone.
+  if (targetProject === "patient" && resourceType === "patient_health_record") {
+    const rows = await ctx.clients.patient.select<{ id: string }>("patient_health_records", {
+      id: `eq.${resourceId}`,
+      patient_id: `eq.${patientId}`,
+      select: "id",
+      limit: "1",
+    });
+    if (!rows[0]) return c.json({ error: "The medical record does not belong to the specified patient." }, 404);
+  } else if (targetProject === "patient" && resourceType === "carecore_ai_log") {
+    const rows = await ctx.clients.patient.select<{ id: string }>("carecore_ai_logs", {
+      id: `eq.${resourceId}`,
+      patient_id: `eq.${patientId}`,
+      select: "id",
+      limit: "1",
+    });
+    if (!rows[0]) return c.json({ error: "The AI interaction does not belong to the specified patient." }, 404);
+  } else {
+    const consultations = await ctx.clients.doctor.select<{ id: string; patient_id: string }>("consultation_requests", {
+      id: `eq.${consultationId}`,
+      patient_id: `eq.${patientId}`,
+      select: "id,patient_id",
+      limit: "1",
+    });
+    if (!consultations[0]) return c.json({ error: "The consultation does not belong to the specified patient." }, 404);
+
+    let exists = false;
+    if (resourceType === "patient_health_vault_record") {
+      const rows = await ctx.clients.doctor.select<{ id: string }>("patient_health_vault_index", {
+        id: `eq.${resourceId}`,
+        patient_id: `eq.${patientId}`,
+        select: "id",
+        limit: "1",
+      });
+      exists = Boolean(rows[0]);
+    } else if (resourceType === "clinical_note") {
+      const rows = await ctx.clients.doctor.select<{ id: string }>("clinical_notes", {
+        id: `eq.${resourceId}`,
+        consultation_id: `eq.${consultationId}`,
+        select: "id",
+        limit: "1",
+      });
+      exists = Boolean(rows[0]);
+    } else if (resourceType === "prescription" || resourceType === "prescription_pdf") {
+      const rows = await ctx.clients.doctor.select<{ id: string }>("prescriptions", {
+        id: `eq.${resourceId}`,
+        consultation_id: `eq.${consultationId}`,
+        patient_id: `eq.${patientId}`,
+        select: "id",
+        limit: "1",
+      });
+      exists = Boolean(rows[0]);
+    } else if (resourceType === "consultation_message") {
+      const rows = await ctx.clients.doctor.select<{ id: string }>("consultation_messages", {
+        id: `eq.${resourceId}`,
+        consultation_id: `eq.${consultationId}`,
+        select: "id",
+        limit: "1",
+      });
+      exists = Boolean(rows[0]);
+    } else if (resourceType === "transcript_segment") {
+      const rows = await ctx.clients.doctor.select<{ id: string }>("consultation_transcript_segments", {
+        id: `eq.${resourceId}`,
+        consultation_id: `eq.${consultationId}`,
+        select: "id",
+        limit: "1",
+      });
+      exists = Boolean(rows[0]);
+    } else if (resourceType === "transcript_summary") {
+      const rows = await ctx.clients.doctor.select<{ consultation_id: string }>("consultation_transcript_summaries", {
+        consultation_id: `eq.${resourceId}`,
+        select: "consultation_id",
+        limit: "1",
+      });
+      exists = Boolean(rows[0] && rows[0].consultation_id === consultationId);
+    }
+    if (!exists) return c.json({ error: "The selected clinical resource was not found in this consultation." }, 404);
+  }
+
   const approval = await createApprovalRequest(ctx, {
     actionKey: "records.view_restricted",
     moduleKey: "medical_records",
@@ -347,6 +428,15 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     record = rows[0] ?? null;
   } else {
     project = "doctor";
+    const consultations = await ctx.clients.doctor.select<{ id: string; patient_id: string }>("consultation_requests", {
+      id: consultationFilter!,
+      patient_id: patientFilter,
+      select: "id,patient_id",
+      limit: "1",
+    });
+    if (!consultations[0]) {
+      throw new AuthorizationError(403, "The approved consultation no longer matches this patient.");
+    }
     if (grant.resource_type === "patient_health_vault_record") {
       const rows = await ctx.clients.doctor.select<Record<string, unknown>>("patient_health_vault_index", {
         id: idFilter,
@@ -2641,6 +2731,39 @@ async function executeApprovedAction(
       }
       if (approval.requested_by === ctx.identity.admin.id) {
         throw new AuthorizationError(403, "The requesting administrator cannot approve their own clinical access request.");
+      }
+
+      const requesterRows = await ctx.clients.admin.select<{ id: string; role_key: string; status: string }>("admin_users", {
+        id: `eq.${approval.requested_by}`,
+        select: "id,role_key,status",
+        limit: "1",
+      });
+      const requester = requesterRows[0];
+      if (!requester || requester.status !== "active" || !["clinical_admin", "owner_root"].includes(requester.role_key)) {
+        throw new AuthorizationError(403, "The requester is not an active clinical administrator.");
+      }
+      if (ctx.identity.admin.role_key !== "owner_root" &&
+          !ctx.identity.effectivePermissions.includes("records.view_restricted")) {
+        throw new AuthorizationError(403, "The approver must hold clinical-record approval authority.");
+      }
+
+      // Re-check patient/resource linkage at execution time. The record may
+      // have been deleted or reassigned while waiting for approval.
+      if (expectedProject === "patient" && resourceType === "patient_health_record") {
+        const rows = await ctx.clients.patient.select<{ id: string }>("patient_health_records", {
+          id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
+        });
+        if (!rows[0]) throw new AuthorizationError(404, "The requested patient health record no longer exists.");
+      } else if (expectedProject === "patient" && resourceType === "carecore_ai_log") {
+        const rows = await ctx.clients.patient.select<{ id: string }>("carecore_ai_logs", {
+          id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
+        });
+        if (!rows[0]) throw new AuthorizationError(404, "The requested CareCore AI log no longer exists.");
+      } else {
+        const consultRows = await ctx.clients.doctor.select<{ id: string }>("consultation_requests", {
+          id: `eq.${consultationId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
+        });
+        if (!consultRows[0]) throw new AuthorizationError(403, "The consultation no longer matches the requested patient.");
       }
 
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
