@@ -94,6 +94,7 @@ const DOCTOR_RESOURCES = new Set([
   "patient_health_vault_record",
   "doctor_profile",
   "doctor_credential_metadata",
+  "doctor_credential_file",
   "consultation_symptoms",
   "clinical_note",
   "prescription",
@@ -217,7 +218,7 @@ function validateRequest(body: RequestBody) {
   const resourceId = requireUuid(body.resource_id, "resource_id");
   const patientId = requireUuid(body.patient_id, "patient_id");
   const consultationId = body.consultation_id ? requireUuid(body.consultation_id, "consultation_id") : null;
-  const selfDoctorResource = resourceType === "doctor_profile" || resourceType === "doctor_credential_metadata";
+  const selfDoctorResource = ["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType);
   if (project === "doctor" && !selfDoctorResource && !consultationId) {
     throw new HttpError(400, "consultation_id is required for consultation-scoped Doctor resources.");
   }
@@ -537,9 +538,11 @@ async function registerEnvelope(
         ? storagePath?.startsWith("patients/" + input.patientId + "/records/")
         : input.resourceType === "prescription_pdf"
           ? storagePath?.startsWith("prescriptions/" + input.resourceId + "/")
-          : input.resourceType === "consultation_message" || input.resourceType === "consultation_attachment"
-            ? Boolean(input.consultationId && storagePath?.startsWith("consultations/" + input.consultationId + "/attachments/"))
-            : false;
+          : input.resourceType === "doctor_credential_file"
+            ? storagePath === "doctors/" + input.patientId + "/credentials/" + input.resourceId + "/encrypted.bin"
+            : input.resourceType === "consultation_message" || input.resourceType === "consultation_attachment"
+              ? Boolean(input.consultationId && storagePath?.startsWith("consultations/" + input.consultationId + "/attachments/"))
+              : false;
     if (!allowedPath || !storagePath || storagePath.includes("..") || storagePath.startsWith("/") ||
         storagePath.includes("%") || storagePath.includes("\\")) {
       throw new HttpError(400, "Encrypted object path is outside the authorised private namespace.");
