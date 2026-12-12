@@ -55,6 +55,97 @@ Create one AWS Secrets Manager secret containing the three dedicated Postgres co
 
 Use the actual pooler hosts and region-specific ports shown by each Supabase project. Do not commit the secret values.
 
+## Exact AWS Console setup
+
+Use a dedicated AWS account for Medlive security infrastructure, separate from the account that hosts BillionMail or public application workloads. Create the keys, secret, Lambda and API Gateway in the same AWS Region. For an India deployment, Mumbai (`ap-south-1`) is a reasonable default unless your existing AWS security or residency design specifies another region.
+
+### 1. Create the two KMS keys
+
+In the AWS Console:
+
+1. Select the security AWS account and the intended Region.
+2. Open **Key Management Service (KMS) → Customer managed keys → Create key**.
+3. Select **Symmetric** for Key type and **Encrypt and decrypt** for Key usage.
+4. Create the first key with alias `alias/medlive/patient-data` and description `Medlive Patient data encryption key`.
+5. Create the second key the same way, with alias `alias/medlive/doctor-data` and description `Medlive Doctor data encryption key`.
+6. Keep the key material origin as **AWS KMS**. Do not import your own key material.
+7. Enable automatic key rotation for both keys. Keep the keys enabled. Set deletion protection by retaining the keys and never schedule deletion during the migration or retention period.
+8. Give key administration only to the named security administrators. Do not add Cloudflare, Supabase, application users, or the Lambda function as key administrators.
+
+**Key-use permissions:** the SAM stack creates the Lambda execution role and grants it only `kms:GenerateDataKey` and `kms:Decrypt` on the two key ARNs. Because the role does not exist until deployment, do not invent a Lambda role ARN or create a long-lived AWS access key. Keep a key policy that allows this AWS account to use IAM policies to delegate key usage. Do not add broad KMS permissions to the Lambda role. After deployment, verify that the generated `MedliveMedicalKeyBrokerFunctionRole` is the only application role with these cryptographic permissions.
+
+Copy both **Key ARNs** from the KMS key details page. The aliases are labels; the SAM parameters require the full ARNs.
+
+### 2. Create the broker database secret
+
+Open **AWS Secrets Manager → Store a new secret → Other type of secret → Plaintext**. Store one JSON secret with this exact structure and these exact property names:
+
+```json
+{
+  "PATIENT_DATABASE_URL": "postgresql://medlive_key_broker:REPLACE_WITH_PATIENT_PASSWORD@REPLACE_WITH_PATIENT_POOLER_HOST:6543/postgres?sslmode=require",
+  "DOCTOR_DATABASE_URL": "postgresql://medlive_key_broker:REPLACE_WITH_DOCTOR_PASSWORD@REPLACE_WITH_DOCTOR_POOLER_HOST:6543/postgres?sslmode=require",
+  "ADMIN_DATABASE_URL": "postgresql://medlive_key_broker:REPLACE_WITH_ADMIN_PASSWORD@REPLACE_WITH_ADMIN_POOLER_HOST:6543/postgres?sslmode=require"
+}
+```
+
+Name it `medlive/medical-key-broker/prod/database-connections`. Use the actual transaction/pooler host, port and database shown by each Supabase project. Do not use a Supabase service-role key or the `postgres` database owner for these connections.
+
+The three `medlive_key_broker` roles must be created by applying and reviewing the corresponding SQL migrations in each project first. Then, in a secure SQL session for each project, enable login and set a unique long random password:
+
+```sql
+alter role medlive_key_broker login password 'REPLACE_WITH_A_UNIQUE_RANDOM_PASSWORD';
+```
+
+Generate a different password for Patient, Doctor and Admin. Put each connection string into the matching JSON field. URL-encode any reserved characters in a password before placing it in a PostgreSQL URI. Do not send these passwords to ChatGPT, commit them, or add them to mobile, browser, Cloudflare Worker, or GitHub variables.
+
+### 3. Deploy the Lambda and HTTP API
+
+From `services/medical-key-broker/`, install the dependencies and build the package:
+
+```bash
+npm install
+npm run typecheck
+npm run build
+sam build
+sam deploy --guided
+```
+
+When SAM prompts for parameters, use the following mapping:
+
+| SAM parameter | Value to supply |
+|---|---|
+| `PatientKmsKeyArn` | Full ARN of `alias/medlive/patient-data` |
+| `DoctorKmsKeyArn` | Full ARN of `alias/medlive/doctor-data` |
+| `DatabaseSecretArn` | ARN of `medlive/medical-key-broker/prod/database-connections` |
+| `PatientSupabaseUrl` | Patient project URL, `https://psfbuzkgbvusqmiogrmt.supabase.co` |
+| `PatientSupabasePublishableKey` | Patient project's publishable key |
+| `DoctorSupabaseUrl` | Doctor project URL, `https://tmnweivuerlpjypoddsd.supabase.co` |
+| `DoctorSupabasePublishableKey` | Doctor project's publishable key |
+| `AdminSupabaseUrl` | Admin Control Plane project URL, `https://othheawauygfwsdghyph.supabase.co` |
+| `AdminSupabasePublishableKey` | Admin Control Plane project's publishable key |
+| `AllowedOrigins` | Exact browser origins that call the broker, comma-separated. Include the real Admin origin, not a guessed domain. |
+
+For the first deployment, use a non-production stack name such as `medlive-medical-key-broker-staging` and test it before creating or switching production resources. Keep SAM's configuration file private if it stores parameter values. Do not save database passwords, AWS access keys, secret values or plaintext data keys in a SAM config file.
+
+After deployment, open **CloudFormation → Stacks → Outputs**. Record:
+
+- `KeyBrokerBaseUrl`: the HTTPS API Gateway URL. This is the broker endpoint, not a secret.
+- `BrokerExecutionRoleArn`: the IAM role created for the Lambda. This is an identifier, not an access key.
+
+There is no separate static **Lambda key** to create. Lambda uses its automatically generated execution role for AWS permissions. API requests authenticate with the user's Supabase access token. Do not create an IAM user access key for the Lambda, and do not put AWS credentials in the app.
+
+### 4. Configure the application only after a successful staging test
+
+Use the deployed `KeyBrokerBaseUrl` as the value for:
+
+- Patient and Doctor mobile build configuration: `MEDLIVE_KEY_BROKER_URL`.
+- Admin web build configuration: `VITE_MEDLIVE_KEY_BROKER_URL`.
+- Patient Supabase Edge Function secret: `MEDLIVE_KEY_BROKER_URL`.
+
+Set the Edge Function secret in the Patient Supabase project. Do not put the KMS key ARNs, database URLs, database passwords, or the Lambda execution role credentials into these client settings. The KMS ARNs and database secret ARN belong only in the SAM deployment parameters.
+
+Before production use, verify that the Lambda role can access the two intended KMS keys and the one Secrets Manager secret, and has no `kms:CreateKey`, `kms:PutKeyPolicy`, `kms:ScheduleKeyDeletion`, `secretsmanager:PutSecretValue`, or broad database-owner privileges. Enable CloudTrail management-event logging and alert on KMS decrypt activity, key-policy changes, key disablement and deletion scheduling. Apply API throttling and an AWS WAF policy before production traffic.
+
 ## AWS setup
 
 1. Create two symmetric customer-managed KMS keys, one for Patient envelopes and one for Doctor envelopes, in a dedicated AWS security account.
