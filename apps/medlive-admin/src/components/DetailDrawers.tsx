@@ -525,7 +525,7 @@ export function DoctorDetailDrawer({
               </span>
             </div>
             <div className="kpi-meta">
-              Reg: <span className="mono">{String(profile.registration_number || "N/A")}</span> ({String(profile.registration_council || "—")})
+              Professional credential details require an exact-resource two-person approval.
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
