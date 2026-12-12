@@ -241,7 +241,7 @@ async function pool(project: Project | "admin"): Promise<Pool> {
   }
   const created = new Pool({
     connectionString: connection,
-    max: 3,
+    max: 1,
     idleTimeoutMillis: 15000,
     connectionTimeoutMillis: 8000,
     ssl: { rejectUnauthorized: true },
