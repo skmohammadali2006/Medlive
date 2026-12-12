@@ -76,7 +76,7 @@ alter table public.admin_medical_access_grants
 alter table public.admin_medical_access_grants
   add constraint admin_medical_access_grants_resource_type_check
   check (resource_type in (
-    'patient_health_record','patient_health_vault_metadata','patient_profile','patient_health_vault_record','doctor_profile',
+    'patient_health_record','patient_health_vault_metadata','patient_profile','patient_health_vault_record','doctor_profile','doctor_credential_metadata',
     'consultation_symptoms','clinical_note','prescription','prescription_pdf','consultation_message',
     'transcript_segment','transcript_summary','carecore_ai_log'
   ));
