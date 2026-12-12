@@ -22,6 +22,18 @@ Apply these migrations first:
 - `supabase/sql/057_doctor_medical_encryption_foundation.sql` to the Doctor project.
 - `supabase/admin-sql/006_admin_medical_break_glass.sql` to the Admin Control Plane project.
 
+- `supabase/sql/058_patient_medical_encryption_migration_status.sql` to the Patient project.
+- `supabase/sql/058_doctor_medical_encryption_migration_status.sql` to the Doctor project.
+
+After both status migrations, run this read-only aggregate check in each project:
+
+```sql
+select * from public.medlive_medical_encryption_migration_status()
+order by resource_type;
+```
+
+It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records only.
+
 Each migration creates a restricted `NOLOGIN` role named `medlive_key_broker`. In a secure SQL session for each Supabase project, assign a long random password and enable login:
 
 ```sql
