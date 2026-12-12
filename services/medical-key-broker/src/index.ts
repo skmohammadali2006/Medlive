@@ -532,6 +532,15 @@ async function registerEnvelope(
         ],
       );
     }
+    if (input.project === "doctor" && input.resourceType === "clinical_note") {
+      const finalized = await poolClient.query<{ finalized: boolean }>(
+        "select public.medlive_finalize_medical_encryption($1,$2::uuid,$3::uuid,$4::uuid) as finalized",
+        [input.resourceType, input.resourceId, input.consultationId, input.patientId],
+      );
+      if (finalized.rows[0]?.finalized !== true) {
+        throw new Error("Clinical note plaintext could not be cleared after envelope registration.");
+      }
+    }
     await poolClient.query("commit");
     return rows.rows[0] ? rows.rows[0].id : "";
   } catch (error) {
