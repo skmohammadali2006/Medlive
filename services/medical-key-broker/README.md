@@ -51,7 +51,7 @@ npm run typecheck
 # Select the Patient project first. Use a secure shell/secret manager to inject
 # the values. Do not put passwords or R2 secrets in shell history or source files.
 export MEDLIVE_DATA_PROJECT=patient
-export AWS_REGION="<the staging AWS region>"
+export AWS_REGION="ap-southeast-2" # or the actual AWS region of the Patient KMS key
 export EXPECTED_KMS_KEY_ARN="<full Patient staging KMS key ARN>"
 export DATABASE_URL="<Patient medlive_key_broker connection URI>"
 export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
@@ -63,6 +63,7 @@ npm run verify:migrations
 # Repeat with the Doctor project's restricted database URI, Doctor KMS key ARN,
 # and the private R2 bucket that stores the Doctor project's encrypted objects.
 export MEDLIVE_DATA_PROJECT=doctor
+export AWS_REGION="ap-northeast-1" # or the actual AWS region of the Doctor KMS key
 export EXPECTED_KMS_KEY_ARN="<full Doctor staging KMS key ARN>"
 export DATABASE_URL="<Doctor medlive_key_broker connection URI>"
 export MEDLIVE_R2_BUCKET="<private Doctor R2 bucket>"
