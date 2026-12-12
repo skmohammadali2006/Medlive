@@ -190,7 +190,7 @@ Never reuse a nonce with a given DEK. Fail closed if authentication, authorisati
 
 This pull request contains source-level integrations for:
 
-- Patient Health Vault file uploads encrypted on the Patient device before upload to private R2. Patient and assigned Doctor download paths unwrap and decrypt locally after broker authorisation.
+- Patient Health Vault file uploads and descriptive metadata are encrypted on the Patient device with separate AES-256-GCM data keys before the file is uploaded to private R2. Patient and assigned Doctor clients unwrap and decrypt both locally after broker authorisation. Patient and Doctor database rows and the cross-project mirror retain only generic metadata markers.
 - Doctor SOAP notes encrypted on the Doctor client. The broker registers the envelope and clears the legacy narrative columns in the same Doctor database transaction. Updated Patient clients receive only the encrypted SOAP shell and decrypt it on the Patient device. Older Patient clients retain the Edge Function compatibility path during rollout.
 - CareCore AI prompt and response history encrypted before persistence. The Patient Edge Function creates a marker-only metadata row, encrypts the prompt/response payload with a fresh AES-256-GCM key, registers the wrapped key with the broker, and removes the marker-only row if registration fails. Patient history reads decrypt locally. Legacy CareCore entries remain readable during migration.
 - Consultation text messages encrypted on the sending device. The chat Edge Function stores only a marker row, notifications use a generic message preview, and Patient/Doctor chat history decrypts locally. Orphan marker rows without an envelope are omitted.
@@ -200,7 +200,7 @@ This pull request contains source-level integrations for:
 - Prescription PDFs encrypted separately before private R2 storage. The PDF has its own envelope and ciphertext checksum. Patient and Doctor download paths unwrap and decrypt locally after authorisation.
 - Admin exact-resource access requests, two-person approval, ten-minute grants, one-time fresh-MFA challenges, audit events, grant revocation, and browser-side decryption of approved SOAP notes.
 
-The following remain plaintext or are not fully converted: Patient profile fields such as name, phone, date of birth and locality; consultation symptoms, participant display names and locality; Health Vault title, record-type and MIME metadata; doctor profile and professional credential metadata; and sensitive live location/session metadata. The Admin decryption interface still does not cover all the newly encrypted resource types.
+The following remain plaintext or are not fully converted: doctor profile and professional credential metadata, and sensitive live location/session metadata. The Admin decryption interface still does not cover every encrypted resource type, including the new Health Vault metadata envelope. Existing plaintext database rows and legacy R2 objects remain in the migration backlog.
 
 No KMS key, AWS Lambda, Secrets Manager value or database broker-role password has been provisioned from this change. No SQL migration has been applied to any Supabase project. No production Cloudflare Worker or R2 setting has been changed. Existing plaintext database rows and legacy R2 objects have not been migrated. The migration-status SQL reports envelope counts only; a separate per-record checksum, decrypt and schema verification job is required.
 
