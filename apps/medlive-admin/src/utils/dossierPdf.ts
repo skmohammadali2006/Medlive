@@ -582,7 +582,7 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
   doc.addTitleBanner(
     "MedLive Control Center - Complete Clinician Dossier",
     fullName,
-    `Doctor ID: ${doctorId}   |   Reg: ${toPdfAscii(profile.registration_number ?? "-")} (${toPdfAscii(profile.registration_council ?? "-")})   |   Verification: ${toPdfAscii(profile.verification_status ?? "pending")}`,
+    `Doctor ID: ${doctorId}   |   Verification: ${toPdfAscii(profile.verification_status ?? "pending")}`,
   );
 
   doc.addKpiStrip([
@@ -598,9 +598,7 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
     ["Doctor ID", doctorId],
     ["Email Address", toPdfAscii(authUser?.email ?? "-")],
     ["Email Verified At", fmtDt(authUser?.email_confirmed_at)],
-    ["Phone Number", toPdfAscii(profile.phone ?? authUser?.phone ?? "-")],
     ["Verification Status", toPdfAscii(profile.verification_status ?? "pending")],
-    ["Verification Notes", toPdfAscii(profile.verification_notes ?? "-")],
     ["Online / Accepting Calls", profile.is_accepting_requests ? "Online / Accepting" : "Offline"],
     ["Max Concurrent Calls", toPdfAscii(profile.max_concurrent_consultations ?? 2)],
     ["Operational Account Hold", `${toPdfAscii(restriction.status ?? "active")} (${toPdfAscii(restriction.reason ?? "None")})`],
@@ -611,11 +609,9 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
 
   doc.addSectionHeading("2. Medical Practice, Bio & Specialties");
   doc.addKeyValueRows([
-    ["Medical Reg. Number", toPdfAscii(profile.registration_number ?? "-")],
-    ["Medical Council", toPdfAscii(profile.registration_council ?? "-")],
+    ["Professional Credentials", "Exact-resource review required"],
     ["Years of Experience", `${toPdfAscii(profile.years_experience ?? 0)} years`],
-    ["Preferred Language", toPdfAscii(profile.preferred_language ?? "en")],
-    ["Signature On File", profile.signature_storage_path ? toPdfAscii(profile.signature_storage_path) : "Not uploaded"],
+    ["Signature On File", profile.signature_encrypted ? "Encrypted" : "Legacy or not migrated"],
     ["Clinical Bio", toPdfAscii(profile.bio ?? "-")],
     ["Specialties", specialties.length > 0 ? specialties.map((s) => toPdfAscii(s.specialty ?? s.name ?? "-")).join(", ") : "-"],
     ["Cancellations", String(Number(perf.cancellationCount ?? 0))],
@@ -652,11 +648,13 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
   } else {
     for (const cr of credentials) {
       doc.addRecordCard(
-        `${toPdfAscii(cr.title || cr.document_type || "Credential")} [${toPdfAscii(cr.verification_status ?? "submitted")}]`,
-        fmtDt(cr.created_at),
+        "Professional credential",
+        fmtDt(cr.submitted_at),
         [
-          ["File Name", toPdfAscii(cr.file_name ?? "-")],
-          ["Storage Path", toPdfAscii(cr.storage_path ?? "-")],
+          ["Review Status", toPdfAscii(cr.review_status ?? "submitted")],
+          ["Reviewed At", fmtDt(cr.reviewed_at)],
+          ["Encrypted Metadata", cr.metadata_encrypted ? "Yes" : "No"],
+          ["Encrypted File", cr.file_encrypted ? "Yes" : "No"],
         ],
       );
     }
