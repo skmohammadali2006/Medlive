@@ -276,7 +276,7 @@ function kmsContext(input: ReturnType<typeof validateRequest>): Record<string, s
     project: input.project,
     resource_type: input.resourceType,
     resource_id: input.resourceId,
-    consultation_id: input.consultationId || "none",
+    patient_id: input.patientId,
   };
 }
 
