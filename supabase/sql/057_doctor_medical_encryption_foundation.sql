@@ -349,11 +349,11 @@ begin
 
   -- A Doctor may encrypt/decrypt only their own private profile. This branch
   -- intentionally has no consultation ID and cannot authorise patient records.
-  if p_resource_type in ('doctor_profile','doctor_credential_metadata','doctor_credential_file') then
+  if p_resource_type in ('doctor_profile','doctor_credential_metadata','doctor_credential_file','doctor_signature') then
     return p_actor_role = 'doctor'
       and p_actor_id = p_patient_id
       and (
-        (p_resource_type = 'doctor_profile'
+        (p_resource_type in ('doctor_profile','doctor_signature')
           and p_resource_id = p_actor_id
           and exists (select 1 from public.doctor_profiles p where p.id = p_actor_id))
         or
@@ -573,6 +573,40 @@ begin
         profile_encrypted = true
     where id = p_resource_id
       and id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'doctor_signature' then
+    if p_consultation_id is not null or p_resource_id <> p_patient_id then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_signature'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id = p_patient_id
+        and e.consultation_id is null
+        and e.storage_path is not null
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.doctor_profiles p
+    set signature_storage_path = e.storage_path,
+        signature_encrypted = true
+    from public.medical_encryption_envelopes e
+    where p.id = p_resource_id
+      and p.id = p_patient_id
+      and e.resource_type = 'doctor_signature'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.doctor_id = p_patient_id
+      and e.consultation_id is null
+      and e.storage_path is not null
+      and e.is_current = true;
     return found;
   end if;
 
@@ -885,11 +919,11 @@ begin
 
   -- A Doctor may encrypt/decrypt only their own private profile. This branch
   -- intentionally has no consultation ID and cannot authorise patient records.
-  if p_resource_type in ('doctor_profile','doctor_credential_metadata','doctor_credential_file') then
+  if p_resource_type in ('doctor_profile','doctor_credential_metadata','doctor_credential_file','doctor_signature') then
     return p_actor_role = 'doctor'
       and p_actor_id = p_patient_id
       and (
-        (p_resource_type = 'doctor_profile'
+        (p_resource_type in ('doctor_profile','doctor_signature')
           and p_resource_id = p_actor_id
           and exists (select 1 from public.doctor_profiles p where p.id = p_actor_id))
         or
@@ -1109,6 +1143,40 @@ begin
         profile_encrypted = true
     where id = p_resource_id
       and id = p_patient_id;
+    return found;
+  end if;
+
+  if p_resource_type = 'doctor_signature' then
+    if p_consultation_id is not null or p_resource_id <> p_patient_id then
+      return false;
+    end if;
+    if not exists (
+      select 1
+      from public.medical_encryption_envelopes e
+      where e.resource_type = 'doctor_signature'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.doctor_id = p_patient_id
+        and e.consultation_id is null
+        and e.storage_path is not null
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.doctor_profiles p
+    set signature_storage_path = e.storage_path,
+        signature_encrypted = true
+    from public.medical_encryption_envelopes e
+    where p.id = p_resource_id
+      and p.id = p_patient_id
+      and e.resource_type = 'doctor_signature'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.doctor_id = p_patient_id
+      and e.consultation_id is null
+      and e.storage_path is not null
+      and e.is_current = true;
     return found;
   end if;
 
