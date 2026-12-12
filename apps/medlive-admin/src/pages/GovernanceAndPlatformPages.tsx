@@ -397,6 +397,7 @@ export function WalkEarnPage({ identity }: { identity: AdminIdentity }) {
 export function MedicalRecordsPage() {
   type ResourceType =
     | "patient_health_record"
+    | "patient_profile"
     | "carecore_ai_log"
     | "patient_health_vault_record"
     | "clinical_note"
@@ -563,11 +564,12 @@ export function MedicalRecordsPage() {
       } else if (
         response.resource &&
         typeof response.resource === "object" &&
-        ["carecore_ai_log", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
+        ["patient_profile", "carecore_ai_log", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
       ) {
         const resourceType = String(response.resource_type);
         const resource = response.resource as Record<string, unknown>;
         const encryptedFields: Record<string, string[]> = {
+          patient_profile: ["full_name"],
           carecore_ai_log: ["user_prompt", "ai_response"],
           prescription: ["diagnosis", "medicines", "instructions"],
           consultation_message: ["body"],
@@ -575,9 +577,11 @@ export function MedicalRecordsPage() {
           transcript_summary: ["chief_complaint", "summary_text"],
         };
         const markerFields = encryptedFields[resourceType] ?? [];
-        const isMarkerOnly = markerFields.some((key) => resource[key] === "[encrypted]");
+        const isMarkerOnly = resourceType === "patient_profile"
+          ? resource.profile_encrypted === true
+          : markerFields.some((key) => resource[key] === "[encrypted]");
         if (isMarkerOnly) {
-          const project = resourceType === "carecore_ai_log" ? "patient" : "doctor";
+          const project = ["patient_profile", "carecore_ai_log"].includes(resourceType) ? "patient" : "doctor";
           const envelope = await medicalKeyBrokerRequest<{
             plaintext_key_b64: string;
             envelope_version: number;
@@ -649,6 +653,7 @@ export function MedicalRecordsPage() {
             <span className="kpi-meta">Medical resource type</span>
             <select className="input" value={resourceType} onChange={(e) => setResourceType(e.target.value as ResourceType)}>
               <option value="patient_health_record">Patient Health Vault file</option>
+              <option value="patient_profile">Patient personal profile</option>
               <option value="carecore_ai_log">CareCore AI interaction log</option>
               <option value="patient_health_vault_record">Doctor-side Health Vault index</option>
               <option value="clinical_note">Clinical SOAP note</option>
