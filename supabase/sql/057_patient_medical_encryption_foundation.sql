@@ -228,4 +228,28 @@ $medlive$;
 revoke all on function public.medlive_finalize_medical_encryption(text,uuid,uuid) from public, anon, authenticated;
 grant execute on function public.medlive_finalize_medical_encryption(text,uuid,uuid) to medlive_key_broker;
 
+
+-- Remove a CareCore envelope if the owning history row is deleted. Keep audit history.
+create or replace function public.delete_patient_carecore_envelope()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $cleanup$
+begin
+  delete from public.medical_encryption_envelopes
+  where resource_type = 'carecore_ai_log'
+    and resource_id = old.id
+    and patient_id = old.patient_id;
+  return old;
+end;
+$cleanup$;
+
+revoke all on function public.delete_patient_carecore_envelope() from public, anon, authenticated;
+
+drop trigger if exists patient_carecore_envelope_cleanup on public.carecore_ai_logs;
+create trigger patient_carecore_envelope_cleanup
+  before delete on public.carecore_ai_logs
+  for each row execute function public.delete_patient_carecore_envelope();
+
 notify pgrst, 'reload schema';
