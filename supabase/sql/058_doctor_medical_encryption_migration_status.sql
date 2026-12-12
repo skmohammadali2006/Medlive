@@ -15,29 +15,6 @@ security definer
 set search_path = public, pg_temp
 as $$
   select
-    'patient_health_vault_record'::text,
-    count(*)::bigint,
-    count(*) filter (where exists (
-      select 1 from public.medical_encryption_envelopes e
-      where e.resource_type = 'patient_health_vault_record'
-        and e.resource_id = v.id
-        and e.patient_id = v.patient_id
-        and e.consultation_id = v.consultation_id
-        and e.is_current = true
-    ))::bigint,
-    count(*) filter (where not exists (
-      select 1 from public.medical_encryption_envelopes e
-      where e.resource_type = 'patient_health_vault_record'
-        and e.resource_id = v.id
-        and e.patient_id = v.patient_id
-        and e.consultation_id = v.consultation_id
-        and e.is_current = true
-    ))::bigint
-  from public.patient_health_vault_index v
-
-  union all
-
-  select
     'clinical_note'::text,
     count(*)::bigint,
     count(*) filter (where exists (
