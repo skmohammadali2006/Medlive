@@ -89,6 +89,10 @@ Deno.serve(async (req: Request) => {
   } else {
     try { input = await req.json(); } catch { return reply(400, { error: "Invalid message request." }); }
     consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
+    const requireEncryptedWrites = Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true";
+    if (requireEncryptedWrites && input.encrypted !== true) {
+      return reply(426, { error: "This Medlive version requires encrypted consultation messages. Update the app." });
+    }
     const encryptedMessage = input.encrypted === true;
     messageBody = typeof input.body === "string" ? input.body.trim() : "";
     if (encryptedMessage) {
