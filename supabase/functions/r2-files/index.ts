@@ -398,6 +398,12 @@ function encodeMedicalBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
 function decodeMedicalBase64(value: string): Uint8Array {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
@@ -454,7 +460,7 @@ async function unwrapPrescriptionPayload(
   if (rawKey.length !== 32) throw new ClientRequestError("The prescription key has an invalid size.", 409);
   let key: CryptoKey;
   try {
-    key = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["decrypt"]);
+    key = await crypto.subtle.importKey("raw", toArrayBuffer(rawKey), { name: "AES-GCM" }, false, ["decrypt"]);
   } finally {
     rawKey.fill(0);
   }
@@ -464,12 +470,12 @@ async function unwrapPrescriptionPayload(
   const clear = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
-      iv: decodeMedicalBase64(envelope.nonce_b64),
-      additionalData: aad,
+      iv: toArrayBuffer(decodeMedicalBase64(envelope.nonce_b64)),
+      additionalData: toArrayBuffer(aad),
       tagLength: 128,
     },
     key,
-    decodeMedicalBase64(envelope.ciphertext_b64),
+    toArrayBuffer(decodeMedicalBase64(envelope.ciphertext_b64)),
   );
   return JSON.parse(new TextDecoder().decode(clear)) as Record<string, unknown>;
 }
@@ -646,7 +652,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   const drawUnicodeText = (
     target: typeof page,
     value: unknown,
-    options: Parameters<typeof target.drawText>[1],
+    options: NonNullable<Parameters<typeof target.drawText>[1]> = {},
   ) => {
     const text = String(value ?? "");
     const size = options.size ?? 12;
@@ -974,7 +980,7 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   }
   let pdfCryptoKey: CryptoKey;
   try {
-    pdfCryptoKey = await crypto.subtle.importKey("raw", rawPdfKey, { name: "AES-GCM" }, false, ["encrypt"]);
+    pdfCryptoKey = await crypto.subtle.importKey("raw", toArrayBuffer(rawPdfKey), { name: "AES-GCM" }, false, ["encrypt"]);
   } finally {
     rawPdfKey.fill(0);
   }
@@ -985,15 +991,15 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   let encryptedPdfBytes: Uint8Array;
   try {
     const encryptedPdf = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv: pdfNonce, additionalData: pdfAad, tagLength: 128 },
+      { name: "AES-GCM", iv: toArrayBuffer(pdfNonce), additionalData: toArrayBuffer(pdfAad), tagLength: 128 },
       pdfCryptoKey,
-      finalPdfBytes,
+      toArrayBuffer(finalPdfBytes),
     );
     encryptedPdfBytes = new Uint8Array(encryptedPdf);
   } finally {
     finalPdfBytes.fill(0);
   }
-  const finalDigest = await crypto.subtle.digest("SHA-256", encryptedPdfBytes);
+  const finalDigest = await crypto.subtle.digest("SHA-256", toArrayBuffer(encryptedPdfBytes));
   const finalHash = Array.from(new Uint8Array(finalDigest)).map((b) => b.toString(16).padStart(2, "0")).join("");
   const key = `prescriptions/${prescription.id}/${crypto.randomUUID()}.pdf`;
 
@@ -1428,7 +1434,7 @@ Deno.serve(async (req: Request) => {
         key = rows?.[0]?.storage_path ?? "";
         if (!key) return response(404, { error: "Medical record not found." });
         if (!isPatientVaultObjectKey(key, participant.id)) {
-          if (key.startsWith("/") || key.includes("\\") || key.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
+          if (key.startsWith("/") || key.includes("\\") || key.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) {
             return response(400, { error: "The legacy medical record reference is invalid." });
           }
           const downloadUrl = await signLegacyStorageObject(
