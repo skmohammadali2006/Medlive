@@ -61,14 +61,20 @@ function hasPayload(payload: Record<string, unknown>): boolean {
 }
 
 function isPlaceholder(row: Candidate): boolean {
-  const values = Object.values(row.payload);
-  return values.length > 0 && values.every((value) =>
-    value === null ||
-    value === undefined ||
-    value === "" ||
-    value === "[encrypted]" ||
-    value === "encrypted"
-  );
+  switch (row.resourceType) {
+    case "prescription":
+      return row.payload.diagnosis === "[encrypted]";
+    case "consultation_symptoms":
+      return row.payload.symptoms_summary === "[encrypted]";
+    case "transcript_segment":
+      return row.payload.transcript_text === "[encrypted]";
+    case "transcript_summary":
+      return row.payload.summary_text === "[encrypted]";
+    case "consultation_message":
+      return row.payload.body === "[encrypted]";
+    case "clinical_note":
+      return false;
+  }
 }
 
 function mapCandidate(
