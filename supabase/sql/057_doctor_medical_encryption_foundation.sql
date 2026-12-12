@@ -16,6 +16,7 @@ create table if not exists public.medical_encryption_envelopes (
   id uuid primary key default gen_random_uuid(),
   resource_type text not null check (resource_type in (
     'patient_health_vault_record',
+    'consultation_symptoms',
     'clinical_note',
     'prescription',
     'prescription_pdf',
@@ -164,7 +165,27 @@ begin
     return false;
   end if;
 
-  if p_resource_type = 'patient_profile' then
+  if p_resource_type = 'consultation_symptoms' then
+    if p_resource_id <> p_consultation_id then
+      return false;
+    end if;
+    return
+      (
+        p_actor_role = 'patient'
+        and p_actor_id = v_consultation.patient_id
+        and (
+          (p_operation = 'encrypt' and v_consultation.status in ('pending','payment_pending','offered','accepted','in_progress'))
+          or p_operation = 'decrypt'
+        )
+      )
+      or
+      (
+        p_actor_role = 'doctor'
+        and p_actor_id = v_consultation.doctor_id
+        and p_operation = 'decrypt'
+        and v_consultation.status in ('offered','accepted','in_progress','completed')
+      );
+  elsif p_resource_type = 'patient_profile' then
     -- A doctor may decrypt the Patient-owned profile only for their exact,
     -- assigned consultation after accepting it. Patients remain the only
     -- writers of this Patient-project resource.
@@ -309,7 +330,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-  if p_resource_type not in ('clinical_note','prescription','transcript_segment','transcript_summary') then
+  if p_resource_type not in ('clinical_note','prescription','transcript_segment','transcript_summary','consultation_symptoms') then
     return false;
   end if;
 
@@ -328,7 +349,14 @@ begin
     return false;
   end if;
 
-  if p_resource_type = 'clinical_note' then
+  if p_resource_type = 'consultation_symptoms' then
+    update public.consultation_requests
+    set symptoms_summary = '[encrypted]'
+    where id = p_consultation_id
+      and id = p_resource_id
+      and patient_id = p_patient_id;
+    return found;
+  elsif p_resource_type = 'clinical_note' then
     update public.clinical_notes
     set subjective = null,
         objective = null,
