@@ -43,6 +43,16 @@ alter table public.consultation_location_logs
   alter column latitude drop not null,
   alter column longitude drop not null;
 
+-- Client-visible location history is limited to event metadata. Existing precise
+-- coordinate columns remain inaccessible to authenticated Patient/Doctor roles.
+revoke all on public.consultation_location_logs from public, anon, authenticated;
+revoke select (latitude, longitude, accuracy_meters, locality, location_encrypted)
+  on public.consultation_location_logs from public, anon, authenticated;
+grant select (
+  id, consultation_id, audio_call_session_id, participant_id,
+  participant_role, event_stage, captured_at
+) on public.consultation_location_logs to authenticated;
+
 -- Exact GPS is used only for the matching operation. The match table is RLS
 -- protected and service-role-only. Purge expired points on a schedule when
 -- pg_cron is enabled, and from dispatch as an opportunistic fallback.
