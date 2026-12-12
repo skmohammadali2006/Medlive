@@ -470,11 +470,23 @@ Deno.serve(async (req: Request) => {
     return reply(400, { error: "Choose a valid consultation type.", code: "INVALID_REQUEST_TYPE" });
   }
   const requestType = rawRequestType;
-  const immediateDispatch = true;
+  const immediateDispatch = input.immediate_dispatch !== false;
   // Specialty fallback is opt-in. The database keeps it within coverage and general-medicine scope.
   const allowSpecialtyFallback = input.allow_specialty_fallback === true;
   const specialty = typeof input.specialty === "string" ? input.specialty.trim().slice(0, 80) : "";
-  const symptoms = typeof input.symptoms_summary === "string" ? input.symptoms_summary.trim().slice(0, 4000) : "";
+  const symptomsPresent = input.symptoms_present === true;
+  const legacySymptoms = typeof input.symptoms_summary === "string"
+    ? input.symptoms_summary.trim().slice(0, 4000)
+    : "";
+  const requireMedicalEncryption = Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true";
+  if (requireMedicalEncryption && legacySymptoms && !symptomsPresent) {
+    return reply(426, {
+      error: "This app version cannot submit clinical symptoms securely. Update Medlive and try again.",
+      code: "MEDICAL_ENCRYPTION_REQUIRED",
+    });
+  }
+  const symptoms = symptomsPresent ? "[encrypted]" : legacySymptoms;
+  const dispatchAfterSecureWrite = immediateDispatch && !symptomsPresent;
   const latitude = input.patient_latitude == null ? null : Number(input.patient_latitude);
   const longitude = input.patient_longitude == null ? null : Number(input.patient_longitude);
   if ((latitude === null) !== (longitude === null) ||
@@ -542,7 +554,7 @@ Deno.serve(async (req: Request) => {
       p_symptoms_summary: symptoms || null,
       p_patient_latitude: latitude,
       p_patient_longitude: longitude,
-      p_immediate_dispatch: immediateDispatch,
+      p_immediate_dispatch: dispatchAfterSecureWrite,
       p_allow_specialty_fallback: allowSpecialtyFallback,
     }),
   });
@@ -601,9 +613,13 @@ Deno.serve(async (req: Request) => {
     ]);
   }
 
-  if (!immediateDispatch) {
+  if (symptomsPresent || !immediateDispatch) {
     const walletBalancePaise = await readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id));
-    return reply(200, { request: { ...created, wallet_balance_paise: walletBalancePaise }, dispatch_started: false });
+    return reply(200, {
+      request: { ...created, wallet_balance_paise: walletBalancePaise },
+      dispatch_started: false,
+      secure_symptoms_pending_dispatch: symptomsPresent,
+    });
   }
 
   const firstOffer = await offerNextDoctor(
