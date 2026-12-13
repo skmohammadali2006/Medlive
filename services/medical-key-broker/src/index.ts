@@ -767,6 +767,24 @@ async function registerEnvelope(
       }
     }
     await poolClient.query("commit");
+
+    // Keep the Doctor-side Patient Health Vault mirror in sync only after the
+    // Patient row and its current ciphertext envelope have both been finalized.
+    // This function is restricted to the medlive_key_broker database role.
+    if (
+      input.project === "patient" &&
+      input.resourceType === "patient_health_record" &&
+      storagePath
+    ) {
+      const mirror = await (await pool("doctor")).query<{ synced: boolean }>(
+        "select public.medlive_sync_patient_health_vault_mirror($1::uuid,$2::uuid,$3,$4,$5::timestamptz) as synced",
+        [input.patientId, input.resourceId, storagePath, true, null],
+      );
+      if (mirror.rows[0]?.synced !== true) {
+        throw new Error("Patient Health Vault Doctor mirror could not be synchronized after encryption finalization.");
+      }
+    }
+
     return rows.rows[0] ? rows.rows[0].id : "";
   } catch (error) {
     await poolClient.query("rollback").catch(() => undefined);
