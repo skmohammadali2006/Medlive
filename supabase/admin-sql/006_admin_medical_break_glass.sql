@@ -9,7 +9,7 @@ begin
       nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
   end if;
 end;
-$;
+$$;
 
 -- Reassert restricted role attributes on reruns. Deliberately preserve LOGIN
 -- state because the staged deployment sets LOGIN and a unique password after
