@@ -5,13 +5,15 @@ on:
     branches: [main]
     paths:
       - "services/medical-key-broker/**"
-      - "supabase/sql/057_*medical_encryption_foundation.sql"
+      - "supabase/sql/*.sql"
+      - "supabase/admin-sql/*.sql"
       - ".github/workflows/medical-key-broker.yml"
   push:
     branches: [main]
     paths:
       - "services/medical-key-broker/**"
-      - "supabase/sql/057_*medical_encryption_foundation.sql"
+      - "supabase/sql/*.sql"
+      - "supabase/admin-sql/*.sql"
       - ".github/workflows/medical-key-broker.yml"
   workflow_dispatch:
 
