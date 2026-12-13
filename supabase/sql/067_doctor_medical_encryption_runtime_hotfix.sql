@@ -1,6 +1,7 @@
 -- Additive production hotfix. Apply only to Medlive Doctor.
--- Repairs prescription PDF authorisation order and live-location access, grants
--- Admin a column-limited envelope read path, enforces metadata envelope shape,
+-- Repairs prescription PDF authorisation order, keeps precise-location access
+-- migration-only until the mobile writer path exists, grants Admin a column-limited
+-- envelope read path, enforces metadata envelope shape,
 -- and removes profile/signature wrapped DEKs when a Doctor profile is deleted.
 
 grant select (
@@ -260,38 +261,9 @@ begin
           )
         )
     );
-  elsif p_resource_type = 'consultation_location' then
-    return p_actor_role = 'doctor'
-      and p_operation in ('encrypt','decrypt')
-      and v_consultation.doctor_id = p_actor_id
-      and v_consultation.status in ('accepted','in_progress','completed')
-      and exists (
-        select 1 from public.consultation_location_logs l
-        where l.id = p_resource_id
-          and l.consultation_id = p_consultation_id
-          and l.participant_id in (p_patient_id, p_actor_id)
-          and (p_operation = 'encrypt' or l.location_encrypted = true)
-      );
-  elsif p_resource_type = 'consultation_location_state' then
-    return p_actor_role = 'doctor'
-      and p_resource_id = p_consultation_id
-      and p_operation in ('encrypt','decrypt')
-      and v_consultation.doctor_id = p_actor_id
-      and v_consultation.status in ('accepted','in_progress','completed')
-      and (p_operation = 'encrypt' or v_consultation.live_location_encrypted = true);
-  elsif p_resource_type = 'audio_call_location_state' then
-    return p_actor_role = 'doctor'
-      and p_operation in ('encrypt','decrypt')
-      and v_consultation.doctor_id = p_actor_id
-      and v_consultation.status in ('accepted','in_progress','completed')
-      and exists (
-        select 1 from public.audio_call_sessions s
-        where s.id = p_resource_id
-          and s.consultation_id = p_consultation_id
-          and s.patient_id = p_patient_id
-          and s.doctor_id = p_actor_id
-          and (p_operation = 'encrypt' or s.location_encrypted = true)
-      );
+  -- Precise-location encryption has no current mobile client writer.
+  -- The finalizers remain available for controlled migration only. Keep new
+  -- app-facing location access denied until both mobile writers are updated.
   elsif p_resource_type = 'transcript_summary' then
     return p_resource_id = p_consultation_id
       and (p_operation = 'decrypt' or p_actor_role = 'doctor')
