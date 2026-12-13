@@ -56,6 +56,10 @@ jobs:
             echo "npm did not produce a broker lockfile" >&2
             exit 1
           fi
+          # pull_request checks start from a temporary merge commit. Switch to
+          # the real same-repository PR branch before creating the lockfile commit.
+          git fetch origin "refs/heads/${BRANCH_NAME}:refs/remotes/origin/${BRANCH_NAME}"
+          git checkout -B "${BRANCH_NAME}" "refs/remotes/origin/${BRANCH_NAME}"
           git add services/medical-key-broker/package-lock.json
           if git diff --cached --quiet -- services/medical-key-broker/package-lock.json; then
             echo "Broker lockfile is already committed"
