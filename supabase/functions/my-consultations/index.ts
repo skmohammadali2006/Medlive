@@ -9,6 +9,13 @@ const MEDICAL_KEY_BROKER_URL = (() => {
   return url;
 })();
 
+function serverSideDecryptionAllowed(): boolean {
+  const rawDeadline = (Deno.env.get("MEDLIVE_ALLOW_SERVER_SIDE_DECRYPTION_UNTIL") ?? "").trim();
+  if (!rawDeadline) return false;
+  const deadline = Date.parse(rawDeadline);
+  return Number.isFinite(deadline) && deadline > Date.now();
+}
+
 function decodeBase64(value: string): Uint8Array {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
@@ -222,8 +229,16 @@ Deno.serve(async (req: Request) => {
       String((clinicalNote as Record<string, unknown>)[field]).trim().length > 0));
     const clinicalNoteEncrypted = Boolean(clinicalNote && !clinicalNoteHasLegacyPlaintext);
 
-    if (clinicalNote && (!localDecryptRequested || !clinicalNoteEncrypted)) {
+    if (clinicalNote && clinicalNoteEncrypted && !localDecryptRequested) {
+      if (!serverSideDecryptionAllowed()) {
+        return reply(426, {
+          error: "This encrypted clinical note requires an app build with device-side decryption.",
+          requires_local_decryption: true,
+        });
+      }
       try {
+        // Temporary compatibility only. Set an explicit UTC ISO-8601 deadline
+        // for a controlled rollout, then remove the secret to disable fallback.
         clinicalNote = await decryptApprovedClinicalNote(
           clinicalNote as Record<string, unknown>,
           String(user.id),
