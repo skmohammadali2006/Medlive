@@ -5071,9 +5071,15 @@ impl SupabaseClient {
             json!({"action": "download-url", "kind": "prescription", "id": prescription_id}),
         ).await?;
 
-        // Legacy prescription PDFs remain readable during the migration window.
-        if self.key_broker_url.is_none() {
+        // Only unencrypted legacy PDFs may use the raw signed URL. An encrypted
+        // object is ciphertext and must never be returned as if it were a PDF.
+        if !result.file_encrypted {
             return Ok((valid_session, result.download_url));
+        }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure prescription storage unavailable: MEDLIVE_KEY_BROKER_URL is required for encrypted prescription PDFs.".into(),
+            ));
         }
         let patient_id = result.patient_id.unwrap_or_else(|| {
             if self.base_url.trim_end_matches('/') != doctor_project_url.trim().trim_end_matches('/') {
@@ -5107,7 +5113,9 @@ impl SupabaseClient {
         ).await {
             Ok(value) => value,
             Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
-                return Ok((valid_session, result.download_url));
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Secure prescription storage unavailable: the encrypted prescription key envelope is missing.".into(),
+                ));
             }
             Err(error) => return Err(error),
         };
