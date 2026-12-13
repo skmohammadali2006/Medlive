@@ -28,14 +28,10 @@ on:
       - "supabase/functions/consultation-attachment/**"
       - "supabase/functions/carecore-ai-log/**"
       - "supabase/functions/r2-files/**"
-      - "supabase/functions/carecore-ai-log/**"
-      - "supabase/functions/consultation-chat/**"
-      - "supabase/functions/consultation-transcript/**"
-      - "supabase/functions/consultation-attachment/**"
-      - "supabase/functions/r2-files/**"
       - "crates/medlive-supabase/**"
       - "apps/medlive/**"
       - ".github/workflows/admin-control-center.yml"
+
   pull_request:
     branches:
       - main
