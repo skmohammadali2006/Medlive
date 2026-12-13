@@ -73,6 +73,13 @@ jobs:
       - name: Install Admin workspace dependencies
         run: pnpm install --no-frozen-lockfile
 
+      - name: Upload generated workspace lockfile for review
+        if: always() && hashFiles('pnpm-lock.yaml') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: medlive-admin-pnpm-lockfile
+          path: pnpm-lock.yaml
+
       - name: Set up Deno for Patient consultation Edge Function
         uses: denoland/setup-deno@v2
         with:
