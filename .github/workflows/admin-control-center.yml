@@ -1,13 +1,3 @@
-name: Admin Control Center checks
-
-permissions:
-  contents: read
-
-concurrency:
-  group: admin-control-center-${{ github.ref }}-${{ github.sha }}
-  cancel-in-progress: false
-
-on:
   push:
     branches:
       - main
@@ -30,11 +20,6 @@ on:
       - "supabase/functions/r2-files/**"
       - "crates/medlive-supabase/**"
       - "apps/medlive/**"
-      - "apps/medlive-care/**"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "pnpm-lock.yaml"
-      - "package.json"
       - "apps/medlive-care/**"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -63,6 +48,11 @@ on:
       - "supabase/sql/**"
       - "crates/medlive-supabase/**"
       - "apps/medlive/**"
+      - "apps/medlive-care/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "pnpm-lock.yaml"
+      - "package.json"
       - ".github/workflows/admin-control-center.yml"
 
 jobs:
