@@ -665,7 +665,7 @@ async function registerEnvelope(
               : input.resourceType === "consultation_attachment"
                 ? Boolean(input.consultationId &&
                     storagePath === "consultations/" + input.consultationId + "/attachments/" + input.resourceId + "/encrypted.bin")
-                : false
+                : false;
     if (!allowedPath || !storagePath || storagePath.includes("..") || storagePath.startsWith("/") ||
         storagePath.includes("%") || storagePath.includes("\\")) {
       throw new HttpError(400, "Encrypted object path is outside the authorised private namespace.");
