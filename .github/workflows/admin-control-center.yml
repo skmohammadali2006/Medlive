@@ -1,3 +1,13 @@
+name: Admin Control Center checks
+
+permissions:
+  contents: read
+
+concurrency:
+  group: admin-control-center-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+on:
   push:
     branches:
       - main
