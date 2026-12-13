@@ -441,7 +441,6 @@ Deno.serve(async (req: Request) => {
     if (!/^[0-9a-f-]{36}$/i.test(requestId)) return reply(400, { error: "A valid consultation request ID is required." });
     const current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
     if (!current || current.patient_id !== user.id) return reply(404, { error: "Consultation request not found." });
-    if (!["pending", "offered", "declined"].includes(current.status) || !["paid", "deferred"].includes(current.payment_status)) {
     if (current.symptoms_summary === "[encrypted]") {
       const envelopeReady = await hasCurrentSymptomsEnvelope(
         doctorUrl,
@@ -456,6 +455,7 @@ Deno.serve(async (req: Request) => {
         });
       }
     }
+    if (!["pending", "offered", "declined"].includes(current.status) || !["paid", "deferred"].includes(current.payment_status)) {
       return reply(409, { error: "This consultation is not ready for doctor matching." });
     }
     const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
