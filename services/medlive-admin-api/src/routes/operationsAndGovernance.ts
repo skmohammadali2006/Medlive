@@ -368,20 +368,46 @@ recordsRoutes.post("/access-requests", async (c) => {
         status?: string;
         pdf_storage_path?: string | null;
         pdf_encrypted?: boolean;
+        pdf_sha256?: string | null;
       }>("prescriptions", {
         id: `eq.${resourceId}`,
         consultation_id: `eq.${consultationId}`,
         patient_id: `eq.${patientId}`,
-        select: "id,status,pdf_storage_path,pdf_encrypted",
+        select: "id,status,pdf_storage_path,pdf_encrypted,pdf_sha256",
         limit: "1",
       });
       const prescription = rows[0];
-      exists = Boolean(prescription) && (resourceType !== "prescription_pdf" ||
-        (prescription!.status === "signed" && prescription!.pdf_encrypted === true &&
-          typeof prescription!.pdf_storage_path === "string" &&
-          prescription!.pdf_storage_path.startsWith(`prescriptions/${resourceId}/`) &&
-          prescription!.pdf_storage_path.endsWith(".pdf") &&
-          isSafeR2ObjectKey(prescription!.pdf_storage_path)));
+      if (resourceType === "prescription_pdf" && prescription) {
+        const pdfSha256 = typeof prescription.pdf_sha256 === "string" ? prescription.pdf_sha256 : "";
+        const envelopeRows = await ctx.clients.doctor.select<{ ciphertext_sha256: string | null }>(
+          "medical_encryption_envelopes",
+          {
+            resource_type: "eq.prescription_pdf",
+            resource_id: `eq.${resourceId}`,
+            patient_id: `eq.${patientId}`,
+            consultation_id: `eq.${consultationId}`,
+            storage_path: prescription.pdf_storage_path
+              ? `eq.${prescription.pdf_storage_path}`
+              : "is.null",
+            is_current: "eq.true",
+            select: "ciphertext_sha256",
+            limit: "1",
+          },
+        );
+        const envelopeSha256 = envelopeRows[0]?.ciphertext_sha256;
+        exists =
+          prescription.status === "signed" &&
+          prescription.pdf_encrypted === true &&
+          typeof prescription.pdf_storage_path === "string" &&
+          prescription.pdf_storage_path.startsWith(`prescriptions/${resourceId}/`) &&
+          prescription.pdf_storage_path.endsWith(".pdf") &&
+          isSafeR2ObjectKey(prescription.pdf_storage_path) &&
+          /^[a-f0-9]{64}$/i.test(pdfSha256) &&
+          typeof envelopeSha256 === "string" &&
+          envelopeSha256.toLowerCase() === pdfSha256.toLowerCase();
+      } else {
+        exists = Boolean(prescription);
+      }
     } else if (resourceType === "consultation_attachment" || resourceType === "consultation_message") {
       const rows = await ctx.clients.doctor.select<{
         id: string;
@@ -857,6 +883,7 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
   }
 
   let objectKey = "";
+  let expectedPrescriptionPdfSha256: string | null = null;
   const project = targetProject;
   if (grant.resource_type === "patient_health_record" || grant.resource_type === "patient_health_vault_record") {
     const rows = await ctx.clients.patient.select<{
@@ -917,14 +944,21 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
         throw new AuthorizationError(409, "The consultation attachment is not stored as an encrypted object.");
       }
     } else if (grant.resource_type === "prescription_pdf") {
-      const rows = await ctx.clients.doctor.select<{ id: string; status: string; pdf_storage_path: string | null; pdf_encrypted: boolean }>("prescriptions", {
+      const rows = await ctx.clients.doctor.select<{
+        id: string;
+        status: string;
+        pdf_storage_path: string | null;
+        pdf_encrypted: boolean;
+        pdf_sha256: string | null;
+      }>("prescriptions", {
         id: "eq." + grant.resource_id,
         consultation_id: "eq." + grant.consultation_id,
         patient_id: "eq." + grant.patient_id,
-        select: "id,status,pdf_storage_path,pdf_encrypted",
+        select: "id,status,pdf_storage_path,pdf_encrypted,pdf_sha256",
         limit: "1",
       });
       objectKey = rows[0]?.pdf_storage_path ?? "";
+      expectedPrescriptionPdfSha256 = rows[0]?.pdf_sha256 ?? null;
       if (
         !rows[0] ||
         rows[0].status !== "signed" ||
@@ -968,6 +1002,17 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
       is_current: boolean;
     }>("medical_encryption_envelopes", envelopeFilters);
   const envelope = envelopeRows[0];
+  if (
+    grant.resource_type === "prescription_pdf" &&
+    (
+      typeof expectedPrescriptionPdfSha256 !== "string" ||
+      !/^[a-f0-9]{64}$/i.test(expectedPrescriptionPdfSha256) ||
+      typeof envelope?.ciphertext_sha256 !== "string" ||
+      envelope.ciphertext_sha256.toLowerCase() !== expectedPrescriptionPdfSha256.toLowerCase()
+    )
+  ) {
+    throw new AuthorizationError(409, "The signed prescription checksum does not match its current encryption envelope.");
+  }
   const allowedMimeTypes = new Set(["application/pdf", "image/png", "image/jpeg"]);
   if (
     !envelope ||
