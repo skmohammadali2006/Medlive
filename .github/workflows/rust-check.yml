@@ -78,3 +78,41 @@ jobs:
         with:
           name: medlive-cargo-lockfile
           path: Cargo.lock
+  commit-generated-cargo-lockfile:
+    name: Commit generated Cargo lockfile for this PR
+    needs: check
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'security/envelope-encryption-foundation-2026-12-12'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+      - name: Confirm branch has not moved since verification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Download generated Cargo lockfile
+        uses: actions/download-artifact@v4
+        with:
+          name: medlive-cargo-lockfile
+          path: ${{ runner.temp }}/generated-lock
+      - name: Commit lockfile if missing or changed
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          test -s "${{ runner.temp }}/generated-lock/Cargo.lock"
+          cp "${{ runner.temp }}/generated-lock/Cargo.lock" Cargo.lock
+          git add Cargo.lock
+          if git diff --cached --quiet; then
+            echo "Cargo.lock already matches the generated lockfile."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build: add generated Cargo workspace lockfile"
+          git push origin "HEAD:$HEAD_REF"
+
