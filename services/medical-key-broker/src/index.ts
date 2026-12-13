@@ -760,7 +760,9 @@ async function registerEnvelope(
             ? "Patient profile data could not be cleared after envelope registration."
             : input.resourceType === "patient_health_vault_metadata"
               ? "Patient Health Vault metadata could not be cleared after envelope registration."
-              : "CareCore prompt/response plaintext could not be cleared after envelope registration.",
+              : input.resourceType === "patient_health_record"
+                ? "Patient Health Vault file pointer could not be finalised after envelope registration."
+                : "CareCore prompt/response plaintext could not be cleared after envelope registration.",
         );
       }
     }
