@@ -304,7 +304,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 begin
   -- All inline Doctor metadata envelopes must contain JSON ciphertext. This
   -- duplicates the broker-side shape check at the transactional finalizer.
