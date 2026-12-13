@@ -12,11 +12,8 @@ begin
 end;
 $$;
 
--- Reassert restricted role attributes on reruns. Deliberately preserve LOGIN
--- state because the staged deployment sets LOGIN and a unique password after
--- the migrations have been applied.
-alter role medlive_key_broker
-  nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
+-- Supabase SQL sessions cannot alter global role attributes.
+-- The role is created above with the required restricted attributes.
 
 grant usage on schema public to medlive_key_broker;
 
