@@ -660,7 +660,7 @@ async function registerEnvelope(
           : input.resourceType === "doctor_credential_file"
             ? storagePath === "doctors/" + input.patientId + "/credentials/" + input.resourceId + "/encrypted.bin"
             : input.resourceType === "doctor_signature"
-              ? /^doctors\\/[0-9a-f-]{36}\\/signatures\\/[0-9a-f-]{36}\\/encrypted\\.bin$/i.test(storagePath || "") &&
+              ? /^doctors\/[0-9a-f-]{36}\/signatures\/[0-9a-f-]{36}\/encrypted\.bin$/i.test(storagePath || "") &&
                 storagePath?.startsWith("doctors/" + input.patientId + "/signatures/")
               : input.resourceType === "consultation_attachment"
                 ? Boolean(input.consultationId &&
