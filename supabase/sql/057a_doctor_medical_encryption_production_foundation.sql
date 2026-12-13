@@ -1040,8 +1040,29 @@ returns boolean
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $$
+as $
 begin
+  -- All inline Doctor metadata envelopes must contain JSON ciphertext. This
+  -- duplicates the broker-side shape check at the transactional finalizer.
+  if p_resource_type in (
+    'doctor_profile','doctor_credential_metadata','clinical_note',
+    'prescription','consultation_symptoms','consultation_location',
+    'consultation_location_state','audio_call_location_state',
+    'transcript_segment','transcript_summary'
+  ) and not exists (
+    select 1 from public.medical_encryption_envelopes e
+    where e.resource_type = p_resource_type
+      and e.resource_id = p_resource_id
+      and e.consultation_id is not distinct from p_consultation_id
+      and e.patient_id = p_patient_id
+      and e.ciphertext_b64 is not null
+      and e.storage_path is null
+      and e.content_type = 'application/json'
+      and e.is_current = true
+  ) then
+    return false;
+  end if;
+
   if p_resource_type = 'doctor_profile' then
     if not exists (
       select 1
