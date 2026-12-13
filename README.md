@@ -35,6 +35,8 @@ The Patient Health Vault binary finalizer is included in `057_patient_medical_en
 
 Precise consultation location encryption is not yet a live mobile-app write path. The current apps still use the existing location logging call and do not submit `consultation_location`, `consultation_location_state` or `audio_call_location_state` encrypted scopes. The SQL finalizers remain available for controlled migration work, but the normal app-facing authorization branches are intentionally disabled until both mobile writers are updated and verified together. Do not describe live location writes as encrypted or enable enforcement for those fields before that work is complete.
 
+For a database that already received the Doctor runtime hotfix `067`, apply the additive `069_doctor_medical_location_authorizer_gate.sql` before treating these app-facing location scopes as disabled. The migration updates only the Doctor authorization function. It does not encrypt or delete existing GPS history.
+
 The Doctor Health Vault mirror is not proof that the Patient project's source envelope still exists. The Doctor migration report labels its mirror rows with `requires_patient_signoff`. Operators must independently run the Patient project's `058_patient_medical_encryption_migration_status.sql` and verify the Patient-side counts before declaring Health Vault migration complete.
 
 Meta Astryx is a design reference, not a direct React component dependency. Its documented React/StyleX components are adapted into Rust/Dioxus components and CSS tokens.
