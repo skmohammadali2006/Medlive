@@ -109,6 +109,7 @@ async function checkKms(project: DataProject, arn: string, region: string): Prom
 
 const requirements: Record<Project, {
   tables: string[];
+  columns: Array<[string, string]>;
   functions: string[];
   privileges: Array<[string, string]>;
   columnPrivileges: Array<[string, string, string]>;
@@ -122,6 +123,7 @@ const requirements: Record<Project, {
       "public.patient_health_records",
       "public.carecore_ai_logs",
     ],
+    columns: [],
     functions: [
       "public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text)",
       "public.medlive_finalize_medical_encryption(text,uuid,uuid)",
@@ -178,6 +180,10 @@ const requirements: Record<Project, {
       "public.consultation_transcript_summaries",
       "public.consultation_location_logs",
       "public.audio_call_sessions",
+    ],
+    columns: [
+      ["patient_health_vault_index", "metadata_encrypted"],
+      ["patient_health_vault_index", "file_encrypted"],
     ],
     functions: [
       "public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,uuid,text)",
@@ -320,6 +326,7 @@ const requirements: Record<Project, {
       "public.admin_medical_access_audit",
       "public.admin_medical_decrypt_challenges",
     ],
+    columns: [],
     functions: [
       "public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid)",
     ],
@@ -368,10 +375,12 @@ async function checkDatabase(project: Project, connectionString: string): Promis
       createrole: boolean;
       bypassrls: boolean;
       canlogin: boolean;
+      has_role_membership: boolean;
     }>(
       "select current_user as role_name, r.rolsuper as superuser, " +
       "r.rolcreatedb as createdb, r.rolcreaterole as createrole, " +
-      "r.rolbypassrls as bypassrls, r.rolcanlogin as canlogin " +
+      "r.rolbypassrls as bypassrls, r.rolcanlogin as canlogin, " +
+      "exists (select 1 from pg_auth_members am where am.member = r.oid) as has_role_membership " +
       "from pg_roles r where r.rolname = current_user",
     );
     const role = roleResult.rows[0];
@@ -382,7 +391,8 @@ async function checkDatabase(project: Project, connectionString: string): Promis
       role.createdb ||
       role.createrole ||
       role.bypassrls ||
-      !role.canlogin
+      !role.canlogin ||
+      role.has_role_membership
     ) {
       throw new CheckFailure(project + "_database_role_not_restricted");
     }
@@ -394,6 +404,16 @@ async function checkDatabase(project: Project, connectionString: string): Promis
     );
     if (tables.rows.length !== expected.tables.length || tables.rows.some((r) => !r.present)) {
       throw new CheckFailure(project + "_database_tables_missing_apply_required_migrations");
+    }
+    for (const [table, column] of expected.columns) {
+      const columnResult = await pool.query<{ present: boolean }>(
+        "select exists (select 1 from information_schema.columns " +
+        "where table_schema = 'public' and table_name = $1 and column_name = $2) as present",
+        [table, column],
+      );
+      if (columnResult.rows[0]?.present !== true) {
+        throw new CheckFailure(project + "_database_required_columns_missing_apply_prerequisite_migration");
+      }
     }
 
     const functions = await pool.query<{ present: boolean; executable: boolean }>(
