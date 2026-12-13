@@ -377,6 +377,8 @@ grant execute on function public.medlive_authorize_medical_access(uuid,text,text
 
 -- Persist CareCore interaction metadata without the prompt or model response.
 -- The broker calls this only after inserting and validating the wrapped DEK.
+-- The Patient Health Vault binary finalizer is part of this cutover migration.
+-- Do not make file_encrypted/storage_path depend on runtime hotfix 066.
 create or replace function public.medlive_finalize_medical_encryption(
   p_resource_type text,
   p_resource_id uuid,
@@ -488,28 +490,32 @@ begin
     return true;
   end if;
 
-  if not exists (
-    select 1 from public.medical_encryption_envelopes e
-    where e.resource_type = 'carecore_ai_log'
-      and e.resource_id = p_resource_id
-      and e.patient_id = p_patient_id
-      and e.ciphertext_b64 is not null
-      and e.storage_path is null
-      and e.content_type = 'application/json'
-      and e.is_current = true
-  ) then
-    return false;
+  if p_resource_type = 'carecore_ai_log' then
+    if not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'carecore_ai_log'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.ciphertext_b64 is not null
+        and e.storage_path is null
+        and e.content_type = 'application/json'
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
+
+    update public.carecore_ai_logs
+    set user_prompt = '[encrypted]',
+        ai_response = '[encrypted]',
+        content_encrypted = true,
+        metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('envelope_version', 1)
+    where id = p_resource_id
+      and patient_id = p_patient_id;
+
+    return found;
   end if;
 
-  update public.carecore_ai_logs
-  set user_prompt = '[encrypted]',
-      ai_response = '[encrypted]',
-      content_encrypted = true,
-      metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('envelope_version', 1)
-  where id = p_resource_id
-    and patient_id = p_patient_id;
-
-  return found;
+  return false;
 end;
 $medlive$;
 
