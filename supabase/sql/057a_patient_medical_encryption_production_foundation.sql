@@ -142,10 +142,17 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-  delete from public.medical_encryption_envelopes
-  where resource_type in ('patient_health_record','patient_health_vault_metadata')
-    and resource_id = old.id
-    and patient_id = old.patient_id;
+  if tg_table_name = 'patient_profiles' then
+    delete from public.medical_encryption_envelopes
+    where resource_type = 'patient_profile'
+      and resource_id = old.id
+      and patient_id = old.id;
+  elsif tg_table_name = 'patient_health_records' then
+    delete from public.medical_encryption_envelopes
+    where resource_type in ('patient_health_record','patient_health_vault_metadata')
+      and resource_id = old.id
+      and patient_id = old.patient_id;
+  end if;
   return old;
 end;
 $$;
@@ -156,11 +163,20 @@ create trigger patient_health_record_envelope_cleanup
   before delete on public.patient_health_records
   for each row execute function public.delete_patient_health_record_envelope();
 
+drop trigger if exists patient_profile_envelope_cleanup on public.patient_profiles;
+create trigger patient_profile_envelope_cleanup
+  before delete on public.patient_profiles
+  for each row execute function public.delete_patient_health_record_envelope();
+
 
 alter table public.medical_encryption_envelopes enable row level security;
 
 revoke all on public.medical_encryption_envelopes from public, anon, authenticated, service_role;
 
+grant select (
+  resource_type, resource_id, patient_id, algorithm, envelope_version,
+  storage_path, ciphertext_sha256, content_type, is_current
+) on public.medical_encryption_envelopes to service_role;
 grant select, insert on public.medical_encryption_envelopes to medlive_key_broker;
 
 grant update (is_current) on public.medical_encryption_envelopes to medlive_key_broker;
@@ -468,6 +484,18 @@ begin
   end if;
 
   if p_resource_type = 'patient_health_vault_metadata' then
+    if not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_health_vault_metadata'
+        and e.resource_id = p_resource_id
+        and e.patient_id = p_patient_id
+        and e.ciphertext_b64 is not null
+        and e.storage_path is null
+        and e.content_type = 'application/json'
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
     update public.patient_health_records
     set record_type = 'other',
         title = '[encrypted]',
@@ -480,6 +508,18 @@ begin
   end if;
 
   if p_resource_type = 'patient_profile' then
+    if not exists (
+      select 1 from public.medical_encryption_envelopes e
+      where e.resource_type = 'patient_profile'
+        and e.resource_id = p_patient_id
+        and e.patient_id = p_patient_id
+        and e.ciphertext_b64 is not null
+        and e.storage_path is null
+        and e.content_type = 'application/json'
+        and e.is_current = true
+    ) then
+      return false;
+    end if;
     -- Create or redact the profile in the same transaction as envelope
     -- registration. Language and account timestamps remain operational metadata.
     insert into public.patient_profiles (
@@ -495,6 +535,19 @@ begin
           locality = null,
           profile_encrypted = true;
     return true;
+  end if;
+
+  if not exists (
+    select 1 from public.medical_encryption_envelopes e
+    where e.resource_type = 'carecore_ai_log'
+      and e.resource_id = p_resource_id
+      and e.patient_id = p_patient_id
+      and e.ciphertext_b64 is not null
+      and e.storage_path is null
+      and e.content_type = 'application/json'
+      and e.is_current = true
+  ) then
+    return false;
   end if;
 
   update public.carecore_ai_logs
