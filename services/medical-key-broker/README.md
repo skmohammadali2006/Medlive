@@ -16,24 +16,37 @@ The KMS keys are separate for Patient and Doctor projects. Keep staging and prod
 
 ## Database role provisioning
 
-For validation, apply these migrations only to temporary Supabase development branches. Do not apply them to the live projects at this stage.
+### Production preparation already applied
 
-1. Ensure `supabase/sql/047_patient_vault_mirror.sql` has been applied to the Doctor project. It creates the metadata mirror used by active-consultation authorisation. It is safe to rerun because the migration uses idempotent table and column creation.
-2. Ensure `supabase/sql/048_live_location_call_logging.sql` has been applied to the Doctor project. The Doctor encryption migration adds legacy markers to its location tables and requires this schema.
-3. Apply `supabase/sql/057_patient_medical_encryption_foundation.sql` to the Patient project.
-4. Apply `supabase/sql/057_doctor_medical_encryption_foundation.sql` to the Doctor project.
-5. Apply `supabase/admin-sql/006_admin_medical_break_glass.sql` to the Admin Control Plane project.
-6. After the foundation migrations, apply `supabase/sql/058_patient_medical_encryption_migration_status.sql` to the Patient project and `supabase/sql/058_doctor_medical_encryption_migration_status.sql` to the Doctor project.
+The production projects have been prepared without breaking the currently deployed Patient, Doctor, or Admin applications.
 
-After both status migrations, run this read-only aggregate check in each project:
+1. Doctor prerequisite `supabase/sql/047_patient_vault_mirror.sql` is applied. The vault mirror has both `metadata_encrypted` and `file_encrypted` markers. The prerequisite Doctor live-location schema migration `048_live_location_call_logging.sql` is also present.
+2. Patient production preparation `supabase/sql/057a_patient_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_patient_medical_encryption_migration_status.sql` are applied.
+3. Doctor production preparation `supabase/sql/057a_doctor_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_doctor_medical_encryption_migration_status.sql` are applied.
+4. Admin production preparation `supabase/admin-sql/006a_admin_medical_break_glass_production_foundation.sql` is applied.
+
+Each project now has a restricted `medlive_key_broker` role with `NOLOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, and `NOBYPASSRLS`. Do not enable login or set database passwords until the AWS broker is deployed and its connections are ready.
+
+The production-preparation migrations add envelope tables, verification results, append-only data-access audit tables, scoped authorization/finalization functions, and the Admin time-limited medical access grant/challenge tables. They preserve existing authenticated application grants. The Admin permission assignment for `records.view_restricted` is intentionally not switched to two-person approval yet.
+
+### Deferred application cutover migrations
+
+The full migrations `057_patient_medical_encryption_foundation.sql`, `057_doctor_medical_encryption_foundation.sql`, and `006_admin_medical_break_glass.sql` contain the final application permission changes. Do not apply these full cutover files until the compatible Patient/Doctor apps, Edge Functions, and Admin API are deployed and tested. Applying them early would remove existing plaintext write paths before the encrypted broker paths are live.
+
+No legacy medical content or R2 object has been rewritten by the production-preparation migrations. The encrypted flags remain false. This is deliberate: a ciphertext cutover requires the AWS KMS keys, broker endpoint, R2 encryption/decryption code, app rollout, backup/restore validation, and a record-by-record cryptographic verification first.
+
+### Read-only migration inventory
+
+Run this check in Patient and Doctor after the status migrations:
 
 ```sql
 select * from public.medlive_medical_encryption_migration_status()
 order by resource_type;
 ```
 
-It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records, credentials, signatures, consultation GPS logs, request-level live coordinates, and audio-call start coordinates. New Doctor signature uploads now use encrypted `doctor_signature` envelopes; historic signature images remain in the legacy count until they are migrated or safely cleared. Precise location rows remain counted as legacy until the historic location migration is complete. Metadata-only location timeline events are excluded from the precise-GPS inventory. When `pg_cron` is enabled in the Doctor project, the staged migration schedules an every-five-minute cleanup job for expired match points; dispatch also purges expired points and removes a point immediately after a successful match.
-These are inventory counts, not proof that each encrypted object can be decrypted. A production migration must additionally fetch each ciphertext, verify its SHA-256 digest, decrypt it with the wrapped DEK, validate the original file or JSON payload, and record the verification result before any legacy plaintext is removed.
+It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records, credentials, signatures, consultation GPS logs, request-level live coordinates, and audio-call start coordinates. Historical precise location rows and duplicated patient demographics remain in the legacy count until their encrypted migration is complete.
+
+These are inventory counts, not proof that an encrypted object can be decrypted. A production migration must additionally fetch each ciphertext, verify its SHA-256 digest, decrypt it with the wrapped DEK, validate the original file or JSON payload, and record the verification result before any legacy plaintext is removed.
 
 ### Record-by-record verifier
 
