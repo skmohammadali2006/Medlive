@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: medical-key-broker-${{ github.ref }}-${{ github.sha }}
@@ -40,7 +40,31 @@ jobs:
 
       - name: Install broker dependencies
         working-directory: services/medical-key-broker
-        run: npm install --no-audit --no-fund
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Commit generated broker lockfile to the same-repository PR branch
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
+        run: |
+          if [ ! -f services/medical-key-broker/package-lock.json ]; then
+            echo "npm did not produce a broker lockfile" >&2
+            exit 1
+          fi
+          if git diff --quiet -- services/medical-key-broker/package-lock.json; then
+            echo "Broker lockfile is already committed"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add services/medical-key-broker/package-lock.json
+          git commit -m "chore(medical-key-broker): commit generated npm lockfile"
+          git push origin "HEAD:${BRANCH_NAME}"
 
       - name: Upload generated npm lockfile for review
         if: always()
