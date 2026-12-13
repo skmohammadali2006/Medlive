@@ -634,6 +634,10 @@ The command locks the exact source row and consultation, verifies the patient re
 
 ### Legacy Doctor GPS and location migration
 
+> **Client-path limitation:** the current mobile apps do not submit `consultation_location`, `consultation_location_state` or `audio_call_location_state` envelopes. The Doctor app still uses the legacy location-log path, which writes coordinates directly. The commands in this section are migration tools for existing records, not proof that ongoing live location writes are encrypted. Keep the broker authorization scopes disabled until both app writers encrypt and register each location payload before any database write, with regression tests confirming that no plaintext coordinates reach the database.
+
+### Legacy Doctor GPS and location migration
+
 The location migrator converts precise coordinates and location context from three source tables into inline JSON envelopes: `consultation_location` for history log rows, `consultation_location_state` for consultation request snapshots (including old locality/display-name duplicates), and `audio_call_location_state` for call-start snapshots.
 
 It locks each source row, encrypts the exact payload with a fresh data key and resource-bound AAD, inserts the envelope, and invokes the SQL finalizer in the same transaction. The finalizer clears the source coordinates and locality only after the matching envelope exists. The consultation display name is normalised to the generic value `Patient`. The migrator does not write to the short-lived matching table and does not change current matching behavior.
