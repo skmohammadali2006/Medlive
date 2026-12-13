@@ -12,21 +12,26 @@ begin
 end;
 $$;
 
+
 -- Supabase SQL sessions cannot alter global role attributes.
 -- The role is created above with the required restricted attributes.
 
+grant usage on schema public to medlive_key_broker;
 
+
+-- Once profile_encrypted is true, identity and contact fields are represented
+-- only by the encrypted Patient profile envelope.
+alter table public.patient_profiles
+  add column if not exists profile_encrypted boolean not null default false;
 
 
 alter table public.patient_health_records
   add column if not exists metadata_encrypted boolean not null default false,
   add column if not exists file_encrypted boolean not null default false;
 
+
 alter table public.carecore_ai_logs
   add column if not exists content_encrypted boolean not null default false;
-
--- Patient records are read through the owner-scoped API and created/deleted by
--- the authenticated R2 service. Direct client writes must not bypass envelopes.
 
 
 -- The restricted broker can migrate legacy file and metadata objects, but only
@@ -35,44 +40,62 @@ grant select (
   id, patient_id, record_type, title, storage_path, mime_type, recorded_on,
   created_at, metadata_encrypted, file_encrypted
 ) on public.patient_health_records to medlive_key_broker;
+
 grant update (storage_path, metadata_encrypted, file_encrypted)
   on public.patient_health_records to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_patient_health_records_select on public.patient_health_records;
+
 create policy medlive_key_broker_patient_health_records_select
   on public.patient_health_records for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_patient_health_records_update on public.patient_health_records;
+
 create policy medlive_key_broker_patient_health_records_update
   on public.patient_health_records for update to medlive_key_broker
   using (true) with check (true);
+
 
 -- Only the original profile fields needed by the migration are visible to the
 -- broker. It cannot read account credentials, consent evidence or auth metadata.
 grant select (id, full_name, phone, date_of_birth, locality, profile_encrypted)
   on public.patient_profiles to medlive_key_broker;
+
 grant update (profile_encrypted) on public.patient_profiles to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_patient_profile_select on public.patient_profiles;
+
 create policy medlive_key_broker_patient_profile_select
   on public.patient_profiles for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_patient_profile_update on public.patient_profiles;
+
 create policy medlive_key_broker_patient_profile_update
   on public.patient_profiles for update to medlive_key_broker
   using (true) with check (true);
+
 
 -- CareCore rows expose only the original prompt/response and the migration
 -- completion marker. The broker cannot read other Patient account tables.
 grant select (id, patient_id, user_prompt, ai_response, content_encrypted)
   on public.carecore_ai_logs to medlive_key_broker;
+
 grant update (content_encrypted) on public.carecore_ai_logs to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_carecore_select on public.carecore_ai_logs;
+
 create policy medlive_key_broker_carecore_select
   on public.carecore_ai_logs for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_carecore_update on public.carecore_ai_logs;
+
 create policy medlive_key_broker_carecore_update
   on public.carecore_ai_logs for update to medlive_key_broker
   using (true) with check (true);
+
 
 create table if not exists public.medical_encryption_envelopes (
   id uuid primary key default gen_random_uuid(),
@@ -102,11 +125,14 @@ create table if not exists public.medical_encryption_envelopes (
   )
 );
 
+
 create unique index if not exists medical_encryption_envelopes_current_uidx
   on public.medical_encryption_envelopes(resource_type, resource_id)
   where is_current;
+
 create index if not exists medical_encryption_envelopes_patient_idx
   on public.medical_encryption_envelopes(patient_id, created_at desc);
+
 
 -- Remove orphaned key envelopes when a patient deletes their Health Vault item.
 create or replace function public.delete_patient_health_record_envelope()
@@ -123,28 +149,41 @@ begin
   return old;
 end;
 $$;
+
 drop trigger if exists patient_health_record_envelope_cleanup on public.patient_health_records;
+
 create trigger patient_health_record_envelope_cleanup
   before delete on public.patient_health_records
   for each row execute function public.delete_patient_health_record_envelope();
 
+
 alter table public.medical_encryption_envelopes enable row level security;
+
 revoke all on public.medical_encryption_envelopes from public, anon, authenticated, service_role;
+
 grant select, insert on public.medical_encryption_envelopes to medlive_key_broker;
+
 grant update (is_current) on public.medical_encryption_envelopes to medlive_key_broker;
 
+
 drop policy if exists medlive_key_broker_envelopes_select on public.medical_encryption_envelopes;
+
 create policy medlive_key_broker_envelopes_select
   on public.medical_encryption_envelopes for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_envelopes_insert on public.medical_encryption_envelopes;
+
 create policy medlive_key_broker_envelopes_insert
   on public.medical_encryption_envelopes for insert to medlive_key_broker
   with check (created_by is not null and patient_id is not null);
+
 drop policy if exists medlive_key_broker_envelopes_update on public.medical_encryption_envelopes;
+
 create policy medlive_key_broker_envelopes_update
   on public.medical_encryption_envelopes for update to medlive_key_broker
   using (true) with check (true);
+
 
 
 -- Record-by-record cryptographic migration verification. Results contain no
@@ -177,22 +216,31 @@ create table if not exists public.medical_encryption_verification_results (
   )
 );
 
+
 create index if not exists medical_encryption_verification_resource_idx
   on public.medical_encryption_verification_results(resource_type, resource_id, verified_at desc);
+
 
 create index if not exists medical_encryption_verification_status_idx
   on public.medical_encryption_verification_results(verification_status, verified_at desc);
 
+
 alter table public.medical_encryption_verification_results enable row level security;
+
 revoke all on public.medical_encryption_verification_results from public, anon, authenticated, service_role;
+
 grant select, insert on public.medical_encryption_verification_results to medlive_key_broker;
 
+
 drop policy if exists medlive_key_broker_verification_select on public.medical_encryption_verification_results;
+
 create policy medlive_key_broker_verification_select
   on public.medical_encryption_verification_results for select to medlive_key_broker
   using (true);
 
+
 drop policy if exists medlive_key_broker_verification_insert on public.medical_encryption_verification_results;
+
 create policy medlive_key_broker_verification_insert
   on public.medical_encryption_verification_results for insert to medlive_key_broker
   with check (
@@ -200,6 +248,7 @@ create policy medlive_key_broker_verification_insert
     and patient_id is not null
     and (ciphertext_sha256 is null or char_length(ciphertext_sha256) = 64)
   );
+
 
 create or replace function public.prevent_medical_verification_mutation()
 returns trigger
@@ -211,10 +260,13 @@ begin
 end;
 $$;
 
+
 drop trigger if exists medical_encryption_verification_immutable on public.medical_encryption_verification_results;
+
 create trigger medical_encryption_verification_immutable
   before update or delete on public.medical_encryption_verification_results
   for each row execute function public.prevent_medical_verification_mutation();
+
 
 create table if not exists public.medical_data_access_audit (
   id uuid primary key default gen_random_uuid(),
@@ -234,19 +286,27 @@ create table if not exists public.medical_data_access_audit (
   created_at timestamptz not null default now()
 );
 
+
 create index if not exists medical_data_access_audit_created_idx
   on public.medical_data_access_audit(created_at desc);
+
 create index if not exists medical_data_access_audit_resource_idx
   on public.medical_data_access_audit(resource_type, resource_id, created_at desc);
 
+
 alter table public.medical_data_access_audit enable row level security;
+
 revoke all on public.medical_data_access_audit from public, anon, authenticated, service_role;
+
 grant insert on public.medical_data_access_audit to medlive_key_broker;
 
+
 drop policy if exists medlive_key_broker_audit_insert on public.medical_data_access_audit;
+
 create policy medlive_key_broker_audit_insert
   on public.medical_data_access_audit for insert to medlive_key_broker
   with check (true);
+
 
 create or replace function public.prevent_medical_data_audit_mutation()
 returns trigger
@@ -258,10 +318,13 @@ begin
 end;
 $$;
 
+
 drop trigger if exists medical_data_access_audit_immutable on public.medical_data_access_audit;
+
 create trigger medical_data_access_audit_immutable
   before update or delete on public.medical_data_access_audit
   for each row execute function public.prevent_medical_data_audit_mutation();
+
 
 -- Broker authorization is deliberately patient-owner-only in this project.
 -- Cross-project doctor access is authorised by the Doctor project's own
@@ -339,8 +402,11 @@ begin
 end;
 $$;
 
+
 revoke all on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) from public, anon, authenticated;
+
 grant execute on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,text) to medlive_key_broker;
+
 
 -- Persist CareCore interaction metadata without the prompt or model response.
 -- The broker calls this only after inserting and validating the wrapped DEK.
@@ -443,8 +509,11 @@ begin
 end;
 $medlive$;
 
+
 revoke all on function public.medlive_finalize_medical_encryption(text,uuid,uuid) from public, anon, authenticated;
+
 grant execute on function public.medlive_finalize_medical_encryption(text,uuid,uuid) to medlive_key_broker;
+
 
 
 -- Remove a CareCore envelope if the owning history row is deleted. Keep audit history.
@@ -463,11 +532,15 @@ begin
 end;
 $cleanup$;
 
+
 revoke all on function public.delete_patient_carecore_envelope() from public, anon, authenticated;
 
+
 drop trigger if exists patient_carecore_envelope_cleanup on public.carecore_ai_logs;
+
 create trigger patient_carecore_envelope_cleanup
   before delete on public.carecore_ai_logs
   for each row execute function public.delete_patient_carecore_envelope();
+
 
 notify pgrst, 'reload schema';
