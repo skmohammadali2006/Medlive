@@ -211,7 +211,7 @@ This variable is an emergency transition control, not a permanent setting. Leave
 
 ### Profile deletion and signature-object retention
 
-Deleting a Patient or Doctor profile deletes its database envelope rows, including wrapped DEKs. Doctor profile deletion also removes the signature envelope, so the R2 signature object becomes ciphertext with no remaining database key envelope. PostgreSQL triggers cannot delete an R2 object. The object remains until a separately operated R2 orphan-retention worker removes it. This is intentional ciphertext-only retention, not recoverable retention. Do not describe it as immediate physical object deletion.
+Deleting a Patient or Doctor profile deletes its database envelope rows, including wrapped DEKs. Doctor profile deletion also removes the signature envelope, so the R2 signature object becomes ciphertext with no remaining database key envelope. PostgreSQL triggers cannot delete an R2 object. No immediate R2 object deletion is performed by this migration. The orphaned signature object is intentionally retained as ciphertext-only storage and must be removed under the separately managed R2 retention policy. Do not describe envelope deletion as immediate physical object deletion.
 
 ### 1. Create the two KMS keys
 
