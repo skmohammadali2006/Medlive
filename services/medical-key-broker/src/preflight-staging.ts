@@ -137,6 +137,7 @@ const requirements: Record<Project, {
       ["public.medical_data_access_audit", "INSERT"],
     ],
     columnPrivileges: [
+      ["public.medical_encryption_envelopes", "is_current", "UPDATE"],
       ["public.patient_health_records", "id", "SELECT"],
       ["public.patient_health_records", "patient_id", "SELECT"],
       ["public.patient_health_records", "record_type", "SELECT"],
@@ -198,6 +199,7 @@ const requirements: Record<Project, {
       ["public.medical_data_access_audit", "INSERT"],
     ],
     columnPrivileges: [
+      ["public.medical_encryption_envelopes", "is_current", "UPDATE"],
       ["public.doctor_profiles", "id", "SELECT"],
       ["public.doctor_profiles", "phone", "SELECT"],
       ["public.doctor_profiles", "registration_number", "SELECT"],
