@@ -229,24 +229,26 @@ Deno.serve(async (req: Request) => {
       String((clinicalNote as Record<string, unknown>)[field]).trim().length > 0));
     const clinicalNoteEncrypted = Boolean(clinicalNote && !clinicalNoteHasLegacyPlaintext);
 
+    let requiresLocalDecryption = false;
     if (clinicalNote && clinicalNoteEncrypted && !localDecryptRequested) {
       if (!serverSideDecryptionAllowed()) {
-        return reply(426, {
-          error: "This encrypted clinical note requires an app build with device-side decryption.",
-          requires_local_decryption: true,
-        });
-      }
-      try {
-        // Temporary compatibility only. Set an explicit UTC ISO-8601 deadline
-        // for a controlled rollout, then remove the secret to disable fallback.
-        clinicalNote = await decryptApprovedClinicalNote(
-          clinicalNote as Record<string, unknown>,
-          String(user.id),
-          consultationId,
-          accessToken,
-        );
-      } catch {
-        return reply(503, { error: "The approved clinical note is temporarily unavailable through the secure record service." });
+        // Preserve the consultation, prescriptions, chat and transcript for
+        // older clients. Never send an encrypted shell as if it were plaintext.
+        requiresLocalDecryption = true;
+        clinicalNote = null;
+      } else {
+        try {
+          // Temporary compatibility only. Set an explicit UTC ISO-8601 deadline
+          // for a controlled rollout, then remove the secret to disable fallback.
+          clinicalNote = await decryptApprovedClinicalNote(
+            clinicalNote as Record<string, unknown>,
+            String(user.id),
+            consultationId,
+            accessToken,
+          );
+        } catch {
+          return reply(503, { error: "The approved clinical note is temporarily unavailable through the secure record service." });
+        }
       }
     }
     const prescriptions = rxRes && rxRes.ok ? await rxRes.json() : [];
@@ -270,6 +272,7 @@ Deno.serve(async (req: Request) => {
       doctor: Array.isArray(docRows) ? (docRows[0] ?? null) : null,
       clinical_note: clinicalNote,
       clinical_note_encrypted: clinicalNoteEncrypted,
+      requires_local_decryption: requiresLocalDecryption,
       prescriptions: patientSafePrescriptions,
       messages: Array.isArray(messages) ? messages : [],
       transcript_segments: Array.isArray(transcriptSegments) ? transcriptSegments : [],
