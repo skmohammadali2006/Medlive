@@ -622,7 +622,10 @@ begin
         and array_length(string_to_array(p.pdf_storage_path, '/'), 1) = 3
         and split_part(p.pdf_storage_path, '/', 1) = 'prescriptions'
         and split_part(p.pdf_storage_path, '/', 2) = p.id::text
-        and split_part(p.pdf_storage_path, '/', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}[.]pdf
+        and split_part(p.pdf_storage_path, '/', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}[.]pdf$'
+    );
+  elsif p_resource_type = 'consultation_message' then
+    return exists (
       select 1 from public.consultation_messages m
       where m.id = p_resource_id
         and m.consultation_id = p_consultation_id
