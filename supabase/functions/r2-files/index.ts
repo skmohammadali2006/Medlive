@@ -1878,7 +1878,9 @@ Deno.serve(async (req: Request) => {
         }
       } else if (kind === "prescription") {
         const rows = await doctorRows("prescriptions", {
-          id: `eq.${id}`, select: "id,consultation_id,patient_id,doctor_id,status,pdf_storage_path,pdf_encrypted", limit: "1",
+          id: `eq.${id}`,
+          select: "id,consultation_id,patient_id,doctor_id,status,pdf_storage_path,pdf_encrypted,pdf_sha256",
+          limit: "1",
         });
         const prescription = rows?.[0];
         if (!prescription || prescription.status !== "signed") return response(404, { error: "Issued prescription not found." });
@@ -1887,8 +1889,33 @@ Deno.serve(async (req: Request) => {
         if (!isPatient && !isDoctor) return response(403, { error: "You are not allowed to open this prescription." });
         key = prescription.pdf_storage_path ?? "";
         fileEncrypted = prescription.pdf_encrypted === true;
-        if (fileEncrypted && !/^prescriptions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.pdf$/i.test(key)) {
-          return response(409, { error: "The encrypted prescription PDF path does not match its resource." });
+        if (fileEncrypted) {
+          const pdfSha256 = typeof prescription.pdf_sha256 === "string" ? prescription.pdf_sha256 : "";
+          if (
+            !key.startsWith(`prescriptions/${id}/`) ||
+            !/^prescriptions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.pdf$/i.test(key) ||
+            !/^[a-f0-9]{64}$/i.test(pdfSha256)
+          ) {
+            return response(409, { error: "The encrypted prescription PDF pointer or checksum is invalid." });
+          }
+          const envelopeRows = await doctorRows("medical_encryption_envelopes", {
+            resource_type: "eq.prescription_pdf",
+            resource_id: `eq.${id}`,
+            patient_id: `eq.${prescription.patient_id}`,
+            doctor_id: `eq.${prescription.doctor_id}`,
+            consultation_id: `eq.${prescription.consultation_id}`,
+            storage_path: `eq.${key}`,
+            is_current: "eq.true",
+            select: "ciphertext_sha256",
+            limit: "1",
+          });
+          const envelopeSha256 = envelopeRows?.[0]?.ciphertext_sha256;
+          if (
+            typeof envelopeSha256 !== "string" ||
+            envelopeSha256.toLowerCase() !== pdfSha256.toLowerCase()
+          ) {
+            return response(409, { error: "The signed prescription checksum does not match its current encryption envelope." });
+          }
         }
         prescriptionPatientId = String(prescription.patient_id);
         prescriptionConsultationId = String(prescription.consultation_id);
