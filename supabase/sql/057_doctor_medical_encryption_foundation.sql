@@ -626,9 +626,6 @@ begin
     );
   elsif p_resource_type = 'consultation_message' then
     return exists (
-    );
-  elsif p_resource_type = 'consultation_message' then
-    return exists (
       select 1 from public.consultation_messages m
       where m.id = p_resource_id
         and m.consultation_id = p_consultation_id
