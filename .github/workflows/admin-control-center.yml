@@ -134,6 +134,44 @@ jobs:
       - name: Build Admin Web production bundle
         run: pnpm --filter @medlive/admin-web build
 
+  commit-generated-pnpm-lockfile:
+    name: Commit generated pnpm lockfile for this PR
+    needs: verify
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'security/envelope-encryption-foundation-2026-12-12'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+      - name: Confirm branch has not moved since verification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Download generated pnpm lockfile
+        uses: actions/download-artifact@v4
+        with:
+          name: medlive-admin-pnpm-lockfile
+          path: ${{ runner.temp }}/generated-lock
+      - name: Commit lockfile if missing or changed
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          test -s "${{ runner.temp }}/generated-lock/pnpm-lock.yaml"
+          cp "${{ runner.temp }}/generated-lock/pnpm-lock.yaml" pnpm-lock.yaml
+          git add pnpm-lock.yaml
+          if git diff --cached --quiet; then
+            echo "pnpm-lock.yaml already matches the generated lockfile."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build: add generated pnpm workspace lockfile"
+          git push origin "HEAD:$HEAD_REF"
+
   build-worker:
     name: Build Admin API Worker bundle
     needs: verify
