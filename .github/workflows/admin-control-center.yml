@@ -37,6 +37,12 @@ on:
       - main
     paths:
       - "supabase/functions/my-consultations/**"
+      - "supabase/functions/request-consultation/**"
+      - "supabase/functions/consultation-chat/**"
+      - "supabase/functions/consultation-transcript/**"
+      - "supabase/functions/consultation-attachment/**"
+      - "supabase/functions/carecore-ai-log/**"
+      - "supabase/functions/r2-files/**"
       - "pnpm-workspace.yaml"
       - "packages/admin-shared/**"
       - "services/medlive-admin-api/**"
