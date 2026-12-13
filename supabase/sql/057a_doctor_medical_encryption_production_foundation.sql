@@ -707,7 +707,23 @@ begin
             and array_length(string_to_array(p.pdf_storage_path, '/'), 1) = 3
             and split_part(p.pdf_storage_path, '/', 1) = 'prescriptions'
             and split_part(p.pdf_storage_path, '/', 2) = p.id::text
-            and split_part(p.pdf_storage_path, '/', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}[.]pdf
+            and split_part(p.pdf_storage_path, '/', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}[.]pdf$'
+            and p.pdf_sha256 ~* '^[a-f0-9]{64}$'
+            and exists (
+              select 1 from public.medical_encryption_envelopes e
+              where e.resource_type = 'prescription_pdf'
+                and e.resource_id = p.id
+                and e.patient_id = p.patient_id
+                and e.doctor_id = p.doctor_id
+                and e.consultation_id = p.consultation_id
+                and e.storage_path = p.pdf_storage_path
+                and e.ciphertext_sha256 = p.pdf_sha256
+                and e.content_type = 'application/pdf'
+                and e.is_current = true
+            )
+          )
+        )
+    );
   elsif p_resource_type = 'consultation_message' then
     return exists (
       select 1 from public.consultation_messages m
@@ -784,140 +800,6 @@ begin
           and s.doctor_id = p_actor_id
           and (p_operation = 'encrypt' or s.location_encrypted = true)
       );
-  elsif p_resource_type = 'transcript_summary' then
-    return p_resource_id = p_consultation_id
-      and (p_operation = 'decrypt' or p_actor_role = 'doctor')
-      and exists (
-        select 1 from public.consultation_transcript_summaries s
-        where s.consultation_id = p_consultation_id
-      );
-  end if;
-
-  return false;
-end;
-$$;
-
-
-revoke all on function public.medlive_authorize_medical_access
-            and p.pdf_sha256 ~* '^[a-f0-9]{64}
-  elsif p_resource_type = 'consultation_message' then
-    return exists (
-      select 1 from public.consultation_messages m
-      where m.id = p_resource_id
-        and m.consultation_id = p_consultation_id
-        and (p_operation = 'decrypt' or m.sender_id = p_actor_id)
-    );
-  elsif p_resource_type = 'consultation_attachment' then
-    if p_operation = 'encrypt' then
-      -- The attachment object is encrypted before its metadata row is created.
-      -- The consultation owner/doctor membership was checked above.
-      return v_consultation.status = 'in_progress';
-    end if;
-    return exists (
-      select 1 from public.consultation_messages m
-      where m.id = p_resource_id
-        and m.consultation_id = p_consultation_id
-        and m.attachment_encrypted = true
-        and m.storage_path = 'consultations/' || p_consultation_id::text ||
-          '/attachments/' || m.id::text || '/encrypted.bin'
-        and m.message_type in ('image','document')
-    );
-  elsif p_resource_type = 'transcript_segment' then
-    return exists (
-      select 1 from public.consultation_transcript_segments t
-      where t.id = p_resource_id
-        and t.consultation_id = p_consultation_id
-        and (
-          p_operation = 'decrypt'
-          or (
-            t.audio_call_session_id is not null
-            and exists (
-              select 1 from public.audio_call_sessions s
-              where s.id = t.audio_call_session_id
-                and s.consultation_id = p_consultation_id
-                and s.patient_id = p_patient_id
-                and s.doctor_id = v_consultation.doctor_id
-                and s.status = 'connected'
-                and s.started_at is not null
-                and s.ended_at is null
-            )
-          )
-        )
-    );
-  elsif p_resource_type = 'transcript_summary' then
-    return p_resource_id = p_consultation_id
-      and (p_operation = 'decrypt' or p_actor_role = 'doctor')
-      and exists (
-        select 1 from public.consultation_transcript_summaries s
-        where s.consultation_id = p_consultation_id
-      );
-  end if;
-
-  return false;
-end;
-$$;
-
-
-revoke all on function public.medlive_authorize_medical_access
-            and exists (
-              select 1 from public.medical_encryption_envelopes e
-              where e.resource_type = 'prescription_pdf'
-                and e.resource_id = p.id
-                and e.patient_id = p.patient_id
-                and e.doctor_id = p.doctor_id
-                and e.consultation_id = p.consultation_id
-                and e.storage_path = p.pdf_storage_path
-                and e.ciphertext_sha256 = p.pdf_sha256
-                and e.content_type = 'application/pdf'
-                and e.is_current = true
-            )
-          )
-        )
-    );
-  elsif p_resource_type = 'consultation_message' then
-    return exists (
-      select 1 from public.consultation_messages m
-      where m.id = p_resource_id
-        and m.consultation_id = p_consultation_id
-        and (p_operation = 'decrypt' or m.sender_id = p_actor_id)
-    );
-  elsif p_resource_type = 'consultation_attachment' then
-    if p_operation = 'encrypt' then
-      -- The attachment object is encrypted before its metadata row is created.
-      -- The consultation owner/doctor membership was checked above.
-      return v_consultation.status = 'in_progress';
-    end if;
-    return exists (
-      select 1 from public.consultation_messages m
-      where m.id = p_resource_id
-        and m.consultation_id = p_consultation_id
-        and m.attachment_encrypted = true
-        and m.storage_path = 'consultations/' || p_consultation_id::text ||
-          '/attachments/' || m.id::text || '/encrypted.bin'
-        and m.message_type in ('image','document')
-    );
-  elsif p_resource_type = 'transcript_segment' then
-    return exists (
-      select 1 from public.consultation_transcript_segments t
-      where t.id = p_resource_id
-        and t.consultation_id = p_consultation_id
-        and (
-          p_operation = 'decrypt'
-          or (
-            t.audio_call_session_id is not null
-            and exists (
-              select 1 from public.audio_call_sessions s
-              where s.id = t.audio_call_session_id
-                and s.consultation_id = p_consultation_id
-                and s.patient_id = p_patient_id
-                and s.doctor_id = v_consultation.doctor_id
-                and s.status = 'connected'
-                and s.started_at is not null
-                and s.ended_at is null
-            )
-          )
-        )
-    );
   elsif p_resource_type = 'transcript_summary' then
     return p_resource_id = p_consultation_id
       and (p_operation = 'decrypt' or p_actor_role = 'doctor')
@@ -1474,9 +1356,8 @@ begin
       where resource_id = v_resource_id
         and resource_type in ('doctor_credential_metadata','doctor_credential_file');
     elsif tg_table_name = 'doctor_profiles' then
-      -- Deleting a Doctor profile removes wrapped DEKs for its profile and
-      -- signature. The remaining R2 object is ciphertext-only until the
-      -- separate retention worker removes orphaned objects.
+      -- Remove wrapped DEKs for the profile and signature. The R2 signature
+      -- object remains ciphertext-only until a separate retention worker.
       delete from public.medical_encryption_envelopes
       where resource_id = v_resource_id
         and resource_type in ('doctor_profile','doctor_signature')
