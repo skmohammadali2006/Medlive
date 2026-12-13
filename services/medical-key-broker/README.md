@@ -314,10 +314,13 @@ The current production Worker configuration points to the production bucket `med
 
 The repository now has a separate Wrangler environment named `staging` and a separate Worker name, `medlive-admin-api-staging`. The staging environment uses `medlive-private-files-staging` and does not inherit the production Supabase URLs or production R2 bucket. Before deploying it, fill the commented staging-only values in `services/medlive-admin-api/wrangler.toml`: the staging Cloudflare Access application AUD, the exact staging Admin origin, and the Patient, Doctor and Admin staging Supabase branch URLs.
 
-Create an R2 S3 token with **Object Read Only** permission scoped only to `medlive-private-files-staging`. Then add the staging Worker secrets. Each command prompts for the value, so do not put credentials in command arguments:
+Create an R2 S3 token with **Object Read Only** permission scoped only to `medlive-private-files-staging`. Once the staging branch URLs, Access AUD and exact Admin origin are filled in `wrangler.toml`, create the isolated staging Worker. Do not route public traffic to it until the secrets below are configured. Each `secret put` command prompts for the value and immediately deploys an updated Worker version, so do not put credentials in command arguments:
 
 ```bash
 cd services/medlive-admin-api
+
+# Create the separate staging Worker. Never omit --env here.
+wrangler deploy --env staging
 
 wrangler secret put R2_ACCESS_KEY_ID --env staging
 wrangler secret put R2_SECRET_ACCESS_KEY --env staging
@@ -332,8 +335,6 @@ wrangler secret put CF_ACCESS_IDENTITY_EMAIL_SECRET --env staging
 wrangler secret put ADMIN_IDENTITY_EMAIL_SECRET --env staging
 wrangler secret put CF_ACCESS_IDENTITY_SUB_SECRET --env staging
 
-# Deploy only the staging Worker, never the default production environment.
-wrangler deploy --env staging
 ```
 
 Do not set the production R2 token as a staging secret. The staging Admin Worker needs R2 read-only access only. Do not give it R2 write or delete permission. Use a separate temporary staging-bucket Object Read & Write token for migration apply commands, and revoke that token after the staging migration rehearsal. Keep production Worker secrets and the production `medlive-private-files` bucket unchanged.
