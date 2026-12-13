@@ -121,12 +121,14 @@ Use the actual shared transaction-pooler host and port shown in each project's *
 
 After the Patient, Doctor and Admin migrations are applied to the approved **staging development branches**, and after each restricted database role has its own login password and connection string, run the staging preflight from a secured operator workstation. It checks that the two full KMS key ARNs are distinct and usable, reads the Secrets Manager JSON without printing it, verifies all three database connections use the restricted `medlive_key_broker` role with no inherited role memberships, and checks the required tables, functions, Patient Health Vault mirror marker columns, table grants and column-level grants. It does not write to Supabase or persist a data key. The temporary KMS GenerateDataKey/Decrypt calls are recorded by AWS CloudTrail.
 
-Use an AWS IAM Identity Center/SSO session or a short-lived role that has `kms:GenerateDataKey` and `kms:Decrypt` on the two staging keys plus `secretsmanager:GetSecretValue` on the staging database secret. Network access to the three staging Supabase poolers must also be available.
+Use an AWS IAM Identity Center/SSO session or a short-lived role that has `kms:GenerateDataKey` and `kms:Decrypt` on the two staging keys plus `secretsmanager:GetSecretValue` on the staging database secret. Network access to the three staging Supabase poolers must also be available. The operator session needs these preflight permissions only on the named staging resources. The Lambda execution role is created separately by SAM and must not use the operator's credentials.
 
 ```bash
+aws sso login --profile medlive-security
 cd services/medical-key-broker
 npm install
 
+export AWS_PROFILE=medlive-security
 export MEDLIVE_ENVIRONMENT=staging
 export AWS_REGION="<region containing the staging Secrets Manager secret and broker>"
 export MEDLIVE_DATABASE_SECRET_ARN="<full staging Secrets Manager secret ARN>"
@@ -156,7 +158,7 @@ aws sts get-caller-identity --profile medlive-security
 
 During `aws configure sso`, enter the Start URL and SSO Region provided by your AWS administrator, select the dedicated Medlive security account and the deployment permission set, and name the profile `medlive-security`. Do not paste your AWS console password, MFA code, SSO token or temporary credentials into a source file, SAM parameter, GitHub secret, Supabase setting or this repository. They stay in the local AWS CLI SSO cache. AWS's recommended SSO profile flow is documented at [Configuring IAM Identity Center authentication with the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html).
 
-The human deployment permission set must be able to create the staging KMS keys and alias, create/read the Secrets Manager secret, deploy the CloudFormation/SAM stack, create the Lambda execution role and its inline policy, create the Lambda and HTTP API, and create/read CloudWatch log groups. Restrict this permission set to the Medlive security account and staging deployment work. The deployed Lambda role is a different identity from your human SSO profile.
+The human deployment permission set must be able to create the staging KMS keys and alias, create/read the Secrets Manager secret, deploy the CloudFormation/SAM stack, create the Lambda execution role and its inline policy, create the Lambda and HTTP API, and create/read CloudWatch log groups. Restrict this permission set to the Medlive security account and staging deployment work. The deployed Lambda role is a different identity from your human SSO profile. For the one-time staging preflight, the human SSO permission set also needs `kms:GenerateDataKey` and `kms:Decrypt` on only the two staging key ARNs and `secretsmanager:GetSecretValue` on only the staging database secret. Remove those preflight permissions from the human role when no longer needed. The runtime Lambda role remains limited by the SAM policy in this template.
 
 Choose the broker deployment region only after checking Medlive's health-data residency and contractual requirements. The current Supabase locations are Patient Sydney (`ap-southeast-2`) and Doctor/Admin Tokyo (`ap-northeast-1`). The single broker Lambda briefly handles plaintext DEKs in its own region, even though it calls each regional KMS endpoint using that key's ARN. If policy does not permit that cross-region processing boundary, stop and design separate regional brokers before deploying. Do not pick Mumbai purely because the operator is in India.
 
@@ -188,13 +190,13 @@ In the AWS Console:
 5. Create the Patient key with alias `alias/medlive/staging/patient-data` and description `Medlive Patient data encryption key`.
 6. Switch the AWS Console Region to Tokyo (`ap-northeast-1`) or the legally approved Doctor data region.
 7. Create the Doctor key with alias `alias/medlive/staging/doctor-data` and description `Medlive Doctor data encryption key`.
-6. Keep the key material origin as **AWS KMS**. Do not import your own key material.
-7. Enable automatic key rotation for both keys. Keep the keys enabled. Set deletion protection by retaining the keys and never schedule deletion during the migration or retention period.
-8. Give key administration only to the named security administrators. Do not add Cloudflare, Supabase, application users, or the Lambda function as key administrators.
+8. For both keys, keep key material origin as **AWS KMS**. Do not import your own key material.
+9. Give key administration only to named security administrators. Do not add Cloudflare, Supabase, application users or the Lambda function as key administrators.
+10. Enable automatic key rotation for both keys. Keep them enabled. Never schedule deletion while any envelope may reference a key.
 
 After creating each key, open its details page and copy the value shown as **Key ARN**. It has the form `arn:aws:kms:<region>:<12-digit-account-id>:key/<key-id>`. The broker needs the full key ARN, not the alias text and not an alias ARN. Keep a small secure operator record of the Patient alias-to-ARN and Doctor alias-to-ARN mapping; these ARNs are identifiers, not cryptographic secrets.
 
-For each key, check **Key rotation** and enable automatic rotation. This is available for symmetric encryption keys whose key material origin is AWS KMS. Do not disable or schedule deletion of either key while any envelope references it. Rotating key material does not require rewriting existing KMS-wrapped data keys. See [Enable automatic key rotation](https://docs.aws.amazon.com/kms/latest/developerguide/rotating-keys-enable.html).
+For each key, check **Key rotation** and confirm automatic rotation is enabled. This is available for symmetric encryption keys whose key material origin is AWS KMS. Rotating key material does not require rewriting existing KMS-wrapped data keys. See [Enable automatic key rotation](https://docs.aws.amazon.com/kms/latest/developerguide/rotating-keys-enable.html).
 
 **Key-use permissions:** the SAM stack creates the Lambda execution role and grants it only `kms:GenerateDataKey` and `kms:Decrypt` on the two key ARNs. Because the role does not exist until deployment, do not invent a Lambda role ARN or create a long-lived AWS access key. Keep a key policy that allows this AWS account to use IAM policies to delegate key usage. Do not add broad KMS permissions to the Lambda role. After deployment, verify that the generated `MedliveMedicalKeyBrokerFunctionRole` is the only application role with these cryptographic permissions.
 
