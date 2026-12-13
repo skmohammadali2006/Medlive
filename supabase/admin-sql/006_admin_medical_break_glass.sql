@@ -296,7 +296,7 @@ create extension if not exists pg_cron with schema pg_catalog;
 grant usage on schema cron to postgres;
 grant all privileges on all tables in schema cron to postgres;
 
-do $
+do $$
 begin
   if not exists (
     select 1 from cron.job
@@ -311,6 +311,6 @@ begin
     );
   end if;
 end;
-$;
+$$;
 
 notify pgrst, 'reload schema';
