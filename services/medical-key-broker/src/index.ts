@@ -259,12 +259,11 @@ function validateRequest(body: RequestBody) {
   if (project === "patient" && authProject === "doctor" && !consultationId) {
     throw new HttpError(400, "Doctor access to a Patient Vault record requires an active consultation.");
   }
-  if (!body.purpose || !ALLOWED_PURPOSES.has(body.purpose)) {
-    throw new HttpError(400, "A supported purpose code is required. Do not include medical details in it.");
-  }
+  // body.purpose is an untrusted legacy client annotation. The broker derives
+  // the authoritative purpose after authenticating the actor and resource scope.
   if (
     resourceType === "doctor_signature" &&
-    (project !== "doctor" || authProject !== "doctor" || resourceId !== patientId || consultationId !== null || body.purpose !== "doctor_profile_management")
+    (project !== "doctor" || authProject !== "doctor" || resourceId !== patientId || consultationId !== null)
   ) {
     throw new HttpError(400, "Doctor signatures require the owner's profile-only encryption scope.");
   }
@@ -351,6 +350,29 @@ function kmsKeyArn(project: Project): string {
   // project's key, allowing Patient and Doctor residency regions to differ.
   kmsClientForKeyArn(arn);
   return arn;
+}
+
+function deriveAuditPurpose(
+  input: ReturnType<typeof validateRequest>,
+  actor: Actor,
+  operation: "encrypt" | "decrypt",
+): Purpose {
+  if (actor.role === "admin") return "admin_medical_review";
+  if (input.project === "patient") {
+    if (input.resourceType === "patient_profile") return "patient_profile_management";
+    if (input.resourceType === "carecore_ai_log") return "ai_clinical_processing";
+    return operation === "encrypt" ? "patient_vault_upload" : "patient_vault_view";
+  }
+  if (input.resourceType === "doctor_profile" || input.resourceType === "doctor_signature") {
+    return "doctor_profile_management";
+  }
+  if (input.resourceType === "doctor_credential_metadata" || input.resourceType === "doctor_credential_file") {
+    return "doctor_credential_management";
+  }
+  if (["clinical_note", "prescription", "prescription_pdf"].includes(input.resourceType)) {
+    return "doctor_clinical_document";
+  }
+  return "consultation";
 }
 
 function kmsContext(input: ReturnType<typeof validateRequest>): Record<string, string> {
@@ -562,6 +584,43 @@ async function registerEnvelope(
   if (Boolean(ciphertextB64) === Boolean(storagePath)) {
     throw new HttpError(400, "Provide exactly one of ciphertext_b64 or storage_path.");
   }
+
+  const contentType = (body.content_type || "").trim().toLowerCase();
+  const inlineJsonResources = new Set([
+    "patient_health_vault_metadata", "patient_profile", "doctor_profile",
+    "doctor_credential_metadata", "carecore_ai_log", "clinical_note",
+    "prescription", "consultation_symptoms", "consultation_location",
+    "consultation_location_state", "audio_call_location_state",
+    "transcript_segment", "transcript_summary",
+  ]);
+  const binaryResources = new Set([
+    "patient_health_record", "patient_health_vault_record",
+    "doctor_credential_file", "doctor_signature", "prescription_pdf",
+    "consultation_attachment",
+  ]);
+  if (inlineJsonResources.has(input.resourceType)) {
+    if (!ciphertextB64 || storagePath || contentType !== "application/json") {
+      throw new HttpError(400, "This medical metadata resource requires inline JSON ciphertext.");
+    }
+  } else if (input.resourceType === "consultation_message") {
+    if (!ciphertextB64 || storagePath || !contentType.startsWith("text/plain")) {
+      throw new HttpError(400, "Consultation messages require inline text/plain ciphertext.");
+    }
+  } else if (binaryResources.has(input.resourceType)) {
+    if (ciphertextB64 || !storagePath) {
+      throw new HttpError(400, "This medical file resource requires an encrypted R2 object path.");
+    }
+    const allowedMimeTypes = input.resourceType === "prescription_pdf"
+      ? new Set(["application/pdf"])
+      : input.resourceType === "doctor_signature"
+        ? new Set(["image/png", "image/jpeg"])
+        : new Set(["application/pdf", "image/png", "image/jpeg"]);
+    if (!allowedMimeTypes.has(contentType)) {
+      throw new HttpError(400, "The encrypted medical file content type is not allowed for this resource.");
+    }
+  } else {
+    throw new HttpError(400, "The broker does not support this envelope resource shape.");
+  }
   if (
     input.resourceType === "doctor_signature" &&
     (
@@ -584,20 +643,21 @@ async function registerEnvelope(
     digest = createHash("sha256").update(bytes).digest("hex");
   } else {
     if (!digest || !/^[a-f0-9]{64}$/.test(digest)) throw new HttpError(400, "Encrypted R2 objects require a SHA-256 digest.");
-    const allowedPath = input.project === "patient"
-      ? storagePath?.startsWith("patients/" + input.patientId + "/records/")
-      : input.resourceType === "patient_health_vault_record"
-        ? storagePath?.startsWith("patients/" + input.patientId + "/records/")
+    const allowedPath =
+      (input.resourceType === "patient_health_record" || input.resourceType === "patient_health_vault_record")
+        ? storagePath === "patients/" + input.patientId + "/records/" + input.resourceId + "/encrypted.bin"
         : input.resourceType === "prescription_pdf"
-          ? storagePath?.startsWith("prescriptions/" + input.resourceId + "/")
+          ? /^prescriptions\\/[0-9a-f-]{36}\\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.pdf$/i.test(storagePath || "") &&
+            storagePath === "prescriptions/" + input.resourceId + "/" + (storagePath || "").split("/").at(-1)
           : input.resourceType === "doctor_credential_file"
             ? storagePath === "doctors/" + input.patientId + "/credentials/" + input.resourceId + "/encrypted.bin"
             : input.resourceType === "doctor_signature"
-              ? /^doctors\/[0-9a-f-]{36}\/signatures\/[0-9a-f-]{36}\/encrypted\.bin$/i.test(storagePath || "") &&
+              ? /^doctors\\/[0-9a-f-]{36}\\/signatures\\/[0-9a-f-]{36}\\/encrypted\\.bin$/i.test(storagePath || "") &&
                 storagePath?.startsWith("doctors/" + input.patientId + "/signatures/")
-              : input.resourceType === "consultation_message" || input.resourceType === "consultation_attachment"
-              ? Boolean(input.consultationId && storagePath?.startsWith("consultations/" + input.consultationId + "/attachments/"))
-              : false;
+              : input.resourceType === "consultation_attachment"
+                ? Boolean(input.consultationId &&
+                    storagePath === "consultations/" + input.consultationId + "/attachments/" + input.resourceId + "/encrypted.bin")
+                : false;
     if (!allowedPath || !storagePath || storagePath.includes("..") || storagePath.startsWith("/") ||
         storagePath.includes("%") || storagePath.includes("\\")) {
       throw new HttpError(400, "Encrypted object path is outside the authorised private namespace.");
@@ -722,6 +782,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         : null;
     if (!operation) return json(404, { error: "Unknown key-broker endpoint.", request_id: requestId }, origin);
 
+    input.purpose = deriveAuditPurpose(input, actor, operation);
     const grantId = await authorize(input, actor, operation, body.mfa_challenge_id);
 
     if (path.endsWith("/v1/data-keys/generate")) {
