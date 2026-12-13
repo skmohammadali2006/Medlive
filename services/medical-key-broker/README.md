@@ -24,6 +24,12 @@ The production projects have been prepared without breaking the currently deploy
 2. Patient production preparation `supabase/sql/057a_patient_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_patient_medical_encryption_migration_status.sql` are applied.
 3. Doctor production preparation `supabase/sql/057a_doctor_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_doctor_medical_encryption_migration_status.sql` are applied.
 4. Admin production preparation `supabase/admin-sql/006a_admin_medical_break_glass_production_foundation.sql` is applied.
+5. Patient trigger-only helper execution was restricted by `supabase/sql/059_patient_trigger_function_execute_hardening.sql`.
+6. Admin's `records.access_request` and `records.decrypt_approved` permission catalog entries were added by `supabase/admin-sql/007_admin_medical_permission_catalog.sql`. Existing restricted-record permissions remain unchanged until the Admin API cutover.
+7. Doctor's payout trigger-only helper execution was restricted by `supabase/sql/060_doctor_withdrawal_trigger_function_execute_hardening.sql`.
+8. Direct authenticated Doctor reads of precise consultation GPS fields were revoked by `supabase/sql/061_doctor_consultation_location_log_client_restriction.sql`. Service-role server paths continue to read precise coordinates; the authenticated path is limited to event metadata.
+
+The Doctor `audio-call` Edge Function was deployed at version 18. It now persists call timeline markers with all precise GPS values set to null. The updated `request-consultation` Edge Function deployment was blocked by the deployment safety gate and remains at its previous deployed version. Other broker-dependent Edge Functions were not deployed because the AWS key broker endpoint is not ready.
 
 Each project now has a restricted `medlive_key_broker` role with `NOLOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, and `NOBYPASSRLS`. Do not enable login or set database passwords until the AWS broker is deployed and its connections are ready.
 
