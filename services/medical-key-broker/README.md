@@ -310,7 +310,7 @@ Before production use, verify that the Lambda role can access the two intended K
 
 The Admin API Worker reads encrypted medical files from the private R2 bucket only after the current two-person grant is revalidated. It sends ciphertext to the Admin browser, not a plaintext file or a data key. The browser gets the one-time DEK directly from the independent key broker and performs SHA-256 validation and AES-256-GCM decryption locally.
 
-The Worker is configured for the existing bucket `medlive-private-files` and the Cloudflare account ID in `services/medlive-admin-api/wrangler.toml`. Before staging use, create a separate R2 S3 token with **Object Read Only** permission, scoped only to `medlive-private-files`. Do not reuse the mobile upload token or an account-wide token.
+The current production Worker configuration points to the production bucket `medlive-private-files`. Do not point a staging Worker or staging migration command at that bucket. Create a separate Cloudflare R2 bucket named `medlive-private-files-staging` and configure the staging Worker with `R2_BUCKET_NAME=medlive-private-files-staging`. Create a separate R2 S3 token with **Object Read Only** permission scoped only to that staging bucket for the Admin Worker. Do not reuse the production token, mobile upload token or an account-wide token. Staging migration dry-runs use a separate staging-bucket Object Read Only token; staging apply batches use a temporary staging-bucket Object Read & Write token.
 
 Set the two values as Admin Worker secrets, never as source variables:
 
@@ -332,7 +332,7 @@ Prerequisites:
 
 - Apply `057_patient_medical_encryption_foundation.sql` and `058_patient_medical_encryption_migration_status.sql` to the Patient development project.
 - Provision the Patient staging KMS key and the restricted `medlive_key_broker` database connection.
-- Use a temporary R2 token scoped only to `medlive-private-files`. Dry-run needs Object Read Only. Apply needs Object Read & Write because the command writes the new encrypted object and removes that new object if its database transaction fails.
+- Use a temporary R2 token scoped only to `medlive-private-files-staging`. Dry-run needs Object Read Only. Apply needs Object Read & Write because the command writes the new encrypted object and removes that new object if its database transaction fails.
 - When migrating legacy Supabase Storage objects, provide a temporary Patient project service-role key through a secure environment variable store. R2-only batches do not need this optional key.
 
 From a secured operator workstation:
@@ -346,7 +346,7 @@ export DATABASE_URL="<Patient medlive_key_broker staging connection URI>"
 export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
 export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
 export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
-export MEDLIVE_R2_BUCKET="medlive-private-files"
+export MEDLIVE_R2_BUCKET="medlive-private-files-staging"
 
 # Read-only validation. KMS is not used.
 npm run migrate:patient-files -- --limit=50
@@ -396,7 +396,7 @@ Prerequisites:
 
 - Apply `047_patient_vault_mirror.sql` and `048_live_location_call_logging.sql` to the Doctor development project, then apply `057_doctor_medical_encryption_foundation.sql`.
 - Provision the Doctor staging KMS key and the restricted `medlive_key_broker` database connection.
-- Create a temporary R2 S3 token with **Object Read Only** permission for dry-run. For `--apply`, use a separate temporary token with **Object Read & Write** permission, scoped only to `medlive-private-files`, because the command writes a new ciphertext object and removes that new object if the database transaction fails.
+- Create a temporary R2 S3 token with **Object Read Only** permission for dry-run. For `--apply`, use a separate temporary token with **Object Read & Write** permission, scoped only to `medlive-private-files-staging`, because the command writes a new ciphertext object and removes that new object if the database transaction fails.
 - Use the approved Doctor KMS ARN and region. Never put secrets into the repository, a SAM config file or a shell history file.
 
 From a secured operator workstation:
@@ -410,7 +410,7 @@ export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
 export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
 export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
 export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
-export MEDLIVE_R2_BUCKET="medlive-private-files"
+export MEDLIVE_R2_BUCKET="medlive-private-files-staging"
 
 # Read-only dry-run. No KMS key is used and no records or objects are changed.
 npm run migrate:doctor-signatures -- --limit=50
@@ -438,7 +438,7 @@ Prerequisites:
 
 - Apply `047_patient_vault_mirror.sql`, `048_live_location_call_logging.sql`, and `057_doctor_medical_encryption_foundation.sql` to the Doctor development project.
 - Provision the Doctor staging KMS key and the restricted `medlive_key_broker` database role.
-- Use an R2 S3 token scoped only to `medlive-private-files`. Dry-run needs Object Read Only. Apply needs Object Read & Write because it writes the encrypted object and removes the new object if its database transaction fails.
+- Use an R2 S3 token scoped only to `medlive-private-files-staging`. Dry-run needs Object Read Only. Apply needs Object Read & Write because it writes the encrypted object and removes the new object if its database transaction fails.
 - When migrating objects from the legacy Supabase Storage bucket, provide `DOCTOR_SUPABASE_URL` and a temporary storage-read credential through a secure environment variable store. The credential is not needed for R2-only batches.
 
 From a secured operator workstation:
@@ -452,7 +452,7 @@ export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
 export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
 export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
 export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
-export MEDLIVE_R2_BUCKET="medlive-private-files"
+export MEDLIVE_R2_BUCKET="medlive-private-files-staging"
 
 # Read-only validation.
 npm run migrate:doctor-credentials -- --limit=50
@@ -477,7 +477,7 @@ Prerequisites:
 
 - Apply `057_doctor_medical_encryption_foundation.sql` to the Doctor development project.
 - Provision the Doctor staging KMS key and the restricted `medlive_key_broker` database role.
-- Use an R2 S3 token scoped only to `medlive-private-files`. Dry-run requires Object Read Only. Apply requires Object Read & Write.
+- Use an R2 S3 token scoped only to `medlive-private-files-staging`. Dry-run requires Object Read Only. Apply requires Object Read & Write.
 
 ```bash
 cd services/medical-key-broker
@@ -486,7 +486,7 @@ export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
 export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
 export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
 export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
-export MEDLIVE_R2_BUCKET="medlive-private-files"
+export MEDLIVE_R2_BUCKET="medlive-private-files-staging"
 
 # Dry-run. Reads and validates legacy PDFs without KMS or database writes.
 npm run migrate:doctor-prescription-pdfs -- --limit=50
@@ -512,7 +512,7 @@ export DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
 export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
 export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
 export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
-export MEDLIVE_R2_BUCKET="medlive-private-files"
+export MEDLIVE_R2_BUCKET="medlive-private-files-staging"
 
 # Dry-run R2-only files. Supabase Storage sources also need the optional key below.
 npm run migrate:doctor-attachments -- --limit=50
@@ -527,7 +527,7 @@ export DOCTOR_SUPABASE_URL="<Doctor development project URL>"
 export DOCTOR_SUPABASE_SERVICE_ROLE_KEY="<temporary staging Storage read key>"
 ```
 
-Use Object Read Only for dry-run and a separate Object Read & Write token for apply, both scoped only to `medlive-private-files`. The optional Supabase service-role key is used only to read legacy objects from the Doctor development Storage bucket. Rotate it immediately after the batch. No old attachment objects are deleted by this command.
+Use Object Read Only for dry-run and a separate Object Read & Write token for apply, both scoped only to `medlive-private-files-staging`. The optional Supabase service-role key is used only to read legacy objects from the Doctor development Storage bucket. Rotate it immediately after the batch. No old attachment objects are deleted by this command.
 
 ### Legacy Doctor profile and credential metadata migration
 
