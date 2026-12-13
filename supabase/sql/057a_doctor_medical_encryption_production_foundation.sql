@@ -11,48 +11,62 @@ begin
 end;
 $$;
 
+
 -- Supabase SQL sessions cannot alter global role attributes.
 -- The role is created above with the required restricted attributes.
 
 grant usage on schema public to medlive_key_broker;
 
+
 alter table public.doctor_profiles
   add column if not exists profile_encrypted boolean not null default false,
   add column if not exists signature_encrypted boolean not null default false;
+
 
 -- The restricted migration/verifier role may read only the profile ID and
 -- signature pointer/marker needed to migrate Doctor-owned signature objects.
 -- It cannot read Doctor names, phone numbers, registration data or biographies.
 alter table public.doctor_profiles enable row level security;
+
 grant select (
   id, phone, registration_number, registration_council,
   profile_encrypted, signature_storage_path, signature_encrypted
 ) on public.doctor_profiles to medlive_key_broker;
+
 -- SELECT FOR UPDATE needs UPDATE privilege. Only non-sensitive marker columns
 -- are granted, never the private profile fields or active signature pointer.
 grant update (profile_encrypted, signature_encrypted)
   on public.doctor_profiles to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_doctor_signature_pointer on public.doctor_profiles;
+
 create policy medlive_key_broker_doctor_signature_pointer
   on public.doctor_profiles for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_doctor_profile_migration_update on public.doctor_profiles;
+
 create policy medlive_key_broker_doctor_profile_migration_update
   on public.doctor_profiles for update to medlive_key_broker
   using (true) with check (true);
+
 
 alter table public.doctor_credentials
   add column if not exists metadata_encrypted boolean not null default false,
   add column if not exists file_encrypted boolean not null default false;
 
+
 alter table public.prescriptions
   add column if not exists pdf_encrypted boolean not null default false;
+
 
 alter table public.patient_health_vault_index
   add column if not exists file_encrypted boolean not null default false;
 
+
 alter table public.consultation_messages
   add column if not exists attachment_encrypted boolean not null default false;
+
 
 -- 048_live_location_call_logging.sql must be applied before this staged migration.
 -- Location snapshots stay marked as legacy until their exact-resource encryption
@@ -60,93 +74,114 @@ alter table public.consultation_messages
 alter table public.consultation_requests
   add column if not exists live_location_encrypted boolean not null default false;
 
+
 alter table public.audio_call_sessions
   add column if not exists location_encrypted boolean not null default false;
 
+
 alter table public.consultation_location_logs
   add column if not exists location_encrypted boolean not null default false;
+
 
 alter table public.consultation_location_logs
   alter column latitude drop not null,
   alter column longitude drop not null;
 
--- Client-visible location history is limited to event metadata. Existing precise
--- coordinate columns remain inaccessible to authenticated Patient/Doctor roles.
-revoke all on public.consultation_location_logs from public, anon, authenticated;
-revoke select (latitude, longitude, accuracy_meters, locality, location_encrypted)
-  on public.consultation_location_logs from public, anon, authenticated;
-grant select (
-  id, consultation_id, audio_call_session_id, participant_id,
-  participant_role, event_stage, captured_at
-) on public.consultation_location_logs to authenticated;
 
 -- Narrow broker-only reads for staged legacy migration. These policies expose
 -- only fields required by the migration runner and do not grant client access.
 alter table public.doctor_credentials enable row level security;
+
 grant select (
   id, doctor_id, credential_type, title, metadata_encrypted,
   storage_path, file_encrypted
 ) on public.doctor_credentials to medlive_key_broker;
+
 grant update (metadata_encrypted, file_encrypted)
   on public.doctor_credentials to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_doctor_credential_file on public.doctor_credentials;
+
 create policy medlive_key_broker_doctor_credential_file
   on public.doctor_credentials for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_doctor_credential_migration_update on public.doctor_credentials;
+
 create policy medlive_key_broker_doctor_credential_migration_update
   on public.doctor_credentials for update to medlive_key_broker
   using (true) with check (true);
 
+
 alter table public.consultation_requests enable row level security;
+
 grant select (
   id, patient_id, doctor_id, symptoms_summary, patient_display_name, patient_locality,
   patient_live_latitude, patient_live_longitude, patient_live_accuracy_m,
   patient_location_updated_at, doctor_live_latitude, doctor_live_longitude,
   doctor_live_accuracy_m, doctor_location_updated_at, live_location_encrypted
 ) on public.consultation_requests to medlive_key_broker;
+
 grant update (live_location_encrypted)
   on public.consultation_requests to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_consultation_location_state on public.consultation_requests;
+
 create policy medlive_key_broker_consultation_location_state
   on public.consultation_requests for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_consultation_location_state_update on public.consultation_requests;
+
 create policy medlive_key_broker_consultation_location_state_update
   on public.consultation_requests for update to medlive_key_broker
   using (true) with check (true);
 
+
 alter table public.audio_call_sessions enable row level security;
+
 grant select (
   id, consultation_id, patient_id, doctor_id,
   patient_start_latitude, patient_start_longitude,
   doctor_start_latitude, doctor_start_longitude, location_encrypted
 ) on public.audio_call_sessions to medlive_key_broker;
+
 grant update (location_encrypted)
   on public.audio_call_sessions to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_audio_call_location_state on public.audio_call_sessions;
+
 create policy medlive_key_broker_audio_call_location_state
   on public.audio_call_sessions for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_audio_call_location_state_update on public.audio_call_sessions;
+
 create policy medlive_key_broker_audio_call_location_state_update
   on public.audio_call_sessions for update to medlive_key_broker
   using (true) with check (true);
+
 
 grant select (
   id, consultation_id, audio_call_session_id, participant_id, participant_role,
   event_stage, latitude, longitude, accuracy_meters, locality, captured_at, location_encrypted
 ) on public.consultation_location_logs to medlive_key_broker;
+
 grant update (location_encrypted)
   on public.consultation_location_logs to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_consultation_location_log on public.consultation_location_logs;
+
 create policy medlive_key_broker_consultation_location_log
   on public.consultation_location_logs for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_consultation_location_log_update on public.consultation_location_logs;
+
 create policy medlive_key_broker_consultation_location_log_update
   on public.consultation_location_logs for update to medlive_key_broker
   using (true) with check (true);
+
 
 -- Exact GPS is used only for the matching operation. The match table is RLS
 -- protected and service-role-only. Purge expired points on a schedule when
@@ -167,8 +202,11 @@ begin
 end;
 $$;
 
+
 revoke all on function public.purge_expired_consultation_match_locations() from public, anon, authenticated;
+
 grant execute on function public.purge_expired_consultation_match_locations() to service_role;
+
 
 do $schedule$
 declare
@@ -191,6 +229,7 @@ begin
   end if;
 end;
 $schedule$;
+
 
 -- The broker envelope table also stores Doctor-owned self-profile envelopes.
 -- Clinical resources continue to require their exact consultation and patient.
@@ -230,13 +269,16 @@ create table if not exists public.medical_encryption_envelopes (
   )
 );
 
+
 alter table public.medical_encryption_envelopes
   alter column consultation_id drop not null;
+
 
 -- Refresh the resource allowlist if an earlier draft of this staged migration
 -- created the table before all encrypted resource types were added.
 alter table public.medical_encryption_envelopes
   drop constraint if exists medical_encryption_envelopes_resource_type_check;
+
 alter table public.medical_encryption_envelopes
   add constraint medical_encryption_envelopes_resource_type_check
   check (resource_type in (
@@ -246,89 +288,85 @@ alter table public.medical_encryption_envelopes
     'consultation_message','consultation_attachment','transcript_segment','transcript_summary'
   ));
 
+
 create unique index if not exists medical_encryption_envelopes_current_uidx
   on public.medical_encryption_envelopes(resource_type, resource_id)
   where is_current;
+
 create index if not exists medical_encryption_envelopes_consultation_idx
   on public.medical_encryption_envelopes(consultation_id, created_at desc);
 
+
 alter table public.medical_encryption_envelopes enable row level security;
+
 revoke all on public.medical_encryption_envelopes from public, anon, authenticated, service_role;
+
 grant select, insert on public.medical_encryption_envelopes to medlive_key_broker;
+
 grant update (is_current) on public.medical_encryption_envelopes to medlive_key_broker;
 
--- All Patient/Doctor message writes must pass through consultation-chat or the
--- scoped R2 upload function. Those Edge Functions authenticate the participant,
--- enforce the encryption rollout gate, and insert via service_role. Direct REST
--- inserts would bypass that validation and could store plaintext clinical chat.
-revoke insert, update on public.consultation_messages from public, anon, authenticated;
-revoke insert (consultation_id, sender_id, message_type, body, storage_path)
-  on table public.consultation_messages from public, anon, authenticated;
-revoke update (message_type, body, storage_path)
-  on table public.consultation_messages from public, anon, authenticated;
-grant select on public.consultation_messages to authenticated;
 
 -- Narrow read/update access for the restricted migration and key-broker role.
 grant select (
   id, consultation_id, sender_id, message_type, body, storage_path,
   attachment_encrypted, created_at
 ) on public.consultation_messages to medlive_key_broker;
+
 grant update (body, storage_path, attachment_encrypted)
   on public.consultation_messages to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_consultation_messages_select on public.consultation_messages;
+
 create policy medlive_key_broker_consultation_messages_select
   on public.consultation_messages for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_consultation_messages_update on public.consultation_messages;
+
 create policy medlive_key_broker_consultation_messages_update
   on public.consultation_messages for update to medlive_key_broker
   using (true) with check (true);
+
 
 -- The same restricted role can migrate signed prescription PDF object pointers.
 grant select (
   id, consultation_id, doctor_id, patient_id, status, pdf_storage_path, pdf_sha256, pdf_encrypted
 ) on public.prescriptions to medlive_key_broker;
+
 grant update (pdf_storage_path, pdf_sha256, pdf_encrypted)
   on public.prescriptions to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_prescriptions_select on public.prescriptions;
+
 create policy medlive_key_broker_prescriptions_select
   on public.prescriptions for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_prescriptions_update on public.prescriptions;
+
 create policy medlive_key_broker_prescriptions_update
   on public.prescriptions for update to medlive_key_broker
   using (true) with check (true);
 
--- Keep only operational/public Doctor profile fields directly writable.
--- Phone and professional registration identifiers are stored in the private
--- doctor_profile envelope and cleared by the broker finalizer.
-revoke insert, update on public.doctor_profiles from public, anon, authenticated;
-revoke insert (phone, registration_number, registration_council, profile_encrypted)
-  on public.doctor_profiles from public, anon, authenticated;
-revoke update (phone, registration_number, registration_council, profile_encrypted)
-  on public.doctor_profiles from public, anon, authenticated;
-revoke insert on public.doctor_credentials from public, anon, authenticated;
-revoke insert (doctor_id, credential_type, title, storage_path)
-  on public.doctor_credentials from public, anon, authenticated;
-grant select on public.doctor_credentials to authenticated;
-grant select on public.doctor_profiles to authenticated;
-grant insert (id, full_name, bio, years_experience, max_concurrent_consultations)
-  on public.doctor_profiles to authenticated;
-grant update (full_name, bio, years_experience, is_accepting_requests, max_concurrent_consultations)
-  on public.doctor_profiles to authenticated;
 
 drop policy if exists medlive_key_broker_envelopes_select on public.medical_encryption_envelopes;
+
 create policy medlive_key_broker_envelopes_select
   on public.medical_encryption_envelopes for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_envelopes_insert on public.medical_encryption_envelopes;
+
 create policy medlive_key_broker_envelopes_insert
   on public.medical_encryption_envelopes for insert to medlive_key_broker
   with check (created_by is not null and patient_id is not null);
+
 drop policy if exists medlive_key_broker_envelopes_update on public.medical_encryption_envelopes;
+
 create policy medlive_key_broker_envelopes_update
   on public.medical_encryption_envelopes for update to medlive_key_broker
   using (true) with check (true);
+
 
 
 -- Record-by-record cryptographic migration verification. Results contain no
@@ -361,22 +399,31 @@ create table if not exists public.medical_encryption_verification_results (
   )
 );
 
+
 create index if not exists medical_encryption_verification_resource_idx
   on public.medical_encryption_verification_results(resource_type, resource_id, verified_at desc);
+
 
 create index if not exists medical_encryption_verification_status_idx
   on public.medical_encryption_verification_results(verification_status, verified_at desc);
 
+
 alter table public.medical_encryption_verification_results enable row level security;
+
 revoke all on public.medical_encryption_verification_results from public, anon, authenticated, service_role;
+
 grant select, insert on public.medical_encryption_verification_results to medlive_key_broker;
 
+
 drop policy if exists medlive_key_broker_verification_select on public.medical_encryption_verification_results;
+
 create policy medlive_key_broker_verification_select
   on public.medical_encryption_verification_results for select to medlive_key_broker
   using (true);
 
+
 drop policy if exists medlive_key_broker_verification_insert on public.medical_encryption_verification_results;
+
 create policy medlive_key_broker_verification_insert
   on public.medical_encryption_verification_results for insert to medlive_key_broker
   with check (
@@ -384,6 +431,7 @@ create policy medlive_key_broker_verification_insert
     and patient_id is not null
     and (ciphertext_sha256 is null or char_length(ciphertext_sha256) = 64)
   );
+
 
 create or replace function public.prevent_medical_verification_mutation()
 returns trigger
@@ -395,10 +443,13 @@ begin
 end;
 $$;
 
+
 drop trigger if exists medical_encryption_verification_immutable on public.medical_encryption_verification_results;
+
 create trigger medical_encryption_verification_immutable
   before update or delete on public.medical_encryption_verification_results
   for each row execute function public.prevent_medical_verification_mutation();
+
 
 create table if not exists public.medical_data_access_audit (
   id uuid primary key default gen_random_uuid(),
@@ -418,19 +469,27 @@ create table if not exists public.medical_data_access_audit (
   created_at timestamptz not null default now()
 );
 
+
 create index if not exists medical_data_access_audit_created_idx
   on public.medical_data_access_audit(created_at desc);
+
 create index if not exists medical_data_access_audit_resource_idx
   on public.medical_data_access_audit(resource_type, resource_id, created_at desc);
 
+
 alter table public.medical_data_access_audit enable row level security;
+
 revoke all on public.medical_data_access_audit from public, anon, authenticated, service_role;
+
 grant insert on public.medical_data_access_audit to medlive_key_broker;
 
+
 drop policy if exists medlive_key_broker_audit_insert on public.medical_data_access_audit;
+
 create policy medlive_key_broker_audit_insert
   on public.medical_data_access_audit for insert to medlive_key_broker
   with check (true);
+
 
 create or replace function public.prevent_medical_data_audit_mutation()
 returns trigger
@@ -442,10 +501,13 @@ begin
 end;
 $$;
 
+
 drop trigger if exists medical_data_access_audit_immutable on public.medical_data_access_audit;
+
 create trigger medical_data_access_audit_immutable
   before update or delete on public.medical_data_access_audit
   for each row execute function public.prevent_medical_data_audit_mutation();
+
 
 -- Used by the independent key broker after it verifies the token with the
 -- originating Supabase Auth server. Doctors only get patient vault data during
@@ -681,93 +743,101 @@ begin
 end;
 $$;
 
+
 revoke all on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,uuid,text) from public, anon, authenticated;
+
 grant execute on function public.medlive_authorize_medical_access(uuid,text,text,uuid,uuid,uuid,text) to medlive_key_broker;
 
--- Authenticated Doctor clients may create a metadata-only clinical note shell.
--- Narrative fields must enter the database only as encrypted envelopes registered
--- through the independent broker. This overrides the older migration's broad
--- insert/update column grants.
-revoke insert, update on public.clinical_notes from public, anon, authenticated;
--- PostgreSQL table-level REVOKE does not remove the column-level grants made
--- by the earlier 009 migration. Revoke those narrative column grants explicitly.
-revoke insert (subjective, objective, assessment, plan, ai_draft)
-  on table public.clinical_notes from public, anon, authenticated;
-revoke update (subjective, objective, assessment, plan, ai_draft, updated_at)
-  on table public.clinical_notes from public, anon, authenticated;
-grant insert (consultation_id, doctor_id) on public.clinical_notes to authenticated;
 
 -- The broker may read only the clinical columns needed to migrate and unwrap
 -- SOAP notes. UPDATE is limited to the operational timestamp for row locking.
 alter table public.clinical_notes enable row level security;
+
 grant select (
   id, consultation_id, doctor_id, subjective, objective, assessment, plan,
   ai_draft, ai_draft_status, approved_at, created_at, updated_at
 ) on public.clinical_notes to medlive_key_broker;
+
 grant update (updated_at) on public.clinical_notes to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_clinical_notes_select on public.clinical_notes;
+
 create policy medlive_key_broker_clinical_notes_select
   on public.clinical_notes for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_clinical_notes_update on public.clinical_notes;
+
 create policy medlive_key_broker_clinical_notes_update
   on public.clinical_notes for update to medlive_key_broker
   using (true) with check (true);
 
--- Prescription rows are metadata shells. Diagnosis, medicines, instructions and
--- follow-up date are persisted only inside the encrypted envelope.
-revoke insert, update on public.prescriptions from public, anon, authenticated;
-revoke insert (diagnosis, medicines, instructions, follow_up_on)
-  on table public.prescriptions from public, anon, authenticated;
-revoke update (diagnosis, medicines, instructions, follow_up_on)
-  on table public.prescriptions from public, anon, authenticated;
-grant insert (id, consultation_id, doctor_id, patient_id) on public.prescriptions to authenticated;
 alter table public.prescriptions enable row level security;
+
 grant select (
   id, consultation_id, doctor_id, patient_id, diagnosis, medicines,
   instructions, follow_up_on, status, pdf_storage_path, pdf_sha256, pdf_encrypted
 ) on public.prescriptions to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_prescriptions_select on public.prescriptions;
+
 create policy medlive_key_broker_prescriptions_select
   on public.prescriptions for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_prescriptions_update on public.prescriptions;
+
 create policy medlive_key_broker_prescriptions_update
   on public.prescriptions for update to medlive_key_broker
   using (true) with check (true);
 
+
 -- Restrict broker reads of transcripts to the fields that are encrypted. The
 -- timestamp-only UPDATE grants exist solely to support SELECT FOR UPDATE locks.
 alter table public.consultation_transcript_segments enable row level security;
+
 grant select (
   id, consultation_id, audio_call_session_id, seq, speaker_id, speaker_role,
   speaker_name, language_mode, detected_language, transcript_text,
   english_translation, started_at_ms, created_at
 ) on public.consultation_transcript_segments to medlive_key_broker;
+
 grant update (created_at) on public.consultation_transcript_segments to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_transcript_segments_select on public.consultation_transcript_segments;
+
 create policy medlive_key_broker_transcript_segments_select
   on public.consultation_transcript_segments for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_transcript_segments_update on public.consultation_transcript_segments;
+
 create policy medlive_key_broker_transcript_segments_update
   on public.consultation_transcript_segments for update to medlive_key_broker
   using (true) with check (true);
 
+
 alter table public.consultation_transcript_summaries enable row level security;
+
 grant select (
   consultation_id, chief_complaint, summary_text, key_points,
   languages_used, segment_count, updated_at
 ) on public.consultation_transcript_summaries to medlive_key_broker;
+
 grant update (updated_at) on public.consultation_transcript_summaries to medlive_key_broker;
+
 drop policy if exists medlive_key_broker_transcript_summaries_select on public.consultation_transcript_summaries;
+
 create policy medlive_key_broker_transcript_summaries_select
   on public.consultation_transcript_summaries for select to medlive_key_broker
   using (true);
+
 drop policy if exists medlive_key_broker_transcript_summaries_update on public.consultation_transcript_summaries;
+
 create policy medlive_key_broker_transcript_summaries_update
   on public.consultation_transcript_summaries for update to medlive_key_broker
   using (true) with check (true);
+
 
 -- Called only by the independent key broker inside the envelope registration
 -- transaction. It clears the plaintext SOAP narrative only after an exact,
@@ -1150,8 +1220,11 @@ begin
 end;
 $$;
 
+
 revoke all on function public.medlive_finalize_medical_encryption(text,uuid,uuid,uuid) from public, anon, authenticated;
+
 grant execute on function public.medlive_finalize_medical_encryption(text,uuid,uuid,uuid) to medlive_key_broker;
+
 
 
 -- Keep envelope metadata aligned with resource deletion. Audit rows are retained.
@@ -1197,36 +1270,50 @@ begin
 end;
 $cleanup$;
 
+
 revoke all on function public.delete_medical_resource_envelopes() from public, anon, authenticated;
 
+
 drop trigger if exists medical_message_envelopes_cleanup on public.consultation_messages;
+
 create trigger medical_message_envelopes_cleanup
   before delete on public.consultation_messages
   for each row execute function public.delete_medical_resource_envelopes();
 
+
 drop trigger if exists medical_prescription_envelopes_cleanup on public.prescriptions;
+
 create trigger medical_prescription_envelopes_cleanup
   before delete on public.prescriptions
   for each row execute function public.delete_medical_resource_envelopes();
 
+
 drop trigger if exists medical_clinical_note_envelopes_cleanup on public.clinical_notes;
+
 create trigger medical_clinical_note_envelopes_cleanup
   before delete on public.clinical_notes
   for each row execute function public.delete_medical_resource_envelopes();
 
+
 drop trigger if exists medical_transcript_segment_envelopes_cleanup on public.consultation_transcript_segments;
+
 create trigger medical_transcript_segment_envelopes_cleanup
   before delete on public.consultation_transcript_segments
   for each row execute function public.delete_medical_resource_envelopes();
 
+
 drop trigger if exists medical_transcript_summary_envelopes_cleanup on public.consultation_transcript_summaries;
+
 create trigger medical_transcript_summary_envelopes_cleanup
   before delete on public.consultation_transcript_summaries
   for each row execute function public.delete_medical_resource_envelopes();
 
+
 drop trigger if exists medical_doctor_credential_envelopes_cleanup on public.doctor_credentials;
+
 create trigger medical_doctor_credential_envelopes_cleanup
   before delete on public.doctor_credentials
   for each row execute function public.delete_medical_resource_envelopes();
+
 
 notify pgrst, 'reload schema';
