@@ -71,3 +71,10 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace --all-targets
+
+      - name: Upload generated Cargo workspace lockfile for review
+        if: always() && hashFiles('Cargo.lock') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: medlive-cargo-lockfile
+          path: Cargo.lock
