@@ -140,6 +140,41 @@ The command exits non-zero if a key, secret, restricted role, schema object, fun
 
 ## Exact AWS Console setup
 
+### Before opening the AWS Console
+
+Use a dedicated AWS account for Medlive security infrastructure, separate from the account that hosts BillionMail or public application workloads.
+
+Do not create an IAM user access key for the Lambda. For a human operator, use AWS IAM Identity Center (SSO) so the CLI receives temporary credentials. On the secured computer where you will run SAM:
+
+```bash
+aws --version
+sam --version
+aws configure sso
+aws sso login --profile medlive-security
+aws sts get-caller-identity --profile medlive-security
+```
+
+During `aws configure sso`, enter the Start URL and SSO Region provided by your AWS administrator, select the dedicated Medlive security account and the deployment permission set, and name the profile `medlive-security`. Do not paste your AWS console password, MFA code, SSO token or temporary credentials into a source file, SAM parameter, GitHub secret, Supabase setting or this repository. They stay in the local AWS CLI SSO cache. AWS's recommended SSO profile flow is documented at [Configuring IAM Identity Center authentication with the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html).
+
+The human deployment permission set must be able to create the staging KMS keys and alias, create/read the Secrets Manager secret, deploy the CloudFormation/SAM stack, create the Lambda execution role and its inline policy, create the Lambda and HTTP API, and create/read CloudWatch log groups. Restrict this permission set to the Medlive security account and staging deployment work. The deployed Lambda role is a different identity from your human SSO profile.
+
+Choose the broker deployment region only after checking Medlive's health-data residency and contractual requirements. The current Supabase locations are Patient Sydney (`ap-southeast-2`) and Doctor/Admin Tokyo (`ap-northeast-1`). The single broker Lambda briefly handles plaintext DEKs in its own region, even though it calls each regional KMS endpoint using that key's ARN. If policy does not permit that cross-region processing boundary, stop and design separate regional brokers before deploying. Do not pick Mumbai purely because the operator is in India.
+
+### Credential placement at a glance
+
+| Credential or identifier | Where it belongs | Never put it here |
+|---|---|---|
+| Human AWS access | IAM Identity Center SSO profile on the secured operator computer | Lambda env vars, mobile apps, Cloudflare, GitHub |
+| Patient and Doctor KMS key ARNs | SAM parameters `PatientKmsKeyArn` and `DoctorKmsKeyArn` | Mobile apps, browser bundles, Supabase secrets |
+| Patient/Doctor/Admin Postgres connection URLs and broker-role passwords | One staging AWS Secrets Manager secret, fields `PATIENT_DATABASE_URL`, `DOCTOR_DATABASE_URL`, `ADMIN_DATABASE_URL` | SAM parameters, repository, GitHub, mobile apps |
+| Patient/Doctor/Admin Supabase URLs and publishable API keys | SAM parameters, stored as Lambda environment settings | Database secret, repository secrets, mobile apps for broker use |
+| Lambda AWS permissions | Auto-created SAM Lambda execution role | IAM user access keys or manually created static Lambda credentials |
+| Broker HTTPS URL | `MEDLIVE_KEY_BROKER_URL` in staging Patient/Doctor builds and Patient/Doctor Edge Function secrets; `VITE_MEDLIVE_KEY_BROKER_URL` in staging Admin build | KMS key fields or database secret |
+| R2 S3 access key and secret | Cloudflare R2 token, only in the relevant operator environment or Admin Worker secrets | AWS KMS, Supabase, mobile apps, GitHub |
+| Rollout switch | Supabase Edge Function secret `MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION` in Patient and Doctor, only after tested app rollout | AWS KMS or database secret |
+
+The database secret contains PostgreSQL connection URIs, not Supabase service-role keys. The Lambda does not need the Supabase service-role keys, R2 credentials, or AWS access keys.
+
 Use a dedicated AWS account for Medlive security infrastructure, separate from the account that hosts BillionMail or public application workloads. The connected Supabase project metadata currently reports Patient in Sydney (`ap-southeast-2`) and Doctor plus Admin in Tokyo (`ap-northeast-1`). The broker creates a regional KMS client from each full key ARN, so the Patient and Doctor keys can stay in their respective approved regions. The Secrets Manager database secret and the Lambda/API remain in one chosen broker region (`AWS_REGION`). The broker may therefore call the other project's regional KMS endpoint. This does not make the Lambda itself region-isolated: it briefly handles plaintext data keys when generating or unwrapping them. Review that processing boundary against Medlive's data-residency and contractual requirements. If policy prohibits cross-region processing of plaintext data keys, deploy separate regional broker instances instead. Do not select Mumbai only because the operator is in India.
 
 ### 1. Create the two KMS keys
@@ -156,6 +191,10 @@ In the AWS Console:
 6. Keep the key material origin as **AWS KMS**. Do not import your own key material.
 7. Enable automatic key rotation for both keys. Keep the keys enabled. Set deletion protection by retaining the keys and never schedule deletion during the migration or retention period.
 8. Give key administration only to the named security administrators. Do not add Cloudflare, Supabase, application users, or the Lambda function as key administrators.
+
+After creating each key, open its details page and copy the value shown as **Key ARN**. It has the form `arn:aws:kms:<region>:<12-digit-account-id>:key/<key-id>`. The broker needs the full key ARN, not the alias text and not an alias ARN. Keep a small secure operator record of the Patient alias-to-ARN and Doctor alias-to-ARN mapping; these ARNs are identifiers, not cryptographic secrets.
+
+For each key, check **Key rotation** and enable automatic rotation. This is available for symmetric encryption keys whose key material origin is AWS KMS. Do not disable or schedule deletion of either key while any envelope references it. Rotating key material does not require rewriting existing KMS-wrapped data keys. See [Enable automatic key rotation](https://docs.aws.amazon.com/kms/latest/developerguide/rotating-keys-enable.html).
 
 **Key-use permissions:** the SAM stack creates the Lambda execution role and grants it only `kms:GenerateDataKey` and `kms:Decrypt` on the two key ARNs. Because the role does not exist until deployment, do not invent a Lambda role ARN or create a long-lived AWS access key. Keep a key policy that allows this AWS account to use IAM policies to delegate key usage. Do not add broad KMS permissions to the Lambda role. After deployment, verify that the generated `MedliveMedicalKeyBrokerFunctionRole` is the only application role with these cryptographic permissions.
 
@@ -175,6 +214,8 @@ Open **AWS Secrets Manager → Store a new secret → Other type of secret → P
 
 For the first deployment, name the staging secret `medlive/medical-key-broker/staging/database-connections`. Create a separate `medlive/medical-key-broker/prod/database-connections` secret only after staging validation and production migration approval. Use the actual transaction-pooler host shown by each project's **Connect** dialog. The shared Supabase pooler requires the custom-role username format `medlive_key_broker.<project-ref>`, as shown above. Do not invent the pooler hostname from the project region. Use the actual host and port copied from the Dashboard. Do not use a Supabase service-role key or the `postgres` database owner for these connections.
 
+In AWS Secrets Manager, select **Plaintext** and paste the complete JSON object. Do not paste a screenshot or send the JSON to anyone. Select the same AWS Region you will use for the broker deployment. After saving, copy the secret's **ARN** from its details page. SAM needs that ARN, not the secret value. Limit secret read access to the SAM-created Lambda execution role and named security operators. Do not enable automatic rotation until a tested rotation procedure exists for all three Supabase broker-role passwords and the Lambda connection pools.
+
 The three `medlive_key_broker` roles must be created by applying and reviewing the corresponding SQL migrations in each project first. Then, in a secure SQL session for each project, enable login and set a unique long random password:
 
 ```sql
@@ -185,6 +226,8 @@ Generate a different password for Patient, Doctor and Admin. Put each connection
 
 ### 3. Deploy the Lambda and HTTP API
 
+Before running deployment, make sure the code is on the reviewed PR branch and that the staging Supabase branches, schema migrations, login-enabled broker roles, both staging KMS keys and database secret already exist. Do not deploy against the live Patient, Doctor or Admin project while the branch migration rehearsal is outstanding.
+
 From `services/medical-key-broker/`, install the dependencies and build the package:
 
 ```bash
@@ -192,8 +235,14 @@ npm install
 npm run typecheck
 npm run build
 sam build
-sam deploy --guided
+
+# Use the local SSO profile. Select the region that hosts the broker Lambda
+# and the Secrets Manager secret. KMS keys may be in different regions.
+aws sso login --profile medlive-security
+sam deploy --guided --profile medlive-security --region <BROKER_REGION>
 ```
+
+When the guided wizard asks whether to save values to `samconfig.toml`, save only if that file is excluded from Git and reviewed locally. It will contain environment identifiers and Supabase URL/publishable-key values. The database passwords and database connection URLs must never be entered into SAM. Those remain inside Secrets Manager. If you prefer not to persist configuration, answer no and provide the parameters on the next guided deployment as prompted.
 
 When SAM prompts for parameters, use the following mapping:
 
@@ -212,6 +261,19 @@ When SAM prompts for parameters, use the following mapping:
 | `AllowedOrigins` | Exact browser origins that call the broker, comma-separated. Include the real Admin origin, not a guessed domain. |
 
 For the first deployment, use stack name `medlive-medical-key-broker-staging` and the `Environment=staging` parameter. The template creates a matching staging API stage and Lambda function name. Test it before creating or switching production resources. Keep SAM's configuration file private if it stores parameter values. Do not save database passwords, AWS access keys, secret values or plaintext data keys in a SAM config file.
+
+After SAM reports success, verify the deployed identity and stack:
+
+```bash
+aws sts get-caller-identity --profile medlive-security
+aws cloudformation describe-stacks \
+  --stack-name medlive-medical-key-broker-staging \
+  --region <BROKER_REGION> \
+  --profile medlive-security \
+  --query 'Stacks[0].StackStatus'
+```
+
+The stack status should be `CREATE_COMPLETE` on the first deployment or `UPDATE_COMPLETE` on later updates. If it fails or rolls back, inspect the CloudFormation Events and Lambda log group. Do not paste logs that contain tokens, database URLs or medical identifiers into public tickets.
 
 After deployment, open **CloudFormation → Stacks → Outputs**. Record:
 
