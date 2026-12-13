@@ -240,7 +240,11 @@ function validateRequest(body: RequestBody) {
     throw new HttpError(400, "Invalid authentication project.");
   }
   const resourceType = required(body.resource_type, "resource_type", 80);
-  if (project === "patient" && !PATIENT_RESOURCES.has(resourceType)) {
+  const adminPatientVaultAlias =
+    project === "patient" &&
+    authProject === "admin" &&
+    resourceType === "patient_health_vault_record";
+  if (project === "patient" && !PATIENT_RESOURCES.has(resourceType) && !adminPatientVaultAlias) {
     throw new HttpError(400, "Resource type does not belong to the Patient project.");
   }
   if (project === "doctor" && !DOCTOR_RESOURCES.has(resourceType)) {
@@ -378,12 +382,21 @@ function deriveAuditPurpose(
   return "consultation";
 }
 
+function envelopeResourceType(input: ReturnType<typeof validateRequest>): string {
+  // Admin grants use the Doctor-side mirror type, but the actual encrypted file
+  // and KMS context live in the Patient project's patient_health_record row.
+  if (input.project === "patient" && input.resourceType === "patient_health_vault_record") {
+    return "patient_health_record";
+  }
+  return input.resourceType;
+}
+
 function kmsContext(input: ReturnType<typeof validateRequest>): Record<string, string> {
   return {
     application: "medlive",
     schema_version: "1",
     project: input.project,
-    resource_type: input.resourceType,
+    resource_type: envelopeResourceType(input),
     resource_id: input.resourceId,
     patient_id: input.patientId,
   };
@@ -550,20 +563,21 @@ interface EnvelopeRow {
 }
 
 async function readEnvelope(input: ReturnType<typeof validateRequest>): Promise<EnvelopeRow> {
+  const storedResourceType = envelopeResourceType(input);
   const result = input.project === "patient"
     ? await (await pool("patient")).query<EnvelopeRow>(
       "select id,envelope_version,algorithm,kms_key_id,wrapped_dek_b64,nonce_b64," +
       "ciphertext_b64,storage_path,ciphertext_sha256,content_type " +
       "from public.medical_encryption_envelopes " +
       "where resource_type=$1 and resource_id=$2 and patient_id=$3 and is_current=true limit 1",
-      [input.resourceType, input.resourceId, input.patientId],
+      [storedResourceType, input.resourceId, input.patientId],
     )
     : await (await pool("doctor")).query<EnvelopeRow>(
       "select id,envelope_version,algorithm,kms_key_id,wrapped_dek_b64,nonce_b64," +
       "ciphertext_b64,storage_path,ciphertext_sha256,content_type " +
       "from public.medical_encryption_envelopes " +
       "where resource_type=$1 and resource_id=$2 and consultation_id is not distinct from $3 and patient_id=$4 and is_current=true limit 1",
-      [input.resourceType, input.resourceId, input.consultationId, input.patientId],
+      [storedResourceType, input.resourceId, input.consultationId, input.patientId],
     );
   const envelope = result.rows[0];
   if (!envelope || !BASE64.test(envelope.wrapped_dek_b64)) {
