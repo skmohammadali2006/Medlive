@@ -1,3 +1,8 @@
+-- Operator sign-off warning:
+-- These are Doctor-side mirror counters. They cannot prove that the Patient
+-- project still has the matching key envelope. Require the Patient project's
+-- 058_patient status to be green as well; never report 100% migration completion
+-- from this Doctor mirror report alone.
 
 -- Apply ONLY to the Medlive Doctor Supabase project.
 -- The Patient Health Vault mirror is a service-only read index. This narrowly
@@ -633,8 +638,5 @@ $$;
 
 revoke all on function public.medlive_medical_encryption_migration_status() from public, anon, authenticated;
 grant execute on function public.medlive_medical_encryption_migration_status() to medlive_key_broker;
-
-notify pgrst, 'reload schema';
-
 
 notify pgrst, 'reload schema';
