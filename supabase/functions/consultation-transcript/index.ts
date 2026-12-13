@@ -120,46 +120,6 @@ async function encryptTranscriptPayload(
   });
 }
 
-async function decryptTranscriptPayload(
-  accessToken: string,
-  scope: TranscriptBrokerScope,
-): Promise<Record<string, unknown>> {
-  const envelope = await brokerRequest<{
-    envelope_version: number;
-    algorithm: string;
-    plaintext_key_b64: string;
-    nonce_b64: string;
-    ciphertext_b64: string | null;
-  }>(accessToken, "/v1/data-keys/unwrap", scope);
-  if (envelope.envelope_version !== 1 || envelope.algorithm !== "AES-256-GCM" ||
-      !envelope.ciphertext_b64) {
-    throw new Error("The transcript encryption envelope is incomplete.");
-  }
-
-  const rawKey = decodeBase64(envelope.plaintext_key_b64);
-  if (rawKey.length !== 32) throw new Error("The transcript data key has an invalid size.");
-  let key: CryptoKey;
-  try {
-    key = await crypto.subtle.importKey("raw", toArrayBuffer(rawKey), { name: "AES-GCM" }, false, ["decrypt"]);
-  } finally {
-    rawKey.fill(0);
-  }
-  const aad = new TextEncoder().encode(
-    "medlive:v1:doctor:" + scope.resource_type + ":" + scope.resource_id,
-  );
-  const plaintext = await crypto.subtle.decrypt(
-    {
-      name: "AES-GCM",
-      iv: toArrayBuffer(decodeBase64(envelope.nonce_b64)),
-      additionalData: toArrayBuffer(aad),
-      tagLength: 128,
-    },
-    key,
-    toArrayBuffer(decodeBase64(envelope.ciphertext_b64)),
-  );
-  return JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown>;
-}
-
 function adminHeaders(serviceRoleKey: string) {
   return {
     apikey: serviceRoleKey,
@@ -464,21 +424,11 @@ async function generateConversationSummary(
     return null;
   }
 
-  for (const segment of segments) {
-    if (segment.transcript_text === "[encrypted]") {
-      const clear = await decryptTranscriptPayload(accessToken, {
-        project: "doctor",
-        auth_project: "doctor",
-        resource_type: "transcript_segment",
-        resource_id: segment.id,
-        patient_id: patientId,
-        consultation_id: consultationId,
-        purpose: "consultation",
-      });
-      segment.transcript_text = typeof clear.transcript_text === "string" ? clear.transcript_text : "";
-      segment.english_translation = typeof clear.english_translation === "string" ? clear.english_translation : null;
-      segment.speaker_name = typeof clear.speaker_name === "string" ? clear.speaker_name : segment.speaker_role;
-    }
+  // Do not unwrap clinical transcript keys in the Edge runtime for AI
+  // summarisation. The AI summary is deferred until a reviewed client-side
+  // or separately isolated processing flow is available.
+  if (segments.some((segment) => segment.transcript_text === "[encrypted]")) {
+    return null;
   }
 
   const languagesUsed = Array.from(new Set(segments.map((s) => s.detected_language).filter(Boolean)));
