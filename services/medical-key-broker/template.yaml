@@ -61,8 +61,18 @@ Resources:
         ThrottlingBurstLimit: 30
         ThrottlingRateLimit: 15
 
+  MedliveMedicalKeyBrokerLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/medlive-medical-key-broker-${Environment}"
+      RetentionInDays: 90
+
   MedliveMedicalKeyBrokerFunction:
     Type: AWS::Serverless::Function
+    DependsOn:
+      - MedliveMedicalKeyBrokerLogGroup
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
@@ -79,6 +89,7 @@ Resources:
           - "@aws-sdk/client-secrets-manager"
     Properties:
       FunctionName: !Sub "medlive-medical-key-broker-${Environment}"
+      ReservedConcurrentExecutions: 10
       CodeUri: .
       Handler: dist/index.handler
       Environment:
