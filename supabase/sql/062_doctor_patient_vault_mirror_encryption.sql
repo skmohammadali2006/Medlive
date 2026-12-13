@@ -599,7 +599,7 @@ as $$
   union all
 
   select
-    'patient_health_vault_mirror_metadata'::text,
+    'patient_health_vault_mirror_metadata_requires_patient_signoff'::text,
     count(*)::bigint,
     count(*) filter (where
       v.metadata_encrypted = true
@@ -620,7 +620,7 @@ as $$
   union all
 
   select
-    'patient_health_vault_mirror_file'::text,
+    'patient_health_vault_mirror_file_requires_patient_signoff'::text,
     count(*)::bigint,
     count(*) filter (where
       v.file_encrypted = true
