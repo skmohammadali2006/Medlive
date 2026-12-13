@@ -191,7 +191,7 @@ begin
    and ar.approved_by = g.approved_by
    and ar.target_id = g.resource_id::text
    and ar.target_project = case
-     when g.resource_type in ('patient_health_record','patient_health_vault_metadata','carecore_ai_log','patient_profile') then 'patient'
+     when g.resource_type in ('patient_health_record','patient_health_vault_record','patient_health_vault_metadata','carecore_ai_log','patient_profile') then 'patient'
      else 'doctor'
    end
   join public.admin_users requester
@@ -256,7 +256,7 @@ as $$
    and ar.approved_by = g.approved_by
    and ar.target_id = g.resource_id::text
    and ar.target_project = case
-     when g.resource_type in ('patient_health_record','patient_health_vault_metadata','carecore_ai_log','patient_profile') then 'patient'
+     when g.resource_type in ('patient_health_record','patient_health_vault_record','patient_health_vault_metadata','carecore_ai_log','patient_profile') then 'patient'
      else 'doctor'
    end
   join public.admin_users requester
@@ -289,5 +289,19 @@ $$;
 
 revoke all on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) from public, anon, authenticated;
 grant execute on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) to medlive_key_broker, service_role;
+
+-- Retain decrypt challenge rows briefly for operational investigation, then purge
+-- expired/consumed one-time challenges. The access audit remains immutable.
+create extension if not exists pg_cron with schema pg_catalog;
+grant usage on schema cron to postgres;
+grant all privileges on all tables in schema cron to postgres;
+
+select cron.schedule(
+  'medlive-admin-medical-decrypt-challenge-retention',
+  '0 3 * * *',
+  $$delete from public.admin_medical_decrypt_challenges
+    where expires_at < now() - interval '7 days'
+       or consumed_at < now() - interval '7 days'$$
+);
 
 notify pgrst, 'reload schema';
