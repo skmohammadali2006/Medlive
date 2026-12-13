@@ -296,12 +296,21 @@ create extension if not exists pg_cron with schema pg_catalog;
 grant usage on schema cron to postgres;
 grant all privileges on all tables in schema cron to postgres;
 
-select cron.schedule(
-  'medlive-admin-medical-decrypt-challenge-retention',
-  '0 3 * * *',
-  $$delete from public.admin_medical_decrypt_challenges
-    where expires_at < now() - interval '7 days'
-       or consumed_at < now() - interval '7 days'$$
-);
+do $
+begin
+  if not exists (
+    select 1 from cron.job
+    where jobname = 'medlive-admin-medical-decrypt-challenge-retention'
+  ) then
+    perform cron.schedule(
+      'medlive-admin-medical-decrypt-challenge-retention',
+      '0 3 * * *',
+      $job$delete from public.admin_medical_decrypt_challenges
+        where expires_at < now() - interval '7 days'
+           or consumed_at < now() - interval '7 days'$job$
+    );
+  end if;
+end;
+$;
 
 notify pgrst, 'reload schema';
