@@ -26,6 +26,7 @@ function decodeMedicalBase64(value: string): Uint8Array<ArrayBuffer> {
 
 const ADMIN_ENCRYPTED_BINARY_RESOURCE_TYPES = new Set([
   "patient_health_record",
+  "patient_health_vault_record",
   "doctor_credential_file",
   "consultation_attachment",
   "prescription_pdf",
