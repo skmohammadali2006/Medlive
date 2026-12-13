@@ -259,8 +259,11 @@ function validateRequest(body: RequestBody) {
   if (project === "patient" && authProject === "doctor" && !consultationId) {
     throw new HttpError(400, "Doctor access to a Patient Vault record requires an active consultation.");
   }
-  // body.purpose is an untrusted legacy client annotation. The broker derives
-  // the authoritative purpose after authenticating the actor and resource scope.
+  // Caller purpose is an optional legacy annotation only. It is validated for
+  // compatibility, never trusted or written to the audit trail.
+  if (body.purpose && !ALLOWED_PURPOSES.has(body.purpose)) {
+    throw new HttpError(400, "Unsupported purpose annotation.");
+  }
   if (
     resourceType === "doctor_signature" &&
     (project !== "doctor" || authProject !== "doctor" || resourceId !== patientId || consultationId !== null)
@@ -274,7 +277,7 @@ function validateRequest(body: RequestBody) {
     resourceId,
     patientId,
     consultationId,
-    purpose: body.purpose,
+    purpose: "consultation",
   };
 }
 
@@ -643,12 +646,17 @@ async function registerEnvelope(
     digest = createHash("sha256").update(bytes).digest("hex");
   } else {
     if (!digest || !/^[a-f0-9]{64}$/.test(digest)) throw new HttpError(400, "Encrypted R2 objects require a SHA-256 digest.");
+    const prescriptionParts = (storagePath || "").split("/");
+    const prescriptionPdfPathValid =
+      prescriptionParts.length === 3 &&
+      prescriptionParts[0] === "prescriptions" &&
+      prescriptionParts[1] === input.resourceId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.pdf$/i.test(prescriptionParts[2]);
     const allowedPath =
       (input.resourceType === "patient_health_record" || input.resourceType === "patient_health_vault_record")
         ? storagePath === "patients/" + input.patientId + "/records/" + input.resourceId + "/encrypted.bin"
         : input.resourceType === "prescription_pdf"
-          ? /^prescriptions\\/[0-9a-f-]{36}\\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.pdf$/i.test(storagePath || "") &&
-            storagePath === "prescriptions/" + input.resourceId + "/" + (storagePath || "").split("/").at(-1)
+          ? prescriptionPdfPathValid && contentType === "application/pdf"
           : input.resourceType === "doctor_credential_file"
             ? storagePath === "doctors/" + input.patientId + "/credentials/" + input.resourceId + "/encrypted.bin"
             : input.resourceType === "doctor_signature"
@@ -657,7 +665,7 @@ async function registerEnvelope(
               : input.resourceType === "consultation_attachment"
                 ? Boolean(input.consultationId &&
                     storagePath === "consultations/" + input.consultationId + "/attachments/" + input.resourceId + "/encrypted.bin")
-                : false;
+                : false
     if (!allowedPath || !storagePath || storagePath.includes("..") || storagePath.startsWith("/") ||
         storagePath.includes("%") || storagePath.includes("\\")) {
       throw new HttpError(400, "Encrypted object path is outside the authorised private namespace.");
