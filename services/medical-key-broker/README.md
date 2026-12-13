@@ -312,15 +312,31 @@ The Admin API Worker reads encrypted medical files from the private R2 bucket on
 
 The current production Worker configuration points to the production bucket `medlive-private-files`. Do not point a staging Worker or staging migration command at that bucket. Create a separate Cloudflare R2 bucket named `medlive-private-files-staging` and configure the staging Worker with `R2_BUCKET_NAME=medlive-private-files-staging`. Create a separate R2 S3 token with **Object Read Only** permission scoped only to that staging bucket for the Admin Worker. Do not reuse the production token, mobile upload token or an account-wide token. Staging migration dry-runs use a separate staging-bucket Object Read Only token; staging apply batches use a temporary staging-bucket Object Read & Write token.
 
-Set the two values as Admin Worker secrets, never as source variables:
+The repository now has a separate Wrangler environment named `staging` and a separate Worker name, `medlive-admin-api-staging`. The staging environment uses `medlive-private-files-staging` and does not inherit the production Supabase URLs or production R2 bucket. Before deploying it, fill the commented staging-only values in `services/medlive-admin-api/wrangler.toml`: the staging Cloudflare Access application AUD, the exact staging Admin origin, and the Patient, Doctor and Admin staging Supabase branch URLs.
+
+Create an R2 S3 token with **Object Read Only** permission scoped only to `medlive-private-files-staging`. Then add the staging Worker secrets. Each command prompts for the value, so do not put credentials in command arguments:
 
 ```bash
 cd services/medlive-admin-api
-wrangler secret put R2_ACCESS_KEY_ID
-wrangler secret put R2_SECRET_ACCESS_KEY
+
+wrangler secret put R2_ACCESS_KEY_ID --env staging
+wrangler secret put R2_SECRET_ACCESS_KEY --env staging
+
+# Staging-only service secrets from the three staging Supabase branches.
+wrangler secret put ADMIN_SUPABASE_SERVICE_ROLE_KEY --env staging
+wrangler secret put PATIENT_SUPABASE_SERVICE_ROLE_KEY --env staging
+wrangler secret put DOCTOR_SUPABASE_SERVICE_ROLE_KEY --env staging
+
+# Staging Cloudflare Access identity secrets.
+wrangler secret put CF_ACCESS_IDENTITY_EMAIL_SECRET --env staging
+wrangler secret put ADMIN_IDENTITY_EMAIL_SECRET --env staging
+wrangler secret put CF_ACCESS_IDENTITY_SUB_SECRET --env staging
+
+# Deploy only the staging Worker, never the default production environment.
+wrangler deploy --env staging
 ```
 
-The values above must be the R2 S3 credential pair from the read-only token. The Admin Worker does not need R2 write or delete permission. Revoke any temporary staging token after the staging test if the viewer is not retained.
+Do not set the production R2 token as a staging secret. The staging Admin Worker needs R2 read-only access only. Do not give it R2 write or delete permission. Use a separate temporary staging-bucket Object Read & Write token for migration apply commands, and revoke that token after the staging migration rehearsal. Keep production Worker secrets and the production `medlive-private-files` bucket unchanged.
 
 The binary viewer currently supports encrypted Patient Health Vault files, Doctor credential files, consultation attachments and signed prescription PDFs. It does not accept legacy plaintext objects. Those remain available through existing Patient/Doctor-authorized flows until separately migrated or retired.
 
