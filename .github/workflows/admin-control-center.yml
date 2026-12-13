@@ -30,6 +30,16 @@ on:
       - "supabase/functions/r2-files/**"
       - "crates/medlive-supabase/**"
       - "apps/medlive/**"
+      - "apps/medlive-care/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "pnpm-lock.yaml"
+      - "package.json"
+      - "apps/medlive-care/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "pnpm-lock.yaml"
+      - "package.json"
       - ".github/workflows/admin-control-center.yml"
 
   pull_request:
