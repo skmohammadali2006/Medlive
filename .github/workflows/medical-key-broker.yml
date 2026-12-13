@@ -56,13 +56,13 @@ jobs:
             echo "npm did not produce a broker lockfile" >&2
             exit 1
           fi
-          if git diff --quiet -- services/medical-key-broker/package-lock.json; then
+          git add services/medical-key-broker/package-lock.json
+          if git diff --cached --quiet -- services/medical-key-broker/package-lock.json; then
             echo "Broker lockfile is already committed"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add services/medical-key-broker/package-lock.json
           git commit -m "chore(medical-key-broker): commit generated npm lockfile"
           git push origin "HEAD:${BRANCH_NAME}"
 
