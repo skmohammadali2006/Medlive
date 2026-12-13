@@ -88,7 +88,7 @@ pub fn encrypt_with_data_key(
 
 /// Deterministic-nonce entry point for tests and carefully controlled
 /// protocols. Production callers should use encrypt_with_data_key.
-pub fn encrypt_with_nonce(
+fn encrypt_with_nonce(
     data_key: &[u8],
     nonce: &[u8],
     plaintext: &[u8],
