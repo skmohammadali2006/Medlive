@@ -9,7 +9,7 @@ begin
       nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
   end if;
 end;
-$;
+$$;
 
 -- Reassert restricted role attributes on reruns. Deliberately preserve LOGIN
 -- state because the staged deployment sets LOGIN and a unique password after
@@ -159,7 +159,7 @@ returns bigint
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_deleted bigint;
 begin
@@ -168,7 +168,7 @@ begin
   get diagnostics v_deleted = row_count;
   return v_deleted;
 end;
-$;
+$$;
 
 revoke all on function public.purge_expired_consultation_match_locations() from public, anon, authenticated;
 grant execute on function public.purge_expired_consultation_match_locations() to service_role;
