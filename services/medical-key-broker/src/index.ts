@@ -651,7 +651,7 @@ async function registerEnvelope(
       prescriptionParts.length === 3 &&
       prescriptionParts[0] === "prescriptions" &&
       prescriptionParts[1] === input.resourceId &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.pdf$/i.test(prescriptionParts[2]);
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.pdf$/i.test(prescriptionParts[2] ?? "");
     const allowedPath =
       (input.resourceType === "patient_health_record" || input.resourceType === "patient_health_vault_record")
         ? storagePath === "patients/" + input.patientId + "/records/" + input.resourceId + "/encrypted.bin"
