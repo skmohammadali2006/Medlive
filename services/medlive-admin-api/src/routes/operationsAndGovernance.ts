@@ -28,6 +28,7 @@ function isSafeR2ObjectKey(key: string): boolean {
 
 const ENCRYPTED_BINARY_RESOURCE_TYPES = new Set([
   "patient_health_record",
+  "patient_health_vault_record",
   "doctor_credential_file",
   "consultation_attachment",
   "prescription_pdf",
@@ -236,7 +237,7 @@ recordsRoutes.post("/access-requests", async (c) => {
   const reason = (body.reason ?? "").trim();
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-  const patientTypes = new Set(["patient_health_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
+  const patientTypes = new Set(["patient_health_record", "patient_health_vault_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
   const doctorTypes = new Set([
     "doctor_profile",
     "doctor_credential_metadata",
@@ -278,7 +279,7 @@ recordsRoutes.post("/access-requests", async (c) => {
       limit: "1",
     });
     if (!rows[0]) return c.json({ error: "The Patient profile does not exist." }, 404);
-  } else if (targetProject === "patient" && ["patient_health_record", "patient_health_vault_metadata"].includes(resourceType)) {
+  } else if (targetProject === "patient" && ["patient_health_record", "patient_health_vault_record", "patient_health_vault_metadata"].includes(resourceType)) {
     const rows = await ctx.clients.patient.select<{
       id: string;
       storage_path: string | null;
@@ -290,7 +291,7 @@ recordsRoutes.post("/access-requests", async (c) => {
       limit: "1",
     });
     if (!rows[0]) return c.json({ error: "The medical record does not belong to the specified patient." }, 404);
-    if (resourceType === "patient_health_record") {
+    if (resourceType === "patient_health_record" || resourceType === "patient_health_vault_record") {
       const expectedPath = `patients/${patientId}/records/${resourceId}/encrypted.bin`;
       if (rows[0].file_encrypted !== true || rows[0].storage_path !== expectedPath) {
         return c.json({ error: "The Patient Health Vault file is not registered as an encrypted object." }, 409);
@@ -347,14 +348,6 @@ recordsRoutes.post("/access-requests", async (c) => {
     let exists = false;
     if (resourceType === "consultation_symptoms") {
       const rows = await ctx.clients.doctor.select<{ id: string }>("consultation_requests", {
-        id: `eq.${resourceId}`,
-        patient_id: `eq.${patientId}`,
-        select: "id",
-        limit: "1",
-      });
-      exists = Boolean(rows[0]);
-    } else if (resourceType === "patient_health_vault_record") {
-      const rows = await ctx.clients.doctor.select<{ id: string }>("patient_health_vault_index", {
         id: `eq.${resourceId}`,
         patient_id: `eq.${patientId}`,
         select: "id",
@@ -629,7 +622,7 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
     if (!approval || grant.requested_by === grant.approved_by || approval.approved_by !== grant.approved_by ||
         approval.action_key !== "records.view_restricted" ||
         approval.target_id !== grant.resource_id ||
-        approval.target_project !== (["patient_health_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"].includes(grant.resource_type) ? "patient" : "doctor")) {
+        approval.target_project !== (["patient_health_record", "patient_health_vault_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"].includes(grant.resource_type) ? "patient" : "doctor")) {
       throw new AuthorizationError(403, "The associated two-person approval is not executed or does not match this resource.");
     }
   }
@@ -673,7 +666,7 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
       limit: "1",
     });
     record = rows[0] ?? null;
-  } else if (["patient_health_record", "patient_health_vault_metadata"].includes(grant.resource_type)) {
+  } else if (["patient_health_record", "patient_health_vault_record", "patient_health_vault_metadata"].includes(grant.resource_type)) {
     const rows = await ctx.clients.patient.select<Record<string, unknown>>("patient_health_records", {
       id: idFilter,
       patient_id: patientFilter,
@@ -705,14 +698,6 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
         id: consultationFilter!,
         patient_id: patientFilter,
         select: "id,patient_id,symptoms_summary,status,specialty,created_at",
-        limit: "1",
-      });
-      record = rows[0] ?? null;
-    } else if (grant.resource_type === "patient_health_vault_record") {
-      const rows = await ctx.clients.doctor.select<Record<string, unknown>>("patient_health_vault_index", {
-        id: idFilter,
-        patient_id: patientFilter,
-        select: "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at",
         limit: "1",
       });
       record = rows[0] ?? null;
@@ -860,7 +845,7 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
     limit: "1",
   });
   const approval = approvals[0];
-  const targetProject = grant.resource_type === "patient_health_record" ? "patient" : "doctor";
+  const targetProject = ["patient_health_record", "patient_health_vault_record"].includes(grant.resource_type) ? "patient" : "doctor";
   if (
     !approval ||
     grant.requested_by === grant.approved_by ||
@@ -873,7 +858,7 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
 
   let objectKey = "";
   const project = targetProject;
-  if (grant.resource_type === "patient_health_record") {
+  if (grant.resource_type === "patient_health_record" || grant.resource_type === "patient_health_vault_record") {
     const rows = await ctx.clients.patient.select<{
       id: string;
       storage_path: string | null;
@@ -958,7 +943,7 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
   }
 
   const envelopeFilters: Record<string, string> = {
-    resource_type: "eq." + grant.resource_type,
+    resource_type: "eq." + (grant.resource_type === "patient_health_vault_record" ? "patient_health_record" : grant.resource_type),
     resource_id: "eq." + grant.resource_id,
     patient_id: "eq." + grant.patient_id,
     storage_path: "eq." + objectKey,
@@ -3241,7 +3226,7 @@ async function executeApprovedAction(
       const patientId = String(p.patient_id ?? "");
       const consultationId = p.consultation_id ? String(p.consultation_id) : null;
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const patientTypes = new Set(["patient_health_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
+      const patientTypes = new Set(["patient_health_record", "patient_health_vault_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
       const doctorTypes = new Set([
         "doctor_profile", "doctor_credential_metadata", "doctor_credential_file",
         "consultation_symptoms", "clinical_note", "prescription", "prescription_pdf",
@@ -3286,7 +3271,7 @@ async function executeApprovedAction(
           id: `eq.${resourceId}`, select: "id", limit: "1",
         });
         if (!rows[0]) throw new AuthorizationError(404, "The requested Patient profile no longer exists.");
-      } else if (expectedProject === "patient" && ["patient_health_record", "patient_health_vault_metadata"].includes(resourceType)) {
+      } else if (expectedProject === "patient" && ["patient_health_record", "patient_health_vault_record", "patient_health_vault_metadata"].includes(resourceType)) {
         const rows = await ctx.clients.patient.select<{
           id: string; storage_path: string | null; file_encrypted: boolean;
         }>("patient_health_records", {
@@ -3295,7 +3280,7 @@ async function executeApprovedAction(
         });
         const record = rows[0];
         if (!record) throw new AuthorizationError(404, "The requested patient health record no longer exists.");
-        if (resourceType === "patient_health_record" &&
+        if ((resourceType === "patient_health_record" || resourceType === "patient_health_vault_record") &&
             (record.file_encrypted !== true ||
              record.storage_path !== `patients/${patientId}/records/${resourceId}/encrypted.bin`)) {
           throw new AuthorizationError(409, "The requested Patient Health Vault file is not marked as encrypted.");
@@ -3344,10 +3329,6 @@ async function executeApprovedAction(
         let resourceExists = false;
         if (resourceType === "consultation_symptoms") {
           resourceExists = resourceId === consultationId;
-        } else if (resourceType === "patient_health_vault_record") {
-          resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("patient_health_vault_index", {
-            id: `eq.${resourceId}`, patient_id: `eq.${patientId}`, select: "id", limit: "1",
-          }))[0]);
         } else if (resourceType === "clinical_note") {
           resourceExists = Boolean((await ctx.clients.doctor.select<{ id: string }>("clinical_notes", {
             id: `eq.${resourceId}`, consultation_id: `eq.${consultationId}`, select: "id", limit: "1",
