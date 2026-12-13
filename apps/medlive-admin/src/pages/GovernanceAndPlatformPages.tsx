@@ -483,6 +483,7 @@ export function MedicalRecordsPage() {
     | "doctor_credential_metadata"
     | "doctor_credential_file"
     | "patient_health_record"
+    | "patient_health_vault_record"
     | "consultation_attachment"
     | "prescription_pdf"
     | "patient_health_vault_metadata"
@@ -628,7 +629,7 @@ export function MedicalRecordsPage() {
         const resource = response.resource && typeof response.resource === "object"
           ? response.resource as Record<string, unknown>
           : {};
-        const project = resourceType === "patient_health_record" ? "patient" : "doctor";
+        const project = ["patient_health_record", "patient_health_vault_record"].includes(resourceType) ? "patient" : "doctor";
         const resourceId = String(resource.id ?? response.resource_id ?? "");
         const patientId = String(response.patient_id ?? "");
         const consultationId = typeof response.consultation_id === "string" ? response.consultation_id : null;
@@ -825,7 +826,7 @@ export function MedicalRecordsPage() {
               <option value="doctor_profile">Doctor private profile</option>
               <option value="doctor_credential_metadata">Doctor credential metadata</option>
               <option value="doctor_credential_file">Doctor credential file</option>
-              <option value="patient_health_record">Patient Health Vault file</option>
+              <option value="patient_health_vault_record">Patient Health Vault file</option>
               <option value="consultation_attachment">Consultation attachment</option>
               <option value="prescription_pdf">Signed prescription PDF</option>
               <option value="patient_health_vault_metadata">Patient Health Vault metadata</option>
