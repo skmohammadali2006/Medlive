@@ -29,6 +29,14 @@ The admin panel is a later phase. The two apps use Rust and Dioxus and share the
 - Audio-only WebRTC in the Dioxus WebView, using an authenticated signalling broker and Cloudflare TURN credentials.
 - Shared Astryx-inspired Rust components, semantic tokens, themes, animations and reduced-motion rules.
 
+## Medical encryption rollout boundaries
+
+The Patient Health Vault binary finalizer is included in `057_patient_medical_encryption_foundation.sql`. It validates the Patient-owned envelope path, ciphertext SHA-256 and MIME type, then sets the record's `storage_path` and `file_encrypted` values in the same database transaction as envelope registration. The additive `066` runtime hotfix adds column-limited Admin envelope reads, stricter metadata shape checks and profile/record envelope cleanup. The Health Vault binary finalizer does not depend on applying `066` first.
+
+Precise consultation location encryption is not yet a live mobile-app write path. The current apps still use the existing location logging call and do not submit `consultation_location`, `consultation_location_state` or `audio_call_location_state` encrypted scopes. The SQL finalizers remain available for controlled migration work, but the normal app-facing authorization branches are intentionally disabled until both mobile writers are updated and verified together. Do not describe live location writes as encrypted or enable enforcement for those fields before that work is complete.
+
+The Doctor Health Vault mirror is not proof that the Patient project's source envelope still exists. The Doctor migration report labels its mirror rows with `requires_patient_signoff`. Operators must independently run the Patient project's `058_patient_medical_encryption_migration_status.sql` and verify the Patient-side counts before declaring Health Vault migration complete.
+
 Meta Astryx is a design reference, not a direct React component dependency. Its documented React/StyleX components are adapted into Rust/Dioxus components and CSS tokens.
 
 ## Repository map
