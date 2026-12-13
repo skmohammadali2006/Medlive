@@ -675,7 +675,9 @@ export function MedicalRecordsPage() {
           envelope,
           binary.bytes,
           project,
-          resourceType,
+          project === "patient" && resourceType === "patient_health_vault_record"
+            ? "patient_health_record"
+            : resourceType,
           resourceId,
         );
         const url = URL.createObjectURL(blob);
