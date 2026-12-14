@@ -431,7 +431,7 @@ export function downloadPatientDossierPdf(patientId: string, data: Record<string
 
   doc.addSectionHeading(`4. Prescriptions (${recordsLocked ? "Locked" : prescriptions.length})`);
   if (recordsLocked) {
-    doc.addNoticeBox("Restricted clinical prescriptions are currently locked. Unlock Clinical Records in Patient Detail Drawer before exporting if prescriptions must be included.");
+    doc.addNoticeBox("Restricted clinical prescriptions were omitted. Request the exact prescription through Governance, Medical Access Requests, and obtain second-administrator approval before exporting.");
   } else if (prescriptions.length === 0) {
     doc.addNoticeBox("No prescriptions issued to this patient.");
   } else {
@@ -454,7 +454,7 @@ export function downloadPatientDossierPdf(patientId: string, data: Record<string
 
   doc.addSectionHeading(`5. Medical Vault Documents (${recordsLocked ? "Locked" : records.length})`);
   if (recordsLocked) {
-    doc.addNoticeBox("Restricted Medical Vault files are currently locked. Unlock Medical Records in Patient Detail Drawer before exporting if vault documents must be included.");
+    doc.addNoticeBox("Restricted Medical Vault files were omitted. Request each required file through Governance, Medical Access Requests, and obtain second-administrator approval before exporting.");
   } else if (records.length === 0) {
     doc.addNoticeBox("No medical vault documents uploaded.");
   } else {
@@ -724,7 +724,7 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
 
   doc.addSectionHeading(`7. Clinical Notes (${recordsLocked ? "Locked" : clinicalNotes.length}) & Prescriptions (${recordsLocked ? "Locked" : prescriptions.length})`);
   if (recordsLocked) {
-    doc.addNoticeBox("Restricted clinical notes and prescriptions are currently locked. Unlock Clinical Records in Doctor Detail Drawer before exporting to include them.");
+    doc.addNoticeBox("Restricted clinical notes and prescriptions were omitted. Request each required resource through Governance, Medical Access Requests, and obtain second-administrator approval before exporting.");
   } else {
     for (const n of clinicalNotes) {
       doc.addRecordCard(
