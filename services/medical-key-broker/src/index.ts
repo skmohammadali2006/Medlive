@@ -913,6 +913,17 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           consultation_id: item.consultation_id,
           purpose: body.purpose,
         });
+        const batchTypeAllowed = input.project === "doctor"
+          ? [
+              "consultation_symptoms", "clinical_note", "prescription", "prescription_pdf",
+              "consultation_message", "consultation_attachment", "transcript_segment", "transcript_summary",
+            ].includes(input.resourceType)
+          : input.project === "patient" &&
+            input.resourceType === "patient_profile" &&
+            actor.role === "doctor";
+        if (!batchTypeAllowed) {
+          throw new HttpError(400, "This resource type is not supported by batch unwrap.");
+        }
         const uniqueKey = [
           input.project,
           input.resourceType,
@@ -923,27 +934,40 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         if (seen.has(uniqueKey)) continue;
         seen.add(uniqueKey);
         input.purpose = deriveAuditPurpose(input, actor, "decrypt");
-        const grantId = await authorize(input, actor, "decrypt");
-        const envelope = await readEnvelope(input);
-        const encoded = await unwrapDataKey(
-          Buffer.from(envelope.wrapped_dek_b64, "base64"),
-          input,
-          envelope.kms_key_id,
-        );
-        await writeAudit(input, actor, "data_key_unwrap", requestId + ":" + index, "success", grantId);
-        results.push({
-          resource_type: input.resourceType,
-          resource_id: input.resourceId,
-          envelope_id: envelope.id,
-          envelope_version: envelope.envelope_version,
-          algorithm: envelope.algorithm,
-          nonce_b64: envelope.nonce_b64,
-          ciphertext_b64: envelope.ciphertext_b64,
-          storage_path: envelope.storage_path,
-          ciphertext_sha256: envelope.ciphertext_sha256,
-          content_type: envelope.content_type,
-          plaintext_key_b64: encoded,
-        });
+        try {
+          const grantId = await authorize(input, actor, "decrypt");
+          const envelope = await readEnvelope(input);
+          const encoded = await unwrapDataKey(
+            Buffer.from(envelope.wrapped_dek_b64, "base64"),
+            input,
+            envelope.kms_key_id,
+          );
+          await writeAudit(input, actor, "data_key_unwrap", requestId + ":" + index, "success", grantId);
+          results.push({
+            resource_type: input.resourceType,
+            resource_id: input.resourceId,
+            envelope_id: envelope.id,
+            envelope_version: envelope.envelope_version,
+            algorithm: envelope.algorithm,
+            nonce_b64: envelope.nonce_b64,
+            ciphertext_b64: envelope.ciphertext_b64,
+            storage_path: envelope.storage_path,
+            ciphertext_sha256: envelope.ciphertext_sha256,
+            content_type: envelope.content_type,
+            plaintext_key_b64: encoded,
+          });
+        } catch (itemError) {
+          if (itemError instanceof HttpError && itemError.status === 404) {
+            await writeAudit(input, actor, "access_denied", requestId + ":" + index, "denied", null).catch(() => undefined);
+            results.push({
+              resource_type: input.resourceType,
+              resource_id: input.resourceId,
+              error: "not_found",
+            });
+            continue;
+          }
+          throw itemError;
+        }
       }
       return json(200, { results, request_id: requestId }, origin);
     }
