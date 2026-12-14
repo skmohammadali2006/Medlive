@@ -1916,6 +1916,15 @@ Deno.serve(async (req: Request) => {
         await requireConsultation(message.consultation_id, participant, ["in_progress", "completed"]);
         key = typeof message.storage_path === "string" ? message.storage_path : "";
         fileEncrypted = message.attachment_encrypted === true;
+        const consultationRows = await doctorRows("consultation_requests", {
+          id: `eq.${message.consultation_id}`,
+          select: "id,patient_id",
+          limit: "1",
+        });
+        const consultation = consultationRows?.[0];
+        if (!consultation?.patient_id) return response(404, { error: "Attachment consultation was not found." });
+        prescriptionPatientId = String(consultation.patient_id);
+        prescriptionConsultationId = String(message.consultation_id);
         const expectedEncryptedPath = `consultations/${message.consultation_id}/attachments/${id}/encrypted.bin`;
         if (fileEncrypted && key !== expectedEncryptedPath) {
           return response(409, { error: "The encrypted attachment path does not match its message ID." });
@@ -1995,6 +2004,7 @@ Deno.serve(async (req: Request) => {
         download_url: await signGet(r2, key),
         expires_in: 300,
         file_encrypted: fileEncrypted,
+        storage_path: key,
         patient_id: prescriptionPatientId,
         consultation_id: prescriptionConsultationId,
       });
