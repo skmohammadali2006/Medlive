@@ -135,6 +135,17 @@ pub struct PatientProfile {
 
 fn default_patient_language() -> String { "en".to_string() }
 
+/// Decode the JSON contract stored in consultation_symptoms envelopes.
+fn decode_consultation_symptoms_json(plaintext: &[u8]) -> Result<String, SupabaseError> {
+    let payload: Value = serde_json::from_slice(plaintext)
+        .map_err(|_| SupabaseError::InvalidResponse)?;
+    payload
+        .get("symptoms_summary")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or(SupabaseError::InvalidResponse)
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct PatientProfileInput {
     pub full_name: String,
@@ -3609,8 +3620,7 @@ impl SupabaseClient {
             decrypt_with_data_key(&data_key, &encrypted, &aad)
                 .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?,
         );
-        let symptoms = String::from_utf8(plaintext.to_vec())
-            .map_err(|_| SupabaseError::InvalidResponse)?;
+        let symptoms = decode_consultation_symptoms_json(plaintext.as_slice())?;
         request.symptoms_summary = Some(symptoms);
         Ok(unwrapped_session)
     }
@@ -4037,7 +4047,10 @@ impl SupabaseClient {
                 }
                 let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
                 key_material.plaintext_key_b64.zeroize();
-                let plaintext = Zeroizing::new(symptoms.into_bytes());
+                let plaintext = Zeroizing::new(
+                    serde_json::to_vec(&json!({ "symptoms_summary": symptoms }))
+                        .map_err(|_| SupabaseError::InvalidResponse)?,
+                );
                 let aad = resource_aad("doctor", "consultation_symptoms", &request_id);
                 let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
                     .map_err(|_| SupabaseError::InvalidResponse)?;
@@ -4055,7 +4068,7 @@ impl SupabaseClient {
                         "wrapped_dek_b64": key_material.wrapped_dek_b64,
                         "nonce_b64": encrypted.nonce,
                         "ciphertext_b64": encrypted.ciphertext,
-                        "content_type": "text/plain; charset=utf-8",
+                        "content_type": "application/json",
                     }),
                 ).await?;
                 Ok::<AuthSession, SupabaseError>(registered_session)
@@ -6006,7 +6019,7 @@ impl SupabaseClient {
                         .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?,
                 );
                 request.symptoms_summary = Some(
-                    String::from_utf8(plaintext.to_vec()).map_err(|_| SupabaseError::InvalidResponse)?
+                    decode_consultation_symptoms_json(plaintext.as_slice())?
                 );
                 current_session = unwrapped_session;
             }
@@ -7149,3 +7162,48 @@ mod patient_wallet_fee_fallback_tests {
         assert_eq!(configured.effective_consultation_fee_paise(), 15_000);
     }
 }
+
+#[cfg(test)]
+mod consultation_symptoms_json_tests {
+    use super::{decode_consultation_symptoms_json, SupabaseError};
+
+    #[test]
+    fn decodes_the_json_symptoms_summary_contract() {
+        let plaintext = serde_json::to_vec(&serde_json::json!({
+            "symptoms_summary": "Fever for two days"
+        }))
+        .unwrap();
+
+        assert_eq!(
+            decode_consultation_symptoms_json(&plaintext).unwrap(),
+            "Fever for two days"
+        );
+    }
+
+    #[test]
+    fn rejects_raw_text_and_invalid_json_payloads() {
+        assert_eq!(
+            decode_consultation_symptoms_json(b"Fever for two days"),
+            Err(SupabaseError::InvalidResponse)
+        );
+        assert_eq!(
+            decode_consultation_symptoms_json(b"{"),
+            Err(SupabaseError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_non_string_symptoms_summary() {
+        for plaintext in [
+            br#"{}"#.as_slice(),
+            br#"{"symptoms_summary": null}"#.as_slice(),
+            br#"{"symptoms_summary": 42}"#.as_slice(),
+        ] {
+            assert_eq!(
+                decode_consultation_symptoms_json(plaintext),
+                Err(SupabaseError::InvalidResponse)
+            );
+        }
+    }
+}
+
