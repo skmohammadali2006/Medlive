@@ -558,13 +558,23 @@ doctorRoutes.get("/:id", async (c) => {
       select: "id,doctor_id,review_status,submitted_at,reviewed_at,metadata_encrypted,file_encrypted",
       order: "submitted_at.desc",
     }).catch(() => []),
-    doctor.select<{ id: string; status: string }>("consultation_requests", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
+    doctor.select<{ id: string; status: string; specialty?: string; request_type?: string; created_at?: string; accepted_at?: string | null; completed_at?: string | null }>("consultation_requests", {
+      doctor_id: didEq,
+      select: "id,status,specialty,request_type,created_at,accepted_at,completed_at",
+      order: "created_at.desc",
+      limit: "200",
+    }).catch(() => []),
     doctor.select<Record<string, unknown>>("doctor_ledger_entries", { doctor_id: didEq, order: "created_at.desc", limit: "200" }).catch(() => []),
-    doctor.select<Record<string, unknown>>("doctor_withdrawal_requests", { doctor_id: didEq, order: "requested_at.desc", limit: "100" }).catch(() => []),
     doctor.select<Record<string, unknown>>("doctor_withdrawal_requests", {
       doctor_id: didEq,
-      select: "id,method,upi_id,bank_beneficiary_name,bank_name,bank_account_number,bank_ifsc_code,created_at,amount_paise,status",
-      order: "created_at.desc",
+      select: "id,amount_paise,method,upi_id,status,requested_at,reviewed_at,processed_at,admin_note,transfer_reference",
+      order: "requested_at.desc",
+      limit: "100",
+    }).catch(() => []),
+    doctor.select<Record<string, unknown>>("doctor_withdrawal_requests", {
+      doctor_id: didEq,
+      select: "id,method,upi_id,bank_beneficiary_name,bank_name,bank_account_number,bank_ifsc_code,requested_at",
+      order: "requested_at.desc",
       limit: "1",
     }).catch(() => []),
     doctor.select("support_requests", { user_id: didEq, order: "created_at.desc", limit: "50" }).catch(() => []),
@@ -593,7 +603,7 @@ doctorRoutes.get("/:id", async (c) => {
         account_number_masked: accountNumber.length >= 4
           ? `****${accountNumber.slice(-4)}`
           : null,
-        updated_at: rawBank.created_at ?? null,
+        updated_at: rawBank.requested_at ?? null,
       }
     : null;
   const totalEarnedPaise = ledger
