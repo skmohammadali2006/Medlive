@@ -2574,7 +2574,10 @@ Deno.serve(async (req: Request) => {
 
       if (!key) return response(404, { error: "File record not found." });
       return response(200, {
+        id: itemId,
+        kind,
         download_url: await signGet(r2, key),
+        storage_path: key,
         expires_in: 300,
         file_encrypted: fileEncrypted,
         patient_id: priorPrescriptionPatientId,
