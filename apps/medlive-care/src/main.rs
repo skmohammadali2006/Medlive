@@ -4063,10 +4063,7 @@ fn App() -> Element {
                                             own: message.sender_id == current_profile.id,
                                             attachment_url,
                                             on_attachment_open: move |url: String| {
-                                                if !medlive_location::open_document(&url) {
-                                                    let script = format!("window.open({}, '_blank', 'noopener')", serde_json::to_string(&url).unwrap_or_else(|_| "\"\"".to_string()));
-                                                    document::eval(&script);
-                                                }
+                                                open_doctor_document_url(&url);
                                             }
                                         }
                                         }
