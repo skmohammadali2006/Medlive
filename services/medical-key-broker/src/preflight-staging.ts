@@ -370,9 +370,8 @@ async function checkDatabase(project: Project, connectionString: string): Promis
   });
 
   try {
-    // The broker role is intentionally NOLOGIN. The database connection uses
-    // its owner credential and must assume the restricted role before checks.
-    await pool.query("SET ROLE medlive_key_broker");
+    // Preflight connects directly as the restricted broker login. A session
+    // SET ROLE is not dependable through a transaction-mode pooler.
     const roleResult = await pool.query<{
       role_name: string;
       login_role: string;
@@ -393,12 +392,12 @@ async function checkDatabase(project: Project, connectionString: string): Promis
     if (
       !role ||
       role.role_name !== "medlive_key_broker" ||
-      role.login_role === "medlive_key_broker" ||
+      role.login_role !== "medlive_key_broker" ||
       role.superuser ||
       role.createdb ||
       role.createrole ||
       role.bypassrls ||
-      role.canlogin ||
+      !role.canlogin ||
       role.has_role_membership
     ) {
       throw new CheckFailure(project + "_database_role_not_restricted");
