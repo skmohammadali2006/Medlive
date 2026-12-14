@@ -2497,7 +2497,6 @@ impl SupabaseClient {
                         }
                         Err(error) => return Err(error),
                     }
-                }
             }
         }
 
@@ -4320,7 +4319,6 @@ impl SupabaseClient {
                     }
                     Err(error) => return Err(error),
                 }
-            }
         }
 
         Ok((current_session, segments, summary))
@@ -5538,7 +5536,6 @@ impl SupabaseClient {
             && !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes))
         {
                 return Err(SupabaseError::Api("The encrypted prescription PDF failed its integrity check.".into()));
-            }
         }
         let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
         envelope.plaintext_key_b64.zeroize();
@@ -6075,7 +6072,6 @@ impl SupabaseClient {
                             "object_key": old_key,
                         }),
                     ).await;
-                }
             }
 
             let (updated_session, profile) = self.get_doctor_profile(&registered_session).await?;
