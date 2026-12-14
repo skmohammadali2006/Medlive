@@ -1096,9 +1096,13 @@ export function ConsultationDetailDrawer({
                       rows={locationLogs.map((row) => ({
                         Role: String(row.participant_role ?? "—").toUpperCase(),
                         Stage: String(row.event_stage ?? "—"),
-                        Coordinates: `${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}`,
+                        Coordinates: row.latitude != null && row.longitude != null
+                          ? `${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}`
+                          : "—",
                         Accuracy: row.accuracy_meters != null ? `±${Math.round(Number(row.accuracy_meters))}m` : "—",
-                        Map: `https://maps.google.com/?q=${Number(row.latitude)},${Number(row.longitude)}`,
+                        Map: row.latitude != null && row.longitude != null
+                          ? `https://maps.google.com/?q=${Number(row.latitude)},${Number(row.longitude)}`
+                          : "—",
                         Captured: row.captured_at ? formatDateTime(String(row.captured_at)) : "—",
                       }))}
                       empty="No live location checkpoints logged for this consultation yet."
