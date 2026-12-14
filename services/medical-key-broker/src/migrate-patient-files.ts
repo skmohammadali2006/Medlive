@@ -320,6 +320,31 @@ async function migrateOne(
   }
 }
 
+async function syncDoctorHealthVaultMirror(patientPool: Pool, doctorPool: Pool): Promise<number> {
+  const result = await patientPool.query<{
+    id: string; patient_id: string; storage_path: string;
+    file_encrypted: boolean; created_at: string;
+  }>(
+    "select id::text,patient_id::text,storage_path,file_encrypted,created_at::text " +
+    "from public.patient_health_records " +
+    "where metadata_encrypted=true and storage_path is not null " +
+    "order by created_at asc",
+  );
+  let synced = 0;
+  for (const record of result.rows) {
+    const mirror = await doctorPool.query<{ synced: boolean }>(
+      "select public.medlive_sync_patient_health_vault_mirror(" +
+      "$1::uuid,$2::uuid,$3::text,$4::boolean,$5::timestamptz) as synced",
+      [record.patient_id, record.id, record.storage_path, record.file_encrypted, record.created_at],
+    );
+    if (mirror.rows[0]?.synced !== true) {
+      throw new Error("Doctor Health Vault mirror rejected Patient record " + record.id + ".");
+    }
+    synced += 1;
+  }
+  return synced;
+}
+
 async function main(): Promise<void> {
   if (process.env.MEDLIVE_DATA_PROJECT?.trim() !== "patient") {
     throw new Error("MEDLIVE_DATA_PROJECT must be patient.");
@@ -376,6 +401,14 @@ async function main(): Promise<void> {
   const bucket = requiredEnv("MEDLIVE_R2_BUCKET");
   const patientSupabaseUrl = (process.env.PATIENT_SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
   const patientServiceRoleKey = (process.env.PATIENT_SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
+  const doctorPool = apply ? new Pool({
+    connectionString: requiredEnv("DOCTOR_DATABASE_URL"),
+    max: 1,
+    connectionTimeoutMillis: 8000,
+    ssl: { rejectUnauthorized: true },
+    application_name: "medlive-patient-file-doctor-mirror-sync",
+  }) : null;
+  let doctorMirrorSynced = 0;
 
   let candidates = 0;
   let validated = 0;
@@ -419,8 +452,10 @@ async function main(): Promise<void> {
         if (apply) failed += 1;
       }
     }
+    if (apply && doctorPool) doctorMirrorSynced = await syncDoctorHealthVaultMirror(pool, doctorPool);
   } finally {
     await pool.end();
+    await doctorPool?.end();
     s3.destroy();
     kms?.destroy();
   }
@@ -436,6 +471,7 @@ async function main(): Promise<void> {
     changed_during_migration: changed,
     invalid,
     failed,
+    doctor_health_vault_mirror_synced: doctorMirrorSynced,
     plaintext_objects_deleted: 0,
   }) + "\n");
   if (invalid > 0 || failed > 0) process.exitCode = 1;
