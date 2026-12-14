@@ -4083,8 +4083,11 @@ impl SupabaseClient {
             &mut detail.consultation,
         ).await?;
 
-        // Fetch every protected consultation resource key in one bounded
-        // request. This avoids one Key Broker round trip per prescription/message.
+        // my-consultations already returns notes, prescriptions, messages and
+        // transcript rows. Decrypt those payloads in-place, in bounded broker
+        // batches, instead of refetching chat and transcript through separate
+        // Edge Function requests.
+        let patient_id = current_session.user.id.clone();
         let mut clinical_resources = Vec::<Value>::new();
         if detail.clinical_note_encrypted {
             let note_id = detail.clinical_note.as_ref()
@@ -4093,7 +4096,7 @@ impl SupabaseClient {
             clinical_resources.push(json!({
                 "resource_type": "clinical_note",
                 "resource_id": note_id,
-                "patient_id": current_session.user.id,
+                "patient_id": patient_id,
                 "consultation_id": consultation_id.trim(),
             }));
         }
@@ -4101,10 +4104,41 @@ impl SupabaseClient {
             clinical_resources.push(json!({
                 "resource_type": "prescription",
                 "resource_id": prescription.id,
-                "patient_id": current_session.user.id,
+                "patient_id": patient_id,
                 "consultation_id": consultation_id.trim(),
             }));
         }
+        for message in &detail.messages {
+            if message.body.as_deref() == Some("[encrypted]") {
+                clinical_resources.push(json!({
+                    "resource_type": "consultation_message",
+                    "resource_id": message.id,
+                    "patient_id": patient_id,
+                    "consultation_id": consultation_id.trim(),
+                }));
+            }
+        }
+        for segment in &detail.transcript_segments {
+            if segment.transcript_text == "[encrypted]" {
+                clinical_resources.push(json!({
+                    "resource_type": "transcript_segment",
+                    "resource_id": segment.id,
+                    "patient_id": patient_id,
+                    "consultation_id": consultation_id.trim(),
+                }));
+            }
+        }
+        if detail.transcript_summary.as_ref()
+            .is_some_and(|summary| summary.summary_text == "[encrypted]")
+        {
+            clinical_resources.push(json!({
+                "resource_type": "transcript_summary",
+                "resource_id": consultation_id.trim(),
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            }));
+        }
+
         let mut clinical_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
         for chunk in clinical_resources.chunks(20) {
             let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
@@ -4169,28 +4203,89 @@ impl SupabaseClient {
             prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
             prescription.encrypted = false;
         }
-        // Reuse the same authenticated decryption paths as the live consultation
-        // views. This hydrates encrypted chat attachments and transcript material
-        // instead of exposing the database's "[encrypted]" marker to the Patient UI.
-        let (messages_session, messages) = self.list_consultation_messages(
-            &current_session,
-            doctor_project_url,
-            doctor_publishable_key,
-            consultation_id,
-        ).await?;
-        current_session = messages_session;
-        detail.messages = messages;
 
-        let (transcript_session, segments, summary) = self.list_consultation_transcript(
-            &current_session,
-            doctor_project_url,
-            doctor_publishable_key,
-            consultation_id,
-            None,
-        ).await?;
-        current_session = transcript_session;
-        detail.transcript_segments = segments;
-        detail.transcript_summary = summary;
+        for message in detail.messages.iter_mut() {
+            if message.body.as_deref() == Some("[encrypted]") {
+                let envelope = clinical_envelopes.iter()
+                    .find(|item| item.resource_type == "consultation_message" && item.resource_id == message.id)
+                    .ok_or(SupabaseError::InvalidResponse)?;
+                if envelope.error.is_some() {
+                    message.body = Some("Encrypted message unavailable".into());
+                } else {
+                    let plaintext = Self::decrypt_batch_resource("doctor", "consultation_message", &message.id, envelope)?;
+                    let clear = String::from_utf8(plaintext.to_vec()).map_err(|_| SupabaseError::InvalidResponse)?;
+                    if clear.trim().is_empty() {
+                        message.body = Some("Encrypted message unavailable".into());
+                    } else {
+                        message.body = Some(clear);
+                    }
+                }
+            }
+            if message.attachment_encrypted && message.storage_path.is_some() {
+                // Decrypt a large attachment only after the user selects Open.
+                message.attachment_url = Some(format!("medlive-attachment://{}", message.id));
+            }
+        }
+
+        for segment in detail.transcript_segments.iter_mut() {
+            if segment.transcript_text != "[encrypted]" {
+                continue;
+            }
+            let envelope = clinical_envelopes.iter()
+                .find(|item| item.resource_type == "transcript_segment" && item.resource_id == segment.id)
+                .ok_or(SupabaseError::InvalidResponse)?;
+            if envelope.error.is_some() {
+                segment.transcript_text = "Transcript segment unavailable".into();
+                continue;
+            }
+            let plaintext = Self::decrypt_batch_resource("doctor", "transcript_segment", &segment.id, envelope)?;
+            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+            segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
+                .unwrap_or(&segment.speaker_role).to_string();
+            segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
+                .unwrap_or_default().to_string();
+            segment.english_translation = clear.get("english_translation").and_then(Value::as_str)
+                .map(str::to_string);
+            if segment.transcript_text.is_empty() {
+                segment.transcript_text = "Transcript segment unavailable".into();
+            }
+        }
+
+        if let Some(summary) = detail.transcript_summary.as_mut()
+            && summary.summary_text == "[encrypted]"
+        {
+            let envelope = clinical_envelopes.iter()
+                .find(|item| item.resource_type == "transcript_summary"
+                    && item.resource_id == consultation_id.trim())
+                .ok_or(SupabaseError::InvalidResponse)?;
+            if envelope.error.is_some() {
+                detail.transcript_summary = None;
+            } else {
+                let plaintext = Self::decrypt_batch_resource(
+                    "doctor",
+                    "transcript_summary",
+                    consultation_id.trim(),
+                    envelope,
+                )?;
+                let clear: Value = serde_json::from_slice(&plaintext)
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                summary.chief_complaint = clear.get("chief_complaint")
+                    .and_then(Value::as_str).map(str::to_string);
+                summary.summary_text = clear.get("summary_text")
+                    .and_then(Value::as_str).unwrap_or_default().to_string();
+                summary.key_points = clear.get("key_points").and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
+                summary.languages_used = clear.get("languages_used").and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
+                summary.segment_count = clear.get("segment_count").and_then(Value::as_i64)
+                    .unwrap_or(summary.segment_count);
+                if summary.summary_text.is_empty() {
+                    detail.transcript_summary = None;
+                }
+            }
+        }
 
         Ok((current_session, detail))
     }
