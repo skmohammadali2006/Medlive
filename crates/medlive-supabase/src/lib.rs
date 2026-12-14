@@ -2494,7 +2494,7 @@ impl SupabaseClient {
                             current_session = next_session;
                         }
                         Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
-                            prior.transcript_summary = None;
+                            summary.summary_text = "Transcript summary unavailable".into();
                         }
                         Err(error) => return Err(error),
                     }
@@ -3513,7 +3513,24 @@ impl SupabaseClient {
                         "Secure consultation attachments are not configured on this build.".into(),
                     ));
                 }
-                let download_url = message.attachment_url.clone().ok_or(SupabaseError::InvalidResponse)?;
+                // Encrypted attachments have no public-facing URL in chat payloads.
+                // Request a short-lived ciphertext URL through the authenticated
+                // R2 endpoint, then decrypt it locally before constructing a data URI.
+                let (download_session, download): (AuthSession, R2UrlEnvelope) = self.call_r2(
+                    &current_session,
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    json!({
+                        "action": "download-url",
+                        "kind": "consultation_attachment",
+                        "id": message.id,
+                    }),
+                ).await?;
+                if !download.file_encrypted || download.download_url.trim().is_empty() {
+                    return Err(SupabaseError::Api("The consultation attachment is not registered as encrypted storage.".into()));
+                }
+                let download_url = download.download_url;
+                current_session = download_session;
                 let scope = json!({
                     "project": "doctor",
                     "auth_project": auth_project,
