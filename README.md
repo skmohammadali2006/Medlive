@@ -37,7 +37,7 @@ Precise consultation location encryption is not yet a live mobile-app write path
 
 Apply `069_doctor_medical_location_authorizer_gate.sql` to every Doctor database prepared with `057_doctor_medical_encryption_foundation.sql` or `057a_doctor_medical_encryption_production_foundation.sql`. It is a complete replacement of the Doctor authorization function and can be applied directly after either foundation; `067_doctor_medical_encryption_runtime_hotfix.sql` is not a prerequisite for this location gate. The migration updates only the authorization function. It does not encrypt or delete existing GPS history.
 
-The Doctor Health Vault mirror is not proof that the Patient project's source envelope still exists. The Doctor migration report labels its mirror rows with `requires_patient_signoff`. Operators must independently run the Patient project's `058_patient_medical_encryption_migration_status.sql` and verify the Patient-side counts before declaring Health Vault migration complete.
+The Patient row and envelope are authoritative. Updating the Doctor Health Vault mirror is best-effort after the Patient commit; a Doctor-project outage or mirror mismatch must not fail a valid Patient upload. The mirror may temporarily lag and is not proof that the Patient project's source envelope still exists. The Doctor migration report labels its mirror rows with `requires_patient_signoff`. Operators must independently run the Patient project's `058_patient_medical_encryption_migration_status.sql` and verify the Patient-side counts before declaring Health Vault migration complete.
 
 Meta Astryx is a design reference, not a direct React component dependency. Its documented React/StyleX components are adapted into Rust/Dioxus components and CSS tokens.
 
