@@ -324,18 +324,21 @@ async function main(): Promise<void> {
   try {
     for (const resourceType of (only ? [only] : RESOURCE_TYPES)) {
       const rows = await readCandidates(pool, resourceType, limit, afterId);
-      const totals = { candidates: rows.length, validated: 0, migrated: 0, changed: 0, invalid: 0 };
+      const totals = { candidates: rows.length, validated: 0, migrated: 0, changed: 0, empty: 0, invalid: 0 };
       for (const candidate of rows) {
         try {
           if (
             !UUID.test(candidate.id) ||
             !UUID.test(candidate.doctor_id) ||
             candidate.marker_encrypted ||
-            hasOrphanedRedaction(candidate, resourceType) ||
-            !hasPayload(candidate.payload)
+            hasOrphanedRedaction(candidate, resourceType)
           ) {
             totals.invalid += 1;
             invalid += 1;
+            continue;
+          }
+          if (!hasPayload(candidate.payload)) {
+            totals.empty += 1;
             continue;
           }
           if (apply) {
