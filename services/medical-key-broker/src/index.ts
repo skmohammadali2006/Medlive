@@ -648,7 +648,7 @@ async function registerEnvelope(
       input.consultationId !== null ||
       !storagePath ||
       ciphertextB64 !== null ||
-      !["image/png", "image/jpeg"].includes((body.content_type || "").toLowerCase())
+      !["image/png", "image/jpeg"].includes(contentType)
     )
   ) {
     throw new HttpError(400, "Doctor signature envelopes require the owner's PNG/JPEG object and profile-only scope.");
@@ -706,7 +706,7 @@ async function registerEnvelope(
         "values ($1,$2,$3,1,'AES-256-GCM',$4,$5,$6,$7,$8,$9,$10,true,$11) returning id",
         [
           input.resourceType, input.resourceId, input.patientId, keyId, wrappedKey.toString("base64"),
-          nonce.toString("base64"), ciphertextB64, storagePath, digest, body.content_type || null, actor.id,
+          nonce.toString("base64"), ciphertextB64, storagePath, digest, contentType || null, actor.id,
         ],
       );
     } else {
@@ -718,7 +718,7 @@ async function registerEnvelope(
         [
           input.resourceType, input.resourceId, input.consultationId, input.patientId,
           actor.role === "doctor" ? actor.id : null, keyId, wrappedKey.toString("base64"),
-          nonce.toString("base64"), ciphertextB64, storagePath, digest, body.content_type || null, actor.id,
+          nonce.toString("base64"), ciphertextB64, storagePath, digest, contentType || null, actor.id,
         ],
       );
     }
