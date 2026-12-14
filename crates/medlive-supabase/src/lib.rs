@@ -2178,6 +2178,330 @@ impl SupabaseClient {
             current_session = unwrapped_session;
         }
 
+        // Prior consultations are returned as metadata shells by the R2
+        // endpoint. Decrypt each protected resource on this device, scoped to
+        // the original consultation and patient while the current call is active.
+        for prior in context.previous_consultations.iter_mut() {
+            let prior_id = prior.consultation.id.clone();
+            let patient_id = context.patient_id.clone();
+
+            if prior.consultation.symptoms_summary.as_deref() == Some("[encrypted]") {
+                let scope = json!({
+                    "project": "doctor",
+                    "auth_project": "doctor",
+                    "resource_type": "consultation_symptoms",
+                    "resource_id": prior_id,
+                    "patient_id": patient_id,
+                    "consultation_id": prior_id,
+                    "purpose": "consultation",
+                });
+                match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                    &current_session, "/v1/data-keys/unwrap", scope,
+                ).await {
+                    Ok((next_session, mut envelope)) => {
+                        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                            return Err(SupabaseError::InvalidResponse);
+                        }
+                        let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+                        envelope.plaintext_key_b64.zeroize();
+                        let encrypted = EncryptedEnvelope {
+                            version: envelope.envelope_version,
+                            algorithm: envelope.algorithm,
+                            nonce: envelope.nonce_b64,
+                            ciphertext: ciphertext_b64.to_string(),
+                        };
+                        let aad = resource_aad("doctor", "consultation_symptoms", &prior_id);
+                        let plaintext = Zeroizing::new(
+                            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                                .map_err(|_| SupabaseError::Api("Prior consultation symptoms could not be authenticated or decrypted.".into()))?,
+                        );
+                        prior.consultation.symptoms_summary = Some(decode_consultation_symptoms_json(plaintext.as_slice())?);
+                        current_session = next_session;
+                    }
+                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                        prior.consultation.symptoms_summary = None;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+
+            if let Some(note) = prior.clinical_note.as_mut() {
+                let note_encrypted = [
+                    note.subjective.as_deref(),
+                    note.objective.as_deref(),
+                    note.assessment.as_deref(),
+                    note.plan.as_deref(),
+                ].iter().any(|value| *value == Some("[encrypted]"));
+                if note_encrypted {
+                    let scope = json!({
+                        "project": "doctor",
+                        "auth_project": "doctor",
+                        "resource_type": "clinical_note",
+                        "resource_id": note.id,
+                        "patient_id": patient_id,
+                        "consultation_id": prior_id,
+                        "purpose": "consultation",
+                    });
+                    match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                        &current_session, "/v1/data-keys/unwrap", scope,
+                    ).await {
+                        Ok((next_session, mut envelope)) => {
+                            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                                return Err(SupabaseError::InvalidResponse);
+                            }
+                            let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+                            envelope.plaintext_key_b64.zeroize();
+                            let encrypted = EncryptedEnvelope {
+                                version: envelope.envelope_version,
+                                algorithm: envelope.algorithm,
+                                nonce: envelope.nonce_b64,
+                                ciphertext: ciphertext_b64.to_string(),
+                            };
+                            let aad = resource_aad("doctor", "clinical_note", &note.id);
+                            let plaintext = Zeroizing::new(
+                                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                                    .map_err(|_| SupabaseError::Api("Prior clinical note could not be authenticated or decrypted.".into()))?,
+                            );
+                            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+                            note.subjective = clear.get("subjective").and_then(Value::as_str).map(str::to_string);
+                            note.objective = clear.get("objective").and_then(Value::as_str).map(str::to_string);
+                            note.assessment = clear.get("assessment").and_then(Value::as_str).map(str::to_string);
+                            note.plan = clear.get("plan").and_then(Value::as_str).map(str::to_string);
+                            current_session = next_session;
+                        }
+                        Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                            note.subjective = None;
+                            note.objective = None;
+                            note.assessment = None;
+                            note.plan = None;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+
+            for prescription in prior.prescriptions.iter_mut() {
+                if prescription.diagnosis.as_deref() != Some("[encrypted]") &&
+                    prescription.instructions.as_deref() != Some("[encrypted]") {
+                    continue;
+                }
+                let scope = json!({
+                    "project": "doctor",
+                    "auth_project": "doctor",
+                    "resource_type": "prescription",
+                    "resource_id": prescription.id,
+                    "patient_id": patient_id,
+                    "consultation_id": prior_id,
+                    "purpose": "consultation",
+                });
+                match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                    &current_session, "/v1/data-keys/unwrap", scope,
+                ).await {
+                    Ok((next_session, mut envelope)) => {
+                        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                            return Err(SupabaseError::InvalidResponse);
+                        }
+                        let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+                        envelope.plaintext_key_b64.zeroize();
+                        let encrypted = EncryptedEnvelope {
+                            version: envelope.envelope_version,
+                            algorithm: envelope.algorithm,
+                            nonce: envelope.nonce_b64,
+                            ciphertext: ciphertext_b64.to_string(),
+                        };
+                        let aad = resource_aad("doctor", "prescription", &prescription.id);
+                        let plaintext = Zeroizing::new(
+                            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                                .map_err(|_| SupabaseError::Api("Prior prescription could not be authenticated or decrypted.".into()))?,
+                        );
+                        let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+                        prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
+                        prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
+                        prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
+                        prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
+                        prescription.encrypted = false;
+                        current_session = next_session;
+                    }
+                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                        prescription.diagnosis = None;
+                        prescription.medicines = json!([]);
+                        prescription.instructions = None;
+                        prescription.follow_up_on = None;
+                        prescription.encrypted = false;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+
+            for message in prior.messages.iter_mut() {
+                if message.body.as_deref() == Some("[encrypted]") {
+                    let scope = json!({
+                        "project": "doctor",
+                        "auth_project": "doctor",
+                        "resource_type": "consultation_message",
+                        "resource_id": message.id,
+                        "patient_id": patient_id,
+                        "consultation_id": prior_id,
+                        "purpose": "consultation",
+                    });
+                    match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                        &current_session, "/v1/data-keys/unwrap", scope,
+                    ).await {
+                        Ok((next_session, mut envelope)) => {
+                            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                                return Err(SupabaseError::InvalidResponse);
+                            }
+                            let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                            let ciphertext_bytes = BASE64.decode(ciphertext_b64).map_err(|_| SupabaseError::InvalidResponse)?;
+                            let expected_digest = envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                            if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext_bytes)) {
+                                return Err(SupabaseError::Api("Prior chat message failed its integrity check.".into()));
+                            }
+                            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+                            envelope.plaintext_key_b64.zeroize();
+                            let encrypted = EncryptedEnvelope {
+                                version: envelope.envelope_version,
+                                algorithm: envelope.algorithm,
+                                nonce: envelope.nonce_b64,
+                                ciphertext: ciphertext_b64.to_string(),
+                            };
+                            let aad = resource_aad("doctor", "consultation_message", &message.id);
+                            let plaintext = Zeroizing::new(
+                                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                                    .map_err(|_| SupabaseError::Api("Prior chat message could not be authenticated or decrypted.".into()))?,
+                            );
+                            message.body = String::from_utf8(plaintext.to_vec()).ok();
+                            current_session = next_session;
+                        }
+                        Err(SupabaseError::Api(error)) if error.contains("Encrypted key envelope was not found") => {
+                            message.body = Some("Encrypted message unavailable".into());
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+
+                if message.attachment_encrypted && message.storage_path.is_some() {
+                    match self.get_doctor_context_file_url(
+                        &current_session,
+                        &context.consultation_id,
+                        "prior_attachment",
+                        &message.id,
+                        message.storage_path.as_deref(),
+                    ).await {
+                        Ok((next_session, url)) => {
+                            current_session = next_session;
+                            message.attachment_url = Some(url);
+                        }
+                        Err(SupabaseError::Api(message_error)) if message_error.contains("Encrypted key envelope was not found") => {
+                            message.attachment_url = None;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+
+            for segment in prior.transcript_segments.iter_mut() {
+                if segment.transcript_text != "[encrypted]" {
+                    continue;
+                }
+                let scope = json!({
+                    "project": "doctor",
+                    "auth_project": "doctor",
+                    "resource_type": "transcript_segment",
+                    "resource_id": segment.id,
+                    "patient_id": patient_id,
+                    "consultation_id": prior_id,
+                    "purpose": "consultation",
+                });
+                match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                    &current_session, "/v1/data-keys/unwrap", scope,
+                ).await {
+                    Ok((next_session, mut envelope)) => {
+                        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                            return Err(SupabaseError::InvalidResponse);
+                        }
+                        let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+                        envelope.plaintext_key_b64.zeroize();
+                        let encrypted = EncryptedEnvelope {
+                            version: envelope.envelope_version,
+                            algorithm: envelope.algorithm,
+                            nonce: envelope.nonce_b64,
+                            ciphertext: ciphertext_b64.to_string(),
+                        };
+                        let aad = resource_aad("doctor", "transcript_segment", &segment.id);
+                        let plaintext = Zeroizing::new(
+                            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                                .map_err(|_| SupabaseError::Api("Prior transcript segment could not be authenticated or decrypted.".into()))?,
+                        );
+                        let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+                        segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str).unwrap_or(&segment.speaker_role).to_string();
+                        segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str).unwrap_or_default().to_string();
+                        segment.english_translation = clear.get("english_translation").and_then(Value::as_str).map(str::to_string);
+                        current_session = next_session;
+                    }
+                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                        segment.transcript_text = "Transcript segment unavailable".into();
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+
+            if let Some(summary) = prior.transcript_summary.as_mut() {
+                if summary.summary_text == "[encrypted]" {
+                    let scope = json!({
+                        "project": "doctor",
+                        "auth_project": "doctor",
+                        "resource_type": "transcript_summary",
+                        "resource_id": prior_id,
+                        "patient_id": patient_id,
+                        "consultation_id": prior_id,
+                        "purpose": "consultation",
+                    });
+                    match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                        &current_session, "/v1/data-keys/unwrap", scope,
+                    ).await {
+                        Ok((next_session, mut envelope)) => {
+                            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                                return Err(SupabaseError::InvalidResponse);
+                            }
+                            let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+                            envelope.plaintext_key_b64.zeroize();
+                            let encrypted = EncryptedEnvelope {
+                                version: envelope.envelope_version,
+                                algorithm: envelope.algorithm,
+                                nonce: envelope.nonce_b64,
+                                ciphertext: ciphertext_b64.to_string(),
+                            };
+                            let aad = resource_aad("doctor", "transcript_summary", &prior_id);
+                            let plaintext = Zeroizing::new(
+                                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                                    .map_err(|_| SupabaseError::Api("Prior transcript summary could not be authenticated or decrypted.".into()))?,
+                            );
+                            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+                            summary.chief_complaint = clear.get("chief_complaint").and_then(Value::as_str).map(str::to_string);
+                            summary.summary_text = clear.get("summary_text").and_then(Value::as_str).unwrap_or_default().to_string();
+                            summary.key_points = clear.get("key_points").and_then(Value::as_array)
+                                .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                                .unwrap_or_default();
+                            summary.languages_used = clear.get("languages_used").and_then(Value::as_array)
+                                .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                                .unwrap_or_default();
+                            current_session = next_session;
+                        }
+                        Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                            prior.transcript_summary = None;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
+
         Ok((current_session, context))
     }
 
