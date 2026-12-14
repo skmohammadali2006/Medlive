@@ -347,12 +347,29 @@ async function pool(project: Project | "admin"): Promise<Pool> {
   return created;
 }
 
+function accessTokenExpiresAt(token: string): number | null {
+  const payload = token.split(".")[1];
+  if (!payload) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { exp?: unknown };
+    const exp = Number(claims.exp);
+    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 async function authenticate(authProject: AuthProject, token: string): Promise<Actor> {
   const tokenHash = createHash("sha256").update(token).digest("hex");
   const cacheKey = authProject + ":" + tokenHash;
   const now = Date.now();
+  // A cache hit may reduce the Supabase Auth request rate, but must never
+  // extend acceptance beyond the signed access-token expiry.
+  const tokenExpiresAt = accessTokenExpiresAt(token);
   const cached = actorCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) return cached.actor;
+  if (tokenExpiresAt !== null && tokenExpiresAt > now && cached && cached.expiresAt > now) {
+    return cached.actor;
+  }
   if (cached) actorCache.delete(cacheKey);
 
   const base =
@@ -374,7 +391,12 @@ async function authenticate(authProject: AuthProject, token: string): Promise<Ac
   const value = await response.json() as { id?: string };
   if (!value.id || !UUID.test(value.id)) throw new HttpError(401, "Session identity is invalid.");
   const actor = { id: value.id.toLowerCase(), role: authProject };
-  actorCache.set(cacheKey, { actor, expiresAt: now + ACTOR_CACHE_TTL_MS });
+  if (tokenExpiresAt !== null && tokenExpiresAt > now) {
+    actorCache.set(cacheKey, {
+      actor,
+      expiresAt: Math.min(now + ACTOR_CACHE_TTL_MS, tokenExpiresAt),
+    });
+  }
   while (actorCache.size > ACTOR_CACHE_MAX_ENTRIES) {
     const oldest = actorCache.keys().next().value;
     if (!oldest) break;
