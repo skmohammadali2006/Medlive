@@ -80,6 +80,7 @@ begin
        select 1 from public.consultation_requests prior
        where prior.id = p_consultation_id
          and prior.patient_id = p_patient_id
+         and prior.doctor_id <> p_actor_id
          and prior.status = 'completed'
      ) then
     if not exists (
@@ -273,7 +274,7 @@ begin
               p_operation = 'decrypt'
               or (
                 p_operation = 'encrypt'
-                and v_consultation.status = 'in_progress'
+                and v_consultation.status in ('in_progress','completed')
                 and n.approved_at is null
               )
             )
@@ -328,11 +329,7 @@ begin
             and p.pdf_storage_path is null
             and p.pdf_sha256 is null
             and v_consultation.status in ('in_progress','completed')
-            and not exists (
-              select 1 from public.medical_encryption_envelopes e
-              where e.resource_type = 'prescription_pdf'
-                and e.resource_id = p.id and e.is_current = true
-            )
+
           )
           or
           (
@@ -444,11 +441,7 @@ begin
             or (p_actor_role = 'patient' and v_consultation.patient_id = p_actor_id)
           )
           and v_consultation.status in ('in_progress','completed')
-          and not exists (
-            select 1 from public.medical_encryption_envelopes e
-            where e.resource_type = 'transcript_summary'
-              and e.resource_id = p_consultation_id and e.is_current = true
-          )
+
         )
       );
   end if;
