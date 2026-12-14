@@ -158,6 +158,12 @@ Deno.serve(async (req: Request) => {
       if (!encrypted && objectPath.endsWith("/encrypted.bin")) {
         return { ...message, attachment_url: null };
       }
+      if (encrypted) {
+        // Never expose a presigned URL to the encrypted .bin object in chat
+        // payloads. The app requests ciphertext internally through r2-files
+        // and decrypts it locally via the medical key broker.
+        return { ...message, attachment_url: null };
+      }
       if (objectPath.startsWith(r2Prefix)) {
         try {
           const signedURL = await signR2Object(objectPath);
