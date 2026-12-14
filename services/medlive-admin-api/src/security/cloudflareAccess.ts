@@ -32,6 +32,10 @@ export function hasBiometricMfaEvidence(amr: string[]): boolean {
   return methods.some((method) => ["face", "fpt", "iris", "retina", "vbm"].includes(method));
 }
 
+export function isMfaVerified(amr: string[], accessPolicyMfaEnforced: boolean): boolean {
+  return hasBiometricMfaEvidence(amr) || accessPolicyMfaEnforced;
+}
+
 export async function createAccessSessionId(assertion: string, tokenId?: string | null): Promise<string> {
   const providedId = tokenId?.trim();
   if (providedId) return providedId;
@@ -209,7 +213,7 @@ export async function verifyCloudflareAccessAssertion(
     throw new Error("Cloudflare Access biometric MFA is not evidenced by the verified JWT or the enforced Access policy.");
   }
 
-  const mfaVerified = identityProviderUsedBiometrics || cloudflareIndependentMfaEnforced;
+  const mfaVerified = isMfaVerified(amr, cloudflareIndependentMfaEnforced);
   const mfaAgeSeconds = Math.max(0, nowSec - payload.iat);
   const authMethod = identityProviderUsedBiometrics
     ? "identity_provider_biometric_mfa"
