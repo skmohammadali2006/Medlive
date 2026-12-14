@@ -22,8 +22,8 @@ The production projects have been prepared without breaking the currently deploy
 
 1. Doctor prerequisite `supabase/sql/047_patient_vault_mirror.sql` is applied. The vault mirror has both `metadata_encrypted` and `file_encrypted` markers. The prerequisite Doctor live-location schema migration `048_live_location_call_logging.sql` is also present.
 2. Patient production preparation `supabase/sql/057a_patient_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_patient_medical_encryption_migration_status.sql` are applied. The Patient finalizer hardening follow-up `supabase/sql/068_patient_medical_encryption_finalizer_hardening.sql` is applied when an existing project's installed `066` revision predates the hardened finalizer. The production Patient project has `068` recorded because its previously applied `066` revision predates the current function body. Fresh databases receive the finalizer from `057`; databases with the current hardened `066` do not need `068`.
-3. Doctor production preparation `supabase/sql/057a_doctor_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_doctor_medical_encryption_migration_status.sql` are applied. Every database prepared from `057` or `057a` must also apply `supabase/sql/069_doctor_medical_location_authorizer_gate.sql`; it fully replaces the authorizer and does not require `067` first. The production Doctor project has both `067` and `069` recorded.
-4. Admin production preparation `supabase/admin-sql/006a_admin_medical_break_glass_production_foundation.sql` is applied.
+3. Doctor production preparation `supabase/sql/057a_doctor_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_doctor_medical_encryption_migration_status.sql` are applied. Every database prepared from `057a` must also apply `supabase/sql/069_doctor_medical_location_authorizer_gate.sql`; it fully replaces the authorizer and does not require `067` first. The original `057` foundation already denies the precise-location scopes, so applying `069` to a `057` database is harmless but unnecessary. The production Doctor project has both `067` and `069` recorded.
+4. Admin production preparation `supabase/admin-sql/006a_admin_medical_break_glass_production_foundation.sql` is applied. The additive `supabase/admin-sql/011_admin_medical_encryption_runtime_hotfix.sql` re-applies the hardened `medlive_admin_consume_medical_decrypt_challenge` function for existing Admin databases whose earlier `006`/`006a` revision predates the `patient_health_vault_record` resource alias. It is a compatibility reapplication of the function body, not a new permission cutover.
 5. Patient trigger-only helper execution was restricted by `supabase/sql/059_patient_trigger_function_execute_hardening.sql`.
 6. Admin's `records.access_request` and `records.decrypt_approved` permission catalog entries were added by `supabase/admin-sql/007_admin_medical_permission_catalog.sql`. Existing restricted-record permissions remain unchanged until the Admin API cutover.
 7. Doctor's payout trigger-only helper execution was restricted by `supabase/sql/060_doctor_withdrawal_trigger_function_execute_hardening.sql`.
@@ -57,6 +57,43 @@ order by resource_type;
 It reports total, encrypted-envelope, and remaining legacy row counts without exposing patient identifiers or record contents. Patient Health Vault object status is counted in the Patient project, because the source object and its key envelope belong to that project. The Doctor project reports Doctor-owned clinical records, credentials, signatures, consultation GPS logs, request-level live coordinates, and audio-call start coordinates. Historical precise location rows and duplicated patient demographics remain in the legacy count until their encrypted migration is complete.
 
 These are inventory counts, not proof that an encrypted object can be decrypted. A production migration must additionally fetch each ciphertext, verify its SHA-256 digest, decrypt it with the wrapped DEK, validate the original file or JSON payload, and record the verification result before any legacy plaintext is removed.
+
+
+
+### Reconcile one Patient Health Vault mirror row
+
+A broker warning that the Doctor mirror needs reconciliation does not mean the Patient upload failed. The Patient row, Patient-side envelope and encrypted R2 object remain authoritative. Reconcile only after confirming that the Patient project still has the current envelope and that its encrypted object exists.
+
+First, in the **Patient** database, retrieve the current source path for the specific record:
+
+```sql
+select patient_id, resource_id, storage_path
+from public.medical_encryption_envelopes
+where resource_type = 'patient_health_record'
+  and patient_id = '<PATIENT_UUID>'::uuid
+  and resource_id = '<RECORD_UUID>'::uuid
+  and is_current = true
+  and storage_path is not null;
+```
+
+Then, in the **Doctor** database, use an approved operator SQL session that is permitted to `SET ROLE medlive_key_broker`. Pass the exact `patient_id`, `resource_id` and `storage_path` returned by the Patient query. Do not reconstruct the path from user input.
+
+```sql
+begin;
+set local role medlive_key_broker;
+
+select public.medlive_sync_patient_health_vault_mirror(
+  '<PATIENT_UUID>'::uuid,
+  '<RECORD_UUID>'::uuid,
+  'patients/<PATIENT_UUID>/records/<RECORD_UUID>/encrypted.bin',
+  true,
+  null
+) as synced;
+
+-- Commit only when the result is true. Otherwise roll back and investigate.
+```
+
+If `synced` is true, commit the transaction. If it is false, roll back and investigate the source identifiers, path, Doctor mirror row ownership and role permissions. Do not grant this function to `authenticated`, `service_role` or `public` to make reconciliation easier. It is a narrow broker-only operation.
 
 ### Record-by-record verifier
 
