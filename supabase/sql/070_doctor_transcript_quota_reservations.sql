@@ -14,7 +14,7 @@ create table if not exists public.consultation_transcript_quota_reservations (
 
 alter table public.consultation_transcript_quota_reservations enable row level security;
 revoke all on public.consultation_transcript_quota_reservations from public, anon, authenticated;
-grant select, insert, update on public.consultation_transcript_quota_reservations to service_role;
+revoke all on public.consultation_transcript_quota_reservations from service_role;
 
 create or replace function public.consume_consultation_transcript_quota(
   p_consultation_id uuid,
