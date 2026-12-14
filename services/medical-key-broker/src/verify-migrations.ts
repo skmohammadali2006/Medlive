@@ -275,7 +275,7 @@ function verifyPlaintext(row: EnvelopeRow, plaintext: Buffer): void {
 async function verifyEnvelope(
   row: EnvelopeRow,
   project: DataProject,
-  expectedKeyArn: string,
+  acceptedKeyArns: readonly string[],
   kms: KMSClient,
   s3: S3Client | null,
   bucket: string | null,
@@ -289,7 +289,7 @@ async function verifyEnvelope(
     if (row.envelope_version !== 1 || row.algorithm !== "AES-256-GCM") {
       throw new VerificationFailure("unsupported_envelope");
     }
-    if (row.kms_key_id !== expectedKeyArn) {
+    if (!acceptedKeyArns.includes(row.kms_key_id)) {
       throw new VerificationFailure("kms_key_mismatch");
     }
 
@@ -308,7 +308,7 @@ async function verifyEnvelope(
     let kmsPlaintext: Uint8Array | undefined;
     try {
       const result = await kms.send(new DecryptCommand({
-        KeyId: expectedKeyArn,
+        KeyId: row.kms_key_id,
         CiphertextBlob: wrapped,
         EncryptionContext: encryptionContext(project, row),
       }));
@@ -358,6 +358,21 @@ async function main(): Promise<void> {
   const project: DataProject = projectValue;
   const region = requiredEnv("AWS_REGION");
   const expectedKeyArn = requiredEnv("EXPECTED_KMS_KEY_ARN");
+  const previousKeyEnv = process.env[project.toUpperCase() + "_KMS_KEY_ARN_PREVIOUS"] ?? "";
+  const acceptedKeyArns = Array.from(new Set([
+    expectedKeyArn,
+    ...previousKeyEnv.split(",").map((value) => value.trim()).filter(Boolean),
+  ]));
+  for (const arn of acceptedKeyArns) {
+    const parts = arn.split(":");
+    if (
+      parts.length !== 6 || parts[0] !== "arn" || parts[2] !== "kms" ||
+      parts[3] !== region || !/^\\d{12}$/.test(parts[4] ?? "") ||
+      !/^key\\/[A-Za-z0-9-]+$/.test(parts[5] ?? "")
+    ) {
+      throw new Error(project.toUpperCase() + "_KMS_KEY_ARN_PREVIOUS contains an invalid or cross-region KMS key ARN.");
+    }
+  }
   const databaseUrl = requiredEnv("DATABASE_URL");
   const pageSize = Number(process.env.VERIFIER_BATCH_SIZE ?? "250");
   if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 5000) {
@@ -420,7 +435,7 @@ async function main(): Promise<void> {
 
       for (const row of batch.rows) {
         total += 1;
-        const result = await verifyEnvelope(row, project, expectedKeyArn, kms, s3, bucket);
+        const result = await verifyEnvelope(row, project, acceptedKeyArns, kms, s3, bucket);
         const status = result.failureCode ? "failed" : "verified";
         await pool.query(
           `insert into public.medical_encryption_verification_results
