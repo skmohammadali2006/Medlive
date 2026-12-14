@@ -7206,4 +7206,3 @@ mod consultation_symptoms_json_tests {
         }
     }
 }
-
