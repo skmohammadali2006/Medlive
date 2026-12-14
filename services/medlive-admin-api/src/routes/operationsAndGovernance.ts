@@ -30,6 +30,7 @@ const ENCRYPTED_BINARY_RESOURCE_TYPES = new Set([
   "patient_health_record",
   "patient_health_vault_record",
   "doctor_credential_file",
+  "doctor_signature",
   "consultation_attachment",
   "prescription_pdf",
 ]);
@@ -242,6 +243,7 @@ recordsRoutes.post("/access-requests", async (c) => {
     "doctor_profile",
     "doctor_credential_metadata",
     "doctor_credential_file",
+    "doctor_signature",
     "consultation_symptoms",
     "clinical_note",
     "prescription",
@@ -305,17 +307,24 @@ recordsRoutes.post("/access-requests", async (c) => {
       limit: "1",
     });
     if (!rows[0]) return c.json({ error: "The AI interaction does not belong to the specified patient." }, 404);
-  } else if (targetProject === "doctor" && ["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType)) {
-    if (resourceType === "doctor_profile" && resourceId !== patientId) {
+  } else if (targetProject === "doctor" && ["doctor_profile", "doctor_signature", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType)) {
+    if (["doctor_profile", "doctor_signature"].includes(resourceType) && resourceId !== patientId) {
       return c.json({ error: "A Doctor profile resource ID must equal its owning Doctor ID." }, 400);
     }
-    if (resourceType === "doctor_profile") {
-      const rows = await ctx.clients.doctor.select<{ id: string }>("doctor_profiles", {
+    if (resourceType === "doctor_profile" || resourceType === "doctor_signature") {
+      const rows = await ctx.clients.doctor.select<{ id: string; signature_storage_path?: string | null; signature_encrypted?: boolean }>("doctor_profiles", {
         id: `eq.${resourceId}`,
-        select: "id",
+        select: "id,signature_storage_path,signature_encrypted",
         limit: "1",
       });
-      if (!rows[0]) return c.json({ error: "The Doctor profile does not exist." }, 404);
+      const profile = rows[0];
+      if (!profile) return c.json({ error: "The Doctor profile does not exist." }, 404);
+      if (resourceType === "doctor_signature") {
+        const expected = `doctors/${patientId}/signatures/encrypted.bin`;
+        if (profile.signature_encrypted !== true || profile.signature_storage_path !== expected) {
+          return c.json({ error: "This Doctor signature is not stored as a verified encrypted object." }, 409);
+        }
+      }
     } else {
       const rows = await ctx.clients.doctor.select<{
         id: string;
@@ -659,11 +668,13 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
   let project: "patient" | "doctor" = "patient";
   let record: Record<string, unknown> | null = null;
 
-  if (grant.resource_type === "doctor_profile") {
+  if (grant.resource_type === "doctor_profile" || grant.resource_type === "doctor_signature") {
     project = "doctor";
     const rows = await ctx.clients.doctor.select<Record<string, unknown>>("doctor_profiles", {
       id: idFilter,
-      select: "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,profile_encrypted,created_at",
+      select: grant.resource_type === "doctor_signature"
+        ? "id,signature_encrypted,verification_status,created_at"
+        : "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,profile_encrypted,created_at",
       limit: "1",
     });
     record = rows[0] ?? null;
@@ -766,7 +777,12 @@ recordsRoutes.get("/access-grants/:grantId", async (c) => {
         select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at",
         limit: "1",
       });
-      record = rows[0] ?? null;
+      const summary = rows[0] ?? null;
+      // The encrypted summary's resource UUID is its consultation_id. Include
+      // both aliases so the client can request the exact broker envelope.
+      record = summary
+        ? { ...summary, id: summary.consultation_id, resource_id: summary.consultation_id }
+        : null;
     }
   }
 
@@ -1059,8 +1075,6 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
     throw new AuthorizationError(409, "The encrypted medical object failed its integrity check.");
   }
 
-  const responseBuffer = new ArrayBuffer(ciphertext.byteLength);
-  new Uint8Array(responseBuffer).set(ciphertext);
   await ctx.clients.admin.insert("admin_medical_access_audit", {
     grant_id: grant.id,
     admin_user_id: ctx.identity.admin.id,
@@ -1084,7 +1098,15 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
     result: "success",
   });
 
-  return new Response(responseBuffer, {
+  // The integrity check above requires one bounded ciphertext buffer. Reuse it
+  // as a stream chunk instead of copying another full 20 MiB ArrayBuffer.
+  const responseBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(ciphertext);
+      controller.close();
+    },
+  });
+  return new Response(responseBody, {
     status: 200,
     headers: {
       "Content-Type": "application/octet-stream",
