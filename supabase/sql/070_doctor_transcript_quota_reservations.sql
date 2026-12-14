@@ -47,7 +47,7 @@ begin
   end if;
 
   if p_consultation_id is null or p_user_id is null or
-     p_reservation_id is null or p_action <> 'summarize' then
+     p_reservation_id is null or p_action is distinct from 'summarize' then
     return false;
   end if;
 
