@@ -547,6 +547,7 @@ pub fn ChatBubble(
     body: String,
     own: bool,
     attachment_url: Option<String>,
+    on_attachment_open: EventHandler<String>,
     #[props(default = String::from("en"))] language: String,
 ) -> Element {
     let class_name = if own { "ml-chat-message is-doctor" } else { "ml-chat-message" };
@@ -554,7 +555,15 @@ pub fn ChatBubble(
         div { class: class_name,
             if !body.is_empty() { p { "{body}" } }
             if let Some(url) = attachment_url {
-                a { href: "{url}", target: "_blank", rel: "noopener", {crate::i18n::ui_tr(&language, "Open attachment")} }
+                a {
+                    href: "#",
+                    rel: "noopener",
+                    onclick: move |event| {
+                        event.prevent_default();
+                        on_attachment_open.call(url.clone());
+                    },
+                    {crate::i18n::ui_tr(&language, "Open attachment")}
+                }
             }
         }
     }
