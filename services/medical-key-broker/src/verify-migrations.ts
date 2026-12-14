@@ -221,7 +221,7 @@ function verifyPlaintext(row: EnvelopeRow, plaintext: Buffer): void {
   if (row.resource_type === "consultation_message") {
     try {
       const value = new TextDecoder("utf-8", { fatal: true }).decode(plaintext);
-      if (!value.trim() || value.includes("\\u0000")) {
+      if (!value.trim() || value.includes("\u0000")) {
         throw new VerificationFailure("schema_invalid");
       }
     } catch (error) {
