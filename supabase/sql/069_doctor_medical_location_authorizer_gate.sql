@@ -223,7 +223,14 @@ begin
       where n.id = p_resource_id
         and n.consultation_id = p_consultation_id
         and (
-          (p_actor_role = 'doctor' and n.doctor_id = p_actor_id)
+          (
+            p_actor_role = 'doctor'
+            and n.doctor_id = p_actor_id
+            and (
+              p_operation = 'decrypt'
+              or (p_operation = 'encrypt' and v_consultation.status = 'in_progress' and n.approved_at is null)
+            )
+          )
           or (p_operation = 'decrypt' and p_actor_role = 'patient' and n.approved_at is not null)
         )
     );
@@ -233,7 +240,29 @@ begin
       where p.id = p_resource_id
         and p.consultation_id = p_consultation_id
         and (
-          (p_actor_role = 'doctor' and p.doctor_id = p_actor_id)
+          (
+            p_actor_role = 'doctor'
+            and p.doctor_id = p_actor_id
+            and (
+              p_operation = 'decrypt'
+              or (
+                p_operation = 'encrypt'
+                and p.status = 'draft'
+                and (
+                  v_consultation.status in ('accepted','in_progress')
+                  or (
+                    v_consultation.status = 'completed'
+                    and not exists (
+                      select 1 from public.medical_encryption_envelopes e
+                      where e.resource_type = 'prescription'
+                        and e.resource_id = p.id
+                        and e.is_current = true
+                    )
+                  )
+                )
+              )
+            )
+          )
           or (p_operation = 'decrypt' and p_actor_role = 'patient' and p.status = 'signed')
         )
     );
@@ -287,7 +316,14 @@ begin
       select 1 from public.consultation_messages m
       where m.id = p_resource_id
         and m.consultation_id = p_consultation_id
-        and (p_operation = 'decrypt' or m.sender_id = p_actor_id)
+        and (
+          p_operation = 'decrypt'
+          or (
+            p_operation = 'encrypt'
+            and v_consultation.status = 'in_progress'
+            and m.sender_id = p_actor_id
+          )
+        )
     );
   elsif p_resource_type = 'consultation_attachment' then
     if p_operation = 'encrypt' then
@@ -331,10 +367,23 @@ begin
   -- app-facing location access denied until both mobile writers are updated.
   elsif p_resource_type = 'transcript_summary' then
     return p_resource_id = p_consultation_id
-      and (p_operation = 'decrypt' or p_actor_role = 'doctor')
       and exists (
         select 1 from public.consultation_transcript_summaries s
         where s.consultation_id = p_consultation_id
+      )
+      and (
+        p_operation = 'decrypt'
+        or (
+          p_operation = 'encrypt'
+          and p_actor_role = 'doctor'
+          and v_consultation.status in ('in_progress','completed')
+          and not exists (
+            select 1 from public.medical_encryption_envelopes e
+            where e.resource_type = 'transcript_summary'
+              and e.resource_id = p_consultation_id
+              and e.is_current = true
+          )
+        )
       );
   end if;
 
