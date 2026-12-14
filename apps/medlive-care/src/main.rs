@@ -1392,6 +1392,7 @@ fn App() -> Element {
         if let (Some(c), Some(mut active_session)) = (doctor_client, current_session) {
             spawn(async move {
                 let mut loc_tick: u32 = 0;
+                let mut after_seq = transcript_segments.peek().iter().map(|segment| segment.seq).max();
                 loop {
                     if loc_tick % 15 == 0 {
                         if let Some(sample) = capture_silent_live_sample().await {
@@ -1416,17 +1417,31 @@ fn App() -> Element {
                     }
                     loc_tick = loc_tick.wrapping_add(1);
                     if let Ok((updated_session, segs, summ)) = c
-                        .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, None)
+                        .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, after_seq)
                         .await
                     {
                         if updated_session.access_token != active_session.access_token {
                             session.set(Some(updated_session.clone()));
                         }
                         active_session = updated_session;
-                        transcript_segments.set(segs);
+                        if !segs.is_empty() {
+                            if let Some(next_seq) = segs.iter().map(|segment| segment.seq).max() {
+                                after_seq = Some(after_seq.map_or(next_seq, |cursor| cursor.max(next_seq)));
+                            }
+                            let mut merged = transcript_segments.peek().clone();
+                            for segment in segs {
+                                if !merged.iter().any(|existing| existing.id == segment.id) {
+                                    merged.push(segment);
+                                }
+                            }
+                            merged.sort_by_key(|segment| segment.seq);
+                            transcript_segments.set(merged);
+                        }
                         transcript_summary.set(summ);
                     }
-                    futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
+                    // New transcript segments are fetched incrementally. A five-second
+                    // interval avoids restarting key unwrap work from sequence zero.
+                    futures_timer::Delay::new(std::time::Duration::from_millis(5000)).await;
                     if active_audio_call
                         .peek()
                         .as_ref()
