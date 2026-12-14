@@ -4031,7 +4031,7 @@ fn App() -> Element {
                                     }
                                     if let Some(pdf_url) = detail_pdf_url() {
                                         div { class: "ml-wallet-bar",
-                                            span { class: "ml-small ml-muted", "Signed prescription link ready (5 min)" }
+                                            span { class: "ml-small ml-muted", "Signed prescription PDF ready. Open securely on this device." }
                                             button {
                                                 r#type: "button",
                                                 class: "ml-button ml-button--secondary",
@@ -4376,7 +4376,7 @@ fn App() -> Element {
                                                 }
                                                 if let Some((file_label, signed_url)) = patient_vault_file_url() {
                                                     div { class: "ml-wallet-bar",
-                                                        span { class: "ml-small", "{file_label} (5 min link)" }
+                                                        span { class: "ml-small", "{file_label} • Secure document" }
                                                         button {
                                                             r#type: "button",
                                                             class: "ml-button ml-button--primary",
