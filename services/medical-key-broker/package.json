@@ -8,7 +8,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/index.mjs --packages=external",
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/index.js --packages=external",
     "verify:migrations": "node --experimental-strip-types src/verify-migrations.ts",
     "migrate:doctor-signatures": "node --experimental-strip-types src/migrate-doctor-signatures.ts",
     "migrate:doctor-locations": "node --experimental-strip-types src/migrate-doctor-locations.ts",
