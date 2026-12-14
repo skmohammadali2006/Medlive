@@ -370,8 +370,12 @@ async function checkDatabase(project: Project, connectionString: string): Promis
   });
 
   try {
+    // The broker role is intentionally NOLOGIN. The database connection uses
+    // its owner credential and must assume the restricted role before checks.
+    await pool.query("SET ROLE medlive_key_broker");
     const roleResult = await pool.query<{
       role_name: string;
+      login_role: string;
       superuser: boolean;
       createdb: boolean;
       createrole: boolean;
@@ -379,7 +383,7 @@ async function checkDatabase(project: Project, connectionString: string): Promis
       canlogin: boolean;
       has_role_membership: boolean;
     }>(
-      "select current_user as role_name, r.rolsuper as superuser, " +
+      "select current_user as role_name, session_user as login_role, r.rolsuper as superuser, " +
       "r.rolcreatedb as createdb, r.rolcreaterole as createrole, " +
       "r.rolbypassrls as bypassrls, r.rolcanlogin as canlogin, " +
       "exists (select 1 from pg_auth_members am where am.member = r.oid) as has_role_membership " +
@@ -389,11 +393,12 @@ async function checkDatabase(project: Project, connectionString: string): Promis
     if (
       !role ||
       role.role_name !== "medlive_key_broker" ||
+      role.login_role === "medlive_key_broker" ||
       role.superuser ||
       role.createdb ||
       role.createrole ||
       role.bypassrls ||
-      !role.canlogin ||
+      role.canlogin ||
       role.has_role_membership
     ) {
       throw new CheckFailure(project + "_database_role_not_restricted");
