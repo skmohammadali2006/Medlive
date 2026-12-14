@@ -211,6 +211,19 @@ Deno.serve(async (req: Request) => {
     return Boolean(finalizeRes?.ok);
   };
 
+  const releaseUsage = async () => {
+    const releaseRes = await fetch(`${DOCTOR_URL}/rest/v1/rpc/release_carecore_ai_usage`, {
+      method: "POST",
+      headers: serviceHeaders(),
+      body: JSON.stringify({ p_usage_event_id: quota.usage_event_id }),
+    }).catch(() => null);
+    if (!releaseRes?.ok) {
+      console.error("CareCore quota release failed after history persistence failure", releaseRes?.status ?? "network");
+      return false;
+    }
+    return (await releaseRes.json().catch(() => false)) === true;
+  };
+
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   let geminiRes: Response;
   try {
@@ -277,13 +290,9 @@ Deno.serve(async (req: Request) => {
   const urgency = normalizeUrgency(parsed.urgency);
   const usage = payload?.usageMetadata ?? {};
   const actualOutputTokens = Number(usage.candidatesTokenCount ?? Math.ceil(answer.length / 4));
-  const finalized = await finalizeUsage(
-    Number.isFinite(actualOutputTokens) ? actualOutputTokens : Math.ceil(answer.length / 4),
-  );
-  if (!finalized) {
-    console.error("CareCore usage finalization failed", finalizeRes?.status ?? "network");
-    return reply(503, { configured: true, error: "CareCore usage could not be reconciled safely. Please retry.", model });
-  }
+  const responseTokens = Number.isFinite(actualOutputTokens)
+    ? Math.max(0, Math.min(100000, Math.trunc(actualOutputTokens)))
+    : Math.ceil(answer.length / 4);
 
   const logRes = await fetch(`${PATIENT_URL}/functions/v1/carecore-ai-log`, {
     method: "POST",
@@ -304,11 +313,20 @@ Deno.serve(async (req: Request) => {
   if (!logRes?.ok) {
     const detail = logRes ? await logRes.text().catch(() => "") : "";
     console.error("CareCore Patient history write failed", detail.slice(0, 220));
-    return reply(502, { configured: true, error: "CareCore answered but the interaction could not be saved to your history. Please retry.", model });
+    await releaseUsage();
+    return reply(502, { configured: true, error: "CareCore answered but the interaction could not be saved to your history. The usage reservation was released. Please retry.", model });
   }
   const logPayload = await logRes.json().catch(() => null);
   if (!logPayload?.log?.id || logPayload.log.patient_id !== patientId) {
-    return reply(502, { configured: true, error: "CareCore interaction could not be verified in your history.", model });
+    await releaseUsage();
+    return reply(502, { configured: true, error: "CareCore interaction could not be verified in your history. The usage reservation was released.", model });
+  }
+
+  // Finalize quota only after the encrypted Patient history write succeeds.
+  const finalized = await finalizeUsage(responseTokens);
+  if (!finalized) {
+    console.error("CareCore usage finalization failed after history persistence");
+    return reply(503, { configured: true, error: "CareCore history was saved, but usage could not be reconciled. Contact support before retrying.", model });
   }
 
   return reply(200, {
