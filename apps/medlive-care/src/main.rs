@@ -269,6 +269,7 @@ fn open_doctor_document_url(url: &str) {
         // already-decrypted data URI in a new tab.
         #[cfg(target_os = "android")]
         {
+            document::eval("window.alert('Unable to open this encrypted attachment. Install a supported PDF or image viewer and try again.');");
             return;
         }
         #[cfg(not(target_os = "android"))]
@@ -4076,7 +4077,30 @@ fn App() -> Element {
                                             own: message.sender_id == current_profile.id,
                                             attachment_url,
                                             on_attachment_open: move |url: String| {
-                                                open_doctor_document_url(&url);
+                                                if let Some(message_id) = url.strip_prefix("medlive-attachment://") {
+                                                    let client = client.read().as_ref().cloned();
+                                                    let active_session = session();
+                                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                    let consultation_id = chat_id_for_attachment.clone();
+                                                    let message_id = message_id.to_string();
+                                                    spawn(async move {
+                                                        if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                            match client.get_consultation_message_attachment_url(
+                                                                &active_session, &doctor_url, &doctor_key, &consultation_id, &message_id,
+                                                            ).await {
+                                                                Ok((updated_session, document_url)) => {
+                                                                    session.set(Some(updated_session));
+                                                                    open_doctor_document_url(&document_url);
+                                                                }
+                                                                Err(err) => error.set(err.to_string()),
+                                                            }
+                                                        } else {
+                                                            error.set("Sign in again to open this attachment.".to_string());
+                                                        }
+                                                    });
+                                                } else {
+                                                    open_doctor_document_url(&url);
+                                                }
                                             }
                                         }
                                         }
