@@ -3763,6 +3763,29 @@ impl SupabaseClient {
             prescription.encrypted = false;
             current_session = unwrapped_session;
         }
+        // Reuse the same authenticated decryption paths as the live consultation
+        // views. This hydrates encrypted chat attachments and transcript material
+        // instead of exposing the database's "[encrypted]" marker to the Patient UI.
+        let (messages_session, messages) = self.list_consultation_messages(
+            &current_session,
+            doctor_project_url,
+            doctor_publishable_key,
+            consultation_id,
+        ).await?;
+        current_session = messages_session;
+        detail.messages = messages;
+
+        let (transcript_session, segments, summary) = self.list_consultation_transcript(
+            &current_session,
+            doctor_project_url,
+            doctor_publishable_key,
+            consultation_id,
+            None,
+        ).await?;
+        current_session = transcript_session;
+        detail.transcript_segments = segments;
+        detail.transcript_summary = summary;
+
         Ok((current_session, detail))
     }
 
