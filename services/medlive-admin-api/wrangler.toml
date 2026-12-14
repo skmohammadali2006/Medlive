@@ -46,4 +46,3 @@ R2_BUCKET_NAME = "medlive-private-files-staging"
 # ADMIN_SUPABASE_URL = "https://<ADMIN_STAGING_BRANCH_REF>.supabase.co"
 # PATIENT_SUPABASE_URL = "https://<PATIENT_STAGING_BRANCH_REF>.supabase.co"
 # DOCTOR_SUPABASE_URL = "https://<DOCTOR_STAGING_BRANCH_REF>.supabase.co"
-
