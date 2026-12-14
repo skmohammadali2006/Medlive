@@ -559,7 +559,7 @@ Deno.serve(async (req: Request) => {
               call_session_id: sessionId,
             },
           }),
-          fetch(`${doctorUrl}/functions/v1/consultation-transcript`, {
+          EdgeRuntime.waitUntil(fetch(`${doctorUrl}/functions/v1/consultation-transcript`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -573,8 +573,13 @@ Deno.serve(async (req: Request) => {
               action: "summarize",
               consultation_id: String(call.consultation_id),
             }),
-            signal: AbortSignal.timeout(4000),
-          }).catch(() => undefined),
+            signal: AbortSignal.timeout(12_000),
+          }).catch((error) => {
+            console.warn("Post-call transcript summarization was deferred or failed.", {
+              consultationId: String(call.consultation_id),
+              error: error instanceof Error ? error.name : "UnknownError",
+            });
+          })),
         ]);
       }
       return reply(200, { call: rows?.[0] ?? call });
