@@ -367,8 +367,8 @@ async function main(): Promise<void> {
     const parts = arn.split(":");
     if (
       parts.length !== 6 || parts[0] !== "arn" || parts[2] !== "kms" ||
-      parts[3] !== region || !/^\\d{12}$/.test(parts[4] ?? "") ||
-      !/^key\\/[A-Za-z0-9-]+$/.test(parts[5] ?? "")
+      parts[3] !== region || !/^\d{12}$/.test(parts[4] ?? "") ||
+      !/^key\/[A-Za-z0-9-]+$/.test(parts[5] ?? "")
     ) {
       throw new Error(project.toUpperCase() + "_KMS_KEY_ARN_PREVIOUS contains an invalid or cross-region KMS key ARN.");
     }
