@@ -489,42 +489,104 @@ class GeolocationPlugin(private val activity: Activity) {
 
   fun openDocument(documentUrl: String?): Int {
     val url = documentUrl?.trim().orEmpty()
-    val uri = try { android.net.Uri.parse(url) } catch (_: Exception) { return 0 }
-    if (uri.scheme != "https" || uri.host.isNullOrBlank()) return 0
+    if (url.isEmpty() || url.length > 24 * 1024 * 1024) return 0
+
+    // Decrypted medical files arrive as data URIs. Android intents cannot open
+    // data: URLs, so persist only the already-authenticated plaintext into the
+    // app cache and share it through a non-exported FileProvider.
+    var mimeType = "application/octet-stream"
+    val uri: android.net.Uri = try {
+      val parsed = android.net.Uri.parse(url)
+      when (parsed.scheme?.lowercase()) {
+        "https" -> {
+          if (parsed.host.isNullOrBlank()) return 0
+          mimeType = when (parsed.path?.lowercase()?.substringAfterLast('.', "")) {
+            "pdf" -> "application/pdf"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            else -> "application/octet-stream"
+          }
+          parsed
+        }
+        "data" -> {
+          val comma = url.indexOf(',')
+          if (comma <= 5) return 0
+          val metadata = url.substring(5, comma)
+          if (!metadata.endsWith(";base64", ignoreCase = true)) return 0
+          mimeType = metadata.substringBefore(';').lowercase()
+          if (mimeType !in setOf("application/pdf", "image/jpeg", "image/png")) return 0
+          val encoded = url.substring(comma + 1)
+          if (encoded.length > 21 * 1024 * 1024) return 0
+          val bytes = try {
+            android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+          } catch (_: IllegalArgumentException) {
+            return 0
+          }
+          if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024) return 0
+          val signatureValid = when (mimeType) {
+            "application/pdf" -> bytes.size >= 5 &&
+              bytes[0] == '%'.code.toByte() && bytes[1] == 'P'.code.toByte() &&
+              bytes[2] == 'D'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+              bytes[4] == '-'.code.toByte()
+            "image/jpeg" -> bytes.size >= 3 &&
+              bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte()
+            "image/png" -> bytes.size >= 8 &&
+              bytes.sliceArray(0..7).contentEquals(byteArrayOf(
+                0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
+              ))
+            else -> false
+          }
+          if (!signatureValid) return 0
+
+          val extension = when (mimeType) {
+            "application/pdf" -> "pdf"
+            "image/jpeg" -> "jpg"
+            else -> "png"
+          }
+          val directory = java.io.File(activity.cacheDir, "medlive-documents")
+          if (!directory.exists() && !directory.mkdirs()) return 0
+          // Keep the cache bounded. Only stale files are removed; the just-created
+          // document remains available to the external viewer after this method returns.
+          val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+          directory.listFiles()?.forEach { file ->
+            if (file.isFile && file.lastModified() < cutoff) file.delete()
+          }
+          val file = java.io.File(directory, "${java.util.UUID.randomUUID()}.$extension")
+          file.writeBytes(bytes)
+          androidx.core.content.FileProvider.getUriForFile(
+            activity,
+            "${activity.packageName}.medlive.fileprovider",
+            file,
+          )
+        }
+        else -> return 0
+      }
+    } catch (_: Exception) {
+      return 0
+    }
 
     fun launchDocumentIntent(): Boolean {
       if (activity.isFinishing || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) {
         return false
       }
-      val pdfIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, "application/pdf")
+      val viewIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mimeType)
         addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
-      try {
-        activity.startActivity(pdfIntent)
-        return true
-      } catch (_: Exception) {
-        // Continue to the browser fallback only when no PDF handler can launch.
-      }
-
-      val browserIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
-        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        clipData = android.content.ClipData.newUri(activity.contentResolver, "Medlive document", uri)
       }
       return try {
-        activity.startActivity(browserIntent)
+        activity.startActivity(viewIntent)
         true
       } catch (_: Exception) {
         false
       }
     }
 
-    // Starting an activity is synchronous when already on Android's UI thread.
     if (Looper.myLooper() == Looper.getMainLooper()) {
       return if (launchDocumentIntent()) 1 else 0
     }
 
-    // The Rust bridge is synchronous and runs off the UI thread. Wait for the
-    // UI-thread launch result instead of reporting success when merely queued.
     val launched = AtomicBoolean(false)
     val latch = CountDownLatch(1)
     return try {
