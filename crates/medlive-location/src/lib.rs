@@ -319,6 +319,7 @@ extern "Swift" {
     pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> i32;
     pub fn clearStoredSession(this: &GeolocationPlugin) -> i32;
     pub fn openDocument(this: &GeolocationPlugin, documentUrl: String) -> i32;
+    pub fn clearDocumentCache(this: &GeolocationPlugin) -> i32;
 }
 
 #[cfg(target_os = "android")]
@@ -1011,8 +1012,7 @@ pub fn open_document(url: &str) -> bool {
     }
 }
 
-/// Remove decrypted Android document copies from the app cache during sign-out.
-/// iOS documents are handled by the system URL opener or app WebView.
+/// Remove decrypted document copies from the app cache during sign-out.
 pub fn clear_document_cache() -> bool {
     #[cfg(target_os = "android")]
     {
@@ -1021,7 +1021,14 @@ pub fn clear_document_cache() -> bool {
         }
         false
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(clearDocumentCache(&plugin), Ok(1));
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         true
     }
