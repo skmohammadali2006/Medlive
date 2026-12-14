@@ -907,11 +907,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         input = validateRequest({
           project: body.project,
           auth_project: body.auth_project,
-          resource_type: item.resource_type,
-          resource_id: item.resource_id,
-          patient_id: item.patient_id,
-          consultation_id: item.consultation_id,
-          purpose: body.purpose,
+          resource_type: required(item.resource_type, "resource_type", 80),
+          resource_id: required(item.resource_id, "resource_id", 36),
+          patient_id: required(item.patient_id, "patient_id", 36),
+          ...(item.consultation_id === undefined ? {} : { consultation_id: item.consultation_id }),
+          ...(body.purpose === undefined ? {} : { purpose: body.purpose }),
         });
         const batchTypeAllowed = input.project === "doctor"
           ? [
