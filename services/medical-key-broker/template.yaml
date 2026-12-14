@@ -169,6 +169,12 @@ Resources:
             ApiId: !Ref MedliveMedicalKeyBrokerApi
             Path: /v1/data-keys/unwrap
             Method: POST
+        UnwrapDataKeysBatch:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MedliveMedicalKeyBrokerApi
+            Path: /v1/data-keys/unwrap-batch
+            Method: POST
 
 Outputs:
   KeyBrokerBaseUrl:
