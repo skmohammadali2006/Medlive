@@ -4348,12 +4348,11 @@ fn App() -> Element {
                                                                         }
                                                                     }
                                                                     if let Some(url) = dl_url {
-                                                                        a {
+                                                                        button {
+                                                                            r#type: "button",
                                                                             class: "ml-button ml-button--secondary",
                                                                             style: "width:auto;min-height:34px;padding:0 12px;font-size:12px;",
-                                                                            href: "{url}",
-                                                                            target: "_blank",
-                                                                            rel: "noopener",
+                                                                            onclick: move |_| open_doctor_document_url(&url),
                                                                             "Open File"
                                                                         }
                                                                     } else {
