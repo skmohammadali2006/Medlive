@@ -375,7 +375,11 @@ begin
         p_operation = 'decrypt'
         or (
           p_operation = 'encrypt'
-          and p_actor_role = 'doctor'
+          and p_actor_role in ('doctor','patient')
+          and (
+            (p_actor_role = 'doctor' and v_consultation.doctor_id = p_actor_id)
+            or (p_actor_role = 'patient' and v_consultation.patient_id = p_actor_id)
+          )
           and v_consultation.status in ('in_progress','completed')
           and not exists (
             select 1 from public.medical_encryption_envelopes e
