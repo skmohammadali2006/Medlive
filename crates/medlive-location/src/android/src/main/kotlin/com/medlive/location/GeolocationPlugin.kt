@@ -489,7 +489,7 @@ class GeolocationPlugin(private val activity: Activity) {
 
   fun openDocument(documentUrl: String?): Int {
     val url = documentUrl?.trim().orEmpty()
-    if (url.isEmpty() || url.length > 24 * 1024 * 1024) return 0
+    if (url.isEmpty() || url.length > 30 * 1024 * 1024) return 0
 
     // Decrypted medical files arrive as data URIs. Android intents cannot open
     // data: URLs, so persist only the already-authenticated plaintext into the
@@ -516,13 +516,13 @@ class GeolocationPlugin(private val activity: Activity) {
           mimeType = metadata.substringBefore(';').lowercase()
           if (mimeType !in setOf("application/pdf", "image/jpeg", "image/png")) return 0
           val encoded = url.substring(comma + 1)
-          if (encoded.length > 21 * 1024 * 1024) return 0
+          if (encoded.length > 28 * 1024 * 1024) return 0
           val bytes = try {
             android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
           } catch (_: IllegalArgumentException) {
             return 0
           }
-          if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024) return 0
+          if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) return 0
           val signatureValid = when (mimeType) {
             "application/pdf" -> bytes.size >= 5 &&
               bytes[0] == '%'.code.toByte() && bytes[1] == 'P'.code.toByte() &&
