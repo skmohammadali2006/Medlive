@@ -4265,21 +4265,29 @@ impl SupabaseClient {
             if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
         });
         let mut current_session = valid_session;
-        let encrypted_segment_ids = envelope.segments.iter()
+        let mut batch_resources = envelope.segments.iter()
             .filter(|segment| segment.transcript_text == "[encrypted]")
-            .map(|segment| segment.id.clone())
-            .collect::<Vec<_>>();
-        let mut batch_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
-
-        // A bounded batch replaces one broker request per transcript segment.
-        // Twenty is the broker's maximum batch size and keeps request bodies small.
-        for chunk in encrypted_segment_ids.chunks(20) {
-            let resources = chunk.iter().map(|resource_id| json!({
+            .map(|segment| json!({
                 "resource_type": "transcript_segment",
-                "resource_id": resource_id,
+                "resource_id": segment.id,
                 "patient_id": patient_id,
                 "consultation_id": consultation_id.trim(),
-            })).collect::<Vec<_>>();
+            }))
+            .collect::<Vec<_>>();
+        let summary_needs_unwrap = envelope.summary.as_ref()
+            .is_some_and(|summary| summary.summary_text == "[encrypted]");
+        if summary_needs_unwrap {
+            batch_resources.push(json!({
+                "resource_type": "transcript_summary",
+                "resource_id": consultation_id.trim(),
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            }));
+        }
+
+        let mut batch_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        // Segment keys and the summary key share one bounded broker batch.
+        for chunk in batch_resources.chunks(20) {
             let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
                 self.call_key_broker(
                     &current_session,
@@ -4287,7 +4295,7 @@ impl SupabaseClient {
                     json!({
                         "project": "doctor",
                         "auth_project": auth_project,
-                        "resources": resources,
+                        "resources": chunk,
                         "purpose": "consultation",
                     }),
                 ).await?;
@@ -4359,62 +4367,34 @@ impl SupabaseClient {
         if let Some(summary_row) = summary.as_mut()
             && summary_row.summary_text == "[encrypted]"
         {
-                if self.key_broker_url.is_none() || patient_id.is_empty() {
-                    return Err(SupabaseError::InvalidConfiguration(
-                        "Secure consultation summaries are not configured on this build.".into(),
-                    ));
-                }
-                let scope = json!({
-                    "project": "doctor",
-                    "auth_project": auth_project,
-                    "resource_type": "transcript_summary",
-                    "resource_id": consultation_id.trim(),
-                    "patient_id": patient_id,
-                    "consultation_id": consultation_id.trim(),
-                    "purpose": "consultation",
-                });
-                match self.call_key_broker::<BrokerUnwrappedDataKey>(
-                    &current_session,
-                    "/v1/data-keys/unwrap",
-                    scope,
-                ).await {
-                    Ok((unwrapped_session, mut key_envelope)) => {
-                        if key_envelope.algorithm != "AES-256-GCM" || key_envelope.envelope_version != 1 {
-                            return Err(SupabaseError::InvalidResponse);
-                        }
-                        let ciphertext_b64 = key_envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                        let data_key = Self::decode_data_key(&key_envelope.plaintext_key_b64)?;
-                        key_envelope.plaintext_key_b64.zeroize();
-                        let encrypted = EncryptedEnvelope {
-                            version: key_envelope.envelope_version,
-                            algorithm: key_envelope.algorithm,
-                            nonce: key_envelope.nonce_b64,
-                            ciphertext: ciphertext_b64.to_string(),
-                        };
-                        let aad = resource_aad("doctor", "transcript_summary", consultation_id.trim());
-                        let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                            .map_err(|_| SupabaseError::Api("The transcript summary could not be authenticated or decrypted.".into()))?;
-                        let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-                        summary_row.chief_complaint = clear.get("chief_complaint").and_then(Value::as_str).map(str::to_string);
-                        summary_row.summary_text = clear.get("summary_text").and_then(Value::as_str)
-                            .unwrap_or_default().to_string();
-                        summary_row.key_points = clear.get("key_points").and_then(Value::as_array)
-                            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                            .unwrap_or_default();
-                        summary_row.languages_used = clear.get("languages_used").and_then(Value::as_array)
-                            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                            .unwrap_or_default();
-                        summary_row.segment_count = clear.get("segment_count").and_then(Value::as_i64)
-                            .unwrap_or(summary_row.segment_count);
-                        current_session = unwrapped_session;
-                    }
-                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
-                        // A marker-only summary can be left by a failed first-time registration.
-                        // It has no clinical content and must not break the transcript screen.
-                        summary = None;
-                    }
-                    Err(error) => return Err(error),
-                }
+            let key_envelope = batch_envelopes.iter()
+                .find(|item| item.resource_type == "transcript_summary"
+                    && item.resource_id == consultation_id.trim())
+                .ok_or(SupabaseError::InvalidResponse)?;
+            if key_envelope.error.as_deref() == Some("not_found") {
+                summary = None;
+            } else {
+                let plaintext = Self::decrypt_batch_resource(
+                    "doctor",
+                    "transcript_summary",
+                    consultation_id.trim(),
+                    key_envelope,
+                )?;
+                let clear: Value = serde_json::from_slice(&plaintext)
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                summary_row.chief_complaint = clear.get("chief_complaint")
+                    .and_then(Value::as_str).map(str::to_string);
+                summary_row.summary_text = clear.get("summary_text")
+                    .and_then(Value::as_str).unwrap_or_default().to_string();
+                summary_row.key_points = clear.get("key_points").and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
+                summary_row.languages_used = clear.get("languages_used").and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default();
+                summary_row.segment_count = clear.get("segment_count").and_then(Value::as_i64)
+                    .unwrap_or(summary_row.segment_count);
+            }
         }
 
         Ok((current_session, segments, summary))
