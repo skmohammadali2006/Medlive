@@ -4317,7 +4317,7 @@ impl SupabaseClient {
                 "consultation_id": consultation_id.trim(),
             }))
             .collect::<Vec<_>>();
-        let summary_needs_unwrap = envelope.summary.as_ref()
+        let summary_needs_unwrap = after_seq.is_none() && envelope.summary.as_ref()
             .is_some_and(|summary| summary.summary_text == "[encrypted]");
         if summary_needs_unwrap {
             batch_resources.push(json!({
@@ -4406,7 +4406,7 @@ impl SupabaseClient {
             segments.push(segment);
         }
 
-        let mut summary = envelope.summary;
+        let mut summary = if after_seq.is_some() { None } else { envelope.summary };
         if let Some(summary_row) = summary.as_mut()
             && summary_row.summary_text == "[encrypted]"
         {
