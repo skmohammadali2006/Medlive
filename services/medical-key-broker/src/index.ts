@@ -907,11 +907,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (body.auth_project !== "patient" && body.auth_project !== "doctor") {
         throw new HttpError(400, "Batch unwrap requires an authenticated Patient or Doctor session.");
       }
+      const batchProject: Project = body.project;
+      const batchAuthProject: AuthProject = body.auth_project;
       if (!Array.isArray(body.resources) || body.resources.length < 1 || body.resources.length > 20) {
         throw new HttpError(400, "Batch unwrap accepts between 1 and 20 resources.");
       }
-      actor = await authenticate(body.auth_project, bearerToken(event));
-      if (actor.role !== body.auth_project) {
+      actor = await authenticate(batchAuthProject, bearerToken(event));
+      if (actor.role !== batchAuthProject) {
         throw new HttpError(401, "The batch session does not match its declared project.");
       }
       const seen = new Set<string>();
@@ -926,8 +928,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           itemResourceType = required(item.resource_type, "resource_type", 80);
           itemResourceId = required(item.resource_id, "resource_id", 36);
           itemInput = validateRequest({
-            project: body.project,
-            auth_project: body.auth_project,
+            project: batchProject,
+            auth_project: batchAuthProject,
             resource_type: itemResourceType,
             resource_id: itemResourceId,
             patient_id: required(item.patient_id, "patient_id", 36),
