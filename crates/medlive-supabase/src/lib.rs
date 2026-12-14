@@ -7031,6 +7031,8 @@ impl SupabaseClient {
                 .find(|item| item.resource_type == "carecore_ai_log" && item.resource_id == row.id)
                 .ok_or(SupabaseError::InvalidResponse)?;
             if envelope.error.is_some() {
+                row.user_prompt = "Encrypted interaction unavailable".into();
+                row.ai_response = "Encrypted interaction unavailable".into();
                 continue;
             }
             let plaintext = Self::decrypt_batch_resource(
