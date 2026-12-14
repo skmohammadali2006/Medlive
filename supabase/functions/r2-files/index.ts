@@ -2351,6 +2351,114 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    if (action === "doctor-vault-download-url-batch") {
+      if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
+      const consultationId = typeof input.consultation_id === "string" ? input.consultation_id.trim() : "";
+      const resources = Array.isArray(input.resources) ? input.resources : [];
+      if (resources.length < 1 || resources.length > 20) {
+        return response(400, { error: "Batch download accepts between 1 and 20 files." });
+      }
+      const { patientId, vaultUnlocked } = await verifyActiveConsultationForDoctor(consultationId, participant.id);
+      if (!vaultUnlocked) {
+        return response(403, { error: "Prior files are only available during an active connected call with this patient." });
+      }
+
+      const downloads: Array<Record<string, unknown>> = [];
+      const seen = new Set<string>();
+      for (const item of resources) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          return response(400, { error: "Each batch file must be an object." });
+        }
+        const value = item as Record<string, unknown>;
+        const kind = typeof value.kind === "string" ? value.kind : "";
+        const itemId = typeof value.id === "string" ? value.id.trim() : "";
+        const requestedPath = typeof value.storage_path === "string" ? value.storage_path.trim() : "";
+        if (!["prior_attachment", "prior_prescription"].includes(kind) ||
+            !/^[0-9a-f-]{36}$/i.test(itemId)) {
+          return response(400, { error: "A valid prior file kind and UUID are required." });
+        }
+        const dedupeKey = kind + ":" + itemId;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+
+        let key = "";
+        let fileEncrypted = false;
+        let priorConsultationId = "";
+        if (kind === "prior_prescription") {
+          const rows = await doctorRows("prescriptions", {
+            id: `eq.${itemId}`,
+            patient_id: `eq.${patientId}`,
+            status: "eq.signed",
+            select: "id,consultation_id,patient_id,status,pdf_storage_path,pdf_encrypted",
+            limit: "1",
+          });
+          const prescription = rows?.[0];
+          if (!prescription?.consultation_id || prescription.patient_id !== patientId) {
+            return response(404, { error: "Signed prescription PDF not found for this patient." });
+          }
+          priorConsultationId = String(prescription.consultation_id);
+          const parent = await doctorRows("consultation_requests", {
+            id: `eq.${priorConsultationId}`,
+            patient_id: `eq.${patientId}`,
+            status: "eq.completed",
+            select: "id",
+            limit: "1",
+          });
+          if (!parent?.[0]) return response(403, { error: "Prescription is not part of a completed consultation for this patient." });
+          key = typeof prescription.pdf_storage_path === "string" ? prescription.pdf_storage_path : "";
+          fileEncrypted = prescription.pdf_encrypted === true;
+          if (fileEncrypted && !/^prescriptions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.pdf$/i.test(key)) {
+            return response(409, { error: "Encrypted prescription PDF path does not match its resource." });
+          }
+        } else {
+          const rows = await doctorRows("consultation_messages", {
+            id: `eq.${itemId}`,
+            select: "id,consultation_id,storage_path,attachment_encrypted,message_type",
+            limit: "1",
+          });
+          const message = rows?.[0];
+          if (!message?.consultation_id || !["image", "document"].includes(String(message.message_type))) {
+            return response(404, { error: "Prior consultation attachment not found." });
+          }
+          priorConsultationId = String(message.consultation_id);
+          const parent = await doctorRows("consultation_requests", {
+            id: `eq.${priorConsultationId}`,
+            patient_id: `eq.${patientId}`,
+            status: "eq.completed",
+            select: "id",
+            limit: "1",
+          });
+          if (!parent?.[0]) return response(403, { error: "Attachment is not part of a completed consultation for this patient." });
+          key = typeof message.storage_path === "string" ? message.storage_path : "";
+          fileEncrypted = message.attachment_encrypted === true;
+          const expected = `consultations/${priorConsultationId}/attachments/${itemId}/encrypted.bin`;
+          if (fileEncrypted && key !== expected) {
+            return response(409, { error: "Encrypted attachment path does not match its message." });
+          }
+          if (!fileEncrypted && key.endsWith("/encrypted.bin")) {
+            return response(409, { error: "Attachment is ciphertext but is not marked encrypted." });
+          }
+        }
+
+        if (!key || (requestedPath && requestedPath !== key) ||
+            key.startsWith("/") || key.includes("\\") || key.includes("%") ||
+            key.split("/").some((part) => !part || part === "." || part === "..")) {
+          return response(409, { error: "Prior file path is missing or does not match its verified record." });
+        }
+        downloads.push({
+          id: itemId,
+          kind,
+          download_url: await signGet(r2, key),
+          storage_path: key,
+          file_encrypted: fileEncrypted,
+          patient_id: patientId,
+          consultation_id: priorConsultationId,
+          expires_in: 300,
+        });
+      }
+      return response(200, { resources: downloads, active_consultation_id: consultationId });
+    }
+
     if (action === "doctor-vault-download-url") {
       if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
       const consultationId = typeof input.consultation_id === "string" ? input.consultation_id.trim() : "";
