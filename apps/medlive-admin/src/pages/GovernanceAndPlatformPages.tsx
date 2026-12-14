@@ -822,7 +822,7 @@ export function MedicalRecordsPage() {
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
           <label style={{ display: "grid", gap: 6 }}>
-            <span className="kpi-meta">{["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) ? "Doctor owner UUID" : "Patient UUID"}</span>
+            <span className="kpi-meta">{["doctor_profile", "doctor_signature", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) ? "Doctor owner UUID" : "Patient UUID"}</span>
             <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder={["doctor_profile", "doctor_credential_metadata", "doctor_credential_file", "doctor_signature"].includes(resourceType) ? "Doctor UUID" : "Patient UUID"} />
           </label>
           <label style={{ display: "grid", gap: 6 }}>
