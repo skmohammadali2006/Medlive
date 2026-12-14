@@ -167,10 +167,8 @@ async function getPatientPrescriptionProfile(patientId: string) {
   const rows = await result.json().catch(() => []);
   if (!Array.isArray(rows)) return null;
   const profile = rows[0] ?? null;
-  // Do not mistake encrypted-profile markers for actual identity details.
-  // Prescription PDFs omit demographics until a doctor-scoped decrypt path is
-  // available for this server-side document-generation workflow.
-  if (profile?.profile_encrypted === true) return null;
+  // The authenticated assigned Doctor unwraps the patient's profile through
+  // the independent broker after the consultation relationship is verified.
   return profile;
 }
 
@@ -417,13 +415,13 @@ async function deleteLegacyStorageObject(
 }
 
 type PrescriptionBrokerScope = {
-  project: "doctor";
+  project: "doctor" | "patient";
   auth_project: "doctor" | "patient";
-  resource_type: "prescription" | "prescription_pdf";
+  resource_type: "prescription" | "prescription_pdf" | "patient_profile" | "doctor_profile" | "consultation_symptoms";
   resource_id: string;
   patient_id: string;
-  consultation_id: string;
-  purpose: "consultation";
+  consultation_id: string | null;
+  purpose: "consultation" | "patient_profile_management" | "doctor_profile_management";
 };
 
 function encodeMedicalBase64(bytes: Uint8Array): string {
@@ -499,7 +497,7 @@ async function unwrapPrescriptionPayload(
     rawKey.fill(0);
   }
   const aad = new TextEncoder().encode(
-    "medlive:v1:doctor:" + scope.resource_type + ":" + scope.resource_id,
+    "medlive:v1:" + scope.project + ":" + scope.resource_type + ":" + scope.resource_id,
   );
   const clear = await crypto.subtle.decrypt(
     {
@@ -644,17 +642,69 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
     throw new ClientRequestError("Prescription does not belong to your active or completed consultation.", 403);
   }
 
-  // Fetch patient demographics only after confirming this doctor owns the consultation.
+  // Resolve encrypted clinical concern on the server only after the assigned
+  // doctor and the exact consultation relationship have been validated.
+  if (consultation.symptoms_summary === "[encrypted]") {
+    const clear = await unwrapPrescriptionPayload(accessToken, {
+      project: "doctor",
+      auth_project: "doctor",
+      resource_type: "consultation_symptoms",
+      resource_id: String(consultation.id),
+      patient_id: String(consultation.patient_id),
+      consultation_id: String(consultation.id),
+      purpose: "consultation",
+    });
+    consultation.symptoms_summary = typeof clear.symptoms_summary === "string"
+      ? clear.symptoms_summary
+      : "";
+  }
+
+  // Patient demographics are unwrapped through the Patient project's broker
+  // scope. The Doctor must be assigned to this exact consultation.
   const patientProfile = await getPatientPrescriptionProfile(String(prescription.patient_id));
+  if (patientProfile?.profile_encrypted === true) {
+    const clear = await unwrapPrescriptionPayload(accessToken, {
+      project: "patient",
+      auth_project: "doctor",
+      resource_type: "patient_profile",
+      resource_id: String(prescription.patient_id),
+      patient_id: String(prescription.patient_id),
+      consultation_id: String(consultation.id),
+      purpose: "patient_profile_management",
+    });
+    Object.assign(patientProfile, {
+      full_name: typeof clear.full_name === "string" ? clear.full_name : null,
+      phone: typeof clear.phone === "string" ? clear.phone : null,
+      date_of_birth: typeof clear.date_of_birth === "string" ? clear.date_of_birth : null,
+      locality: typeof clear.locality === "string" ? clear.locality : null,
+    });
+  }
 
   const doctorRowsData = await doctorRows("doctor_profiles", {
-    select: "id,full_name,registration_number,registration_council,years_experience,verification_status,signature_storage_path,signature_encrypted",
+    select: "id,full_name,registration_number,registration_council,years_experience,verification_status,profile_encrypted,signature_storage_path,signature_encrypted",
     id: `eq.${participant.id}`,
     limit: "1",
   });
   const doctor = doctorRowsData?.[0];
   if (!doctor || doctor.verification_status !== "verified") {
     throw new ClientRequestError("A verified doctor profile is required to issue a prescription.", 403);
+  }
+  if (doctor.profile_encrypted === true) {
+    const clear = await unwrapPrescriptionPayload(accessToken, {
+      project: "doctor",
+      auth_project: "doctor",
+      resource_type: "doctor_profile",
+      resource_id: String(participant.id),
+      patient_id: String(participant.id),
+      consultation_id: null,
+      purpose: "doctor_profile_management",
+    });
+    doctor.registration_number = typeof clear.registration_number === "string"
+      ? clear.registration_number
+      : null;
+    doctor.registration_council = typeof clear.registration_council === "string"
+      ? clear.registration_council
+      : null;
   }
   const signatureKey = typeof doctor.signature_storage_path === "string" ? doctor.signature_storage_path : "";
   if (!signatureKey.startsWith(`doctors/${participant.id}/signatures/`)) {
