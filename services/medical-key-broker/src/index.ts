@@ -333,19 +333,11 @@ async function pool(project: Project | "admin"): Promise<Pool> {
     idleTimeoutMillis: 15000,
     connectionTimeoutMillis: 8000,
     ssl: { rejectUnauthorized: true },
+    // The broker role is deliberately NOLOGIN. PostgreSQL applies this startup
+    // option before the connection becomes available to the pool, avoiding an
+    // asynchronous connect-hook race that could expose owner-role queries.
+    options: "-c role=medlive_key_broker",
     application_name: "medlive-medical-key-broker",
-  });
-  // Supabase provisions the broker role as NOLOGIN. The dedicated database
-  // connection authenticates with the project owner login, then assumes the
-  // restricted role before any application query is queued.
-  created.on("connect", (client) => {
-    void client.query("SET ROLE medlive_key_broker").catch((error) => {
-      console.error("Unable to assume medlive_key_broker database role.", {
-        project,
-        errorName: error instanceof Error ? error.name : "UnknownError",
-      });
-      void client.end().catch(() => undefined);
-    });
   });
   pools.set(project, created);
   return created;
