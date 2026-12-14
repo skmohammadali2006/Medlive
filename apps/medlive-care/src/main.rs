@@ -259,6 +259,20 @@ fn doctor_ringtone_eval(start: bool) -> String {
     )
 }
 
+fn open_doctor_document_url(url: &str) {
+    if medlive_location::open_document(url) {
+        return;
+    }
+    // Decrypted data: URIs must be handed to the Android native viewer, not
+    // navigated inside the WebView where document rendering is unsupported.
+    if url.starts_with("data:") {
+        return;
+    }
+    if let Ok(url_literal) = serde_json::to_string(url) {
+        document::eval(&format!("window.location.assign({url_literal});"));
+    }
+}
+
 fn format_transcript_time_label(created_at: &str) -> String {
     let time = match created_at.get(11..19) {
         Some(time) => time,
@@ -4018,12 +4032,11 @@ fn App() -> Element {
                                     if let Some(pdf_url) = detail_pdf_url() {
                                         div { class: "ml-wallet-bar",
                                             span { class: "ml-small ml-muted", "Signed prescription link ready (5 min)" }
-                                            a {
+                                            button {
+                                                r#type: "button",
                                                 class: "ml-button ml-button--secondary",
                                                 style: "width:auto;padding:0 14px;",
-                                                href: "{pdf_url}",
-                                                target: "_blank",
-                                                rel: "noopener",
+                                                onclick: move |_| open_doctor_document_url(&pdf_url),
                                                 "Download / Open PDF"
                                             }
                                         }
@@ -4367,12 +4380,11 @@ fn App() -> Element {
                                                 if let Some((file_label, signed_url)) = patient_vault_file_url() {
                                                     div { class: "ml-wallet-bar",
                                                         span { class: "ml-small", "{file_label} (5 min link)" }
-                                                        a {
+                                                        button {
+                                                            r#type: "button",
                                                             class: "ml-button ml-button--primary",
                                                             style: "width:auto;min-height:34px;padding:0 12px;font-size:12px;",
-                                                            href: "{signed_url}",
-                                                            target: "_blank",
-                                                            rel: "noopener",
+                                                            onclick: move |_| open_doctor_document_url(&signed_url),
                                                             "Open Document"
                                                         }
                                                     }
@@ -5744,8 +5756,13 @@ let input = PrescriptionInput {
                                     })}
                                 }
                                 if let Some(url) = credential_signed_url() {
-                                    a { class: "ml-button ml-button--secondary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", "Open selected credential" }
-                                    p { class: "ml-small ml-muted", "This private link expires after five minutes." }
+                                    button {
+                                        r#type: "button",
+                                        class: "ml-button ml-button--secondary ml-button--block",
+                                        onclick: move |_| open_doctor_document_url(&url),
+                                        "Open selected credential"
+                                    }
+                                    p { class: "ml-small ml-muted", "Encrypted document. Opened securely on this device." }
                                 }
                             }
                         }
