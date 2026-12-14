@@ -4251,9 +4251,9 @@ impl SupabaseClient {
             }
         }
 
-        if let Some(summary) = detail.transcript_summary.as_mut()
-            && summary.summary_text == "[encrypted]"
-        {
+        let summary_is_encrypted = detail.transcript_summary.as_ref()
+            .is_some_and(|summary| summary.summary_text == "[encrypted]");
+        if summary_is_encrypted {
             let envelope = clinical_envelopes.iter()
                 .find(|item| item.resource_type == "transcript_summary"
                     && item.resource_id == consultation_id.trim())
@@ -4269,6 +4269,9 @@ impl SupabaseClient {
                 )?;
                 let clear: Value = serde_json::from_slice(&plaintext)
                     .map_err(|_| SupabaseError::InvalidResponse)?;
+                let Some(summary) = detail.transcript_summary.as_mut() else {
+                    return Err(SupabaseError::InvalidResponse);
+                };
                 summary.chief_complaint = clear.get("chief_complaint")
                     .and_then(Value::as_str).map(str::to_string);
                 summary.summary_text = clear.get("summary_text")
