@@ -3997,7 +3997,18 @@ impl SupabaseClient {
             }
         };
 
-        Ok((registered_session, created.message))
+        // The Edge Function deliberately returns no R2 URL for encrypted
+        // attachments. Reuse the caller's already-validated plaintext bytes
+        // for the immediate chat row so the sender can open the file locally.
+        // This data URI contains plaintext only and never references ciphertext.
+        let mut message = created.message;
+        if message.attachment_encrypted {
+            message.attachment_url = Some(format!(
+                "data:{mime_type};base64,{}",
+                BASE64.encode(&bytes[..]),
+            ));
+        }
+        Ok((registered_session, message))
     }
 
     async fn hydrate_patient_consultation_symptoms(
