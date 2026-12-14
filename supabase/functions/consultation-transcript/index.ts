@@ -182,31 +182,51 @@ async function loadAndDecryptConversationSegments(
   const segments = await response.json() as TranscriptSegmentRow[];
   if (!Array.isArray(segments) || segments.length === 0) return [];
 
-  for (const segment of segments) {
-    if (segment.transcript_text !== "[encrypted]") continue;
-    const scope: TranscriptBrokerScope = {
+  const encryptedSegments = segments.filter((segment) => segment.transcript_text === "[encrypted]");
+  const envelopes = new Map<string, {
+    envelope_version?: number;
+    algorithm?: string;
+    plaintext_key_b64?: string;
+    nonce_b64?: string;
+    ciphertext_b64?: string | null;
+    ciphertext_sha256?: string | null;
+    error?: string;
+  }>();
+  for (let offset = 0; offset < encryptedSegments.length; offset += 20) {
+    const chunk = encryptedSegments.slice(offset, offset + 20);
+    const batch = await brokerRequest<{
+      results?: Array<{
+        resource_type: string;
+        resource_id: string;
+        envelope_version?: number;
+        algorithm?: string;
+        plaintext_key_b64?: string;
+        nonce_b64?: string;
+        ciphertext_b64?: string | null;
+        ciphertext_sha256?: string | null;
+        error?: string;
+      }>;
+    }>(accessToken, "/v1/data-keys/unwrap-batch", {
       project: "doctor",
       auth_project: authProject,
-      resource_type: "transcript_segment",
-      resource_id: segment.id,
-      patient_id: patientId,
-      consultation_id: consultationId,
       purpose: "consultation",
-    };
-    const envelope = await brokerRequest<{
-      envelope_version: number;
-      algorithm: string;
-      plaintext_key_b64: string;
-      nonce_b64: string;
-      ciphertext_b64: string | null;
-      ciphertext_sha256?: string | null;
-    }>(accessToken, "/v1/data-keys/unwrap", scope);
-    if (
-      envelope.envelope_version !== 1 ||
-      envelope.algorithm !== "AES-256-GCM" ||
-      !envelope.ciphertext_b64
-    ) {
-      throw new Error("A transcript segment has an incomplete encryption envelope.");
+      resources: chunk.map((segment) => ({
+        resource_type: "transcript_segment",
+        resource_id: segment.id,
+        patient_id: patientId,
+        consultation_id: consultationId,
+      })),
+    });
+    for (const item of batch.results ?? []) {
+      if (item.resource_type === "transcript_segment") envelopes.set(item.resource_id, item);
+    }
+  }
+
+  for (const segment of encryptedSegments) {
+    const envelope = envelopes.get(segment.id);
+    if (!envelope || envelope.error || envelope.envelope_version !== 1 ||
+      envelope.algorithm !== "AES-256-GCM" || !envelope.ciphertext_b64) {
+      throw new Error("A transcript segment has no valid encryption envelope.");
     }
 
     const ciphertext = decodeBase64(envelope.ciphertext_b64);
@@ -214,11 +234,12 @@ async function loadAndDecryptConversationSegments(
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(ciphertext)));
       const digestHex = Array.from(digest).map((byte) => byte.toString(16).padStart(2, "0")).join("");
       if (digestHex.toLowerCase() !== envelope.ciphertext_sha256.toLowerCase()) {
+        ciphertext.fill(0);
         throw new Error("A transcript segment failed its integrity check.");
       }
     }
 
-    const rawKey = decodeBase64(envelope.plaintext_key_b64);
+    const rawKey = decodeBase64(envelope.plaintext_key_b64!);
     if (rawKey.length !== 32) throw new Error("A transcript data key has an invalid size.");
     let key: CryptoKey;
     try {
@@ -235,7 +256,7 @@ async function loadAndDecryptConversationSegments(
       plaintext = await crypto.subtle.decrypt(
         {
           name: "AES-GCM",
-          iv: toArrayBuffer(decodeBase64(envelope.nonce_b64)),
+          iv: toArrayBuffer(decodeBase64(envelope.nonce_b64!)),
           additionalData: toArrayBuffer(aad),
           tagLength: 128,
         },
