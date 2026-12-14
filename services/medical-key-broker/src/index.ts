@@ -62,6 +62,8 @@ interface BrokerEnv {
   MEDLIVE_DATABASE_SECRET_ARN?: string;
   PATIENT_KMS_KEY_ARN?: string;
   DOCTOR_KMS_KEY_ARN?: string;
+  PATIENT_KMS_KEY_ARN_PREVIOUS?: string;
+  DOCTOR_KMS_KEY_ARN_PREVIOUS?: string;
   PATIENT_SUPABASE_URL?: string;
   PATIENT_SUPABASE_PUBLISHABLE_KEY?: string;
   DOCTOR_SUPABASE_URL?: string;
@@ -148,6 +150,9 @@ function kmsClientForKeyArn(arn: string): KMSClient {
   return client;
 }
 const pools = new Map<Project | "admin", Pool>();
+const actorCache = new Map<string, { actor: Actor; expiresAt: number }>();
+const ACTOR_CACHE_TTL_MS = 5_000;
+const ACTOR_CACHE_MAX_ENTRIES = 500;
 let secretCache: DatabaseSecrets | null = null;
 let secretLoad: Promise<DatabaseSecrets> | null = null;
 
@@ -322,11 +327,30 @@ async function pool(project: Project | "admin"): Promise<Pool> {
     ssl: { rejectUnauthorized: true },
     application_name: "medlive-medical-key-broker",
   });
+  // Supabase provisions the broker role as NOLOGIN. The dedicated database
+  // connection authenticates with the project owner login, then assumes the
+  // restricted role before any application query is queued.
+  created.on("connect", (client) => {
+    void client.query("SET ROLE medlive_key_broker").catch((error) => {
+      console.error("Unable to assume medlive_key_broker database role.", {
+        project,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      });
+      void client.end().catch(() => undefined);
+    });
+  });
   pools.set(project, created);
   return created;
 }
 
 async function authenticate(authProject: AuthProject, token: string): Promise<Actor> {
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const cacheKey = authProject + ":" + tokenHash;
+  const now = Date.now();
+  const cached = actorCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) return cached.actor;
+  if (cached) actorCache.delete(cacheKey);
+
   const base =
     authProject === "patient" ? env.PATIENT_SUPABASE_URL :
     authProject === "doctor" ? env.DOCTOR_SUPABASE_URL :
@@ -335,7 +359,7 @@ async function authenticate(authProject: AuthProject, token: string): Promise<Ac
     authProject === "patient" ? env.PATIENT_SUPABASE_PUBLISHABLE_KEY :
     authProject === "doctor" ? env.DOCTOR_SUPABASE_PUBLISHABLE_KEY :
     env.ADMIN_SUPABASE_PUBLISHABLE_KEY;
-  const url = envString(base, authProject + "_SUPABASE_URL").replace(/\/+$/, "");
+  const url = envString(base, authProject + "_SUPABASE_URL").replace(/\\/+$/, "");
   const key = envString(apiKey, authProject + "_SUPABASE_PUBLISHABLE_KEY");
   const response = await fetch(url + "/auth/v1/user", {
     method: "GET",
@@ -345,7 +369,14 @@ async function authenticate(authProject: AuthProject, token: string): Promise<Ac
   if (!response.ok) throw new HttpError(401, "The Medlive session is invalid or expired.");
   const value = await response.json() as { id?: string };
   if (!value.id || !UUID.test(value.id)) throw new HttpError(401, "Session identity is invalid.");
-  return { id: value.id.toLowerCase(), role: authProject };
+  const actor = { id: value.id.toLowerCase(), role: authProject };
+  actorCache.set(cacheKey, { actor, expiresAt: now + ACTOR_CACHE_TTL_MS });
+  while (actorCache.size > ACTOR_CACHE_MAX_ENTRIES) {
+    const oldest = actorCache.keys().next().value;
+    if (!oldest) break;
+    actorCache.delete(oldest);
+  }
+  return actor;
 }
 
 function kmsKeyArn(project: Project): string {
@@ -357,6 +388,22 @@ function kmsKeyArn(project: Project): string {
   // project's key, allowing Patient and Doctor residency regions to differ.
   kmsClientForKeyArn(arn);
   return arn;
+}
+
+function kmsKeyArns(project: Project): string[] {
+  const current = kmsKeyArn(project);
+  const previousValue = project === "patient"
+    ? env.PATIENT_KMS_KEY_ARN_PREVIOUS
+    : env.DOCTOR_KMS_KEY_ARN_PREVIOUS;
+  const previous = (previousValue || "").split(",").map((value) => value.trim()).filter(Boolean);
+  const accepted = Array.from(new Set([current, ...previous]));
+  for (const arn of accepted) {
+    if (!/^arn:[^:]+:kms:[^:]+:\d{12}:key\/[A-Za-z0-9-]+$/.test(arn)) {
+      throw new Error("A previous KMS key ARN is invalid.");
+    }
+    kmsClientForKeyArn(arn);
+  }
+  return accepted;
 }
 
 function deriveAuditPurpose(
@@ -518,8 +565,11 @@ async function generateDataKey(input: ReturnType<typeof validateRequest>) {
 async function unwrapDataKey(
   wrapped: Buffer,
   input: ReturnType<typeof validateRequest>,
+  keyId: string,
 ): Promise<string> {
-  const keyId = kmsKeyArn(input.project);
+  if (!kmsKeyArns(input.project).includes(keyId)) {
+    throw new HttpError(409, "The resource encryption envelope uses an untrusted KMS key.");
+  }
   const result = await kmsClientForKeyArn(keyId).send(new DecryptCommand({
     KeyId: keyId,
     CiphertextBlob: wrapped,
@@ -583,7 +633,7 @@ async function readEnvelope(input: ReturnType<typeof validateRequest>): Promise<
   if (!envelope || !BASE64.test(envelope.wrapped_dek_b64)) {
     throw new HttpError(404, "Encrypted key envelope was not found.");
   }
-  if (envelope.kms_key_id !== kmsKeyArn(input.project) || envelope.algorithm !== "AES-256-GCM" || envelope.envelope_version !== 1) {
+  if (!kmsKeyArns(input.project).includes(envelope.kms_key_id) || envelope.algorithm !== "AES-256-GCM" || envelope.envelope_version !== 1) {
     throw new HttpError(409, "The resource encryption envelope uses an unsupported key or version.");
   }
   return envelope;
@@ -859,7 +909,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     if (path.endsWith("/v1/data-keys/unwrap")) {
       const envelope = await readEnvelope(input);
-      const encoded = await unwrapDataKey(Buffer.from(envelope.wrapped_dek_b64, "base64"), input);
+      const encoded = await unwrapDataKey(Buffer.from(envelope.wrapped_dek_b64, "base64"), input, envelope.kms_key_id);
       await writeAudit(input, actor, "data_key_unwrap", requestId, "success", grantId);
       if (actor.role === "admin" && grantId) await writeAdminAudit(grantId, actor, input, requestId, "decrypt", "success");
       return json(200, {
