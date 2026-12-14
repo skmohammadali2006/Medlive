@@ -2029,10 +2029,32 @@ impl SupabaseClient {
             .ok_or(SupabaseError::InvalidResponse)?;
         let mut ciphertext = BASE64.decode(ciphertext_b64)
             .map_err(|_| SupabaseError::InvalidResponse)?;
-        if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref()
-            && !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext))
+        let result = Self::decrypt_batch_resource_with_ciphertext(
+            project, resource_type, resource_id, envelope, &ciphertext,
+        );
+        ciphertext.zeroize();
+        result
+    }
+
+    fn decrypt_batch_resource_with_ciphertext(
+        project: &str,
+        resource_type: &str,
+        resource_id: &str,
+        envelope: &BrokerBatchUnwrappedDataKey,
+        ciphertext: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, SupabaseError> {
+        if envelope.resource_type != resource_type
+            || envelope.resource_id != resource_id
+            || envelope.error.is_some()
+            || envelope.envelope_version != Some(1)
+            || envelope.algorithm.as_deref() != Some("AES-256-GCM")
+            || ciphertext.len() < 16
         {
-            ciphertext.zeroize();
+            return Err(SupabaseError::InvalidResponse);
+        }
+        if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref()
+            && !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(ciphertext))
+        {
             return Err(SupabaseError::Api("The encrypted medical resource failed its integrity check.".into()));
         }
         let plaintext_key = envelope.plaintext_key_b64.as_deref()
@@ -2044,9 +2066,8 @@ impl SupabaseClient {
             version: envelope.envelope_version.unwrap_or_default(),
             algorithm: envelope.algorithm.clone().unwrap_or_default(),
             nonce: nonce.to_string(),
-            ciphertext: BASE64.encode(&ciphertext),
+            ciphertext: BASE64.encode(ciphertext),
         };
-        ciphertext.zeroize();
         let aad = resource_aad(project, resource_type, resource_id);
         let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
             .map_err(|_| SupabaseError::Api("The medical resource could not be authenticated or decrypted.".into()))?;
@@ -2541,21 +2562,25 @@ impl SupabaseClient {
                         Some("image/png") => "image/png",
                         _ => return Err(SupabaseError::InvalidResponse),
                     };
-                    let ciphertext = self.download_r2_object(
+                    let mut ciphertext = self.download_r2_object(
                         &download.download_url,
                         15 * 1024 * 1024 + 16,
                     ).await?;
                     let expected_digest = envelope.ciphertext_sha256.as_deref()
                         .ok_or(SupabaseError::InvalidResponse)?;
                     if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext)) {
+                        ciphertext.zeroize();
                         return Err(SupabaseError::Api("The encrypted prior attachment failed its integrity check.".into()));
                     }
-                    let plaintext = Self::decrypt_batch_resource(
+                    let plaintext_result = Self::decrypt_batch_resource_with_ciphertext(
                         "doctor",
                         "consultation_attachment",
                         &message.id,
                         envelope,
-                    )?;
+                        &ciphertext,
+                    );
+                    ciphertext.zeroize();
+                    let plaintext = plaintext_result?;
                     if !file_signature_matches(mime, &plaintext[..]) {
                         return Err(SupabaseError::Api("The prior consultation attachment has an invalid file signature.".into()));
                     }
