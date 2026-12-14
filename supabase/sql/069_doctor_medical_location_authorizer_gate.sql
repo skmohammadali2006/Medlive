@@ -275,11 +275,6 @@ begin
                 p_operation = 'encrypt'
                 and v_consultation.status = 'in_progress'
                 and n.approved_at is null
-                and not exists (
-                  select 1 from public.medical_encryption_envelopes e
-                  where e.resource_type = 'clinical_note'
-                    and e.resource_id = n.id and e.is_current = true
-                )
               )
             )
           )
@@ -297,11 +292,16 @@ begin
               p_operation = 'decrypt'
               or (
                 p_operation = 'encrypt' and p.status = 'draft'
-                and v_consultation.status in ('accepted','in_progress','completed')
-                and not exists (
-                  select 1 from public.medical_encryption_envelopes e
-                  where e.resource_type = 'prescription'
-                    and e.resource_id = p.id and e.is_current = true
+                and (
+                  v_consultation.status in ('accepted','in_progress')
+                  or (
+                    v_consultation.status = 'completed'
+                    and not exists (
+                      select 1 from public.medical_encryption_envelopes e
+                      where e.resource_type = 'prescription'
+                        and e.resource_id = p.id and e.is_current = true
+                    )
+                  )
                 )
               )
             )
