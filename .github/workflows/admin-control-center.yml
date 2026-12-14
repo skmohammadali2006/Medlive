@@ -94,6 +94,8 @@ jobs:
             supabase/functions/my-consultations/index.ts \
             supabase/functions/request-consultation/index.ts \
             supabase/functions/carecore-ai-log/index.ts \
+            supabase/functions/carecore-ai/index.ts \
+            supabase/functions/audio-call/index.ts \
             supabase/functions/consultation-chat/index.ts \
             supabase/functions/consultation-transcript/index.ts \
             supabase/functions/consultation-attachment/index.ts \
