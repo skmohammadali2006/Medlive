@@ -515,7 +515,7 @@ as $$
         )
       )
     )::bigint
-  from public.audio_call_sessions a; 
+  from public.audio_call_sessions a;
 $$;
 
 revoke all on function public.medlive_medical_encryption_migration_status() from public, anon, authenticated;
