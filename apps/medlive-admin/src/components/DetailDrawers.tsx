@@ -45,7 +45,7 @@ export function PatientDetailDrawer({
   const load = async (unlock = false) => {
     setError(null);
     try {
-      const qs = unlock ? `?unlock_records=true&reason=${encodeURIComponent(unlockReason)}` : "";
+      const qs = "";
       const res = await apiRequest<Record<string, unknown>>(`/api/patients/${patientId}${qs}`);
       setData(res);
     } catch (e) {
@@ -262,18 +262,7 @@ export function PatientDetailDrawer({
                       <p className="kpi-meta" style={{ marginTop: 0 }}>
                         Viewing prescription medications requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a logged justification.
                       </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input
-                          className="input"
-                          style={{ flex: 1 }}
-                          placeholder="Reason for unlocking prescriptions (min 5 chars)..."
-                          value={unlockReason}
-                          onChange={(e) => setUnlockReason(e.target.value)}
-                        />
-                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>
-                          Unlock &amp; Audit Access
-                        </button>
-                      </div>
+                      <p className="kpi-meta">Bulk unlocking is disabled. Request each exact clinical resource through Governance, Medical Access Requests. A second administrator must approve the documented request.</p>
                     </div>
                   ) : (
                     <>
@@ -295,18 +284,7 @@ export function PatientDetailDrawer({
                       <p className="kpi-meta" style={{ marginTop: 0 }}>
                         Viewing uploaded clinical files requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a logged justification.
                       </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input
-                          className="input"
-                          style={{ flex: 1 }}
-                          placeholder="Reason for unlocking medical vault (min 5 chars)..."
-                          value={unlockReason}
-                          onChange={(e) => setUnlockReason(e.target.value)}
-                        />
-                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>
-                          Unlock &amp; Audit Access
-                        </button>
-                      </div>
+                      <p className="kpi-meta">Bulk unlocking is disabled. Request each exact clinical resource through Governance, Medical Access Requests. A second administrator must approve the documented request.</p>
                     </div>
                   ) : (
                     <>
@@ -433,7 +411,7 @@ export function DoctorDetailDrawer({
   const load = async (unlock = false) => {
     setError(null);
     try {
-      const qs = unlock ? `?unlock_records=true&reason=${encodeURIComponent(unlockReason)}` : "";
+      const qs = "";
       const res = await apiRequest<Record<string, unknown>>(`/api/doctors/${doctorId}${qs}`);
       setData(res);
       const p = (res.profile ?? {}) as Record<string, unknown>;
@@ -655,10 +633,7 @@ export function DoctorDetailDrawer({
                       <p className="kpi-meta" style={{ marginTop: 0 }}>
                         Viewing clinical notes requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
                       </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input className="input" style={{ flex: 1 }} placeholder="Reason for unlocking clinical records..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
-                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>Unlock &amp; Audit</button>
-                      </div>
+                      <p className="kpi-meta">Bulk unlocking is disabled. Request each exact clinical resource through Governance, Medical Access Requests. A second administrator must approve the documented request.</p>
                     </div>
                   ) : (
                     <DataTable rows={(data.clinicalNotes as Array<Record<string, unknown>>) ?? []} empty="No clinical notes filed." />
@@ -676,10 +651,7 @@ export function DoctorDetailDrawer({
                       <p className="kpi-meta" style={{ marginTop: 0 }}>
                         Viewing signed prescriptions requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
                       </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input className="input" style={{ flex: 1 }} placeholder="Reason for unlocking prescriptions..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
-                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>Unlock &amp; Audit</button>
-                      </div>
+                      <p className="kpi-meta">Bulk unlocking is disabled. Request each exact clinical resource through Governance, Medical Access Requests. A second administrator must approve the documented request.</p>
                     </div>
                   ) : (
                     <DataTable rows={(data.prescriptions as Array<Record<string, unknown>>) ?? []} empty="No prescriptions signed." />
@@ -768,10 +740,6 @@ const CONSULT_TABS = [
 function RestrictedRecordUnlock({
   title,
   description,
-  unlockReason,
-  setUnlockReason,
-  canUnlock,
-  onUnlock,
 }: {
   title: string;
   description: string;
@@ -787,20 +755,8 @@ function RestrictedRecordUnlock({
         <strong>{title}</strong>
       </div>
       <p className="kpi-meta" style={{ marginTop: 0 }}>
-        {description} (<span className="mono">records.view_restricted</span>, fresh Passkey MFA &le; 15m, and documented reason).
+        {description} Use Governance, Medical Access Requests for this exact resource. Fresh Passkey MFA, a documented reason, and second-administrator approval are required.
       </p>
-      <div style={{ display: "flex", gap: 8 }}>
-        <input
-          className="input"
-          style={{ flex: 1 }}
-          placeholder="Clinical reason for unlocking (min 5 chars)..."
-          value={unlockReason}
-          onChange={(e) => setUnlockReason(e.target.value)}
-        />
-        <button type="button" className="btn btn-primary" disabled={!canUnlock} onClick={onUnlock}>
-          Unlock &amp; Audit
-        </button>
-      </div>
     </div>
   );
 }
@@ -830,7 +786,7 @@ export function ConsultationDetailDrawer({
   const load = async (unlock = false) => {
     setError(null);
     try {
-      const qs = unlock ? `?unlock_records=true&reason=${encodeURIComponent(unlockReason)}` : "";
+      const qs = "";
       const [res, docsRes] = await Promise.all([
         apiRequest<{ consultation?: Record<string, unknown>; records_locked?: boolean; tabs?: Record<string, unknown> }>(`/api/consultations/${consultationId}${qs}`),
         apiRequest<{ doctors: Array<{ id: string; full_name: string }> }>("/api/doctors?status=verified").catch(() => ({ doctors: [] })),
@@ -1157,7 +1113,7 @@ export function ConsultationDetailDrawer({
                       unlockReason={unlockReason}
                       setUnlockReason={setUnlockReason}
                       canUnlock={canUnlockRestricted}
-                      onUnlock={() => load(true)}
+                      onUnlock={() => load(false)}
                     />
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -1239,7 +1195,7 @@ export function ConsultationDetailDrawer({
                       unlockReason={unlockReason}
                       setUnlockReason={setUnlockReason}
                       canUnlock={canUnlockRestricted}
-                      onUnlock={() => load(true)}
+                      onUnlock={() => load(false)}
                     />
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -1275,7 +1231,7 @@ export function ConsultationDetailDrawer({
                       unlockReason={unlockReason}
                       setUnlockReason={setUnlockReason}
                       canUnlock={canUnlockRestricted}
-                      onUnlock={() => load(true)}
+                      onUnlock={() => load(false)}
                     />
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
