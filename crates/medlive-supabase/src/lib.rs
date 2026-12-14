@@ -1985,6 +1985,7 @@ impl SupabaseClient {
     }
 
     fn decrypt_batch_resource(
+        project: &str,
         resource_type: &str,
         resource_id: &str,
         envelope: &BrokerBatchUnwrappedDataKey,
@@ -2019,7 +2020,7 @@ impl SupabaseClient {
             ciphertext: BASE64.encode(&ciphertext),
         };
         ciphertext.zeroize();
-        let aad = resource_aad("doctor", resource_type, resource_id);
+        let aad = resource_aad(project, resource_type, resource_id);
         let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
             .map_err(|_| SupabaseError::Api("The medical resource could not be authenticated or decrypted.".into()))?;
         Ok(Zeroizing::new(plaintext))
@@ -2348,7 +2349,7 @@ impl SupabaseClient {
                 if envelope.error.is_some() {
                     prior.consultation.symptoms_summary = None;
                 } else {
-                    let plaintext = Self::decrypt_batch_resource("consultation_symptoms", &prior_id, envelope)?;
+                    let plaintext = Self::decrypt_batch_resource("doctor", "consultation_symptoms", &prior_id, envelope)?;
                     prior.consultation.symptoms_summary = Some(decode_consultation_symptoms_json(plaintext.as_slice())?);
                 }
             }
@@ -2370,7 +2371,7 @@ impl SupabaseClient {
                         note.assessment = None;
                         note.plan = None;
                     } else {
-                        let plaintext = Self::decrypt_batch_resource("clinical_note", &note.id, envelope)?;
+                        let plaintext = Self::decrypt_batch_resource("doctor", "clinical_note", &note.id, envelope)?;
                         let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
                         note.subjective = clear.get("subjective").and_then(Value::as_str).map(str::to_string);
                         note.objective = clear.get("objective").and_then(Value::as_str).map(str::to_string);
@@ -2397,7 +2398,7 @@ impl SupabaseClient {
                     prescription.encrypted = false;
                     continue;
                 }
-                let plaintext = Self::decrypt_batch_resource("prescription", &prescription.id, envelope)?;
+                let plaintext = Self::decrypt_batch_resource("doctor", "prescription", &prescription.id, envelope)?;
                 let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
                 prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
                 prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
@@ -2414,7 +2415,7 @@ impl SupabaseClient {
                     if envelope.error.is_some() {
                         message.body = Some("Encrypted message unavailable".into());
                     } else {
-                        let plaintext = Self::decrypt_batch_resource("consultation_message", &message.id, envelope)?;
+                        let plaintext = Self::decrypt_batch_resource("doctor", "consultation_message", &message.id, envelope)?;
                         message.body = String::from_utf8(plaintext.to_vec()).ok();
                     }
                 }
@@ -2450,7 +2451,7 @@ impl SupabaseClient {
                     segment.transcript_text = "Transcript segment unavailable".into();
                     continue;
                 }
-                let plaintext = Self::decrypt_batch_resource("transcript_segment", &segment.id, envelope)?;
+                let plaintext = Self::decrypt_batch_resource("doctor", "transcript_segment", &segment.id, envelope)?;
                 let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
                 segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
                     .unwrap_or(&segment.speaker_role).to_string();
@@ -2469,7 +2470,7 @@ impl SupabaseClient {
                 if envelope.error.is_some() {
                     summary.summary_text = "Transcript summary unavailable".into();
                 } else {
-                    let plaintext = Self::decrypt_batch_resource("transcript_summary", &prior_id, envelope)?;
+                    let plaintext = Self::decrypt_batch_resource("doctor", "transcript_summary", &prior_id, envelope)?;
                     let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
                     summary.chief_complaint = clear.get("chief_complaint").and_then(Value::as_str).map(str::to_string);
                     summary.summary_text = clear.get("summary_text").and_then(Value::as_str)
