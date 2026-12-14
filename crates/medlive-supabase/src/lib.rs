@@ -1088,6 +1088,36 @@ struct BrokerUnwrappedDataKey {
 }
 
 #[derive(Deserialize)]
+struct BrokerBatchUnwrappedDataKey {
+    resource_type: String,
+    resource_id: String,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    plaintext_key_b64: Option<String>,
+    #[serde(default)]
+    envelope_version: Option<u8>,
+    #[serde(default)]
+    algorithm: Option<String>,
+    #[serde(default)]
+    nonce_b64: Option<String>,
+    #[serde(default)]
+    ciphertext_b64: Option<String>,
+    #[serde(default)]
+    storage_path: Option<String>,
+    #[serde(default)]
+    ciphertext_sha256: Option<String>,
+    #[serde(default)]
+    content_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BrokerBatchUnwrappedDataKeys {
+    #[serde(default)]
+    results: Vec<BrokerBatchUnwrappedDataKey>,
+}
+
+#[derive(Deserialize)]
 struct R2UrlEnvelope {
     download_url: String,
     #[serde(default)]
@@ -4202,49 +4232,83 @@ impl SupabaseClient {
             if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
         });
         let mut current_session = valid_session;
-        let mut segments = Vec::with_capacity(envelope.segments.len());
+        let encrypted_segment_ids = envelope.segments.iter()
+            .filter(|segment| segment.transcript_text == "[encrypted]")
+            .map(|segment| segment.id.clone())
+            .collect::<Vec<_>>();
+        let mut batch_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
 
+        // A bounded batch replaces one broker request per transcript segment.
+        // Twenty is the broker's maximum batch size and keeps request bodies small.
+        for chunk in encrypted_segment_ids.chunks(20) {
+            let resources = chunk.iter().map(|resource_id| json!({
+                "resource_type": "transcript_segment",
+                "resource_id": resource_id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            })).collect::<Vec<_>>();
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": auth_project,
+                        "resources": resources,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            batch_envelopes.append(&mut batch.results);
+        }
+
+        let mut segments = Vec::with_capacity(envelope.segments.len());
         for mut segment in envelope.segments {
             if segment.transcript_text == "[encrypted]" {
-                if self.key_broker_url.is_none() || patient_id.is_empty() {
-                    return Err(SupabaseError::InvalidConfiguration(
-                        "Secure consultation transcripts are not configured on this build.".into(),
-                    ));
+                let key_envelope = batch_envelopes.iter()
+                    .find(|item| item.resource_type == "transcript_segment" && item.resource_id == segment.id)
+                    .ok_or(SupabaseError::InvalidResponse)?;
+                if key_envelope.error.as_deref() == Some("not_found") {
+                    continue;
                 }
-                let scope = json!({
-                    "project": "doctor",
-                    "auth_project": auth_project,
-                    "resource_type": "transcript_segment",
-                    "resource_id": segment.id,
-                    "patient_id": patient_id,
-                    "consultation_id": consultation_id.trim(),
-                    "purpose": "consultation",
-                });
-                let (unwrapped_session, mut key_envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
-                    &current_session,
-                    "/v1/data-keys/unwrap",
-                    scope,
-                ).await {
-                    Ok(value) => value,
-                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => continue,
-                    Err(error) => return Err(error),
-                };
-                if key_envelope.algorithm != "AES-256-GCM" || key_envelope.envelope_version != 1 {
+                if key_envelope.envelope_version != Some(1)
+                    || key_envelope.algorithm.as_deref() != Some("AES-256-GCM")
+                {
                     return Err(SupabaseError::InvalidResponse);
                 }
-                let ciphertext_b64 = key_envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                let data_key = Self::decode_data_key(&key_envelope.plaintext_key_b64)?;
-                key_envelope.plaintext_key_b64.zeroize();
+                let ciphertext_b64 = key_envelope.ciphertext_b64.as_deref()
+                    .ok_or(SupabaseError::InvalidResponse)?;
+                let mut encrypted_bytes = BASE64.decode(ciphertext_b64)
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                if let Some(expected_digest) = key_envelope.ciphertext_sha256.as_deref()
+                    && !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes))
+                {
+                    encrypted_bytes.zeroize();
+                    return Err(SupabaseError::Api(
+                        "The encrypted transcript segment failed its integrity check.".into(),
+                    ));
+                }
+                let plaintext_key = key_envelope.plaintext_key_b64.as_deref()
+                    .ok_or(SupabaseError::InvalidResponse)?;
+                let data_key = Self::decode_data_key(plaintext_key)?;
+                let nonce = key_envelope.nonce_b64.as_deref()
+                    .ok_or(SupabaseError::InvalidResponse)?;
                 let encrypted = EncryptedEnvelope {
-                    version: key_envelope.envelope_version,
-                    algorithm: key_envelope.algorithm,
-                    nonce: key_envelope.nonce_b64,
-                    ciphertext: ciphertext_b64.to_string(),
+                    version: key_envelope.envelope_version.unwrap_or_default(),
+                    algorithm: key_envelope.algorithm.clone().unwrap_or_default(),
+                    nonce: nonce.to_string(),
+                    ciphertext: BASE64.encode(&encrypted_bytes),
                 };
+                encrypted_bytes.zeroize();
                 let aad = resource_aad("doctor", "transcript_segment", &segment.id);
-                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                    .map_err(|_| SupabaseError::Api("The transcript segment could not be authenticated or decrypted.".into()))?;
-                let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+                let plaintext = Zeroizing::new(
+                    decrypt_with_data_key(&data_key, &encrypted, &aad)
+                        .map_err(|_| SupabaseError::Api(
+                            "The transcript segment could not be authenticated or decrypted.".into(),
+                        ))?,
+                );
+                let clear: Value = serde_json::from_slice(&plaintext)
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
                 segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
                     .unwrap_or(&segment.speaker_role).to_string();
                 segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
@@ -4254,7 +4318,6 @@ impl SupabaseClient {
                 if segment.transcript_text.is_empty() {
                     return Err(SupabaseError::InvalidResponse);
                 }
-                current_session = unwrapped_session;
             }
             segments.push(segment);
         }
