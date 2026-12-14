@@ -71,7 +71,7 @@ $$;
 revoke all on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid)
   from public, anon, authenticated;
 grant execute on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid)
-  to service_role;
+  to medlive_key_broker;
 
 create extension if not exists pg_cron with schema pg_catalog;
 grant usage on schema cron to postgres;
