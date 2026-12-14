@@ -81,7 +81,7 @@ Resources:
         Target: es2022
         Format: esm
         OutExtension:
-          - .js=.mjs
+          - .js=.js
         Minify: true
         External:
           - pg
