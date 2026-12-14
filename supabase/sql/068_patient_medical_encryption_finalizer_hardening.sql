@@ -1,6 +1,7 @@
--- Additive follow-up for Medlive Patient. Apply after 066 when upgrading an
--- existing database. Fresh installations already receive this finalizer from
--- 057_patient_medical_encryption_foundation.sql.
+-- Additive reapplication for Medlive Patient databases whose deployed 066
+-- revision predates the current hardened finalizer. This function body matches
+-- 057 and the current 066; applying it where that body already exists is an
+-- intentional no-op. Fresh installations receive the finalizer from 057.
 -- Keep the Patient Health Vault binary contract and reject unknown resource
 -- types explicitly instead of treating them as CareCore logs.
 
