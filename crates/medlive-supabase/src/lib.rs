@@ -1128,6 +1128,7 @@ struct R2UrlEnvelope {
     consultation_id: Option<String>,
 }
 
+#[derive(Deserialize)]
 struct R2BatchFileDownload {
     id: String,
     kind: String,
@@ -2506,7 +2507,9 @@ impl SupabaseClient {
                         return Err(SupabaseError::Api("The prior attachment download ticket does not match its exact patient message.".into()));
                     }
                     if !download.file_encrypted {
-                        message.attachment_url = Some(download.download_url.clone());
+                        // This message row was marked encrypted. A stale or
+                        // downgraded storage flag must not expose its object URL.
+                        message.attachment_url = None;
                         continue;
                     }
                     let Some(envelope) = prior_envelopes.iter()
