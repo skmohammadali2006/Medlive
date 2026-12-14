@@ -209,7 +209,7 @@ export async function verifyCloudflareAccessAssertion(
     throw new Error("Cloudflare Access biometric MFA is not evidenced by the verified JWT or the enforced Access policy.");
   }
 
-  const mfaVerified = identityProviderUsedBiometrics || (isProd && cloudflareIndependentMfaEnforced);
+  const mfaVerified = identityProviderUsedBiometrics || cloudflareIndependentMfaEnforced;
   const mfaAgeSeconds = Math.max(0, nowSec - payload.iat);
   const authMethod = identityProviderUsedBiometrics
     ? "identity_provider_biometric_mfa"
