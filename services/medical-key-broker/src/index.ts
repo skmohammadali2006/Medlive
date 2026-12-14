@@ -911,8 +911,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
               "consultation_message", "consultation_attachment", "transcript_segment", "transcript_summary",
             ].includes(input.resourceType)
           : input.project === "patient"
-            && actor.role === "doctor"
-            && ["patient_profile", "patient_health_vault_metadata"].includes(input.resourceType);
+            && (
+              (actor.role === "doctor" &&
+                ["patient_profile", "patient_health_vault_metadata"].includes(input.resourceType)) ||
+              (actor.role === "patient" &&
+                ["patient_profile", "patient_health_vault_metadata"].includes(input.resourceType))
+            );
         if (!batchTypeAllowed) {
           throw new HttpError(400, "This resource type is not supported by batch unwrap.");
         }
