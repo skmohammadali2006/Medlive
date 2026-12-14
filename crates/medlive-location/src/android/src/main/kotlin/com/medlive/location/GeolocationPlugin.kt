@@ -487,6 +487,21 @@ class GeolocationPlugin(private val activity: Activity) {
     return if (launched) 1 else 0
   }
 
+  fun clearDocumentCache(): Int {
+    return try {
+      val directory = java.io.File(activity.cacheDir, "medlive-documents")
+      if (!directory.exists()) return 1
+      val files = directory.listFiles() ?: return if (!directory.exists()) 1 else 0
+      var removed = true
+      files.forEach { file ->
+        if (file.isFile && !file.delete()) removed = false
+      }
+      if (directory.listFiles()?.any { it.isFile } == true) 0 else if (removed) 1 else 0
+    } catch (_: Exception) {
+      0
+    }
+  }
+
   fun openDocument(documentUrl: String?): Int {
     val url = documentUrl?.trim().orEmpty()
     if (url.isEmpty() || url.length > 30 * 1024 * 1024) return 0
