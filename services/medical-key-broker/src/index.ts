@@ -249,7 +249,7 @@ function base64(value: string | undefined, label: string, minBytes: number, maxB
   return decoded;
 }
 
-function validateRequest(body: RequestBody) {
+export function validateRequest(body: RequestBody) {
   const project = body.project;
   const authProject = body.auth_project;
   if (project !== "patient" && project !== "doctor") throw new HttpError(400, "Invalid data project.");
