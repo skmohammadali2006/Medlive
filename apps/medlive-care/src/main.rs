@@ -4070,6 +4070,7 @@ fn App() -> Element {
                                         let message_type = message.message_type.clone();
                                         let body_display = if message_type == "text" { message_body.clone() } else { format!("Attachment: {message_body}") };
                                         let attachment_url = message.attachment_url.clone();
+                                        let consultation_for_attachment_open = chat_id_for_attachment.clone();
                                         rsx! {
                                         ChatBubble {
                                             key: "{message_id}",
@@ -4081,7 +4082,7 @@ fn App() -> Element {
                                                     let client = client.read().as_ref().cloned();
                                                     let active_session = session();
                                                     let (doctor_url, doctor_key) = doctor_endpoint_config();
-                                                    let consultation_id = chat_id_for_attachment.clone();
+                                                    let consultation_id = consultation_for_attachment_open.clone();
                                                     let message_id = message_id.to_string();
                                                     spawn(async move {
                                                         if let (Some(client), Some(active_session)) = (client, active_session) {
