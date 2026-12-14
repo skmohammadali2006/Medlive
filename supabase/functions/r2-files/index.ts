@@ -1221,28 +1221,47 @@ async function issuePrescription(r2: ReturnType<typeof getR2>, participant: Part
   );
   if (!update.ok) {
     const details = await update.text().catch(() => "");
-    await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+    const existingRows = await doctorRows("prescriptions", {
+      select: "id,consultation_id,doctor_id,patient_id,status,pdf_storage_path,pdf_sha256,pdf_encrypted",
+      id: `eq.${prescription.id}`,
+      doctor_id: `eq.${participant.id}`,
+      limit: "1",
+    }).catch(() => []);
+    if (
+      existingRows?.[0]?.status === "signed" &&
+      existingRows[0]?.pdf_storage_path === key &&
+      existingRows[0]?.pdf_sha256 === finalHash &&
+      existingRows[0]?.pdf_encrypted === true
+    ) return existingRows[0];
+    console.warn("Prescription PDF ciphertext retained for a safe retry after the prescription-row update failed.", {
+      prescriptionId: prescription.id,
+    });
     throw new Error(
       details
-        ? `The PDF was created but the prescription record could not be finalized: ${details.slice(0, 260)}`
-        : "The PDF was created but the prescription record could not be finalized.",
+        ? `The encrypted PDF was retained for a safe retry, but the prescription record could not be finalized: ${details.slice(0, 260)}`
+        : "The encrypted PDF was retained for a safe retry, but the prescription record could not be finalized.",
     );
   }
   const updatedRows = await update.json();
   if (Array.isArray(updatedRows) && updatedRows.length > 0) {
     return updatedRows[0];
   }
-  await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
   const existingRows = await doctorRows("prescriptions", {
-    select: "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at",
+    select: "id,consultation_id,doctor_id,patient_id,diagnosis,medicines,instructions,follow_up_on,status,signed_at,pdf_storage_path,pdf_sha256,pdf_encrypted",
     id: `eq.${prescription.id}`,
     doctor_id: `eq.${participant.id}`,
     limit: "1",
   });
-  if (existingRows?.[0]?.status === "signed") {
-    return existingRows[0];
-  }
-  throw new Error("The PDF was created but the prescription record could not be finalized.");
+  if (
+    existingRows?.[0]?.status === "signed" &&
+    existingRows[0]?.pdf_storage_path === key &&
+    existingRows[0]?.pdf_sha256 === finalHash &&
+    existingRows[0]?.pdf_encrypted === true
+  ) return existingRows[0];
+  console.warn("Prescription PDF ciphertext retained after an empty PATCH result; retry will supersede the current envelope.", {
+    prescriptionId: prescription.id,
+  });
+  throw new Error("The encrypted PDF was retained for a safe retry, but the prescription record could not be finalized.");
 }
 
 Deno.serve(async (req: Request) => {
