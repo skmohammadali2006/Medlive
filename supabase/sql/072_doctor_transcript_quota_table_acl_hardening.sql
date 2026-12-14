@@ -13,4 +13,5 @@ grant execute on function public.consume_consultation_transcript_quota(uuid,uuid
 
 revoke all on function public.release_consultation_transcript_quota(uuid)
   from public, anon, authenticated;
-grant execute on function public.release_consultation_transcript_quota(uuid);
+grant execute on function public.release_consultation_transcript_quota(uuid)
+  to service_role;
