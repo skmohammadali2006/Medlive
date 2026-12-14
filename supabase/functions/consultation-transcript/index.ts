@@ -649,7 +649,9 @@ async function generateConversationSummary(
     method: "POST",
     headers: {
       ...adminHeaders(serviceRoleKey),
-      Prefer: "resolution=merge-duplicates,return=representation",
+      // Insert a placeholder only for a first summary. Existing summaries stay
+      // intact until the broker commits the replacement envelope and finalizer.
+      Prefer: "resolution=ignore-duplicates,return=minimal",
     },
     body: JSON.stringify({
       consultation_id: consultationId,
@@ -847,6 +849,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const actorId = participant.id;
+    const quotaReservationId = crypto.randomUUID();
     let quotaAllowed = false;
     try {
       const quotaRes = await fetch(`${doctorUrl}/rest/v1/rpc/consume_consultation_transcript_quota`, {
@@ -856,6 +859,7 @@ Deno.serve(async (req: Request) => {
           p_consultation_id: consultationId,
           p_user_id: actorId,
           p_action: "summarize",
+          p_reservation_id: quotaReservationId,
         }),
       });
       if (!quotaRes.ok) {
@@ -883,6 +887,17 @@ Deno.serve(async (req: Request) => {
       return reply(200, { ok: true, summary });
     } catch (err) {
       console.error("Consultation summary failed", err instanceof Error ? err.name : "UnknownError");
+      try {
+        const releaseRes = await fetch(`${doctorUrl}/rest/v1/rpc/release_consultation_transcript_quota`, {
+          method: "POST",
+          headers: adminHeaders(serviceRoleKey),
+          body: JSON.stringify({ p_reservation_id: quotaReservationId }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!releaseRes.ok) console.error("Transcript summary quota reservation could not be released", releaseRes.status);
+      } catch {
+        console.error("Transcript summary quota release request failed.");
+      }
       return reply(502, { error: "The consultation summary could not be generated." });
     }
   }
