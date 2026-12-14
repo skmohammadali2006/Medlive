@@ -163,7 +163,7 @@ const actorCache = new Map<string, { actor: Actor; expiresAt: number }>();
 // identity for a short window so repeated resource unwraps do not call
 // Supabase Auth on every broker request. SQL authorization still runs per
 // resource, and the cache is bounded.
-const ACTOR_CACHE_TTL_MS = 30_000;
+const ACTOR_CACHE_TTL_MS = 2_000;
 const ACTOR_CACHE_MAX_ENTRIES = 500;
 let secretCache: DatabaseSecrets | null = null;
 let secretLoad: Promise<DatabaseSecrets> | null = null;
@@ -333,14 +333,13 @@ async function pool(project: Project | "admin"): Promise<Pool> {
   }
   const created = new Pool({
     connectionString: connection,
-    max: 1,
+    max: 4,
     idleTimeoutMillis: 15000,
     connectionTimeoutMillis: 8000,
     ssl: { rejectUnauthorized: true },
-    // The broker role is deliberately NOLOGIN. PostgreSQL applies this startup
-    // option before the connection becomes available to the pool, avoiding an
-    // asynchronous connect-hook race that could expose owner-role queries.
-    options: "-c role=medlive_key_broker",
+    // Supavisor transaction pooling must authenticate directly as the
+    // restricted broker login. Session startup SET ROLE options are unreliable
+    // on the shared :6543 transaction pooler.
     application_name: "medlive-medical-key-broker",
   });
   pools.set(project, created);
@@ -915,62 +914,67 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (actor.role !== body.auth_project) {
         throw new HttpError(401, "The batch session does not match its declared project.");
       }
-      const results: Array<Record<string, unknown>> = [];
       const seen = new Set<string>();
-      for (let index = 0; index < body.resources.length; index++) {
-        const item = body.resources[index];
-        if (!item || typeof item !== "object") {
-          throw new HttpError(400, "Each batch resource must be a JSON object.");
-        }
-        input = validateRequest({
-          project: body.project,
-          auth_project: body.auth_project,
-          resource_type: required(item.resource_type, "resource_type", 80),
-          resource_id: required(item.resource_id, "resource_id", 36),
-          patient_id: required(item.patient_id, "patient_id", 36),
-          ...(item.consultation_id === undefined ? {} : { consultation_id: item.consultation_id }),
-          ...(body.purpose === undefined ? {} : { purpose: body.purpose }),
-        });
-        const batchTypeAllowed = input.project === "doctor"
-          ? (
-              [
-                "consultation_symptoms", "clinical_note", "prescription", "prescription_pdf",
-                "consultation_message", "consultation_attachment", "transcript_segment", "transcript_summary",
-              ].includes(input.resourceType) ||
-              (actor.role === "doctor" && input.resourceType === "doctor_credential_metadata")
-            )
-          : input.project === "patient"
-            && (
-              (actor.role === "doctor" &&
-                ["patient_profile", "patient_health_vault_metadata"].includes(input.resourceType)) ||
-              (actor.role === "patient" &&
-                ["patient_profile", "patient_health_vault_metadata", "carecore_ai_log"].includes(input.resourceType))
-            );
-        if (!batchTypeAllowed) {
-          throw new HttpError(400, "This resource type is not supported by batch unwrap.");
-        }
-        const uniqueKey = [
-          input.project,
-          input.resourceType,
-          input.resourceId,
-          input.patientId,
-          input.consultationId || "",
-        ].join(":");
-        if (seen.has(uniqueKey)) continue;
-        seen.add(uniqueKey);
-        input.purpose = deriveAuditPurpose(input, actor, "decrypt");
+      const results = (await Promise.all(body.resources.map(async (item, index): Promise<Record<string, unknown> | null> => {
+        let itemInput: ReturnType<typeof validateRequest> | null = null;
+        let itemResourceType = "";
+        let itemResourceId = "";
         try {
-          const grantId = await authorize(input, actor, "decrypt");
-          const envelope = await readEnvelope(input);
+          if (!item || typeof item !== "object") {
+            throw new HttpError(400, "Each batch resource must be a JSON object.");
+          }
+          itemResourceType = required(item.resource_type, "resource_type", 80);
+          itemResourceId = required(item.resource_id, "resource_id", 36);
+          itemInput = validateRequest({
+            project: body.project,
+            auth_project: body.auth_project,
+            resource_type: itemResourceType,
+            resource_id: itemResourceId,
+            patient_id: required(item.patient_id, "patient_id", 36),
+            ...(item.consultation_id === undefined ? {} : { consultation_id: item.consultation_id }),
+            ...(body.purpose === undefined ? {} : { purpose: body.purpose }),
+          });
+          const batchTypeAllowed = itemInput.project === "doctor"
+            ? (
+                [
+                  "consultation_symptoms", "clinical_note", "prescription", "prescription_pdf",
+                  "consultation_message", "consultation_attachment", "transcript_segment", "transcript_summary",
+                ].includes(itemInput.resourceType) ||
+                (actor!.role === "doctor" && itemInput.resourceType === "doctor_credential_metadata")
+              )
+            : itemInput.project === "patient"
+              && (
+                (actor!.role === "doctor" &&
+                  ["patient_profile", "patient_health_vault_metadata"].includes(itemInput.resourceType)) ||
+                (actor!.role === "patient" &&
+                  ["patient_profile", "patient_health_vault_metadata", "carecore_ai_log"].includes(itemInput.resourceType))
+              );
+          if (!batchTypeAllowed) {
+            throw new HttpError(400, "This resource type is not supported by batch unwrap.");
+          }
+
+          const uniqueKey = [
+            itemInput.project,
+            itemInput.resourceType,
+            itemInput.resourceId,
+            itemInput.patientId,
+            itemInput.consultationId || "",
+          ].join(":");
+          if (seen.has(uniqueKey)) return null;
+          seen.add(uniqueKey);
+
+          itemInput.purpose = deriveAuditPurpose(itemInput, actor!, "decrypt");
+          const grantId = await authorize(itemInput, actor!, "decrypt");
+          const envelope = await readEnvelope(itemInput);
           const encoded = await unwrapDataKey(
             Buffer.from(envelope.wrapped_dek_b64, "base64"),
-            input,
+            itemInput,
             envelope.kms_key_id,
           );
-          await writeAudit(input, actor, "data_key_unwrap", requestId + ":" + index, "success", grantId);
-          results.push({
-            resource_type: input.resourceType,
-            resource_id: input.resourceId,
+          await writeAudit(itemInput, actor!, "data_key_unwrap", requestId + ":" + index, "success", grantId);
+          return {
+            resource_type: itemInput.resourceType,
+            resource_id: itemInput.resourceId,
             envelope_id: envelope.id,
             envelope_version: envelope.envelope_version,
             algorithm: envelope.algorithm,
@@ -980,20 +984,35 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             ciphertext_sha256: envelope.ciphertext_sha256,
             content_type: envelope.content_type,
             plaintext_key_b64: encoded,
-          });
+          };
         } catch (itemError) {
-          if (itemError instanceof HttpError && itemError.status === 404) {
-            await writeAudit(input, actor, "access_denied", requestId + ":" + index, "denied", null).catch(() => undefined);
-            results.push({
-              resource_type: input.resourceType,
-              resource_id: input.resourceId,
-              error: "not_found",
-            });
-            continue;
+          const status = itemError instanceof HttpError ? itemError.status : 500;
+          const errorCode = status === 404
+            ? "not_found"
+            : status === 403
+              ? "access_denied"
+              : status === 409
+                ? "conflict"
+                : status >= 500
+                  ? "temporarily_unavailable"
+                  : "invalid_resource";
+          if (itemInput && actor) {
+            await writeAudit(
+              itemInput,
+              actor,
+              status === 403 || status === 404 ? "access_denied" : "data_key_unwrap",
+              requestId + ":" + index,
+              status === 403 || status === 404 ? "denied" : "failed",
+              null,
+            ).catch(() => undefined);
           }
-          throw itemError;
+          return {
+            resource_type: itemResourceType,
+            resource_id: itemResourceId,
+            error: errorCode,
+          };
         }
-      }
+      }))).filter((item): item is Record<string, unknown> => item !== null);
       return json(200, { results, request_id: requestId }, origin);
     }
 
@@ -1052,9 +1071,17 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     return json(404, { error: "Unknown key-broker endpoint.", request_id: requestId }, origin);
   } catch (error) {
     if (actor && input) {
-      await writeAudit(input, actor, "access_denied", requestId, "denied", null).catch(() => undefined);
+      const denied = error instanceof HttpError && error.status >= 400 && error.status < 500;
+      await writeAudit(
+        input,
+        actor,
+        denied ? "access_denied" : "data_key_unwrap",
+        requestId,
+        denied ? "denied" : "failed",
+        null,
+      ).catch(() => undefined);
       if (actor.role === "admin") {
-        await writeAdminAudit(null, actor, input, requestId, "denied", "denied").catch(() => undefined);
+        await writeAdminAudit(null, actor, input, requestId, denied ? "denied" : "failed").catch(() => undefined);
       }
     }
     if (error instanceof HttpError) return json(error.status, { error: error.message, request_id: requestId }, origin);
