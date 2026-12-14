@@ -1,8 +1,9 @@
--- Additive follow-up for Medlive Doctor. Apply after 067 on databases where
--- the runtime hotfix has already been applied. This removes app-facing
--- precise-location encryption authorization until mobile writers exist.
--- Location finalizers remain available for controlled legacy migration.
- 
+-- Additive follow-up for Medlive Doctor. Apply to every database prepared
+-- with 057 or 057a, whether or not runtime hotfix 067 was applied. This is a
+-- complete replacement of the authorizer and removes app-facing precise-location
+-- encryption authorization until mobile writers exist. Location finalizers
+-- remain available for controlled legacy migration.
+
 create or replace function public.medlive_authorize_medical_access(
   p_actor_id uuid,
   p_actor_role text,
