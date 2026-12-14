@@ -1984,6 +1984,47 @@ impl SupabaseClient {
         Ok(Zeroizing::new(key))
     }
 
+    fn decrypt_batch_resource(
+        resource_type: &str,
+        resource_id: &str,
+        envelope: &BrokerBatchUnwrappedDataKey,
+    ) -> Result<Zeroizing<Vec<u8>>, SupabaseError> {
+        if envelope.resource_type != resource_type
+            || envelope.resource_id != resource_id
+            || envelope.error.is_some()
+            || envelope.envelope_version != Some(1)
+            || envelope.algorithm.as_deref() != Some("AES-256-GCM")
+        {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_b64 = envelope.ciphertext_b64.as_deref()
+            .ok_or(SupabaseError::InvalidResponse)?;
+        let mut ciphertext = BASE64.decode(ciphertext_b64)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref()
+            && !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext))
+        {
+            ciphertext.zeroize();
+            return Err(SupabaseError::Api("The encrypted medical resource failed its integrity check.".into()));
+        }
+        let plaintext_key = envelope.plaintext_key_b64.as_deref()
+            .ok_or(SupabaseError::InvalidResponse)?;
+        let data_key = Self::decode_data_key(plaintext_key)?;
+        let nonce = envelope.nonce_b64.as_deref()
+            .ok_or(SupabaseError::InvalidResponse)?;
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version.unwrap_or_default(),
+            algorithm: envelope.algorithm.clone().unwrap_or_default(),
+            nonce: nonce.to_string(),
+            ciphertext: BASE64.encode(&ciphertext),
+        };
+        ciphertext.zeroize();
+        let aad = resource_aad("doctor", resource_type, resource_id);
+        let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+            .map_err(|_| SupabaseError::Api("The medical resource could not be authenticated or decrypted.".into()))?;
+        Ok(Zeroizing::new(plaintext))
+    }
+
     fn sha256_hex(bytes: &[u8]) -> String {
         Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
     }
