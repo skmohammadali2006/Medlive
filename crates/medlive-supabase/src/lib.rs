@@ -2190,45 +2190,51 @@ impl SupabaseClient {
                 }),
             ).await?;
 
-        for record in context.health_vault.iter_mut().filter(|item| item.metadata_encrypted) {
-            if self.key_broker_url.is_none() {
-                return Err(SupabaseError::InvalidConfiguration(
-                    "Secure Health Vault metadata access requires MEDLIVE_KEY_BROKER_URL.".into(),
-                ));
-            }
-            let scope = json!({
-                "project": "patient",
-                "auth_project": "doctor",
+        let vault_resources = context.health_vault.iter()
+            .filter(|record| record.metadata_encrypted)
+            .map(|record| json!({
                 "resource_type": "patient_health_vault_metadata",
                 "resource_id": record.id,
                 "patient_id": context.patient_id,
                 "consultation_id": context.consultation_id,
-                "purpose": "patient_vault_view",
-            });
-            let (unwrapped_session, mut envelope) =
-                self.call_key_broker::<BrokerUnwrappedDataKey>(
+            }))
+            .collect::<Vec<_>>();
+        let mut vault_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in vault_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
                     &current_session,
-                    "/v1/data-keys/unwrap",
-                    scope,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "patient",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "patient_vault_view",
+                    }),
                 ).await?;
-            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+            current_session = next_session;
+            vault_envelopes.append(&mut batch.results);
+        }
+
+        for record in context.health_vault.iter_mut().filter(|item| item.metadata_encrypted) {
+            let Some(envelope) = vault_envelopes.iter()
+                .find(|item| item.resource_type == "patient_health_vault_metadata" && item.resource_id == record.id)
+            else {
                 return Err(SupabaseError::InvalidResponse);
-            }
-            let ciphertext_b64 = envelope.ciphertext_b64.as_deref()
-                .ok_or(SupabaseError::InvalidResponse)?;
-            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
-            envelope.plaintext_key_b64.zeroize();
-            let encrypted = EncryptedEnvelope {
-                version: envelope.envelope_version,
-                algorithm: envelope.algorithm,
-                nonce: envelope.nonce_b64,
-                ciphertext: ciphertext_b64.to_string(),
             };
-            let aad = resource_aad("patient", "patient_health_vault_metadata", &record.id);
-            let plaintext = Zeroizing::new(
-                decrypt_with_data_key(&data_key, &encrypted, &aad)
-                    .map_err(|_| SupabaseError::Api("Patient Health Vault metadata could not be authenticated or decrypted.".into()))?,
-            );
+            if envelope.error.is_some() {
+                record.title = "Encrypted Health Record".into();
+                record.record_type = "other".into();
+                record.mime_type = Some("application/octet-stream".into());
+                record.recorded_on = None;
+                continue;
+            }
+            let plaintext = Self::decrypt_batch_resource(
+                "patient",
+                "patient_health_vault_metadata",
+                &record.id,
+                envelope,
+            )?;
             let metadata: Value = serde_json::from_slice(&plaintext)
                 .map_err(|_| SupabaseError::InvalidResponse)?;
             let title = metadata.get("title").and_then(Value::as_str)
@@ -2245,7 +2251,6 @@ impl SupabaseClient {
             record.mime_type = Some(mime_type.to_string());
             record.recorded_on = metadata.get("recorded_on")
                 .and_then(Value::as_str).map(str::to_string);
-            current_session = unwrapped_session;
         }
 
         // Prior consultations are returned as metadata shells by the R2
