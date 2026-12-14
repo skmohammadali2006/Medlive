@@ -2023,7 +2023,7 @@ impl SupabaseClient {
         let aad = resource_aad(project, resource_type, resource_id);
         let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
             .map_err(|_| SupabaseError::Api("The medical resource could not be authenticated or decrypted.".into()))?;
-        Ok(Zeroizing::new(plaintext))
+        Ok(plaintext)
     }
 
     fn sha256_hex(bytes: &[u8]) -> String {
