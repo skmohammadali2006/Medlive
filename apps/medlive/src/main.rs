@@ -379,6 +379,11 @@ fn open_patient_document_url(url: &str) {
     if medlive_location::open_document(url) {
         return;
     }
+    // An Android native viewer must handle decrypted data: URIs. Falling back
+    // to WebView navigation is unreliable and can leave a blank page.
+    if url.starts_with("data:") {
+        return;
+    }
     if let Ok(url_literal) = serde_json::to_string(url) {
         document::eval(&format!("window.location.assign({url_literal});"));
     }
@@ -4109,12 +4114,11 @@ fn App() -> Element {
                                         if let Some(pdf_url) = detail_pdf_url() {
                                             div { class: "ml-wallet-bar",
                                                 span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Signed prescription PDF ready (5 min)")} }
-                                                a {
+                                                button {
+                                                    r#type: "button",
                                                     class: "ml-button ml-button--secondary",
                                                     style: "width:auto;padding:0 14px;",
-                                                    href: "{pdf_url}",
-                                                    target: "_blank",
-                                                    rel: "noopener",
+                                                    onclick: move |_| open_patient_document_url(&pdf_url),
                                                     {crate::i18n::tr(&language(), "Open PDF")}
                                                 }
                                             }
@@ -5089,8 +5093,13 @@ fn App() -> Element {
                 }
                 if let Some(url) = health_document_url() {
                     div { class: "ml-card ml-list",
-                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "This temporary document link expires after five minutes.")} }
-                        a { class: "ml-button ml-button--primary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", {crate::i18n::tr(&language(), "Open selected document")} }
+                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Encrypted document. Opened securely on this device.")} }
+                        button {
+                            r#type: "button",
+                            class: "ml-button ml-button--primary ml-button--block",
+                            onclick: move |_| open_patient_document_url(&url),
+                            {crate::i18n::tr(&language(), "Open selected document")}
+                        }
                     }
                 }
             }
