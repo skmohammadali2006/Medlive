@@ -57,4 +57,3 @@ jobs:
       - name: Build Lambda bundle
         working-directory: services/medical-key-broker
         run: npm run build
-
