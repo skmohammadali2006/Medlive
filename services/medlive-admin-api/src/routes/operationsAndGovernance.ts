@@ -325,9 +325,10 @@ recordsRoutes.post("/access-requests", async (c) => {
         const signatureParts = signaturePath.startsWith(signaturePrefix)
           ? signaturePath.slice(signaturePrefix.length).split("/")
           : [];
+        const signatureId = signatureParts[0] ?? "";
         const validSignaturePath =
           signatureParts.length === 2 &&
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(signatureParts[0]) &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(signatureId) &&
           signatureParts[1] === "encrypted.bin";
         if (profile.signature_encrypted !== true || !validSignaturePath) {
           return c.json({ error: "This Doctor signature is not stored as a verified encrypted object." }, 409);
