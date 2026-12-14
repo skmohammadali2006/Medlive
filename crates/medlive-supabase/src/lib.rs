@@ -6976,49 +6976,53 @@ impl SupabaseClient {
         }
         let mut rows: Vec<CareCoreAiLog> = Self::read_json(response).await?;
         let mut current_session = valid_session;
-        for row in rows.iter_mut() {
-            if row.user_prompt == "[encrypted]" && row.ai_response == "[encrypted]" {
-                if self.key_broker_url.is_none() {
-                    return Err(SupabaseError::InvalidConfiguration(
-                        "Secure CareCore history is not configured on this build.".into(),
-                    ));
-                }
-                let scope = json!({
-                    "project": "patient",
-                    "auth_project": "patient",
-                    "resource_type": "carecore_ai_log",
-                    "resource_id": row.id,
-                    "patient_id": current_session.user.id,
-                    "purpose": "ai_clinical_processing",
-                });
-                let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+        let resources = rows.iter()
+            .filter(|row| row.user_prompt == "[encrypted]" && row.ai_response == "[encrypted]")
+            .map(|row| json!({
+                "resource_type": "carecore_ai_log",
+                "resource_id": row.id,
+                "patient_id": current_session.user.id,
+            }))
+            .collect::<Vec<_>>();
+        let mut key_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
                     &current_session,
-                    "/v1/data-keys/unwrap",
-                    scope,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "patient",
+                        "auth_project": "patient",
+                        "resources": chunk,
+                        "purpose": "ai_clinical_processing",
+                    }),
                 ).await?;
-                if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
-                    return Err(SupabaseError::InvalidResponse);
-                }
-                let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
-                envelope.plaintext_key_b64.zeroize();
-                let encrypted = EncryptedEnvelope {
-                    version: envelope.envelope_version,
-                    algorithm: envelope.algorithm,
-                    nonce: envelope.nonce_b64,
-                    ciphertext: ciphertext_b64.to_string(),
-                };
-                let aad = resource_aad("patient", "carecore_ai_log", &row.id);
-                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                    .map_err(|_| SupabaseError::Api("CareCore history could not be authenticated or decrypted on this device.".into()))?;
-                let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-                row.user_prompt = clear.get("user_prompt").and_then(Value::as_str).unwrap_or_default().to_string();
-                row.ai_response = clear.get("ai_response").and_then(Value::as_str).unwrap_or_default().to_string();
-                if row.user_prompt.is_empty() || row.ai_response.is_empty() {
-                    return Err(SupabaseError::InvalidResponse);
-                }
-                current_session = unwrapped_session;
+            current_session = next_session;
+            key_envelopes.append(&mut batch.results);
+        }
+
+        for row in rows.iter_mut() {
+            if row.user_prompt != "[encrypted]" || row.ai_response != "[encrypted]" {
+                continue;
             }
+            let envelope = key_envelopes.iter()
+                .find(|item| item.resource_type == "carecore_ai_log" && item.resource_id == row.id)
+                .ok_or(SupabaseError::InvalidResponse)?;
+            if envelope.error.is_some() {
+                continue;
+            }
+            let plaintext = Self::decrypt_batch_resource(
+                "patient",
+                "carecore_ai_log",
+                &row.id,
+                envelope,
+            )?;
+            let clear: Value = serde_json::from_slice(&plaintext)
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            row.user_prompt = clear.get("user_prompt").and_then(Value::as_str)
+                .unwrap_or_default().to_string();
+            row.ai_response = clear.get("ai_response").and_then(Value::as_str)
+                .unwrap_or_default().to_string();
         }
         rows.retain(|row| !row.user_prompt.is_empty() && !row.ai_response.is_empty());
         Ok((current_session, rows))
