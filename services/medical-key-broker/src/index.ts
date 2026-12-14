@@ -159,7 +159,11 @@ function kmsClientForKeyArn(arn: string): KMSClient {
 }
 const pools = new Map<Project | "admin", Pool>();
 const actorCache = new Map<string, { actor: Actor; expiresAt: number }>();
-const ACTOR_CACHE_TTL_MS = 5_000;
+// Transcript polling is incremental and batched. Cache only the verified
+// identity for a short window so repeated resource unwraps do not call
+// Supabase Auth on every broker request. SQL authorization still runs per
+// resource, and the cache is bounded.
+const ACTOR_CACHE_TTL_MS = 30_000;
 const ACTOR_CACHE_MAX_ENTRIES = 500;
 let secretCache: DatabaseSecrets | null = null;
 let secretLoad: Promise<DatabaseSecrets> | null = null;
