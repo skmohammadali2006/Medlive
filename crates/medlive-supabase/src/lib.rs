@@ -3437,73 +3437,79 @@ impl SupabaseClient {
             if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
         });
         let mut current_session = valid_session;
-        let mut messages = Vec::with_capacity(envelope.messages.len());
-
-        for mut message in envelope.messages {
+        let mut message_resources = Vec::<Value>::new();
+        for message in &envelope.messages {
             if message.body.as_deref() == Some("[encrypted]") {
-                if self.key_broker_url.is_none() || patient_id.is_empty() {
-                    return Err(SupabaseError::InvalidConfiguration(
-                        "Secure consultation messaging is not configured on this build.".into(),
-                    ));
-                }
-                let scope = json!({
-                    "project": "doctor",
-                    "auth_project": auth_project,
+                message_resources.push(json!({
                     "resource_type": "consultation_message",
                     "resource_id": message.id,
                     "patient_id": patient_id,
                     "consultation_id": consultation_id.trim(),
-                    "purpose": "consultation",
-                });
-                let (unwrapped_session, mut key_envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+                }));
+            }
+            if message.attachment_encrypted && message.storage_path.is_some() {
+                message_resources.push(json!({
+                    "resource_type": "consultation_attachment",
+                    "resource_id": message.id,
+                    "patient_id": patient_id,
+                    "consultation_id": consultation_id.trim(),
+                }));
+            }
+        }
+
+        let mut message_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in message_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
                     &current_session,
-                    "/v1/data-keys/unwrap",
-                    scope,
-                ).await {
-                    Ok(value) => value,
-                    // A marker-only row without an envelope contains no readable message body.
-                    Err(SupabaseError::Api(error)) if error.contains("Encrypted key envelope was not found") => continue,
-                    Err(error) => return Err(error),
-                };
-                if key_envelope.algorithm != "AES-256-GCM" || key_envelope.envelope_version != 1 {
-                    return Err(SupabaseError::InvalidResponse);
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": auth_project,
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            message_envelopes.append(&mut batch.results);
+        }
+
+        let mut messages = Vec::with_capacity(envelope.messages.len());
+        for mut message in envelope.messages {
+            if message.body.as_deref() == Some("[encrypted]") {
+                let key_envelope = message_envelopes.iter()
+                    .find(|item| item.resource_type == "consultation_message" && item.resource_id == message.id)
+                    .ok_or(SupabaseError::InvalidResponse)?;
+                if key_envelope.error.is_some() {
+                    message.body = Some("Encrypted message unavailable".into());
+                } else {
+                    let plaintext = Self::decrypt_batch_resource(
+                        "doctor",
+                        "consultation_message",
+                        &message.id,
+                        key_envelope,
+                    )?;
+                    let clear = String::from_utf8(plaintext.to_vec()).map_err(|_| SupabaseError::InvalidResponse)?;
+                    if clear.trim().is_empty() {
+                        return Err(SupabaseError::InvalidResponse);
+                    }
+                    message.body = Some(clear);
                 }
-                let ciphertext_b64 = key_envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                let ciphertext_bytes = BASE64.decode(ciphertext_b64).map_err(|_| SupabaseError::InvalidResponse)?;
-                let expected_digest = key_envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext_bytes)) {
-                    return Err(SupabaseError::Api("The encrypted consultation message failed its integrity check.".into()));
-                }
-                let data_key = Self::decode_data_key(&key_envelope.plaintext_key_b64)?;
-                key_envelope.plaintext_key_b64.zeroize();
-                let encrypted = EncryptedEnvelope {
-                    version: key_envelope.envelope_version,
-                    algorithm: key_envelope.algorithm,
-                    nonce: key_envelope.nonce_b64,
-                    ciphertext: ciphertext_b64.to_string(),
-                };
-                let aad = resource_aad("doctor", "consultation_message", &message.id);
-                let plaintext = Zeroizing::new(
-                    decrypt_with_data_key(&data_key, &encrypted, &aad)
-                        .map_err(|_| SupabaseError::Api("The consultation message could not be authenticated or decrypted.".into()))?,
-                );
-                let clear = String::from_utf8(plaintext.to_vec()).map_err(|_| SupabaseError::InvalidResponse)?;
-                if clear.trim().is_empty() {
-                    return Err(SupabaseError::InvalidResponse);
-                }
-                message.body = Some(clear);
-                current_session = unwrapped_session;
             }
 
             if message.attachment_encrypted && message.storage_path.is_some() {
-                if self.key_broker_url.is_none() || patient_id.is_empty() {
-                    return Err(SupabaseError::InvalidConfiguration(
-                        "Secure consultation attachments are not configured on this build.".into(),
-                    ));
+                let Some(key_envelope) = message_envelopes.iter()
+                    .find(|item| item.resource_type == "consultation_attachment" && item.resource_id == message.id)
+                else {
+                    message.attachment_url = None;
+                    messages.push(message);
+                    continue;
+                };
+                if key_envelope.error.is_some() {
+                    message.attachment_url = None;
+                    messages.push(message);
+                    continue;
                 }
-                // Encrypted attachments have no public-facing URL in chat payloads.
-                // Request a short-lived ciphertext URL through the authenticated
-                // R2 endpoint, then decrypt it locally before constructing a data URI.
                 let (download_session, download): (AuthSession, R2UrlEnvelope) = self.call_r2(
                     &current_session,
                     doctor_project_url,
@@ -3517,50 +3523,41 @@ impl SupabaseClient {
                 if !download.file_encrypted || download.download_url.trim().is_empty() {
                     return Err(SupabaseError::Api("The consultation attachment is not registered as encrypted storage.".into()));
                 }
-                let download_url = download.download_url;
                 current_session = download_session;
-                let scope = json!({
-                    "project": "doctor",
-                    "auth_project": auth_project,
-                    "resource_type": "consultation_attachment",
-                    "resource_id": message.id,
-                    "patient_id": patient_id,
-                    "consultation_id": consultation_id.trim(),
-                    "purpose": "consultation",
-                });
-                let (unwrapped_session, mut key_envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
-                    &current_session,
-                    "/v1/data-keys/unwrap",
-                    scope,
-                ).await {
-                    Ok(value) => value,
-                    // A secure attachment with no envelope must never be opened as plaintext.
-                    Err(SupabaseError::Api(error)) if error.contains("Encrypted key envelope was not found") => continue,
-                    Err(error) => return Err(error),
-                };
-                if key_envelope.algorithm != "AES-256-GCM" || key_envelope.envelope_version != 1 {
-                    return Err(SupabaseError::InvalidResponse);
-                }
+
                 let expected_path = format!(
                     "consultations/{}/attachments/{}/encrypted.bin",
                     consultation_id.trim(),
                     message.id,
                 );
-                if key_envelope.storage_path.as_deref() != Some(expected_path.as_str())
-                    || message.storage_path.as_deref() != Some(expected_path.as_str()) {
+                if message.storage_path.as_deref() != Some(expected_path.as_str())
+                    || key_envelope.storage_path.as_deref() != Some(expected_path.as_str())
+                {
                     return Err(SupabaseError::Api("The attachment storage reference does not match its exact message resource.".into()));
                 }
-                let encrypted_bytes = self.download_r2_object(&download_url, 15 * 1024 * 1024 + 16).await?;
+                if key_envelope.envelope_version != Some(1)
+                    || key_envelope.algorithm.as_deref() != Some("AES-256-GCM")
+                {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let encrypted_bytes = self.download_r2_object(&download.download_url, 15 * 1024 * 1024 + 16).await?;
                 let expected_digest = key_envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
                 if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
                     return Err(SupabaseError::Api("The encrypted consultation attachment failed its integrity check.".into()));
                 }
-                let data_key = Self::decode_data_key(&key_envelope.plaintext_key_b64)?;
-                key_envelope.plaintext_key_b64.zeroize();
+                let content_type = match key_envelope.content_type.as_deref() {
+                    Some("application/pdf") => "application/pdf",
+                    Some("image/jpeg") => "image/jpeg",
+                    Some("image/png") => "image/png",
+                    _ => return Err(SupabaseError::InvalidResponse),
+                };
+                let plaintext_key = key_envelope.plaintext_key_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+                let data_key = Self::decode_data_key(plaintext_key)?;
+                let nonce = key_envelope.nonce_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
                 let encrypted = EncryptedEnvelope {
-                    version: key_envelope.envelope_version,
-                    algorithm: key_envelope.algorithm,
-                    nonce: key_envelope.nonce_b64,
+                    version: key_envelope.envelope_version.unwrap_or_default(),
+                    algorithm: key_envelope.algorithm.clone().unwrap_or_default(),
+                    nonce: nonce.to_string(),
                     ciphertext: BASE64.encode(&encrypted_bytes),
                 };
                 let aad = resource_aad("doctor", "consultation_attachment", &message.id);
@@ -3568,17 +3565,10 @@ impl SupabaseClient {
                     decrypt_with_data_key(&data_key, &encrypted, &aad)
                         .map_err(|_| SupabaseError::Api("The consultation attachment could not be authenticated or decrypted.".into()))?,
                 );
-                let mime = match key_envelope.content_type.as_deref() {
-                    Some("application/pdf") => "application/pdf",
-                    Some("image/jpeg") => "image/jpeg",
-                    Some("image/png") => "image/png",
-                    _ => return Err(SupabaseError::InvalidResponse),
-                };
-                if !file_signature_matches(mime, &plaintext[..]) {
+                if !file_signature_matches(content_type, &plaintext[..]) {
                     return Err(SupabaseError::Api("The decrypted consultation attachment has an invalid file signature.".into()));
                 }
-                message.attachment_url = Some(format!("data:{mime};base64,{}", BASE64.encode(&plaintext[..])));
-                current_session = unwrapped_session;
+                message.attachment_url = Some(format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..])));
             }
 
             messages.push(message);
