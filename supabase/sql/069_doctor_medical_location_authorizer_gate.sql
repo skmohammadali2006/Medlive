@@ -73,9 +73,32 @@ begin
   -- consultation and the patient. This does not unlock Vault files outside calls.
   if p_actor_role = 'doctor'
      and p_operation = 'decrypt'
+     and p_consultation_id is not null
      and p_resource_type in (
        'consultation_symptoms','clinical_note','prescription','prescription_pdf',
        'consultation_message','consultation_attachment','transcript_segment','transcript_summary'
+     )
+     and exists (
+       select 1
+       from public.consultation_requests prior
+       where prior.id = p_consultation_id
+         and prior.patient_id = p_patient_id
+         and prior.status = 'completed'
+     )
+     and exists (
+       select 1
+       from public.audio_call_sessions active_call
+       join public.consultation_requests active_consultation
+         on active_consultation.id = active_call.consultation_id
+       where active_call.doctor_id = p_actor_id
+         and active_call.patient_id = p_patient_id
+         and active_call.status = 'connected'
+         and active_call.started_at is not null
+         and active_call.ended_at is null
+         and active_consultation.id <> p_consultation_id
+         and active_consultation.patient_id = p_patient_id
+         and active_consultation.doctor_id = p_actor_id
+         and active_consultation.status = 'in_progress'
      ) then
     if not exists (
       select 1
