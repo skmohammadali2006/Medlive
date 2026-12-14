@@ -3587,7 +3587,7 @@ impl SupabaseClient {
         } else {
             "patient"
         };
-        let (broker_session, envelope): (AuthSession, BrokerUnwrappedDataKey) = self.call_key_broker(
+        let (broker_session, mut envelope): (AuthSession, BrokerUnwrappedDataKey) = self.call_key_broker(
             &download_session,
             "/v1/data-keys/unwrap",
             json!({
@@ -3604,13 +3604,7 @@ impl SupabaseClient {
         if envelope.envelope_version != 1 || envelope.algorithm != "AES-256-GCM" {
             return Err(SupabaseError::InvalidResponse);
         }
-        let expected_path = format!(
-            "consultations/{}/attachments/{}/encrypted.bin",
-            consultation_id,
-            message_id,
-        );
-        // The single-resource broker response also carries the exact object path
-        // through the registered envelope. A mismatch must never be opened.
+        // The exact object path was checked against the R2 record before unwrap.
         let mut ciphertext = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
             BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
         } else {
@@ -3631,7 +3625,9 @@ impl SupabaseClient {
                 return Err(SupabaseError::InvalidResponse);
             }
         };
-        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        let data_key_result = Self::decode_data_key(&envelope.plaintext_key_b64);
+        envelope.plaintext_key_b64.zeroize();
+        let data_key = data_key_result?;
         let encrypted = EncryptedEnvelope {
             version: envelope.envelope_version,
             algorithm: envelope.algorithm.clone(),
