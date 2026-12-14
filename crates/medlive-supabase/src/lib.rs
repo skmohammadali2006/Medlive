@@ -4036,11 +4036,30 @@ impl SupabaseClient {
                 "consultation_id": consultation_id.trim(),
                 "purpose": "consultation",
             });
-            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+            let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
                 &current_session,
                 "/v1/data-keys/unwrap",
                 scope,
-            ).await?;
+            ).await {
+                Ok(value) => value,
+                Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                    // A missing envelope is a redacted clinical note, not a reason
+                    // to make the entire consultation detail unavailable.
+                    note.subjective = None;
+                    note.objective = None;
+                    note.assessment = None;
+                    note.plan = None;
+                    detail.clinical_note_encrypted = false;
+                    return self.finish_patient_consultation_detail(
+                        current_session,
+                        doctor_project_url,
+                        doctor_publishable_key,
+                        consultation_id,
+                        detail,
+                    ).await;
+                }
+                Err(error) => return Err(error),
+            };
             if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
                 return Err(SupabaseError::InvalidResponse);
             }
@@ -4076,11 +4095,22 @@ impl SupabaseClient {
                 "consultation_id": consultation_id.trim(),
                 "purpose": "consultation",
             });
-            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+            let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
                 &current_session,
                 "/v1/data-keys/unwrap",
                 scope,
-            ).await?;
+            ).await {
+                Ok(value) => value,
+                Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                    prescription.diagnosis = None;
+                    prescription.medicines = json!([]);
+                    prescription.instructions = None;
+                    prescription.follow_up_on = None;
+                    prescription.encrypted = false;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
                 return Err(SupabaseError::InvalidResponse);
             }
