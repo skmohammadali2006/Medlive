@@ -1770,7 +1770,7 @@ Deno.serve(async (req: Request) => {
       }
 
       return response(201, {
-        message: { ...message, attachment_url: await signGet(r2, key) },
+        message: { ...message, attachment_url: encrypted ? null : await signGet(r2, key) },
         file_size_bytes: verified.size,
       });
     }
@@ -2156,9 +2156,11 @@ Deno.serve(async (req: Request) => {
       const healthVault = await Promise.all(
         Array.from(vaultByPath.values()).map(async (item) => {
           const storagePath = String(item.storage_path ?? "");
-          const downloadUrl = isPatientVaultObjectKey(storagePath, patientId)
-            ? await signGet(r2, storagePath).catch(() => null)
-            : null;
+          const downloadUrl = item.file_encrypted === true
+            ? null
+            : isPatientVaultObjectKey(storagePath, patientId)
+              ? await signGet(r2, storagePath).catch(() => null)
+              : null;
           return { ...item, download_url: downloadUrl };
         }),
       );
@@ -2216,7 +2218,7 @@ Deno.serve(async (req: Request) => {
           }).catch(() => []),
           doctorRows("consultation_messages", {
             consultation_id: inFilter,
-            select: "id,consultation_id,sender_id,message_type,body,created_at",
+            select: "id,consultation_id,sender_id,message_type,body,storage_path,attachment_encrypted,created_at",
             order: "created_at.asc",
             limit: "400",
           }).catch(() => []),
