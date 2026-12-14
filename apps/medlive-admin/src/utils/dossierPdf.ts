@@ -751,8 +751,11 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
     doc.addNoticeBox("No call/consulting GPS location logs recorded yet for this doctor.");
   } else {
     for (const l of locationLogs) {
+      const coordinates = l.latitude != null && l.longitude != null
+        ? `${Number(l.latitude).toFixed(6)}, ${Number(l.longitude).toFixed(6)}`
+        : "Not recorded";
       doc.addRecordCard(
-        `Stage: ${toPdfAscii(l.event_stage ?? "-")} | ${Number(l.latitude).toFixed(6)}, ${Number(l.longitude).toFixed(6)}`,
+        `Stage: ${toPdfAscii(l.event_stage ?? "-")} | ${coordinates}`,
         fmtDt(l.captured_at),
         [
           ["Consultation ID", toPdfAscii(l.consultation_id ?? "-")],
