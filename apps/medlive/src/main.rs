@@ -375,7 +375,7 @@ fn open_patient_consultation_detail(
     });
 }
 
-open_patient_document_url(url: &str) {
+fn open_patient_document_url(url: &str) {
     if medlive_location::open_document(url) {
         return;
     }
