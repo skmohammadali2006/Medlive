@@ -4395,9 +4395,13 @@ fn App() -> Element {
                                                                                 let t = title_copy.clone();
                                                                                 spawn(async move {
                                                                                     if let (Some(c), Some(s)) = (c, s) {
-                                                                                        if let Ok((updated, signed_url)) = c.get_doctor_context_file_url(&s, &cid, "patient_vault", &rid, Some(&rpath)).await {
-                                                                                            session.set(Some(updated));
-                                                                                            patient_vault_file_url.set(Some((t, signed_url)));
+                                                                                        match c.get_doctor_context_file_url(&s, &cid, "patient_vault", &rid, Some(&rpath)).await {
+                                                                                            Ok((updated, signed_url)) => {
+                                                                                                session.set(Some(updated));
+                                                                                                patient_vault_file_url.set(Some((t, signed_url)));
+                                                                                                patient_context_error.set(None);
+                                                                                            }
+                                                                                            Err(err) => patient_context_error.set(Some(format!("Unable to open Health Vault document: {err}"))),
                                                                                         }
                                                                                     }
                                                                                 });
@@ -4549,9 +4553,13 @@ fn App() -> Element {
                                                                                                             let d_lbl = diag.clone();
                                                                                                             spawn(async move {
                                                                                                                 if let (Some(c), Some(s)) = (c, s) {
-                                                                                                                    if let Ok((updated, url)) = c.get_doctor_context_file_url(&s, &cid, "prior_prescription", &pid, None).await {
-                                                                                                                        session.set(Some(updated));
-                                                                                                                        patient_vault_file_url.set(Some((d_lbl, url)));
+                                                                                                                    match c.get_doctor_context_file_url(&s, &cid, "prior_prescription", &pid, None).await {
+                                                                                                                        Ok((updated, url)) => {
+                                                                                                                            session.set(Some(updated));
+                                                                                                                            patient_vault_file_url.set(Some((d_lbl, url)));
+                                                                                                                            error.set(String::new());
+                                                                                                                        }
+                                                                                                                        Err(err) => error.set(format!("Unable to open signed prescription: {err}")),
                                                                                                                     }
                                                                                                                 }
                                                                                                             });
@@ -4590,9 +4598,13 @@ fn App() -> Element {
                                                                                                             let lbl = label.clone();
                                                                                                             spawn(async move {
                                                                                                                 if let (Some(c), Some(s)) = (c, s) {
-                                                                                                                    if let Ok((updated, url)) = c.get_doctor_context_file_url(&s, &cid, "prior_attachment", &m, None).await {
-                                                                                                                        session.set(Some(updated));
-                                                                                                                        patient_vault_file_url.set(Some((lbl, url)));
+                                                                                                                    match c.get_doctor_context_file_url(&s, &cid, "prior_attachment", &m, None).await {
+                                                                                                                        Ok((updated, url)) => {
+                                                                                                                            session.set(Some(updated));
+                                                                                                                            patient_vault_file_url.set(Some((lbl, url)));
+                                                                                                                            error.set(String::new());
+                                                                                                                        }
+                                                                                                                        Err(err) => error.set(format!("Unable to open prior attachment: {err}")),
                                                                                                                     }
                                                                                                                 }
                                                                                                             });
