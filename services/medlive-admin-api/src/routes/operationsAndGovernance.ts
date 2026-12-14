@@ -929,7 +929,7 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
       throw new AuthorizationError(409, "The Patient Health Vault object is not stored as an approved encrypted object.");
     }
   } else {
-    if (!grant.consultation_id && grant.resource_type !== "doctor_credential_file") {
+    if (!grant.consultation_id && !["doctor_credential_file", "doctor_signature"].includes(grant.resource_type)) {
       throw new AuthorizationError(409, "A consultation-scoped binary resource requires its consultation ID.");
     }
     if (grant.consultation_id) {
@@ -944,7 +944,23 @@ recordsRoutes.get("/access-grants/:grantId/binary", async (c) => {
       }
     }
 
-    if (grant.resource_type === "doctor_credential_file") {
+    if (grant.resource_type === "doctor_signature") {
+      const rows = await ctx.clients.doctor.select<{
+        id: string; signature_encrypted: boolean; signature_storage_path: string | null;
+      }>("doctor_profiles", {
+        id: "eq." + grant.resource_id,
+        select: "id,signature_encrypted,signature_storage_path",
+        limit: "1",
+      });
+      objectKey = rows[0]?.signature_storage_path ?? "";
+      const prefix = "doctors/" + grant.patient_id + "/signatures/";
+      const parts = objectKey.startsWith(prefix) ? objectKey.slice(prefix.length).split("/") : [];
+      if (
+        !rows[0] || rows[0].signature_encrypted !== true || parts.length !== 2 ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parts[0] ?? "") ||
+        parts[1] !== "encrypted.bin" || !isSafeR2ObjectKey(objectKey)
+      ) throw new AuthorizationError(409, "The Doctor signature is not available as an encrypted object.");
+    } else if (grant.resource_type === "doctor_credential_file") {
       const rows = await ctx.clients.doctor.select<{ id: string; file_encrypted: boolean; storage_path: string | null }>("doctor_credentials", {
         id: "eq." + grant.resource_id,
         doctor_id: "eq." + grant.patient_id,
@@ -3304,7 +3320,7 @@ async function executeApprovedAction(
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
       const patientTypes = new Set(["patient_health_record", "patient_health_vault_record", "patient_health_vault_metadata", "carecore_ai_log", "patient_profile"]);
       const doctorTypes = new Set([
-        "doctor_profile", "doctor_credential_metadata", "doctor_credential_file",
+        "doctor_profile", "doctor_signature", "doctor_credential_metadata", "doctor_credential_file",
         "consultation_symptoms", "clinical_note", "prescription", "prescription_pdf",
         "consultation_attachment", "consultation_message", "transcript_segment", "transcript_summary",
       ]);
@@ -3312,7 +3328,7 @@ async function executeApprovedAction(
       if (!expectedProject || approval.target_project !== expectedProject
         || !uuidPattern.test(patientId) || !uuidPattern.test(resourceId)
         || (doctorTypes.has(resourceType) &&
-          !["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) &&
+          !["doctor_profile", "doctor_signature", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) &&
           (!consultationId || !uuidPattern.test(consultationId)))) {
         throw new AuthorizationError(400, "Approved clinical resource scope is invalid.");
       }
@@ -3367,15 +3383,32 @@ async function executeApprovedAction(
         });
         if (!rows[0]) throw new AuthorizationError(404, "The requested CareCore AI log no longer exists.");
       } else if (expectedProject === "doctor" &&
-        ["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType)) {
-        if (resourceType === "doctor_profile") {
+        ["doctor_profile", "doctor_signature", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType)) {
+        if (resourceType === "doctor_profile" || resourceType === "doctor_signature") {
           if (resourceId !== patientId) {
             throw new AuthorizationError(400, "Doctor profile resource ID must equal its owning Doctor ID.");
           }
-          const profileRows = await ctx.clients.doctor.select<{ id: string }>("doctor_profiles", {
-            id: `eq.${resourceId}`, select: "id", limit: "1",
+          const profileRows = await ctx.clients.doctor.select<{
+            id: string; signature_storage_path: string | null; signature_encrypted: boolean;
+          }>("doctor_profiles", {
+            id: `eq.${resourceId}`,
+            select: "id,signature_storage_path,signature_encrypted",
+            limit: "1",
           });
-          if (!profileRows[0]) throw new AuthorizationError(404, "The requested Doctor profile no longer exists.");
+          const profile = profileRows[0];
+          if (!profile) throw new AuthorizationError(404, "The requested Doctor profile no longer exists.");
+          if (resourceType === "doctor_signature") {
+            const prefix = `doctors/${patientId}/signatures/`;
+            const parts = (profile.signature_storage_path ?? "").startsWith(prefix)
+              ? (profile.signature_storage_path ?? "").slice(prefix.length).split("/")
+              : [];
+            if (
+              profile.signature_encrypted !== true ||
+              parts.length !== 2 ||
+              !uuidPattern.test(parts[0] ?? "") ||
+              parts[1] !== "encrypted.bin"
+            ) throw new AuthorizationError(409, "The Doctor signature is not registered as an encrypted object.");
+          }
         } else {
           const credentialRows = await ctx.clients.doctor.select<{
             id: string;
