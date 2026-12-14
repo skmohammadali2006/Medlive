@@ -3,7 +3,7 @@ import { hasPermission, ROLE_PERMISSION_MATRIX } from "@medlive/admin-shared";
 import app from "../src/index";
 import { redactSensitiveValues } from "../src/clients/supabase";
 import type { Env } from "../src/env";
-import { createAccessSessionId, hasBiometricMfaEvidence, verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
+import { createAccessSessionId, hasBiometricMfaEvidence, isMfaVerified, verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
 import {
   AuthorizationError,
   assertCanDecideApproval,
@@ -70,6 +70,14 @@ describe("Medlive Admin Security & RBAC", () => {
       expect(hasBiometricMfaEvidence([method])).toBe(false);
     }
     expect(hasBiometricMfaEvidence([])).toBe(false);
+  });
+
+  it("accepts either verified biometric AMR or enforced independent Cloudflare MFA", () => {
+    expect(isMfaVerified(["fpt"], false)).toBe(true);
+    expect(isMfaVerified(["face"], false)).toBe(true);
+    expect(isMfaVerified([], true)).toBe(true);
+    expect(isMfaVerified(["otp"], false)).toBe(false);
+    expect(isMfaVerified([], false)).toBe(false);
   });
 
   it("applies active allow/deny overrides and ignores expired overrides", () => {
