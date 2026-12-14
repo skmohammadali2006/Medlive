@@ -408,8 +408,12 @@ export function downloadPatientDossierPdf(patientId: string, data: Record<string
     doc.addNoticeBox("No consultations recorded for this patient.");
   } else {
     for (const c of consultations) {
-      const pGps = c.patient_live_latitude != null ? `${Number(c.patient_live_latitude).toFixed(5)}, ${Number(c.patient_live_longitude).toFixed(5)}` : "-";
-      const dGps = c.doctor_live_latitude != null ? `${Number(c.doctor_live_latitude).toFixed(5)}, ${Number(c.doctor_live_longitude).toFixed(5)}` : "-";
+      const pGps = c.patient_live_latitude != null && c.patient_live_longitude != null
+        ? `${Number(c.patient_live_latitude).toFixed(5)}, ${Number(c.patient_live_longitude).toFixed(5)}`
+        : "Not recorded";
+      const dGps = c.doctor_live_latitude != null && c.doctor_live_longitude != null
+        ? `${Number(c.doctor_live_latitude).toFixed(5)}, ${Number(c.doctor_live_longitude).toFixed(5)}`
+        : "Not recorded";
       doc.addRecordCard(
         `${toPdfAscii(c.specialty || "General Medicine")} (${toPdfAscii(c.request_type || "standard")}) - ${toPdfAscii(c.status)}`,
         `ID: ${toPdfAscii(c.id)}   |   Created: ${fmtDt(c.created_at)}`,
@@ -698,8 +702,12 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
     doc.addNoticeBox("No consultations assigned to this doctor.");
   } else {
     for (const c of consultations) {
-      const pGps = c.patient_live_latitude != null ? `${Number(c.patient_live_latitude).toFixed(5)}, ${Number(c.patient_live_longitude).toFixed(5)}` : "-";
-      const dGps = c.doctor_live_latitude != null ? `${Number(c.doctor_live_latitude).toFixed(5)}, ${Number(c.doctor_live_longitude).toFixed(5)}` : "-";
+      const pGps = c.patient_live_latitude != null && c.patient_live_longitude != null
+        ? `${Number(c.patient_live_latitude).toFixed(5)}, ${Number(c.patient_live_longitude).toFixed(5)}`
+        : "Not recorded";
+      const dGps = c.doctor_live_latitude != null && c.doctor_live_longitude != null
+        ? `${Number(c.doctor_live_latitude).toFixed(5)}, ${Number(c.doctor_live_longitude).toFixed(5)}`
+        : "Not recorded";
       doc.addRecordCard(
         `Patient: ${toPdfAscii(c.patient_display_name ?? c.patient_id ?? "-")} | ${toPdfAscii(c.specialty ?? "General")} (${toPdfAscii(c.status)})`,
         `ID: ${toPdfAscii(c.id)}   |   Created: ${fmtDt(c.created_at)}`,
