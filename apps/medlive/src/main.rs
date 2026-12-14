@@ -4565,7 +4565,19 @@ fn App() -> Element {
                                 let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
                                 rsx! {
-                                ChatBubble { key: "{msg_key}", body: body_display, own: own_message, attachment_url, language: language() }
+                                ChatBubble {
+                                    key: "{msg_key}",
+                                    body: body_display,
+                                    own: own_message,
+                                    attachment_url,
+                                    on_attachment_open: move |url| {
+                                        if !medlive_location::open_document(&url) {
+                                            let script = format!("window.open({}, '_blank', 'noopener')", serde_json::to_string(&url).unwrap_or_else(|_| "\"\"".to_string()));
+                                            document::eval(&script);
+                                        }
+                                    },
+                                    language: language()
+                                }
                                 }
                             })}
                         }
