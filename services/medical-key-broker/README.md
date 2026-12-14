@@ -21,8 +21,8 @@ The KMS keys are separate for Patient and Doctor projects. Keep staging and prod
 The production projects have been prepared without breaking the currently deployed Patient, Doctor, or Admin applications.
 
 1. Doctor prerequisite `supabase/sql/047_patient_vault_mirror.sql` is applied. The vault mirror has both `metadata_encrypted` and `file_encrypted` markers. The prerequisite Doctor live-location schema migration `048_live_location_call_logging.sql` is also present.
-2. Patient production preparation `supabase/sql/057a_patient_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_patient_medical_encryption_migration_status.sql` are applied.
-3. Doctor production preparation `supabase/sql/057a_doctor_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_doctor_medical_encryption_migration_status.sql` are applied.
+2. Patient production preparation `supabase/sql/057a_patient_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_patient_medical_encryption_migration_status.sql` are applied. The Patient finalizer hardening follow-up `supabase/sql/068_patient_medical_encryption_finalizer_hardening.sql` is applied when an existing project's installed `066` revision predates the hardened finalizer. Fresh databases receive the finalizer from `057`; databases with the current hardened `066` do not need `068`.
+3. Doctor production preparation `supabase/sql/057a_doctor_medical_encryption_production_foundation.sql` and status function `supabase/sql/058_doctor_medical_encryption_migration_status.sql` are applied. Every database prepared from `057` or `057a` must also apply `supabase/sql/069_doctor_medical_location_authorizer_gate.sql`; it fully replaces the authorizer and does not require `067` first. The production Doctor project has both `067` and `069` recorded.
 4. Admin production preparation `supabase/admin-sql/006a_admin_medical_break_glass_production_foundation.sql` is applied.
 5. Patient trigger-only helper execution was restricted by `supabase/sql/059_patient_trigger_function_execute_hardening.sql`.
 6. Admin's `records.access_request` and `records.decrypt_approved` permission catalog entries were added by `supabase/admin-sql/007_admin_medical_permission_catalog.sql`. Existing restricted-record permissions remain unchanged until the Admin API cutover.
@@ -635,8 +635,6 @@ The command locks the exact source row and consultation, verifies the patient re
 ### Legacy Doctor GPS and location migration
 
 > **Client-path limitation:** the current mobile apps do not submit `consultation_location`, `consultation_location_state` or `audio_call_location_state` envelopes. The Doctor app still uses the legacy location-log path, which writes coordinates directly. The commands in this section are migration tools for existing records, not proof that ongoing live location writes are encrypted. Keep the broker authorization scopes disabled until both app writers encrypt and register each location payload before any database write, with regression tests confirming that no plaintext coordinates reach the database.
-
-### Legacy Doctor GPS and location migration
 
 The location migrator converts precise coordinates and location context from three source tables into inline JSON envelopes: `consultation_location` for history log rows, `consultation_location_state` for consultation request snapshots (including old locality/display-name duplicates), and `audio_call_location_state` for call-start snapshots.
 
