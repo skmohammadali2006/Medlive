@@ -352,6 +352,31 @@ async function migrateOne(
   }
 }
 
+async function syncDoctorHealthVaultMirror(patientPool: Pool, doctorPool: Pool): Promise<number> {
+  const result = await patientPool.query<{
+    id: string; patient_id: string; storage_path: string;
+    file_encrypted: boolean; created_at: string;
+  }>(
+    "select id::text,patient_id::text,storage_path,file_encrypted,created_at::text " +
+    "from public.patient_health_records " +
+    "where metadata_encrypted=true and storage_path is not null " +
+    "order by created_at asc",
+  );
+  let synced = 0;
+  for (const record of result.rows) {
+    const mirror = await doctorPool.query<{ synced: boolean }>(
+      "select public.medlive_sync_patient_health_vault_mirror(" +
+      "$1::uuid,$2::uuid,$3::text,$4::boolean,$5::timestamptz) as synced",
+      [record.patient_id, record.id, record.storage_path, record.file_encrypted, record.created_at],
+    );
+    if (mirror.rows[0]?.synced !== true) {
+      throw new Error("Doctor Health Vault mirror rejected Patient record " + record.id + ".");
+    }
+    synced += 1;
+  }
+  return synced;
+}
+
 async function main(): Promise<void> {
   if (process.env.MEDLIVE_DATA_PROJECT?.trim() !== "patient") {
     throw new Error("MEDLIVE_DATA_PROJECT must be patient.");
@@ -396,6 +421,14 @@ async function main(): Promise<void> {
     ssl: { rejectUnauthorized: true },
     application_name: "medlive-patient-metadata-migrator",
   });
+  const doctorPool = apply ? new Pool({
+    connectionString: requiredEnv("DOCTOR_DATABASE_URL"),
+    max: 1,
+    connectionTimeoutMillis: 8000,
+    ssl: { rejectUnauthorized: true },
+    application_name: "medlive-patient-metadata-doctor-mirror-sync",
+  }) : null;
+  let doctorMirrorSynced = 0;
 
   const summary: Record<string, Record<string, number>> = {};
   let invalid = 0;
@@ -403,18 +436,21 @@ async function main(): Promise<void> {
   try {
     for (const resourceType of (only ? [only] : RESOURCE_TYPES)) {
       const rows = await readCandidates(pool, resourceType, limit, afterId);
-      const totals = { candidates: rows.length, validated: 0, migrated: 0, changed: 0, invalid: 0 };
+      const totals = { candidates: rows.length, validated: 0, migrated: 0, changed: 0, empty: 0, invalid: 0 };
       for (const candidate of rows) {
         try {
           if (
             !UUID.test(candidate.id) ||
             !UUID.test(candidate.patient_id) ||
             candidate.marker_encrypted ||
-            hasOrphanedRedaction(candidate, resourceType) ||
-            !hasPayload(candidate.payload)
+            hasOrphanedRedaction(candidate, resourceType)
           ) {
             totals.invalid += 1;
             invalid += 1;
+            continue;
+          }
+          if (!hasPayload(candidate.payload)) {
+            totals.empty += 1;
             continue;
           }
           if (apply) {
@@ -433,8 +469,10 @@ async function main(): Promise<void> {
       }
       summary[resourceType] = totals;
     }
+    if (apply && doctorPool) doctorMirrorSynced = await syncDoctorHealthVaultMirror(pool, doctorPool);
   } finally {
     await pool.end();
+    await doctorPool?.end();
     kms?.destroy();
   }
 
@@ -444,6 +482,7 @@ async function main(): Promise<void> {
     limit_per_resource_type: limit,
     after_id_supplied: Boolean(afterId),
     resources: summary,
+    doctor_health_vault_mirror_synced: doctorMirrorSynced,
     invalid,
     failed,
     plaintext_metadata_deleted: apply ? "only after successful per-row envelope commit" : 0,
