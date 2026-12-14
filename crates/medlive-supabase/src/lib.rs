@@ -2309,7 +2309,6 @@ impl SupabaseClient {
         // the original consultation and patient while the current call is active.
         let patient_id = context.patient_id.clone();
         let mut prior_resources = Vec::<Value>::new();
-        let mut prior_attachment_requests = Vec::<Value>::new();
         for prior in &context.previous_consultations {
             let prior_id = prior.consultation.id.clone();
             if prior.consultation.symptoms_summary.as_deref() == Some("[encrypted]") {
@@ -2356,13 +2355,6 @@ impl SupabaseClient {
                         "consultation_id": prior_id,
                     }));
                 }
-                if message.attachment_encrypted && message.storage_path.is_some() {
-                    prior_attachment_requests.push(json!({
-                        "kind": "prior_attachment",
-                        "id": message.id,
-                        "storage_path": message.storage_path,
-                    }));
-                }
             }
             for segment in &prior.transcript_segments {
                 if segment.transcript_text == "[encrypted]" {
@@ -2383,39 +2375,6 @@ impl SupabaseClient {
                     "patient_id": patient_id,
                     "consultation_id": prior_id,
                 }));
-            }
-        }
-
-        let mut prior_attachment_downloads = Vec::<R2BatchFileDownload>::new();
-        for chunk in prior_attachment_requests.chunks(20) {
-            let (next_session, mut batch): (AuthSession, R2BatchFileDownloads) = self.call_r2(
-                &current_session,
-                &base,
-                &key,
-                json!({
-                    "action": "doctor-vault-download-url-batch",
-                    "consultation_id": context.consultation_id,
-                    "resources": chunk,
-                }),
-            ).await?;
-            current_session = next_session;
-            for download in batch.resources.drain(..) {
-                if download.kind != "prior_attachment" || download.id.is_empty() ||
-                    download.storage_path.is_empty() || download.download_url.is_empty() ||
-                    download.patient_id.as_deref() != Some(patient_id.as_str()) ||
-                    download.consultation_id.is_none()
-                {
-                    return Err(SupabaseError::InvalidResponse);
-                }
-                if download.file_encrypted {
-                    prior_resources.push(json!({
-                        "resource_type": "consultation_attachment",
-                        "resource_id": download.id,
-                        "patient_id": patient_id,
-                        "consultation_id": download.consultation_id,
-                    }));
-                }
-                prior_attachment_downloads.push(download);
             }
         }
 
@@ -2517,77 +2476,10 @@ impl SupabaseClient {
                     }
                 }
 
+                // The prior-visit UI opens attachments on demand through the
+                // exact-resource single-file route. Avoid eager 15 MB downloads.
                 if message.attachment_encrypted && message.storage_path.is_some() {
-                    let download = prior_attachment_downloads.iter()
-                        .find(|item| item.kind == "prior_attachment" && item.id == message.id);
-                    let Some(download) = download else {
-                        message.attachment_url = None;
-                        continue;
-                    };
-                    let prior_consultation_id = download.consultation_id.as_deref()
-                        .ok_or(SupabaseError::InvalidResponse)?;
-                    let expected_path = format!(
-                        "consultations/{}/attachments/{}/encrypted.bin",
-                        prior_consultation_id,
-                        message.id,
-                    );
-                    if download.storage_path != expected_path
-                        || message.storage_path.as_deref() != Some(expected_path.as_str())
-                        || download.patient_id.as_deref() != Some(patient_id.as_str())
-                    {
-                        return Err(SupabaseError::Api("The prior attachment download ticket does not match its exact patient message.".into()));
-                    }
-                    if !download.file_encrypted {
-                        // This message row was marked encrypted. A stale or
-                        // downgraded storage flag must not expose its object URL.
-                        message.attachment_url = None;
-                        continue;
-                    }
-                    let Some(envelope) = prior_envelopes.iter()
-                        .find(|item| item.resource_type == "consultation_attachment" && item.resource_id == message.id)
-                    else {
-                        message.attachment_url = None;
-                        continue;
-                    };
-                    if envelope.error.is_some() {
-                        message.attachment_url = None;
-                        continue;
-                    }
-                    if envelope.storage_path.as_deref() != Some(expected_path.as_str()) {
-                        return Err(SupabaseError::Api("The prior attachment envelope points to a different R2 object.".into()));
-                    }
-                    let mime = match envelope.content_type.as_deref() {
-                        Some("application/pdf") => "application/pdf",
-                        Some("image/jpeg") => "image/jpeg",
-                        Some("image/png") => "image/png",
-                        _ => return Err(SupabaseError::InvalidResponse),
-                    };
-                    let mut ciphertext = self.download_r2_object(
-                        &download.download_url,
-                        15 * 1024 * 1024 + 16,
-                    ).await?;
-                    let expected_digest = envelope.ciphertext_sha256.as_deref()
-                        .ok_or(SupabaseError::InvalidResponse)?;
-                    if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext)) {
-                        ciphertext.zeroize();
-                        return Err(SupabaseError::Api("The encrypted prior attachment failed its integrity check.".into()));
-                    }
-                    let plaintext_result = Self::decrypt_batch_resource_with_ciphertext(
-                        "doctor",
-                        "consultation_attachment",
-                        &message.id,
-                        envelope,
-                        &ciphertext,
-                    );
-                    ciphertext.zeroize();
-                    let plaintext = plaintext_result?;
-                    if !file_signature_matches(mime, &plaintext[..]) {
-                        return Err(SupabaseError::Api("The prior consultation attachment has an invalid file signature.".into()));
-                    }
-                    message.attachment_url = Some(format!(
-                        "data:{mime};base64,{}",
-                        BASE64.encode(&plaintext[..]),
-                    ));
+                    message.attachment_url = None;
                 }
             }
 
@@ -3593,14 +3485,6 @@ impl SupabaseClient {
                     "consultation_id": consultation_id.trim(),
                 }));
             }
-            if message.attachment_encrypted && message.storage_path.is_some() {
-                message_resources.push(json!({
-                    "resource_type": "consultation_attachment",
-                    "resource_id": message.id,
-                    "patient_id": patient_id,
-                    "consultation_id": consultation_id.trim(),
-                }));
-            }
         }
 
         let mut message_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
@@ -3644,82 +3528,131 @@ impl SupabaseClient {
             }
 
             if message.attachment_encrypted && message.storage_path.is_some() {
-                let Some(key_envelope) = message_envelopes.iter()
-                    .find(|item| item.resource_type == "consultation_attachment" && item.resource_id == message.id)
-                else {
-                    message.attachment_url = None;
-                    messages.push(message);
-                    continue;
-                };
-                if key_envelope.error.is_some() {
-                    message.attachment_url = None;
-                    messages.push(message);
-                    continue;
-                }
-                let (download_session, download): (AuthSession, R2UrlEnvelope) = self.call_r2(
-                    &current_session,
-                    doctor_project_url,
-                    doctor_publishable_key,
-                    json!({
-                        "action": "download-url",
-                        "kind": "consultation_attachment",
-                        "id": message.id,
-                    }),
-                ).await?;
-                if !download.file_encrypted || download.download_url.trim().is_empty() {
-                    return Err(SupabaseError::Api("The consultation attachment is not registered as encrypted storage.".into()));
-                }
-                current_session = download_session;
-
-                let expected_path = format!(
-                    "consultations/{}/attachments/{}/encrypted.bin",
-                    consultation_id.trim(),
-                    message.id,
-                );
-                if message.storage_path.as_deref() != Some(expected_path.as_str())
-                    || key_envelope.storage_path.as_deref() != Some(expected_path.as_str())
-                {
-                    return Err(SupabaseError::Api("The attachment storage reference does not match its exact message resource.".into()));
-                }
-                if key_envelope.envelope_version != Some(1)
-                    || key_envelope.algorithm.as_deref() != Some("AES-256-GCM")
-                {
-                    return Err(SupabaseError::InvalidResponse);
-                }
-                let encrypted_bytes = self.download_r2_object(&download.download_url, 15 * 1024 * 1024 + 16).await?;
-                let expected_digest = key_envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
-                    return Err(SupabaseError::Api("The encrypted consultation attachment failed its integrity check.".into()));
-                }
-                let content_type = match key_envelope.content_type.as_deref() {
-                    Some("application/pdf") => "application/pdf",
-                    Some("image/jpeg") => "image/jpeg",
-                    Some("image/png") => "image/png",
-                    _ => return Err(SupabaseError::InvalidResponse),
-                };
-                let plaintext_key = key_envelope.plaintext_key_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                let data_key = Self::decode_data_key(plaintext_key)?;
-                let nonce = key_envelope.nonce_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                let encrypted = EncryptedEnvelope {
-                    version: key_envelope.envelope_version.unwrap_or_default(),
-                    algorithm: key_envelope.algorithm.clone().unwrap_or_default(),
-                    nonce: nonce.to_string(),
-                    ciphertext: BASE64.encode(&encrypted_bytes),
-                };
-                let aad = resource_aad("doctor", "consultation_attachment", &message.id);
-                let plaintext = Zeroizing::new(
-                    decrypt_with_data_key(&data_key, &encrypted, &aad)
-                        .map_err(|_| SupabaseError::Api("The consultation attachment could not be authenticated or decrypted.".into()))?,
-                );
-                if !file_signature_matches(content_type, &plaintext[..]) {
-                    return Err(SupabaseError::Api("The decrypted consultation attachment has an invalid file signature.".into()));
-                }
-                message.attachment_url = Some(format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..])));
+                // The client will decrypt this attachment only after an explicit
+                // Open action. Never download up to 15 MB during message-list refresh.
+                message.attachment_url = Some(format!("medlive-attachment://{}", message.id));
             }
 
             messages.push(message);
         }
         Ok((current_session, messages))
+    }
+
+    /// Downloads and decrypts one encrypted chat attachment after the user opens it.
+    /// Message-list requests return only a local marker, never large attachment bytes.
+    pub async fn get_consultation_message_attachment_url(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+        message_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let consultation_id = consultation_id.trim();
+        let message_id = message_id.trim();
+        if consultation_id.is_empty() || message_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let (download_session, download): (AuthSession, R2UrlEnvelope) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "download-url",
+                "kind": "consultation_attachment",
+                "id": message_id,
+            }),
+        ).await?;
+        if !download.file_encrypted
+            || download.download_url.trim().is_empty()
+            || download.consultation_id.as_deref() != Some(consultation_id)
+        {
+            return Err(SupabaseError::Api("The attachment is not registered for this consultation.".into()));
+        }
+        let patient_id = download.patient_id.as_deref()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+                    String::new()
+                } else {
+                    download_session.user.id.clone()
+                }
+            });
+        if patient_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let (broker_session, envelope): (AuthSession, BrokerUnwrappedDataKey) = self.call_key_broker(
+            &download_session,
+            "/v1/data-keys/unwrap",
+            json!({
+                "project": "doctor",
+                "auth_project": auth_project,
+                "resource_type": "consultation_attachment",
+                "resource_id": message_id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id,
+                "purpose": "consultation",
+            }),
+        ).await?;
+
+        if envelope.envelope_version != 1 || envelope.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let expected_path = format!(
+            "consultations/{}/attachments/{}/encrypted.bin",
+            consultation_id,
+            message_id,
+        );
+        // The single-resource broker response also carries the exact object path
+        // through the registered envelope. A mismatch must never be opened.
+        let mut ciphertext = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+            BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
+        } else {
+            self.download_r2_object(&download.download_url, 15 * 1024 * 1024 + 16).await?
+        };
+        let digest = envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        if !digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext)) {
+            ciphertext.zeroize();
+            return Err(SupabaseError::Api("The encrypted consultation attachment failed its integrity check.".into()));
+        }
+
+        let content_type = match envelope.content_type.as_deref() {
+            Some("application/pdf") => "application/pdf",
+            Some("image/jpeg") => "image/jpeg",
+            Some("image/png") => "image/png",
+            _ => {
+                ciphertext.zeroize();
+                return Err(SupabaseError::InvalidResponse);
+            }
+        };
+        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
+            algorithm: envelope.algorithm.clone(),
+            nonce: envelope.nonce_b64.clone(),
+            ciphertext: BASE64.encode(&ciphertext),
+        };
+        ciphertext.zeroize();
+        let aad = resource_aad("doctor", "consultation_attachment", message_id);
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("The consultation attachment could not be authenticated or decrypted.".into()))?,
+        );
+        if !file_signature_matches(content_type, &plaintext[..]) {
+            return Err(SupabaseError::Api("The decrypted consultation attachment has an invalid file signature.".into()));
+        }
+        Ok((
+            broker_session,
+            format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..])),
+        ))
     }
 
     pub async fn send_consultation_message(
