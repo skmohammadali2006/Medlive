@@ -13,6 +13,14 @@ Parameters:
     Type: String
   DoctorKmsKeyArn:
     Type: String
+  PreviousPatientKmsKeyArns:
+    Type: String
+    Default: ""
+    Description: Optional comma-separated previous Patient KMS key ARNs retained for decrypt-only reads during rotation.
+  PreviousDoctorKmsKeyArns:
+    Type: String
+    Default: ""
+    Description: Optional comma-separated previous Doctor KMS key ARNs retained for decrypt-only reads during rotation.
   DatabaseSecretArn:
     Type: String
   PatientSupabaseUrl:
@@ -33,6 +41,10 @@ Parameters:
   AllowedOrigins:
     Type: String
     Description: Comma-separated exact browser origins for this environment. Do not use a wildcard.
+
+Conditions:
+  HasPreviousPatientKmsKeys: !Not [!Equals [!Ref PreviousPatientKmsKeyArns, ""]]
+  HasPreviousDoctorKmsKeys: !Not [!Equals [!Ref PreviousDoctorKmsKeyArns, ""]]
 
 Globals:
   Function:
@@ -97,6 +109,8 @@ Resources:
           MEDLIVE_DATABASE_SECRET_ARN: !Ref DatabaseSecretArn
           PATIENT_KMS_KEY_ARN: !Ref PatientKmsKeyArn
           DOCTOR_KMS_KEY_ARN: !Ref DoctorKmsKeyArn
+          PATIENT_KMS_KEY_ARN_PREVIOUS: !Ref PreviousPatientKmsKeyArns
+          DOCTOR_KMS_KEY_ARN_PREVIOUS: !Ref PreviousDoctorKmsKeyArns
           PATIENT_SUPABASE_URL: !Ref PatientSupabaseUrl
           PATIENT_SUPABASE_PUBLISHABLE_KEY: !Ref PatientSupabasePublishableKey
           DOCTOR_SUPABASE_URL: !Ref DoctorSupabaseUrl
@@ -114,6 +128,22 @@ Resources:
               Resource:
                 - !Ref PatientKmsKeyArn
                 - !Ref DoctorKmsKeyArn
+            - !If
+              - HasPreviousPatientKmsKeys
+              - Sid: DecryptPreviousPatientKeysDuringRotation
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: !Split [",", !Ref PreviousPatientKmsKeyArns]
+              - !Ref AWS::NoValue
+            - !If
+              - HasPreviousDoctorKmsKeys
+              - Sid: DecryptPreviousDoctorKeysDuringRotation
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: !Split [",", !Ref PreviousDoctorKmsKeyArns]
+              - !Ref AWS::NoValue
             - Sid: ReadDedicatedBrokerDatabaseCredentials
               Effect: Allow
               Action:
