@@ -906,10 +906,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           ...(body.purpose === undefined ? {} : { purpose: body.purpose }),
         });
         const batchTypeAllowed = input.project === "doctor"
-          ? [
-              "consultation_symptoms", "clinical_note", "prescription", "prescription_pdf",
-              "consultation_message", "consultation_attachment", "transcript_segment", "transcript_summary",
-            ].includes(input.resourceType)
+          ? (
+              [
+                "consultation_symptoms", "clinical_note", "prescription", "prescription_pdf",
+                "consultation_message", "consultation_attachment", "transcript_segment", "transcript_summary",
+              ].includes(input.resourceType) ||
+              (actor.role === "doctor" && input.resourceType === "doctor_credential_metadata")
+            )
           : input.project === "patient"
             && (
               (actor.role === "doctor" &&
