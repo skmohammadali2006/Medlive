@@ -88,6 +88,7 @@ begin
         and active_call.started_at is not null
         and active_call.ended_at is null
         and active_consultation.patient_id = p_patient_id
+        and active_consultation.doctor_id = p_actor_id
         and active_consultation.status = 'in_progress'
     ) then
       return false;
