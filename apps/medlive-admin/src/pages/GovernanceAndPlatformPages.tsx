@@ -28,6 +28,7 @@ const ADMIN_ENCRYPTED_BINARY_RESOURCE_TYPES = new Set([
   "patient_health_record",
   "patient_health_vault_record",
   "doctor_credential_file",
+  "doctor_signature",
   "consultation_attachment",
   "prescription_pdf",
 ]);
@@ -483,6 +484,7 @@ export function MedicalRecordsPage() {
     | "doctor_profile"
     | "doctor_credential_metadata"
     | "doctor_credential_file"
+    | "doctor_signature"
     | "patient_health_record"
     | "patient_health_vault_record"
     | "consultation_attachment"
@@ -821,7 +823,7 @@ export function MedicalRecordsPage() {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
           <label style={{ display: "grid", gap: 6 }}>
             <span className="kpi-meta">{["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) ? "Doctor owner UUID" : "Patient UUID"}</span>
-            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder={["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) ? "Doctor UUID" : "Patient UUID"} />
+            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder={["doctor_profile", "doctor_credential_metadata", "doctor_credential_file", "doctor_signature"].includes(resourceType) ? "Doctor UUID" : "Patient UUID"} />
           </label>
           <label style={{ display: "grid", gap: 6 }}>
             <span className="kpi-meta">Medical resource type</span>
@@ -829,6 +831,7 @@ export function MedicalRecordsPage() {
               <option value="doctor_profile">Doctor private profile</option>
               <option value="doctor_credential_metadata">Doctor credential metadata</option>
               <option value="doctor_credential_file">Doctor credential file</option>
+              <option value="doctor_signature">Doctor signature image</option>
               <option value="patient_health_vault_record">Patient Health Vault file</option>
               <option value="consultation_attachment">Consultation attachment</option>
               <option value="prescription_pdf">Signed prescription PDF</option>
