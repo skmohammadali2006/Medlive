@@ -431,6 +431,8 @@ npm install
 
 export MEDLIVE_DATA_PROJECT=patient
 export DATABASE_URL="<Patient medlive_key_broker staging connection URI>"
+# Required only for --apply, to write the Doctor-side Health Vault mirror.
+export DOCTOR_DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
 export MEDLIVE_R2_ENDPOINT="https://<Cloudflare account id>.r2.cloudflarestorage.com"
 export MEDLIVE_R2_ACCESS_KEY_ID="<temporary bucket-scoped R2 access key>"
 export MEDLIVE_R2_SECRET_ACCESS_KEY="<temporary bucket-scoped R2 secret>"
@@ -459,6 +461,8 @@ The Patient metadata migrator handles the four private fields in the Patient pro
 cd services/medical-key-broker
 export MEDLIVE_DATA_PROJECT=patient
 export DATABASE_URL="<Patient medlive_key_broker staging connection URI>"
+# Required only for --apply, to reconcile the Doctor-side Health Vault mirror.
+export DOCTOR_DATABASE_URL="<Doctor medlive_key_broker staging connection URI>"
 export AWS_REGION="ap-south-1"
 export EXPECTED_KMS_KEY_ARN="<full Patient staging KMS key ARN>"
 
