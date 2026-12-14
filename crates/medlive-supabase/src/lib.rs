@@ -1116,6 +1116,14 @@ struct BrokerBatchUnwrappedDataKeys {
     results: Vec<BrokerBatchUnwrappedDataKey>,
 }
 
+impl Drop for BrokerBatchUnwrappedDataKey {
+    fn drop(&mut self) {
+        if let Some(key) = self.plaintext_key_b64.as_mut() {
+            key.zeroize();
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct R2UrlEnvelope {
     download_url: String,
