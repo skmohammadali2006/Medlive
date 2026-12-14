@@ -559,7 +559,7 @@ async function writeAdminAudit(
   input: ReturnType<typeof validateRequest>,
   requestId: string,
   action: "decrypt" | "denied",
-  outcome: "success" | "denied",
+  outcome: "success" | "denied" | "failed",
 ): Promise<void> {
   await (await pool("admin")).query(
     "insert into public.admin_medical_access_audit " +
@@ -1081,7 +1081,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         null,
       ).catch(() => undefined);
       if (actor.role === "admin") {
-        await writeAdminAudit(null, actor, input, requestId, denied ? "denied" : "failed").catch(() => undefined);
+        await writeAdminAudit(
+          null,
+          actor,
+          input,
+          requestId,
+          denied ? "denied" : "decrypt",
+          denied ? "denied" : "failed",
+        ).catch(() => undefined);
       }
     }
     if (error instanceof HttpError) return json(error.status, { error: error.message, request_id: requestId }, origin);
