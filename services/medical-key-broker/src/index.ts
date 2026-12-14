@@ -34,9 +34,17 @@ interface Actor {
   role: AuthProject;
 }
 
+interface BatchResourceBody {
+  resource_type?: string;
+  resource_id?: string;
+  patient_id?: string;
+  consultation_id?: string | null;
+}
+
 interface RequestBody {
   project?: Project;
   auth_project?: AuthProject;
+  resources?: BatchResourceBody[];
   resource_type?: string;
   resource_id?: string;
   patient_id?: string;
@@ -873,9 +881,75 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   let input: ReturnType<typeof validateRequest> | null = null;
   try {
     const body = parseBody(event);
+    const path = event.rawPath.replace(/\/+$/, "");
+
+    if (path.endsWith("/v1/data-keys/unwrap-batch")) {
+      if (body.project !== "patient" && body.project !== "doctor") {
+        throw new HttpError(400, "Invalid batch data project.");
+      }
+      if (body.auth_project !== "patient" && body.auth_project !== "doctor") {
+        throw new HttpError(400, "Batch unwrap requires an authenticated Patient or Doctor session.");
+      }
+      if (!Array.isArray(body.resources) || body.resources.length < 1 || body.resources.length > 20) {
+        throw new HttpError(400, "Batch unwrap accepts between 1 and 20 resources.");
+      }
+      actor = await authenticate(body.auth_project, bearerToken(event));
+      if (actor.role !== body.auth_project) {
+        throw new HttpError(401, "The batch session does not match its declared project.");
+      }
+      const results: Array<Record<string, unknown>> = [];
+      const seen = new Set<string>();
+      for (let index = 0; index < body.resources.length; index++) {
+        const item = body.resources[index];
+        if (!item || typeof item !== "object") {
+          throw new HttpError(400, "Each batch resource must be a JSON object.");
+        }
+        input = validateRequest({
+          project: body.project,
+          auth_project: body.auth_project,
+          resource_type: item.resource_type,
+          resource_id: item.resource_id,
+          patient_id: item.patient_id,
+          consultation_id: item.consultation_id,
+          purpose: body.purpose,
+        });
+        const uniqueKey = [
+          input.project,
+          input.resourceType,
+          input.resourceId,
+          input.patientId,
+          input.consultationId || "",
+        ].join(":");
+        if (seen.has(uniqueKey)) continue;
+        seen.add(uniqueKey);
+        input.purpose = deriveAuditPurpose(input, actor, "decrypt");
+        const grantId = await authorize(input, actor, "decrypt");
+        const envelope = await readEnvelope(input);
+        const encoded = await unwrapDataKey(
+          Buffer.from(envelope.wrapped_dek_b64, "base64"),
+          input,
+          envelope.kms_key_id,
+        );
+        await writeAudit(input, actor, "data_key_unwrap", requestId + ":" + index, "success", grantId);
+        results.push({
+          resource_type: input.resourceType,
+          resource_id: input.resourceId,
+          envelope_id: envelope.id,
+          envelope_version: envelope.envelope_version,
+          algorithm: envelope.algorithm,
+          nonce_b64: envelope.nonce_b64,
+          ciphertext_b64: envelope.ciphertext_b64,
+          storage_path: envelope.storage_path,
+          ciphertext_sha256: envelope.ciphertext_sha256,
+          content_type: envelope.content_type,
+          plaintext_key_b64: encoded,
+        });
+      }
+      return json(200, { results, request_id: requestId }, origin);
+    }
+
     input = validateRequest(body);
     actor = await authenticate(input.authProject, bearerToken(event));
-    const path = event.rawPath.replace(/\/+$/, "");
     const operation = path.endsWith("/v1/data-keys/generate") || path.endsWith("/v1/envelopes/register")
       ? "encrypt"
       : path.endsWith("/v1/data-keys/unwrap")
