@@ -5478,62 +5478,59 @@ impl SupabaseClient {
                 ]),
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
-        let mut rows: Vec<Prescription> = Self::read_json(response).await?;
+        let rows: Vec<Prescription> = Self::read_json(response).await?;
         let (mut current_session, patient_id) = self.doctor_consultation_patient_id(&valid_session, consultation_id).await?;
-        let mut clear_rows = Vec::with_capacity(rows.len());
-
-        for mut row in rows.drain(..) {
-            if row.diagnosis.as_deref() == Some("[encrypted]") {
-                if self.key_broker_url.is_none() {
-                    return Err(SupabaseError::InvalidConfiguration(
-                        "Secure prescription access is not configured on this build.".into(),
-                    ));
-                }
-                let scope = json!({
-                    "project": "doctor",
-                    "auth_project": "doctor",
-                    "resource_type": "prescription",
-                    "resource_id": row.id,
-                    "patient_id": patient_id,
-                    "consultation_id": consultation_id.trim(),
-                    "purpose": "consultation",
-                });
-                let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+        let resources = rows.iter()
+            .filter(|row| row.diagnosis.as_deref() == Some("[encrypted]"))
+            .map(|row| json!({
+                "resource_type": "prescription",
+                "resource_id": row.id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            }))
+            .collect::<Vec<_>>();
+        let mut key_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
                     &current_session,
-                    "/v1/data-keys/unwrap",
-                    scope,
-                ).await {
-                    Ok(value) => value,
-                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
-                        // Do not fail the whole history page for a marker-only row
-                        // left behind when envelope registration did not complete.
-                        // This metadata-only prescription row has no committed envelope.
-                        // Do not expose it as an issued prescription.
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
-                if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            key_envelopes.append(&mut batch.results);
+        }
+
+        let mut clear_rows = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            if row.diagnosis.as_deref() == Some("[encrypted]") {
+                let envelope = key_envelopes.iter()
+                    .find(|item| item.resource_type == "prescription" && item.resource_id == row.id);
+                let Some(envelope) = envelope else {
                     return Err(SupabaseError::InvalidResponse);
-                }
-                let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
-                envelope.plaintext_key_b64.zeroize();
-                let encrypted = EncryptedEnvelope {
-                    version: envelope.envelope_version,
-                    algorithm: envelope.algorithm,
-                    nonce: envelope.nonce_b64,
-                    ciphertext: ciphertext_b64.to_string(),
                 };
-                let aad = resource_aad("doctor", "prescription", &row.id);
-                let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-                    .map_err(|_| SupabaseError::Api("The prescription could not be authenticated or decrypted.".into()))?;
-                let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+                if envelope.error.is_some() {
+                    // Do not fail the whole history page for a marker-only row
+                    // left behind when envelope registration did not complete.
+                    continue;
+                }
+                let plaintext = Self::decrypt_batch_resource(
+                    "doctor",
+                    "prescription",
+                    &row.id,
+                    envelope,
+                )?;
+                let clear: Value = serde_json::from_slice(&plaintext)
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
                 row.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
                 row.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
                 row.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
                 row.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
-                current_session = unwrapped_session;
             } else if row.diagnosis.is_none() && row.medicines.as_array().is_some_and(Vec::is_empty) &&
                 row.instructions.is_none() && row.follow_up_on.is_none() && row.status == "draft" {
                 // A metadata-only shell with no envelope is an interrupted save.
