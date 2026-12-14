@@ -6,6 +6,7 @@ import CoreLocation
 import Foundation
 import Security
 import Dispatch
+import UIKit
 
 private final class LocationRequestResult: @unchecked Sendable {
   let semaphore = DispatchSemaphore(value: 0)
@@ -62,6 +63,29 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
 
   override init() {
     super.init()
+  }
+
+  /// Open an HTTPS document in the system browser or document handler.
+  /// Decrypted data: URLs intentionally stay in the app WebView fallback.
+  @objc public func openDocument(_ documentUrl: String) -> Int32 {
+    let clean = documentUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      let url = URL(string: clean),
+      url.scheme?.lowercased() == "https",
+      let host = url.host,
+      !host.isEmpty
+    else {
+      return 0
+    }
+    let launch = {
+      UIApplication.shared.open(url, options: [:])
+    }
+    if Thread.isMainThread {
+      launch()
+    } else {
+      DispatchQueue.main.async(execute: launch)
+    }
+    return 1
   }
 
   private func locationManagerOnMainThread() -> CLLocationManager {
