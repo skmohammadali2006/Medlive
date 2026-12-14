@@ -4029,7 +4029,18 @@ fn App() -> Element {
                                         let body_display = if message_type == "text" { message_body.clone() } else { format!("Attachment: {message_body}") };
                                         let attachment_url = message.attachment_url.clone();
                                         rsx! {
-                                        ChatBubble { key: "{message_id}", body: body_display, own: message.sender_id == current_profile.id, attachment_url }
+                                        ChatBubble {
+                                            key: "{message_id}",
+                                            body: body_display,
+                                            own: message.sender_id == current_profile.id,
+                                            attachment_url,
+                                            on_attachment_open: move |url| {
+                                                if !medlive_location::open_document(&url) {
+                                                    let script = format!("window.open({}, '_blank', 'noopener')", serde_json::to_string(&url).unwrap_or_else(|_| "\"\"".to_string()));
+                                                    document::eval(&script);
+                                                }
+                                            }
+                                        }
                                         }
                                     })}
                                 }
