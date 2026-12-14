@@ -3,7 +3,6 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
-  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "npm:@aws-sdk/client-s3@3.850.0";
@@ -2194,33 +2193,7 @@ Deno.serve(async (req: Request) => {
           }
         }
       }
-      try {
-        const listed = await r2.client.send(new ListObjectsV2Command({
-          Bucket: r2.bucket,
-          Prefix: `patients/${patientId}/records/`,
-          MaxKeys: 50,
-        }));
-        for (const obj of listed.Contents ?? []) {
-          const objKey = obj.Key ?? "";
-          if (!objKey || vaultByPath.has(objKey)) continue;
-          const fileName = objKey.split("/").pop() ?? "Uploaded Health Record";
-          if (fileName === "encrypted.bin") continue;
-          const isPdf = fileName.toLowerCase().endsWith(".pdf");
-          const isPng = fileName.toLowerCase().endsWith(".png");
-          vaultByPath.set(objKey, {
-            id: objKey,
-            patient_id: patientId,
-            record_type: "health_vault",
-            title: fileName,
-            storage_path: objKey,
-            mime_type: isPdf ? "application/pdf" : isPng ? "image/png" : "image/jpeg",
-            recorded_on: obj.LastModified ? obj.LastModified.toISOString().slice(0, 10) : null,
-            created_at: obj.LastModified ? obj.LastModified.toISOString() : null,
-          });
-        }
-      } catch (err) {
-        console.error("R2 vault listing warning:", err);
-      }
+      // Patient records and the Doctor Health Vault mirror are the authoritative inventory.
 
       const healthVault = await Promise.all(
         Array.from(vaultByPath.values()).map(async (item) => {
