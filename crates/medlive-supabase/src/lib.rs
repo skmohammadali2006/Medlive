@@ -1082,7 +1082,6 @@ struct BrokerUnwrappedDataKey {
     algorithm: String,
     nonce_b64: String,
     ciphertext_b64: Option<String>,
-    storage_path: Option<String>,
     ciphertext_sha256: Option<String>,
     content_type: Option<String>,
 }
