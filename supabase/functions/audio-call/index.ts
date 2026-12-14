@@ -564,8 +564,10 @@ Deno.serve(async (req: Request) => {
             headers: {
               "Content-Type": "application/json",
               "apikey": serviceKey,
-              "Authorization": `Bearer ${serviceKey}`,
-              "x-medlive-internal-key": serviceKey,
+              // Delegate the caller's own authenticated session so the key
+              // broker can enforce the same Patient/Doctor authorization as
+              // any direct transcript-summary request.
+              "Authorization": `Bearer ${token}`,
             },
             body: JSON.stringify({
               action: "summarize",
