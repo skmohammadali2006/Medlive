@@ -259,7 +259,7 @@ fn doctor_ringtone_eval(start: bool) -> String {
     )
 }
 
-open_doctor_document_url(url: &str) {
+fn open_doctor_document_url(url: &str) {
     if medlive_location::open_document(url) {
         return;
     }
