@@ -19,7 +19,8 @@
     "migrate:doctor-prescription-pdfs": "node --experimental-strip-types src/migrate-doctor-prescription-pdfs.ts",
     "migrate:doctor-attachments": "node --experimental-strip-types src/migrate-doctor-attachments.ts",
     "migrate:doctor-clinical-data": "node --experimental-strip-types src/migrate-doctor-clinical-data.ts",
-    "preflight:staging": "node --experimental-strip-types src/preflight-staging.ts"
+    "preflight:staging": "node --experimental-strip-types src/preflight-staging.ts",
+    "test": "esbuild tests/validate-request.test.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/validate-request.test.js --packages=external && node --test dist/validate-request.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-kms": "^3.750.0",
