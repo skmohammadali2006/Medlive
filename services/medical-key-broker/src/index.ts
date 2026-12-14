@@ -359,7 +359,7 @@ async function authenticate(authProject: AuthProject, token: string): Promise<Ac
     authProject === "patient" ? env.PATIENT_SUPABASE_PUBLISHABLE_KEY :
     authProject === "doctor" ? env.DOCTOR_SUPABASE_PUBLISHABLE_KEY :
     env.ADMIN_SUPABASE_PUBLISHABLE_KEY;
-  const url = envString(base, authProject + "_SUPABASE_URL").replace(/\\/+$/, "");
+  const url = envString(base, authProject + "_SUPABASE_URL").replace(/\/+$/, "");
   const key = envString(apiKey, authProject + "_SUPABASE_PUBLISHABLE_KEY");
   const response = await fetch(url + "/auth/v1/user", {
     method: "GET",
