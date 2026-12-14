@@ -1462,7 +1462,9 @@ fn App() -> Element {
                             merged.sort_by_key(|segment| segment.seq);
                             transcript_segments.set(merged);
                         }
-                        transcript_summary.set(summ);
+                        if let Some(summary) = summ {
+                            transcript_summary.set(Some(summary));
+                        }
                     }
                     // New transcript segments are fetched incrementally. A five-second
                     // interval avoids restarting key unwrap work from sequence zero.
@@ -5827,6 +5829,7 @@ let input = PrescriptionInput {
                                     if let Err(err) = c.sign_out(&active_session).await {
                                         error.set(format!("Sign-out request failed: {err}"));
                                     }
+                                    let _ = medlive_location::clear_document_cache();
                                 }
                                 registered_push_user.set(None);
                                 registered_fcm_token.set(None);
