@@ -1130,6 +1130,8 @@ struct R2UrlEnvelope {
     #[serde(default)]
     file_encrypted: bool,
     #[serde(default)]
+    storage_path: Option<String>,
+    #[serde(default)]
     patient_id: Option<String>,
     #[serde(default)]
     consultation_id: Option<String>,
@@ -3564,25 +3566,21 @@ impl SupabaseClient {
                 "id": message_id,
             }),
         ).await?;
+        let expected_path = format!(
+            "consultations/{}/attachments/{}/encrypted.bin",
+            consultation_id,
+            message_id,
+        );
         if !download.file_encrypted
             || download.download_url.trim().is_empty()
             || download.consultation_id.as_deref() != Some(consultation_id)
+            || download.storage_path.as_deref() != Some(expected_path.as_str())
         {
-            return Err(SupabaseError::Api("The attachment is not registered for this consultation.".into()));
+            return Err(SupabaseError::Api("The attachment is not registered at the expected encrypted path for this consultation.".into()));
         }
         let patient_id = download.patient_id.as_deref()
             .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
-                    String::new()
-                } else {
-                    download_session.user.id.clone()
-                }
-            });
-        if patient_id.is_empty() {
-            return Err(SupabaseError::InvalidResponse);
-        }
+            .ok_or(SupabaseError::InvalidResponse)?;
 
         let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
             "doctor"
