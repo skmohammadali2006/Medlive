@@ -6481,50 +6481,80 @@ impl SupabaseClient {
         }
 
         let mut current_session = session.clone();
+        let patient_id_for = |request: &DoctorRequest| request.patient_id.trim().to_string();
+        let symptom_resources = requests.iter()
+            .filter(|request| request.symptoms_summary.as_deref() == Some("[encrypted]"))
+            .map(|request| json!({
+                "resource_type": "consultation_symptoms",
+                "resource_id": request.id,
+                "patient_id": patient_id_for(request),
+                "consultation_id": request.id,
+            }))
+            .collect::<Vec<_>>();
+        let mut symptom_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in symptom_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            symptom_envelopes.append(&mut batch.results);
+        }
+
+        let profile_resources = requests.iter()
+            .filter(|request| {
+                matches!(request.status.as_str(), "accepted" | "in_progress" | "completed")
+                    && !request.patient_id.trim().is_empty()
+            })
+            .map(|request| json!({
+                "resource_type": "patient_profile",
+                "resource_id": request.patient_id,
+                "patient_id": request.patient_id,
+                "consultation_id": request.id,
+            }))
+            .collect::<Vec<_>>();
+        let mut profile_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in profile_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "patient",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "patient_profile_management",
+                    }),
+                ).await?;
+            current_session = next_session;
+            profile_envelopes.append(&mut batch.results);
+        }
+
         for request in requests.iter_mut() {
             if request.symptoms_summary.as_deref() == Some("[encrypted]") {
-                let scope = json!({
-                    "project": "doctor",
-                    "auth_project": "doctor",
-                    "resource_type": "consultation_symptoms",
-                    "resource_id": request.id,
-                    "patient_id": request.patient_id,
-                    "consultation_id": request.id,
-                    "purpose": "consultation",
-                });
-                let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
-                    &current_session,
-                    "/v1/data-keys/unwrap",
-                    scope,
-                ).await {
-                    Ok(value) => value,
-                    Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
-                        request.symptoms_summary = None;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
-                if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
-                    return Err(SupabaseError::InvalidResponse);
+                let envelope = symptom_envelopes.iter()
+                    .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == request.id)
+                    .ok_or(SupabaseError::InvalidResponse)?;
+                if envelope.error.is_some() {
+                    request.symptoms_summary = None;
+                } else {
+                    let plaintext = Self::decrypt_batch_resource(
+                        "doctor",
+                        "consultation_symptoms",
+                        &request.id,
+                        envelope,
+                    )?;
+                    request.symptoms_summary = Some(
+                        decode_consultation_symptoms_json(plaintext.as_slice())?
+                    );
                 }
-                let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-                let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
-                envelope.plaintext_key_b64.zeroize();
-                let encrypted = EncryptedEnvelope {
-                    version: envelope.envelope_version,
-                    algorithm: envelope.algorithm,
-                    nonce: envelope.nonce_b64,
-                    ciphertext: ciphertext_b64.to_string(),
-                };
-                let aad = resource_aad("doctor", "consultation_symptoms", &request.id);
-                let plaintext = Zeroizing::new(
-                    decrypt_with_data_key(&data_key, &encrypted, &aad)
-                        .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?,
-                );
-                request.symptoms_summary = Some(
-                    decode_consultation_symptoms_json(plaintext.as_slice())?
-                );
-                current_session = unwrapped_session;
             }
 
             if !matches!(request.status.as_str(), "accepted" | "in_progress" | "completed")
@@ -6532,52 +6562,34 @@ impl SupabaseClient {
             {
                 continue;
             }
-
-            let scope = json!({
-                "project": "patient",
-                "auth_project": "doctor",
-                "resource_type": "patient_profile",
-                "resource_id": request.patient_id,
-                "patient_id": request.patient_id,
-                "consultation_id": request.id,
-                "purpose": "consultation",
-            });
-            let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
-                &current_session,
-                "/v1/data-keys/unwrap",
-                scope,
-            ).await {
-                Ok(value) => value,
-                // Existing legacy accounts may not have migrated their profile yet.
-                Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => continue,
-                Err(SupabaseError::InvalidConfiguration(_)) => return Ok(current_session),
-                Err(error) => return Err(error),
-            };
-            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+            let envelope = profile_envelopes.iter()
+                .find(|item| item.resource_type == "patient_profile"
+                    && item.resource_id == request.patient_id
+                    && item.error.is_none())
+                .or_else(|| profile_envelopes.iter().find(|item|
+                    item.resource_type == "patient_profile"
+                        && item.resource_id == request.patient_id
+                        && item.error.as_deref() == Some("not_found")));
+            let Some(envelope) = envelope else {
                 return Err(SupabaseError::InvalidResponse);
-            }
-            let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
-            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
-            envelope.plaintext_key_b64.zeroize();
-            let encrypted = EncryptedEnvelope {
-                version: envelope.envelope_version,
-                algorithm: envelope.algorithm,
-                nonce: envelope.nonce_b64,
-                ciphertext: ciphertext_b64.to_string(),
             };
-            let aad = resource_aad("patient", "patient_profile", &request.patient_id);
-            let plaintext = Zeroizing::new(
-                decrypt_with_data_key(&data_key, &encrypted, &aad)
-                    .map_err(|_| SupabaseError::Api("The Patient profile could not be authenticated or decrypted.".into()))?,
-            );
-            let profile: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+            if envelope.error.is_some() {
+                continue;
+            }
+            let plaintext = Self::decrypt_batch_resource(
+                "patient",
+                "patient_profile",
+                &request.patient_id,
+                envelope,
+            )?;
+            let profile: Value = serde_json::from_slice(&plaintext)
+                .map_err(|_| SupabaseError::InvalidResponse)?;
             if let Some(name) = profile.get("full_name").and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|name| !name.is_empty() && name.chars().count() <= 120)
             {
                 request.patient_display_name = Some(name.to_string());
             }
-            current_session = unwrapped_session;
         }
         Ok(current_session)
     }
