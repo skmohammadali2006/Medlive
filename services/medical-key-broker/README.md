@@ -157,13 +157,13 @@ order by e.resource_type;
 ```
 
 
-Each migration creates a restricted `NOLOGIN` role named `medlive_key_broker`. In a secure SQL session for each Supabase project, assign a long random password and enable login:
+Each migration creates a restricted `NOLOGIN` role named `medlive_key_broker`. Keep it `NOLOGIN` until the broker endpoint is deployed and its network path is ready. Then, in a secure SQL session for each Supabase project, assign a unique random password and enable login:
 
 ```sql
 alter role medlive_key_broker login password '<GENERATE_A_LONG_RANDOM_PASSWORD>';
 ```
 
-The broker connection must authenticate as `medlive_key_broker`, not `postgres` or `service_role`. This role can access envelope metadata and append-only audit tables and invoke the narrow authorisation functions. It must not be given `BYPASSRLS`, superuser, create-role, or general clinical-table privileges.
+After the broker endpoint and network path are deployed, enable login for the restricted role. The broker connects directly as `medlive_key_broker.<project-ref>`, not as `postgres` or `service_role`. Do not use `options=-c role=medlive_key_broker`; Supavisor transaction pooling does not provide a reliable session-role boundary. The role can access only envelope metadata, append-only audit tables, and the narrow authorisation functions. It must not receive `BYPASSRLS`, superuser, create-role, or general clinical-table privileges.
 
 Create one AWS Secrets Manager secret containing the three dedicated Postgres connection strings:
 
@@ -175,11 +175,11 @@ Create one AWS Secrets Manager secret containing the three dedicated Postgres co
 }
 ```
 
-Use the actual shared transaction-pooler host and port shown in each project's **Connect** dialog. For shared Supavisor pooler connections, the custom-role username is `medlive_key_broker.<project-ref>`. Copy the host and port from the dashboard, do not derive them from the Region. Do not commit the secret values.
+Use the actual shared transaction-pooler host and port shown in each project's **Connect** dialog, normally port `6543`. For shared Supavisor pooler connections, use `medlive_key_broker.<project-ref>` as the username. Do not append a session `SET ROLE` option. Copy the host and port from the dashboard. Do not commit secret values.
 
 ### Staging preflight
 
-The production-preparation migrations have already been applied directly to the existing Patient, Doctor and Admin production projects. No Supabase development branches were created. This repository's `preflight:staging` command is only for a separate staging Supabase environment if one is intentionally provisioned later. Do not point staging KMS keys or staging database credentials at production medical records. For the production rollout, create production KMS keys and production Secrets Manager values, then run an appropriately scoped production preflight against the existing production projects before enabling the broker login or migrating records.
+The production-preparation migrations have already been applied directly to the existing Patient, Doctor and Admin production projects. No Supabase development branches were created. This repository's `preflight:staging` command is only for a separate staging Supabase environment if one is intentionally provisioned later. Do not point staging KMS keys or staging database credentials at production medical records. For the production rollout, create production KMS keys and production Secrets Manager values, enable the restricted broker login only after the broker endpoint is ready, and then run an appropriately scoped production preflight against the existing production projects before migrating records.
 
 Use an AWS IAM Identity Center/SSO session or a short-lived role that has `kms:GenerateDataKey` and `kms:Decrypt` on the two staging keys plus `secretsmanager:GetSecretValue` on the staging database secret. Network access to the three staging Supabase poolers must also be available. The operator session needs these preflight permissions only on the named staging resources. The Lambda execution role is created separately by SAM and must not use the operator's credentials.
 
