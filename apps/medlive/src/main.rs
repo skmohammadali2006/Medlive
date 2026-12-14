@@ -4597,6 +4597,7 @@ fn App() -> Element {
                                 let message_type = message.message_type.clone();
                                 let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
+                                let consultation_for_attachment_open = chat_id_for_attachment.clone();
                                 rsx! {
                                 ChatBubble {
                                     key: "{msg_key}",
@@ -4609,7 +4610,7 @@ fn App() -> Element {
                                             let active_session = session();
                                             let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
                                             let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
-                                            let consultation_id = chat_id_for_attachment.clone();
+                                            let consultation_id = consultation_for_attachment_open.clone();
                                             let message_id = message_id.to_string();
                                             spawn(async move {
                                                 if let (Some(client), Some(active_session)) = (client, active_session) {
