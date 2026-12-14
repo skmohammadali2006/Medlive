@@ -126,6 +126,7 @@ jobs:
           pnpm --filter @medlive/admin-web typecheck
           pnpm --filter @medlive/medical-key-broker typecheck
           pnpm --filter @medlive/medical-key-broker build
+          pnpm --filter @medlive/medical-key-broker test
 
       - name: Run Admin API RBAC & security tests
         run: pnpm --filter @medlive/admin-api test
