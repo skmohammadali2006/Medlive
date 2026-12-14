@@ -375,14 +375,25 @@ fn open_patient_consultation_detail(
     });
 }
 
-fn open_patient_document_url(url: &str) {
+open_patient_document_url(url: &str) {
     if medlive_location::open_document(url) {
         return;
     }
-    // An Android native viewer must handle decrypted data: URIs. Falling back
-    // to WebView navigation is unreliable and can leave a blank page.
     if url.starts_with("data:") {
-        return;
+        // Android WebView cannot display decrypted data URIs reliably. Do not
+        // fall back to WebView navigation there. Browser builds can open the
+        // already-decrypted data URI in a new tab.
+        #[cfg(target_os = "android")]
+        {
+            return;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            if let Ok(url_literal) = serde_json::to_string(url) {
+                document::eval(&format!("window.open({url_literal}, '_blank', 'noopener,noreferrer');"));
+            }
+            return;
+        }
     }
     if let Ok(url_literal) = serde_json::to_string(url) {
         document::eval(&format!("window.location.assign({url_literal});"));
