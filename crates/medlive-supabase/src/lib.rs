@@ -857,8 +857,6 @@ struct ConsultationMessagesEnvelope {
 #[derive(Deserialize)]
 struct ConsultationMessageEnvelope {
     message: ConsultationMessage,
-    #[serde(default)]
-    patient_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -2232,7 +2230,7 @@ impl SupabaseClient {
                     note.objective.as_deref(),
                     note.assessment.as_deref(),
                     note.plan.as_deref(),
-                ].iter().any(|value| *value == Some("[encrypted]"));
+                ].contains(&Some("[encrypted]"));
                 if note_encrypted {
                     let scope = json!({
                         "project": "doctor",
@@ -2450,8 +2448,9 @@ impl SupabaseClient {
                 }
             }
 
-            if let Some(summary) = prior.transcript_summary.as_mut() {
-                if summary.summary_text == "[encrypted]" {
+            if let Some(summary) = prior.transcript_summary.as_mut()
+                && summary.summary_text == "[encrypted]"
+            {
                     let scope = json!({
                         "project": "doctor",
                         "auth_project": "doctor",
@@ -4262,8 +4261,9 @@ impl SupabaseClient {
         }
 
         let mut summary = envelope.summary;
-        if let Some(summary_row) = summary.as_mut() {
-            if summary_row.summary_text == "[encrypted]" {
+        if let Some(summary_row) = summary.as_mut()
+            && summary_row.summary_text == "[encrypted]"
+        {
                 if self.key_broker_url.is_none() || patient_id.is_empty() {
                     return Err(SupabaseError::InvalidConfiguration(
                         "Secure consultation summaries are not configured on this build.".into(),
@@ -5168,7 +5168,7 @@ impl SupabaseClient {
         let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
         envelope.plaintext_key_b64.zeroize();
         let encrypted = EncryptedEnvelope {
-            version: envelope.envelope_version as u8,
+            version: envelope.envelope_version,
             algorithm: envelope.algorithm,
             nonce: envelope.nonce_b64,
             ciphertext: BASE64.encode(ciphertext),
@@ -5534,8 +5534,9 @@ impl SupabaseClient {
         } else {
             self.download_r2_object(&result.download_url, 20 * 1024 * 1024 + 16).await?
         };
-        if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref() {
-            if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
+        if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref()
+            && !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes))
+        {
                 return Err(SupabaseError::Api("The encrypted prescription PDF failed its integrity check.".into()));
             }
         }
@@ -5609,6 +5610,7 @@ impl SupabaseClient {
         Ok((current_session, prescriptions))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn store_doctor_credential_file_envelope(
         &self,
         session: &AuthSession,
@@ -6058,8 +6060,9 @@ impl SupabaseClient {
                 }),
             ).await?;
 
-            if let Some(old_key) = previous_path.as_deref() {
-                if old_key != object_key {
+            if let Some(old_key) = previous_path.as_deref()
+                && old_key != object_key
+            {
                     // The new envelope and profile pointer are already committed.
                     // Failure to remove an orphaned previous object must not turn
                     // a successful signature replacement into a client-visible failure.
