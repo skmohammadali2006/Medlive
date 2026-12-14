@@ -259,7 +259,7 @@ recordsRoutes.post("/access-requests", async (c) => {
   if (!patientTypes.has(resourceType) && !doctorTypes.has(resourceType)) {
     return c.json({ error: "Unsupported clinical resource type." }, 400);
   }
-  if (doctorTypes.has(resourceType) && !["doctor_profile", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) &&
+  if (doctorTypes.has(resourceType) && !["doctor_profile", "doctor_signature", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) &&
       (!consultationId || !uuidPattern.test(consultationId))) {
     return c.json({ error: "A valid consultation_id is required for this clinical resource." }, 400);
   }
