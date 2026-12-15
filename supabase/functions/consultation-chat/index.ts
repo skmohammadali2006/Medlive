@@ -83,25 +83,35 @@ Deno.serve(async (req: Request) => {
 
   let consultationId = "";
   let messageBody = "";
+  let rollbackMessageId = "";
+  let rollbackEncryptedMessage = false;
   let input: Record<string, unknown> = {};
   if (req.method === "GET") {
     consultationId = new URL(req.url).searchParams.get("consultation_id") ?? "";
   } else {
     try { input = await req.json(); } catch { return reply(400, { error: "Invalid message request." }); }
     consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
-    const requireEncryptedWrites = Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true";
-    if (requireEncryptedWrites && input.encrypted !== true) {
-      return reply(426, { error: "This Medlive version requires encrypted consultation messages. Update the app." });
-    }
-    const encryptedMessage = input.encrypted === true;
-    messageBody = typeof input.body === "string" ? input.body.trim() : "";
-    if (encryptedMessage) {
-      if (messageBody !== "[encrypted]" || typeof input.resource_id !== "string" ||
-          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.resource_id)) {
-        return reply(400, { error: "A valid encrypted message resource is required." });
+    rollbackEncryptedMessage = input.action === "rollback_encrypted_message";
+    if (rollbackEncryptedMessage) {
+      rollbackMessageId = typeof input.message_id === "string" ? input.message_id.trim() : "";
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rollbackMessageId)) {
+        return reply(400, { error: "A valid message ID is required for secure message rollback." });
       }
-    } else if (!messageBody || [...messageBody].length > 4000) {
-      return reply(400, { error: "Messages must contain 1 to 4,000 characters." });
+    } else {
+      const requireEncryptedWrites = Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true";
+      if (requireEncryptedWrites && input.encrypted !== true) {
+        return reply(426, { error: "This Medlive version requires encrypted consultation messages. Update the app." });
+      }
+      const encryptedMessage = input.encrypted === true;
+      messageBody = typeof input.body === "string" ? input.body.trim() : "";
+      if (encryptedMessage) {
+        if (messageBody !== "[encrypted]" || typeof input.resource_id !== "string" ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.resource_id)) {
+          return reply(400, { error: "A valid encrypted message resource is required." });
+        }
+      } else if (!messageBody || [...messageBody].length > 4000) {
+        return reply(400, { error: "Messages must contain 1 to 4,000 characters." });
+      }
     }
   }
   if (!/^[0-9a-f-]{36}$/i.test(consultationId)) return reply(400, { error: "A valid consultation ID is required." });
@@ -120,6 +130,26 @@ Deno.serve(async (req: Request) => {
   const isPatient = participant.role === "patient" && consultation.patient_id === participant.id;
   const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
   if (!isPatient && !isDoctor) return reply(403, { error: "You are not a participant in this consultation." });
+  if (rollbackEncryptedMessage) {
+    const rollbackUrl = new URL(`${doctorUrl}/rest/v1/consultation_messages`);
+    rollbackUrl.searchParams.set("id", `eq.${rollbackMessageId}`);
+    rollbackUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+    rollbackUrl.searchParams.set("sender_id", `eq.${participant.id}`);
+    rollbackUrl.searchParams.set("body", "eq.[encrypted]");
+    rollbackUrl.searchParams.set("storage_path", "is.null");
+    rollbackUrl.searchParams.set("message_type", "eq.text");
+    const rollbackResponse = await fetch(rollbackUrl, {
+      method: "DELETE",
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        Prefer: "return=minimal",
+      },
+    });
+    if (!rollbackResponse.ok) return reply(502, { error: "The incomplete secure message could not be removed." });
+    return reply(200, { rolled_back: true });
+  }
+
   const canReadHistory = req.method === "GET" && (
     consultation.status === "completed" ||
     consultation.status === "in_progress" ||

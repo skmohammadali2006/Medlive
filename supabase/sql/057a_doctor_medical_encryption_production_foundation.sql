@@ -302,7 +302,7 @@ alter table public.medical_encryption_envelopes enable row level security;
 revoke all on public.medical_encryption_envelopes from public, anon, authenticated, service_role;
 
 grant select (
-  resource_type, resource_id, patient_id, consultation_id,
+  id, doctor_id, resource_type, resource_id, patient_id, consultation_id,
   algorithm, envelope_version, storage_path, ciphertext_sha256,
   content_type, is_current
 ) on public.medical_encryption_envelopes to service_role;

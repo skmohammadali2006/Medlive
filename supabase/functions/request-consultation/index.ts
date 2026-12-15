@@ -459,10 +459,21 @@ Deno.serve(async (req: Request) => {
       return reply(409, { error: "This consultation is not ready for doctor matching." });
     }
     const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
-    if (offer?.assigned_doctor_id) {
-      const assignedId = String(offer.assigned_doctor_id);
-      await notifyDoctorIncomingOffer(doctorUrl, serviceRoleKey, requestId, assignedId, offer);
+    if (!offer?.assigned_doctor_id) {
+      // No eligible Doctor remains. Expire the request through the shared terminal
+      // transition so the paid consultation is refunded exactly once.
+      await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
+      const expired = (await readConsultation(doctorUrl, serviceRoleKey, requestId)) ?? current;
+      const walletBalancePaise = await readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id));
+      return reply(200, {
+        request: expired,
+        matched_doctor: null,
+        dispatch_started: false,
+        wallet_balance_paise: walletBalancePaise,
+      });
     }
+    const assignedId = String(offer.assigned_doctor_id);
+    await notifyDoctorIncomingOffer(doctorUrl, serviceRoleKey, requestId, assignedId, offer);
     const updated = (await readConsultation(doctorUrl, serviceRoleKey, requestId)) ?? current;
     const matchedDoctor = updated.doctor_id
       ? await readDoctorSummary(

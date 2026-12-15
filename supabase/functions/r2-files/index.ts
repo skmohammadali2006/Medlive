@@ -1467,7 +1467,9 @@ Deno.serve(async (req: Request) => {
         if (encrypted && !/^[0-9a-f-]{36}$/i.test(resourceId)) {
           return response(400, { error: "A valid medical record ID is required for encrypted upload." });
         }
-        key = `patients/${participant.id}/records/${encrypted ? resourceId : crypto.randomUUID()}/${fileName}`;
+        key = encrypted
+          ? `patients/${participant.id}/records/${resourceId}/encrypted.bin`
+          : `patients/${participant.id}/records/${crypto.randomUUID()}/${fileName}`;
       } else if (kind === "doctor_credential") {
         if (participant.role !== "doctor") return response(403, { error: "Doctor account required." });
         const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
@@ -1597,8 +1599,9 @@ Deno.serve(async (req: Request) => {
         return response(403, { error: "You are not allowed to complete this upload." });
       }
       if (!key.startsWith(expectedPrefix)) return response(403, { error: "Object key does not belong to this account or consultation." });
-      const maxBytes = kind === "doctor_signature" ? 2 * 1024 * 1024
+      const baseMaxBytes = kind === "doctor_signature" ? 2 * 1024 * 1024
         : kind === "consultation_attachment" ? CHAT_LIMIT : MIME_LIMITS[mime];
+      const maxBytes = baseMaxBytes + ((encrypted || credentialEncrypted || signatureEncrypted) ? 16 : 0);
       if (credentialEncrypted && kind === "doctor_credential") {
         const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
         if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
@@ -1635,7 +1638,7 @@ Deno.serve(async (req: Request) => {
       if (encrypted && kind === "patient_record") {
         const resourceId = typeof input.resource_id === "string" ? input.resource_id.trim() : "";
         if (!/^[0-9a-f-]{36}$/i.test(resourceId) ||
-            key !== `patients/${participant.id}/records/${resourceId}/${safeName(key.split("/").pop() ?? "document")}`) {
+            key !== `patients/${participant.id}/records/${resourceId}/encrypted.bin`) {
           return response(403, { error: "The encrypted object key does not match the requested medical record." });
         }
       } else if (encrypted && kind === "consultation_attachment") {
@@ -1650,7 +1653,7 @@ Deno.serve(async (req: Request) => {
         r2,
         key,
         mime,
-        maxBytes + ((encrypted || credentialEncrypted || signatureEncrypted) ? 16 : 0),
+        maxBytes,
         encrypted || credentialEncrypted || signatureEncrypted,
       );
 
@@ -2534,8 +2537,21 @@ Deno.serve(async (req: Request) => {
           limit: "1",
         });
         const prescription = rxRows?.[0];
-        key = prescription?.status === "signed" ? prescription.pdf_storage_path ?? "" : "";
-        fileEncrypted = prescription?.pdf_encrypted === true;
+        if (!prescription?.consultation_id || prescription.patient_id !== patientId || prescription.status !== "signed") {
+          return response(404, { error: "Signed prescription PDF not found for this patient." });
+        }
+        const parentRows = await doctorRows("consultation_requests", {
+          id: `eq.${prescription.consultation_id}`,
+          patient_id: `eq.${patientId}`,
+          status: "eq.completed",
+          select: "id",
+          limit: "1",
+        });
+        if (!parentRows?.[0]) {
+          return response(403, { error: "Prescription is not part of a completed consultation for this patient." });
+        }
+        key = prescription.pdf_storage_path ?? "";
+        fileEncrypted = prescription.pdf_encrypted === true;
         if (fileEncrypted && !/^prescriptions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.pdf$/i.test(key)) {
           return response(409, { error: "The encrypted prescription PDF path does not match its resource." });
         }

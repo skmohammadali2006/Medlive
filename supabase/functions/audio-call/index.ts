@@ -577,7 +577,7 @@ Deno.serve(async (req: Request) => {
               action: "summarize",
               consultation_id: String(call.consultation_id),
             }),
-            signal: AbortSignal.timeout(12_000),
+            signal: AbortSignal.timeout(45_000),
           }).catch((error) => {
             console.warn("Post-call transcript summarization was deferred or failed.", {
               consultationId: String(call.consultation_id),

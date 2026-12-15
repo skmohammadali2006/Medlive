@@ -103,7 +103,7 @@ Resources:
       FunctionName: !Sub "medlive-medical-key-broker-${Environment}"
       ReservedConcurrentExecutions: 10
       CodeUri: .
-      Handler: dist/index.handler
+      Handler: index.handler
       Environment:
         Variables:
           MEDLIVE_DATABASE_SECRET_ARN: !Ref DatabaseSecretArn

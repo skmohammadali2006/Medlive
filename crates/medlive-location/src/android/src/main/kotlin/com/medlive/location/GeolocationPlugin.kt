@@ -510,6 +510,7 @@ class GeolocationPlugin(private val activity: Activity) {
     // data: URLs, so persist only the already-authenticated plaintext into the
     // app cache and share it through a non-exported FileProvider.
     var mimeType = "application/octet-stream"
+    var cachedDocumentFile: java.io.File? = null
     val uri: android.net.Uri = try {
       val parsed = android.net.Uri.parse(url)
       when (parsed.scheme?.lowercase()) {
@@ -568,6 +569,7 @@ class GeolocationPlugin(private val activity: Activity) {
           }
           val file = java.io.File(directory, "${java.util.UUID.randomUUID()}.$extension")
           file.writeBytes(bytes)
+          cachedDocumentFile = file
           androidx.core.content.FileProvider.getUriForFile(
             activity,
             "${activity.packageName}.medlive.fileprovider",
@@ -577,6 +579,7 @@ class GeolocationPlugin(private val activity: Activity) {
         else -> return 0
       }
     } catch (_: Exception) {
+      cachedDocumentFile?.delete()
       return 0
     }
 
@@ -599,7 +602,9 @@ class GeolocationPlugin(private val activity: Activity) {
     }
 
     if (Looper.myLooper() == Looper.getMainLooper()) {
-      return if (launchDocumentIntent()) 1 else 0
+      val launched = launchDocumentIntent()
+      if (!launched) cachedDocumentFile?.delete()
+      return if (launched) 1 else 0
     }
 
     val launched = AtomicBoolean(false)
@@ -607,7 +612,9 @@ class GeolocationPlugin(private val activity: Activity) {
     return try {
       activity.runOnUiThread {
         try {
-          launched.set(launchDocumentIntent())
+          val success = launchDocumentIntent()
+          launched.set(success)
+          if (!success) cachedDocumentFile?.delete()
         } catch (_: Exception) {
           launched.set(false)
         } finally {
@@ -619,6 +626,7 @@ class GeolocationPlugin(private val activity: Activity) {
       Thread.currentThread().interrupt()
       0
     } catch (_: Exception) {
+      cachedDocumentFile?.delete()
       0
     }
   }

@@ -272,11 +272,24 @@ function verifyPlaintext(row: EnvelopeRow, plaintext: Buffer): void {
   }
 }
 
+const kmsClients = new Map<string, KMSClient>();
+
+function kmsForKeyArn(arn: string): KMSClient {
+  const keyRegion = arn.split(":")[3] ?? "";
+  if (!keyRegion) throw new Error("KMS key ARN must contain a region.");
+  let client = kmsClients.get(keyRegion);
+  if (!client) {
+    client = new KMSClient({ region: keyRegion });
+    kmsClients.set(keyRegion, client);
+  }
+  return client;
+}
+
 async function verifyEnvelope(
   row: EnvelopeRow,
   project: DataProject,
   acceptedKeyArns: readonly string[],
-  kms: KMSClient,
+  kmsForKeyArn: (arn: string) => KMSClient,
   s3: S3Client | null,
   bucket: string | null,
 ): Promise<VerifiedPayload> {
@@ -307,7 +320,7 @@ async function verifyEnvelope(
 
     let kmsPlaintext: Uint8Array | undefined;
     try {
-      const result = await kms.send(new DecryptCommand({
+      const result = await kmsForKeyArn(row.kms_key_id).send(new DecryptCommand({
         KeyId: row.kms_key_id,
         CiphertextBlob: wrapped,
         EncryptionContext: encryptionContext(project, row),
@@ -356,7 +369,10 @@ async function main(): Promise<void> {
     throw new Error("MEDLIVE_DATA_PROJECT must be patient or doctor.");
   }
   const project: DataProject = projectValue;
-  const region = requiredEnv("AWS_REGION");
+  const lambdaRegion = requiredEnv("AWS_REGION");
+  if (!/^[a-z]{2}(?:-[a-z0-9]+)+-\d+$/.test(lambdaRegion)) {
+    throw new Error("AWS_REGION is invalid.");
+  }
   const expectedKeyArn = requiredEnv("EXPECTED_KMS_KEY_ARN");
   const previousKeyEnv = process.env[project.toUpperCase() + "_KMS_KEY_ARN_PREVIOUS"] ?? "";
   const acceptedKeyArns = Array.from(new Set([
@@ -366,12 +382,15 @@ async function main(): Promise<void> {
   for (const arn of acceptedKeyArns) {
     const parts = arn.split(":");
     if (
-      parts.length !== 6 || parts[0] !== "arn" || parts[2] !== "kms" ||
-      parts[3] !== region || !/^\d{12}$/.test(parts[4] ?? "") ||
+      parts.length !== 6 || parts[0] !== "arn" ||
+      !["aws", "aws-us-gov", "aws-cn"].includes(parts[1] ?? "") ||
+      parts[2] !== "kms" || !/^[a-z]{2}(?:-[a-z0-9]+)+-\d+$/.test(parts[3] ?? "") ||
+      !/^\d{12}$/.test(parts[4] ?? "") ||
       !/^key\/[A-Za-z0-9-]+$/.test(parts[5] ?? "")
     ) {
-      throw new Error(project.toUpperCase() + "_KMS_KEY_ARN_PREVIOUS contains an invalid or cross-region KMS key ARN.");
+      throw new Error(project.toUpperCase() + "_KMS_KEY_ARN_PREVIOUS contains an invalid regional KMS key ARN.");
     }
+    kmsForKeyArn(arn);
   }
   const databaseUrl = requiredEnv("DATABASE_URL");
   const pageSize = Number(process.env.VERIFIER_BATCH_SIZE ?? "250");
@@ -386,7 +405,6 @@ async function main(): Promise<void> {
     ssl: { rejectUnauthorized: true },
     application_name: "medlive-medical-encryption-verifier",
   });
-  const kms = new KMSClient({ region });
 
   const endpoint = process.env.MEDLIVE_R2_ENDPOINT?.trim() || "";
   const accessKeyId = process.env.MEDLIVE_R2_ACCESS_KEY_ID?.trim() || "";
@@ -435,7 +453,7 @@ async function main(): Promise<void> {
 
       for (const row of batch.rows) {
         total += 1;
-        const result = await verifyEnvelope(row, project, acceptedKeyArns, kms, s3, bucket);
+        const result = await verifyEnvelope(row, project, acceptedKeyArns, kmsForKeyArn, s3, bucket);
         const status = result.failureCode ? "failed" : "verified";
         await pool.query(
           `insert into public.medical_encryption_verification_results
@@ -460,7 +478,7 @@ async function main(): Promise<void> {
     }
   } finally {
     await pool.end();
-    kms.destroy();
+    for (const client of kmsClients.values()) client.destroy();
     s3?.destroy();
   }
 

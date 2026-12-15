@@ -7227,6 +7227,7 @@ fn App() -> Element {
                                         match client.delete_patient_account(&active_session).await {
                                             Ok(()) => {
                                                 document::eval("window.medliveAudio?.hangup();");
+                                                let _ = medlive_location::clear_document_cache();
                                                 session.set(None);
                                                 profile.set(None);
                                                 password.set(String::new());

@@ -943,7 +943,8 @@ Deno.serve(async (req: Request) => {
     return reply(200, { configured: true, skipped: true, segment: null });
   }
 
-  let quotaAllowed = true;
+  const quotaReservationId = crypto.randomUUID();
+  let quotaAllowed = false;
   try {
     const quotaRes = await fetch(`${doctorUrl}/rest/v1/rpc/consume_consultation_transcript_quota`, {
       method: "POST",
@@ -952,10 +953,11 @@ Deno.serve(async (req: Request) => {
         p_consultation_id: consultationId,
         p_user_id: participant.id,
         p_action: "transcribe-chunk",
+        p_reservation_id: quotaReservationId,
       }),
     });
     if (!quotaRes.ok) {
-      console.error("Transcript quota check failed", quotaRes.status);
+      console.error("Transcript quota reservation failed", quotaRes.status);
       return reply(503, { error: "Live transcription quota could not be verified. Try again shortly." });
     }
     quotaAllowed = (await quotaRes.json()) === true;
@@ -965,6 +967,21 @@ Deno.serve(async (req: Request) => {
   if (!quotaAllowed) {
     return reply(429, { error: "Live transcription limit reached for this call. Try again shortly." });
   }
+
+  const releaseQuota = async (): Promise<void> => {
+    try {
+      const releaseRes = await fetch(`${doctorUrl}/rest/v1/rpc/release_consultation_transcript_quota`, {
+        method: "POST",
+        headers: adminHeaders(serviceRoleKey),
+        body: JSON.stringify({ p_reservation_id: quotaReservationId }),
+      });
+      if (!releaseRes.ok) {
+        console.error("Transcript quota reservation release failed", releaseRes.status);
+      }
+    } catch (error) {
+      console.error("Transcript quota reservation release failed", error instanceof Error ? error.name : "UnknownError");
+    }
+  };
 
   const languageMode =
     input.language_mode === "en" || input.language_mode === "bn" || input.language_mode === "hi"
@@ -990,8 +1007,16 @@ Deno.serve(async (req: Request) => {
   }
 
   const mimeType = sanitizeAudioMime(input.mime_type);
-  const tx = await transcribeWithGemini(audioBase64, mimeType, languageMode, participant.role);
+  let tx: Awaited<ReturnType<typeof transcribeWithGemini>>;
+  try {
+    tx = await transcribeWithGemini(audioBase64, mimeType, languageMode, participant.role);
+  } catch (error) {
+    await releaseQuota();
+    console.error("Live transcription provider failed", error instanceof Error ? error.name : "UnknownError");
+    return reply(503, { error: "Live transcription is temporarily unavailable." });
+  }
   if (!tx.spokenText) {
+    await releaseQuota();
     return reply(200, {
       configured: tx.configured,
       skipped: true,
@@ -1021,14 +1046,26 @@ Deno.serve(async (req: Request) => {
       english_translation: null,
       started_at_ms: startedAtMs,
     }),
+  }).catch((error) => {
+    console.error("Transcript metadata insert request failed", error instanceof Error ? error.name : "UnknownError");
+    return null;
   });
-  if (!insertRes.ok) {
-    console.error("Failed to save transcript metadata", insertRes.status);
+  if (!insertRes?.ok) {
+    await fetch(doctorUrl + "/rest/v1/consultation_transcript_segments?id=eq." + encodeURIComponent(segmentId), {
+      method: "DELETE",
+      headers: adminHeaders(serviceRoleKey),
+    }).catch(() => null);
+    await releaseQuota();
+    console.error("Failed to save transcript metadata", insertRes?.status ?? "NetworkError");
     return reply(502, { error: "Could not save live transcript." });
   }
-  const inserted = await insertRes.json();
+  const inserted = await insertRes.json().catch(() => null);
   const segment = Array.isArray(inserted) ? inserted[0] : inserted;
   if (!segment?.id || String(segment.id) !== segmentId) {
+    await fetch(doctorUrl + "/rest/v1/consultation_transcript_segments?id=eq." + encodeURIComponent(segmentId), {
+      method: "DELETE", headers: adminHeaders(serviceRoleKey),
+    }).catch(() => null);
+    await releaseQuota();
     return reply(502, { error: "Transcript metadata could not be confirmed." });
   }
 
@@ -1051,6 +1088,7 @@ Deno.serve(async (req: Request) => {
       method: "DELETE",
       headers: adminHeaders(serviceRoleKey),
     }).catch(() => null);
+    await releaseQuota();
     console.error("Transcript envelope registration failed", error instanceof Error ? error.name : "UnknownError");
     return reply(503, { error: "Secure transcript storage is temporarily unavailable." });
   }

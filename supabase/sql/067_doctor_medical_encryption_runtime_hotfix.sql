@@ -5,7 +5,7 @@
 -- and removes profile/signature wrapped DEKs when a Doctor profile is deleted.
 
 grant select (
-  resource_type, resource_id, patient_id, consultation_id,
+  id, doctor_id, resource_type, resource_id, patient_id, consultation_id,
   algorithm, envelope_version, storage_path, ciphertext_sha256,
   content_type, is_current
 ) on public.medical_encryption_envelopes to service_role;

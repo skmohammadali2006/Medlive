@@ -2379,7 +2379,7 @@ fn App() -> Element {
                         }
                         button { class: "ml-section-link", onclick: move |_| {
                             let c = client.read().as_ref().cloned(); let s = session();
-                            spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
+                            spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } let _ = medlive_location::clear_document_cache(); session.set(None); });
                         }, "Sign out" }
                     }
                 main { class: "ml-care-main",
@@ -6297,6 +6297,7 @@ let input = PrescriptionInput {
                                             Ok(()) => {
                                                 document::eval("window.medliveAudio?.hangup();");
                                                 document::eval(&doctor_ringtone_eval(false));
+                                                let _ = medlive_location::clear_document_cache();
                                                 session.set(None);
                                                 profile.set(None);
                                                 requests.set(Vec::new());

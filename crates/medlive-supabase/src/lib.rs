@@ -3711,12 +3711,14 @@ impl SupabaseClient {
             return Err(SupabaseError::InvalidResponse);
         }
 
+        let mut cleanup_session = valid_session.clone();
+        let send_result: Result<(AuthSession, ConsultationMessage), SupabaseError> = async {
         let scope = json!({
             "project": "doctor",
             "auth_project": auth_project,
             "resource_type": "consultation_message",
-            "resource_id": resource_id,
-            "patient_id": patient_id,
+            "resource_id": resource_id.clone(),
+            "patient_id": patient_id.clone(),
             "consultation_id": consultation_id.trim(),
             "purpose": "consultation",
         });
@@ -3725,6 +3727,7 @@ impl SupabaseClient {
             "/v1/data-keys/generate",
             scope.clone(),
         ).await?;
+        cleanup_session = generated_session.clone();
         if key_material.algorithm != "AES-256-GCM" {
             return Err(SupabaseError::InvalidResponse);
         }
@@ -3755,6 +3758,27 @@ impl SupabaseClient {
         let mut message = created.message;
         message.body = Some(body.to_string());
         Ok((registered_session, message))
+        }.await;
+
+        if send_result.is_err() {
+            if let Ok(rollback_url) = Self::doctor_function_url(
+                doctor_project_url,
+                doctor_publishable_key,
+                "consultation-chat",
+            ) {
+                let _ = self.http.post(rollback_url)
+                    .header("apikey", doctor_publishable_key.trim())
+                    .bearer_auth(&cleanup_session.access_token)
+                    .json(&json!({
+                        "action": "rollback_encrypted_message",
+                        "consultation_id": consultation_id.trim(),
+                        "message_id": resource_id,
+                    }))
+                    .send()
+                    .await;
+            }
+        }
+        send_result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4374,12 +4398,13 @@ impl SupabaseClient {
         let mut segments = Vec::with_capacity(envelope.segments.len());
         for mut segment in envelope.segments {
             if segment.transcript_text == "[encrypted]" {
-                let key_envelope = batch_envelopes.iter()
+                let Some(key_envelope) = batch_envelopes.iter()
                     .find(|item| item.resource_type == "transcript_segment" && item.resource_id == segment.id)
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                if key_envelope.error.as_deref() == Some("not_found") {
+                    .filter(|item| item.error.is_none()) else {
+                    // A single unavailable envelope must not hide every other
+                    // readable transcript segment in this consultation.
                     continue;
-                }
+                };
                 if key_envelope.envelope_version != Some(1)
                     || key_envelope.algorithm.as_deref() != Some("AES-256-GCM")
                 {
@@ -4432,36 +4457,40 @@ impl SupabaseClient {
         }
 
         let mut summary = if after_seq.is_some() { None } else { envelope.summary };
-        if let Some(summary_row) = summary.as_mut()
-            && summary_row.summary_text == "[encrypted]"
-        {
+        let summary_needs_unwrap = summary.as_ref()
+            .is_some_and(|row| row.summary_text == "[encrypted]");
+        if summary_needs_unwrap {
             let key_envelope = batch_envelopes.iter()
                 .find(|item| item.resource_type == "transcript_summary"
-                    && item.resource_id == consultation_id.trim())
-                .ok_or(SupabaseError::InvalidResponse)?;
-            if key_envelope.error.as_deref() == Some("not_found") {
-                summary = None;
+                    && item.resource_id == consultation_id.trim()
+                    && item.error.is_none());
+            if let Some(key_envelope) = key_envelope {
+                if let Some(summary_row) = summary.as_mut() {
+                    let plaintext = Self::decrypt_batch_resource(
+                        "doctor",
+                        "transcript_summary",
+                        consultation_id.trim(),
+                        key_envelope,
+                    )?;
+                    let clear: Value = serde_json::from_slice(&plaintext)
+                        .map_err(|_| SupabaseError::InvalidResponse)?;
+                    summary_row.chief_complaint = clear.get("chief_complaint")
+                        .and_then(Value::as_str).map(str::to_string);
+                    summary_row.summary_text = clear.get("summary_text")
+                        .and_then(Value::as_str).unwrap_or_default().to_string();
+                    summary_row.key_points = clear.get("key_points").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    summary_row.languages_used = clear.get("languages_used").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    summary_row.segment_count = clear.get("segment_count").and_then(Value::as_i64)
+                        .unwrap_or(summary_row.segment_count);
+                }
             } else {
-                let plaintext = Self::decrypt_batch_resource(
-                    "doctor",
-                    "transcript_summary",
-                    consultation_id.trim(),
-                    key_envelope,
-                )?;
-                let clear: Value = serde_json::from_slice(&plaintext)
-                    .map_err(|_| SupabaseError::InvalidResponse)?;
-                summary_row.chief_complaint = clear.get("chief_complaint")
-                    .and_then(Value::as_str).map(str::to_string);
-                summary_row.summary_text = clear.get("summary_text")
-                    .and_then(Value::as_str).unwrap_or_default().to_string();
-                summary_row.key_points = clear.get("key_points").and_then(Value::as_array)
-                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                summary_row.languages_used = clear.get("languages_used").and_then(Value::as_array)
-                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                summary_row.segment_count = clear.get("segment_count").and_then(Value::as_i64)
-                    .unwrap_or(summary_row.segment_count);
+                // Transcript segments remain useful even when only the summary
+                // envelope is temporarily unavailable.
+                summary = None;
             }
         }
 
@@ -5673,13 +5702,15 @@ impl SupabaseClient {
         } else {
             self.download_r2_object(&result.download_url, 20 * 1024 * 1024 + 16).await?
         };
-        if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref()
-            && !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes))
-        {
-                return Err(SupabaseError::Api("The encrypted prescription PDF failed its integrity check.".into()));
+        let expected_digest = envelope.ciphertext_sha256.as_deref()
+            .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .ok_or(SupabaseError::InvalidResponse)?;
+        if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
+            return Err(SupabaseError::Api("The encrypted prescription PDF failed its SHA-256 integrity check.".into()));
         }
-        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
-        envelope.plaintext_key_b64.zeroize();
+        let mut encoded_data_key = envelope.plaintext_key_b64;
+        let data_key = Self::decode_data_key(&encoded_data_key)?;
+        encoded_data_key.zeroize();
         let encrypted = EncryptedEnvelope {
             version: envelope.envelope_version,
             algorithm: envelope.algorithm,
@@ -5687,8 +5718,13 @@ impl SupabaseClient {
             ciphertext: BASE64.encode(&encrypted_bytes),
         };
         let aad = resource_aad("doctor", "prescription_pdf", prescription_id.trim());
-        let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
-            .map_err(|_| SupabaseError::Api("The prescription PDF could not be authenticated or decrypted.".into()))?;
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("The prescription PDF could not be authenticated or decrypted.".into()))?,
+        );
+        if !file_signature_matches("application/pdf", &plaintext[..]) {
+            return Err(SupabaseError::Api("The decrypted prescription does not contain a valid PDF file signature.".into()));
+        }
         let data_url = format!("data:application/pdf;base64,{}", BASE64.encode(&plaintext[..]));
         Ok((unwrapped_session, data_url))
     }
@@ -5928,19 +5964,6 @@ impl SupabaseClient {
                 .ok_or(SupabaseError::InvalidResponse)?.to_string();
         }
 
-        // Legacy plaintext credential metadata is migrated on the authenticated
-        // Doctor device. This one-time write path remains separate from reads.
-        for credential in rows.iter_mut().filter(|item| !item.metadata_encrypted) {
-            if !credential.title.trim().is_empty() || !credential.credential_type.trim().is_empty() {
-                current_session = self.store_doctor_credential_metadata(
-                    &current_session,
-                    &credential.id,
-                    &credential.credential_type,
-                    &credential.title,
-                ).await?;
-                credential.metadata_encrypted = true;
-            }
-        }
         Ok((current_session, rows))
     }
 
@@ -6444,24 +6467,8 @@ impl SupabaseClient {
             return Ok((unwrapped_session, Some(profile)));
         }
 
-        // Migrate legacy private Doctor fields locally once the broker is configured.
-        if self.key_broker_url.is_some() {
-            let input = DoctorProfileInput {
-                full_name: profile.full_name.clone(),
-                phone: profile.phone.clone(),
-                bio: profile.bio.clone(),
-                years_experience: profile.years_experience,
-                registration_number: profile.registration_number.clone().unwrap_or_default(),
-                registration_council: profile.registration_council.clone().unwrap_or_default(),
-            };
-            let migrated_session = self.upsert_doctor_private_profile(&valid_session, &input).await?;
-            profile.phone = input.phone;
-            profile.registration_number = if input.registration_number.is_empty() { None } else { Some(input.registration_number) };
-            profile.registration_council = if input.registration_council.is_empty() { None } else { Some(input.registration_council) };
-            profile.profile_encrypted = true;
-            return Ok((migrated_session, Some(profile)));
-        }
-
+        // Profile reads are intentionally side-effect-free. Legacy values are
+        // migrated only by explicit profile mutation flows.
         Ok((valid_session, Some(profile)))
     }
 
@@ -6584,11 +6591,8 @@ impl SupabaseClient {
         for request in requests.iter_mut() {
             if request.symptoms_summary.as_deref() == Some("[encrypted]") {
                 let envelope = symptom_envelopes.iter()
-                    .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == request.id)
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                if envelope.error.is_some() {
-                    request.symptoms_summary = None;
-                } else {
+                    .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == request.id);
+                if let Some(envelope) = envelope.filter(|item| item.error.is_none()) {
                     let plaintext = Self::decrypt_batch_resource(
                         "doctor",
                         "consultation_symptoms",
@@ -6598,6 +6602,8 @@ impl SupabaseClient {
                     request.symptoms_summary = Some(
                         decode_consultation_symptoms_json(plaintext.as_slice())?
                     );
+                } else {
+                    request.symptoms_summary = None;
                 }
             }
 
@@ -6608,18 +6614,12 @@ impl SupabaseClient {
             }
             let envelope = profile_envelopes.iter()
                 .find(|item| item.resource_type == "patient_profile"
-                    && item.resource_id == request.patient_id
-                    && item.error.is_none())
-                .or_else(|| profile_envelopes.iter().find(|item|
-                    item.resource_type == "patient_profile"
-                        && item.resource_id == request.patient_id
-                        && item.error.as_deref() == Some("not_found")));
-            let Some(envelope) = envelope else {
-                return Err(SupabaseError::InvalidResponse);
-            };
-            if envelope.error.is_some() {
+                    && item.resource_id == request.patient_id);
+            let Some(envelope) = envelope.filter(|item| item.error.is_none()) else {
+                // Keep the request list visible when one Patient profile cannot
+                // be unwrapped. Other requests continue to hydrate normally.
                 continue;
-            }
+            };
             let plaintext = Self::decrypt_batch_resource(
                 "patient",
                 "patient_profile",

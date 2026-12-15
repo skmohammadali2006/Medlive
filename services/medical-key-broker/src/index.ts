@@ -168,6 +168,26 @@ const ACTOR_CACHE_MAX_ENTRIES = 500;
 let secretCache: DatabaseSecrets | null = null;
 let secretLoad: Promise<DatabaseSecrets> | null = null;
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  map: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workers = Math.min(items.length, Math.max(1, Math.floor(concurrency)));
+  await Promise.all(Array.from({ length: workers }, async () => {
+    for (;;) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      const item = items[index];
+      if (item === undefined) continue;
+      results[index] = await map(item, index);
+    }
+  }));
+  return results;
+}
+
 function assertArnRegion(value: string, service: "kms" | "secretsmanager", label: string): void {
   const parts = value.split(":");
   if (
@@ -612,16 +632,29 @@ async function verifyWrappedDataKey(
   wrapped: Buffer,
   input: ReturnType<typeof validateRequest>,
 ): Promise<void> {
-  const keyArn = kmsKeyArn(input.project);
-  const result = await kmsClientForKeyArn(keyArn).send(new DecryptCommand({
-    KeyId: keyArn,
-    CiphertextBlob: wrapped,
-    EncryptionContext: kmsContext(input),
-  }));
-  if (!result.Plaintext || result.Plaintext.length !== 32) {
+  let verified = false;
+  for (const keyArn of kmsKeyArns(input.project)) {
+    let plaintext: Uint8Array | undefined;
+    try {
+      const result = await kmsClientForKeyArn(keyArn).send(new DecryptCommand({
+        KeyId: keyArn,
+        CiphertextBlob: wrapped,
+        EncryptionContext: kmsContext(input),
+      }));
+      plaintext = result.Plaintext;
+      if (plaintext && plaintext.length === 32) {
+        verified = true;
+        break;
+      }
+    } catch {
+      // A previous regional key may be needed for a resource created before rotation.
+    } finally {
+      plaintext?.fill(0);
+    }
+  }
+  if (!verified) {
     throw new HttpError(400, "The wrapped data key is invalid for this resource.");
   }
-  result.Plaintext.fill(0);
 }
 
 interface EnvelopeRow {
@@ -851,21 +884,32 @@ async function registerEnvelope(
       input.resourceType === "patient_health_record" &&
       storagePath
     ) {
-      try {
-        const mirror = await (await pool("doctor")).query<{ synced: boolean }>(
-          "select public.medlive_sync_patient_health_vault_mirror($1::uuid,$2::uuid,$3,$4,$5::timestamptz) as synced",
-          [input.patientId, input.resourceId, storagePath, true, null],
-        );
-        if (mirror.rows[0]?.synced !== true) {
-          console.warn(
-            "Doctor Health Vault mirror did not confirm sync after Patient upload commit; reconciliation is required.",
+      let synced = false;
+      let lastErrorName = "NotConfirmed";
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          const mirror = await (await pool("doctor")).query<{ synced: boolean }>(
+            "select public.medlive_sync_patient_health_vault_mirror($1::uuid,$2::uuid,$3,$4,$5::timestamptz) as synced",
+            [input.patientId, input.resourceId, storagePath, true, null],
           );
+          if (mirror.rows[0]?.synced === true) {
+            synced = true;
+            break;
+          }
+          lastErrorName = "NotConfirmed";
+        } catch (mirrorError) {
+          lastErrorName = mirrorError instanceof Error ? mirrorError.name : "UnknownError";
         }
-      } catch (mirrorError) {
-        console.warn(
-          "Doctor Health Vault mirror sync failed after Patient upload commit; Patient upload remains successful.",
-          { errorName: mirrorError instanceof Error ? mirrorError.name : "UnknownError" },
-        );
+        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 100));
+      }
+      if (!synced) {
+        // Patient upload is already committed. Do not report failure or rerun
+        // that write; emit a structured signal for mirror reconciliation.
+        console.error("Doctor Health Vault mirror sync requires reconciliation.", {
+          attempts: 3,
+          errorName: lastErrorName,
+          resourceType: input.resourceType,
+        });
       }
     }
 
@@ -917,7 +961,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         throw new HttpError(401, "The batch session does not match its declared project.");
       }
       const seen = new Set<string>();
-      const results = (await Promise.all(body.resources.map(async (item, index): Promise<Record<string, unknown> | null> => {
+      const results = (await mapWithConcurrency(body.resources, 3, async (item, index): Promise<Record<string, unknown> | null> => {
         let itemInput: ReturnType<typeof validateRequest> | null = null;
         let itemResourceType = "";
         let itemResourceId = "";
@@ -1014,7 +1058,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             error: errorCode,
           };
         }
-      }))).filter((item): item is Record<string, unknown> => item !== null);
+      })).filter((item): item is Record<string, unknown> => item !== null);
       return json(200, { results, request_id: requestId }, origin);
     }
 
