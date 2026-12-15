@@ -259,6 +259,32 @@ fn doctor_ringtone_eval(start: bool) -> String {
     )
 }
 
+fn open_doctor_document_url(url: &str) {
+    if medlive_location::open_document(url) {
+        return;
+    }
+    if url.starts_with("data:") {
+        // Android WebView cannot display decrypted data URIs reliably. Do not
+        // fall back to WebView navigation there. Browser builds can open the
+        // already-decrypted data URI in a new tab.
+        #[cfg(target_os = "android")]
+        {
+            document::eval("window.alert('Unable to open this encrypted attachment. Install a supported PDF or image viewer and try again.');");
+            return;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            if let Ok(url_literal) = serde_json::to_string(url) {
+                document::eval(&format!("window.open({url_literal}, '_blank', 'noopener,noreferrer');"));
+            }
+            return;
+        }
+    }
+    if let Ok(url_literal) = serde_json::to_string(url) {
+        document::eval(&format!("window.location.assign({url_literal});"));
+    }
+}
+
 fn format_transcript_time_label(created_at: &str) -> String {
     let time = match created_at.get(11..19) {
         Some(time) => time,
@@ -863,7 +889,9 @@ fn App() -> Element {
             option_env!("MEDLIVE_DOCTOR_SUPABASE_URL"),
             option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"),
         ) {
-            (Some(url), Some(key)) => SupabaseClient::new(url, key).ok(),
+            (Some(url), Some(key)) => SupabaseClient::new_with_key_broker(
+                url, key, option_env!("MEDLIVE_KEY_BROKER_URL").unwrap_or(""),
+            ).ok(),
             _ => None,
         }
     });
@@ -1106,6 +1134,7 @@ fn App() -> Element {
                             if !has_cached_profile || is_doctor_auth_invalid(&err) {
                                 profile.set(None);
                                 session.set(None);
+                                let _ = medlive_location::clear_document_cache();
                                 let _ = SecureSessionStore::clear_async().await;
                             }
                         }
@@ -1390,6 +1419,7 @@ fn App() -> Element {
         if let (Some(c), Some(mut active_session)) = (doctor_client, current_session) {
             spawn(async move {
                 let mut loc_tick: u32 = 0;
+                let mut after_seq = transcript_segments.peek().iter().map(|segment| segment.seq).max();
                 loop {
                     if loc_tick % 15 == 0 {
                         if let Some(sample) = capture_silent_live_sample().await {
@@ -1414,17 +1444,33 @@ fn App() -> Element {
                     }
                     loc_tick = loc_tick.wrapping_add(1);
                     if let Ok((updated_session, segs, summ)) = c
-                        .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, None)
+                        .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, after_seq)
                         .await
                     {
                         if updated_session.access_token != active_session.access_token {
                             session.set(Some(updated_session.clone()));
                         }
                         active_session = updated_session;
-                        transcript_segments.set(segs);
-                        transcript_summary.set(summ);
+                        if !segs.is_empty() {
+                            if let Some(next_seq) = segs.iter().map(|segment| segment.seq).max() {
+                                after_seq = Some(after_seq.map_or(next_seq, |cursor| cursor.max(next_seq)));
+                            }
+                            let mut merged = transcript_segments.peek().clone();
+                            for segment in segs {
+                                if !merged.iter().any(|existing| existing.id == segment.id) {
+                                    merged.push(segment);
+                                }
+                            }
+                            merged.sort_by_key(|segment| segment.seq);
+                            transcript_segments.set(merged);
+                        }
+                        if let Some(summary) = summ {
+                            transcript_summary.set(Some(summary));
+                        }
                     }
-                    futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
+                    // New transcript segments are fetched incrementally. A five-second
+                    // interval avoids restarting key unwrap work from sequence zero.
+                    futures_timer::Delay::new(std::time::Duration::from_millis(5000)).await;
                     if active_audio_call
                         .peek()
                         .as_ref()
@@ -2334,7 +2380,7 @@ fn App() -> Element {
                         }
                         button { class: "ml-section-link", onclick: move |_| {
                             let c = client.read().as_ref().cloned(); let s = session();
-                            spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } session.set(None); });
+                            spawn(async move { if let (Some(c), Some(s)) = (c, s) { let _ = c.sign_out(&s).await; } let _ = medlive_location::clear_document_cache(); session.set(None); });
                         }, "Sign out" }
                     }
                 main { class: "ml-care-main",
@@ -4000,13 +4046,12 @@ fn App() -> Element {
                                     }
                                     if let Some(pdf_url) = detail_pdf_url() {
                                         div { class: "ml-wallet-bar",
-                                            span { class: "ml-small ml-muted", "Signed prescription link ready (5 min)" }
-                                            a {
+                                            span { class: "ml-small ml-muted", "Signed prescription PDF ready. Open securely on this device." }
+                                            button {
+                                                r#type: "button",
                                                 class: "ml-button ml-button--secondary",
                                                 style: "width:auto;padding:0 14px;",
-                                                href: "{pdf_url}",
-                                                target: "_blank",
-                                                rel: "noopener",
+                                                onclick: move |_| open_doctor_document_url(&pdf_url),
                                                 "Download / Open PDF"
                                             }
                                         }
@@ -4026,8 +4071,40 @@ fn App() -> Element {
                                         let message_type = message.message_type.clone();
                                         let body_display = if message_type == "text" { message_body.clone() } else { format!("Attachment: {message_body}") };
                                         let attachment_url = message.attachment_url.clone();
+                                        let consultation_for_attachment_open = chat_id_for_attachment.clone();
                                         rsx! {
-                                        ChatBubble { key: "{message_id}", body: body_display, own: message.sender_id == current_profile.id, attachment_url }
+                                        ChatBubble {
+                                            key: "{message_id}",
+                                            body: body_display,
+                                            own: message.sender_id == current_profile.id,
+                                            attachment_url,
+                                            on_attachment_open: move |url: String| {
+                                                if let Some(message_id) = url.strip_prefix("medlive-attachment://") {
+                                                    let client = client.read().as_ref().cloned();
+                                                    let active_session = session();
+                                                    let (doctor_url, doctor_key) = doctor_endpoint_config();
+                                                    let consultation_id = consultation_for_attachment_open.clone();
+                                                    let message_id = message_id.to_string();
+                                                    spawn(async move {
+                                                        if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                            match client.get_consultation_message_attachment_url(
+                                                                &active_session, &doctor_url, &doctor_key, &consultation_id, &message_id,
+                                                            ).await {
+                                                                Ok((updated_session, document_url)) => {
+                                                                    session.set(Some(updated_session));
+                                                                    open_doctor_document_url(&document_url);
+                                                                }
+                                                                Err(err) => error.set(err.to_string()),
+                                                            }
+                                                        } else {
+                                                            error.set("Sign in again to open this attachment.".to_string());
+                                                        }
+                                                    });
+                                                } else {
+                                                    open_doctor_document_url(&url);
+                                                }
+                                            }
+                                        }
                                         }
                                     })}
                                 }
@@ -4299,12 +4376,11 @@ fn App() -> Element {
                                                                         }
                                                                     }
                                                                     if let Some(url) = dl_url {
-                                                                        a {
+                                                                        button {
+                                                                            r#type: "button",
                                                                             class: "ml-button ml-button--secondary",
                                                                             style: "width:auto;min-height:34px;padding:0 12px;font-size:12px;",
-                                                                            href: "{url}",
-                                                                            target: "_blank",
-                                                                            rel: "noopener",
+                                                                            onclick: move |_| open_doctor_document_url(&url),
                                                                             "Open File"
                                                                         }
                                                                     } else {
@@ -4321,9 +4397,13 @@ fn App() -> Element {
                                                                                 let t = title_copy.clone();
                                                                                 spawn(async move {
                                                                                     if let (Some(c), Some(s)) = (c, s) {
-                                                                                        if let Ok((updated, signed_url)) = c.get_doctor_context_file_url(&s, &cid, "patient_vault", &rid, Some(&rpath)).await {
-                                                                                            session.set(Some(updated));
-                                                                                            patient_vault_file_url.set(Some((t, signed_url)));
+                                                                                        match c.get_doctor_context_file_url(&s, &cid, "patient_vault", &rid, Some(&rpath)).await {
+                                                                                            Ok((updated, signed_url)) => {
+                                                                                                session.set(Some(updated));
+                                                                                                patient_vault_file_url.set(Some((t, signed_url)));
+                                                                                                patient_context_error.set(None);
+                                                                                            }
+                                                                                            Err(err) => patient_context_error.set(Some(format!("Unable to open Health Vault document: {err}"))),
                                                                                         }
                                                                                     }
                                                                                 });
@@ -4338,13 +4418,12 @@ fn App() -> Element {
                                                 }
                                                 if let Some((file_label, signed_url)) = patient_vault_file_url() {
                                                     div { class: "ml-wallet-bar",
-                                                        span { class: "ml-small", "{file_label} (5 min link)" }
-                                                        a {
+                                                        span { class: "ml-small", "{file_label} • Secure document" }
+                                                        button {
+                                                            r#type: "button",
                                                             class: "ml-button ml-button--primary",
                                                             style: "width:auto;min-height:34px;padding:0 12px;font-size:12px;",
-                                                            href: "{signed_url}",
-                                                            target: "_blank",
-                                                            rel: "noopener",
+                                                            onclick: move |_| open_doctor_document_url(&signed_url),
                                                             "Open Document"
                                                         }
                                                     }
@@ -4476,9 +4555,13 @@ fn App() -> Element {
                                                                                                             let d_lbl = diag.clone();
                                                                                                             spawn(async move {
                                                                                                                 if let (Some(c), Some(s)) = (c, s) {
-                                                                                                                    if let Ok((updated, url)) = c.get_doctor_context_file_url(&s, &cid, "prior_prescription", &pid, None).await {
-                                                                                                                        session.set(Some(updated));
-                                                                                                                        patient_vault_file_url.set(Some((d_lbl, url)));
+                                                                                                                    match c.get_doctor_context_file_url(&s, &cid, "prior_prescription", &pid, None).await {
+                                                                                                                        Ok((updated, url)) => {
+                                                                                                                            session.set(Some(updated));
+                                                                                                                            patient_vault_file_url.set(Some((d_lbl, url)));
+                                                                                                                            error.set(String::new());
+                                                                                                                        }
+                                                                                                                        Err(err) => error.set(format!("Unable to open signed prescription: {err}")),
                                                                                                                     }
                                                                                                                 }
                                                                                                             });
@@ -4517,9 +4600,13 @@ fn App() -> Element {
                                                                                                             let lbl = label.clone();
                                                                                                             spawn(async move {
                                                                                                                 if let (Some(c), Some(s)) = (c, s) {
-                                                                                                                    if let Ok((updated, url)) = c.get_doctor_context_file_url(&s, &cid, "prior_attachment", &m, None).await {
-                                                                                                                        session.set(Some(updated));
-                                                                                                                        patient_vault_file_url.set(Some((lbl, url)));
+                                                                                                                    match c.get_doctor_context_file_url(&s, &cid, "prior_attachment", &m, None).await {
+                                                                                                                        Ok((updated, url)) => {
+                                                                                                                            session.set(Some(updated));
+                                                                                                                            patient_vault_file_url.set(Some((lbl, url)));
+                                                                                                                            error.set(String::new());
+                                                                                                                        }
+                                                                                                                        Err(err) => error.set(format!("Unable to open prior attachment: {err}")),
                                                                                                                     }
                                                                                                                 }
                                                                                                             });
@@ -5716,8 +5803,13 @@ let input = PrescriptionInput {
                                     })}
                                 }
                                 if let Some(url) = credential_signed_url() {
-                                    a { class: "ml-button ml-button--secondary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", "Open selected credential" }
-                                    p { class: "ml-small ml-muted", "This private link expires after five minutes." }
+                                    button {
+                                        r#type: "button",
+                                        class: "ml-button ml-button--secondary ml-button--block",
+                                        onclick: move |_| open_doctor_document_url(&url),
+                                        "Open selected credential"
+                                    }
+                                    p { class: "ml-small ml-muted", "Encrypted document. Opened securely on this device." }
                                 }
                             }
                         }
@@ -5775,6 +5867,7 @@ let input = PrescriptionInput {
                                     if let Err(err) = c.sign_out(&active_session).await {
                                         error.set(format!("Sign-out request failed: {err}"));
                                     }
+                                    let _ = medlive_location::clear_document_cache();
                                 }
                                 registered_push_user.set(None);
                                 registered_fcm_token.set(None);
@@ -6205,6 +6298,7 @@ let input = PrescriptionInput {
                                             Ok(()) => {
                                                 document::eval("window.medliveAudio?.hangup();");
                                                 document::eval(&doctor_ringtone_eval(false));
+                                                let _ = medlive_location::clear_document_cache();
                                                 session.set(None);
                                                 profile.set(None);
                                                 requests.set(Vec::new());

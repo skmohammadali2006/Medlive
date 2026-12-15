@@ -408,8 +408,12 @@ export function downloadPatientDossierPdf(patientId: string, data: Record<string
     doc.addNoticeBox("No consultations recorded for this patient.");
   } else {
     for (const c of consultations) {
-      const pGps = c.patient_live_latitude != null ? `${Number(c.patient_live_latitude).toFixed(5)}, ${Number(c.patient_live_longitude).toFixed(5)}` : "-";
-      const dGps = c.doctor_live_latitude != null ? `${Number(c.doctor_live_latitude).toFixed(5)}, ${Number(c.doctor_live_longitude).toFixed(5)}` : "-";
+      const pGps = c.patient_live_latitude != null && c.patient_live_longitude != null
+        ? `${Number(c.patient_live_latitude).toFixed(5)}, ${Number(c.patient_live_longitude).toFixed(5)}`
+        : "Not recorded";
+      const dGps = c.doctor_live_latitude != null && c.doctor_live_longitude != null
+        ? `${Number(c.doctor_live_latitude).toFixed(5)}, ${Number(c.doctor_live_longitude).toFixed(5)}`
+        : "Not recorded";
       doc.addRecordCard(
         `${toPdfAscii(c.specialty || "General Medicine")} (${toPdfAscii(c.request_type || "standard")}) - ${toPdfAscii(c.status)}`,
         `ID: ${toPdfAscii(c.id)}   |   Created: ${fmtDt(c.created_at)}`,
@@ -427,7 +431,7 @@ export function downloadPatientDossierPdf(patientId: string, data: Record<string
 
   doc.addSectionHeading(`4. Prescriptions (${recordsLocked ? "Locked" : prescriptions.length})`);
   if (recordsLocked) {
-    doc.addNoticeBox("Restricted clinical prescriptions are currently locked. Unlock Clinical Records in Patient Detail Drawer before exporting if prescriptions must be included.");
+    doc.addNoticeBox("Restricted clinical prescriptions were omitted. Request the exact prescription through Governance, Medical Access Requests, and obtain second-administrator approval before exporting.");
   } else if (prescriptions.length === 0) {
     doc.addNoticeBox("No prescriptions issued to this patient.");
   } else {
@@ -450,7 +454,7 @@ export function downloadPatientDossierPdf(patientId: string, data: Record<string
 
   doc.addSectionHeading(`5. Medical Vault Documents (${recordsLocked ? "Locked" : records.length})`);
   if (recordsLocked) {
-    doc.addNoticeBox("Restricted Medical Vault files are currently locked. Unlock Medical Records in Patient Detail Drawer before exporting if vault documents must be included.");
+    doc.addNoticeBox("Restricted Medical Vault files were omitted. Request each required file through Governance, Medical Access Requests, and obtain second-administrator approval before exporting.");
   } else if (records.length === 0) {
     doc.addNoticeBox("No medical vault documents uploaded.");
   } else {
@@ -514,8 +518,11 @@ export function downloadPatientDossierPdf(patientId: string, data: Record<string
     doc.addNoticeBox("No call/consulting GPS location logs recorded yet.");
   } else {
     for (const l of locationLogs) {
+      const coordinates = l.latitude != null && l.longitude != null
+        ? `${Number(l.latitude).toFixed(6)}, ${Number(l.longitude).toFixed(6)}`
+        : "Not recorded";
       doc.addRecordCard(
-        `Stage: ${toPdfAscii(l.event_stage ?? "-")} | ${Number(l.latitude).toFixed(6)}, ${Number(l.longitude).toFixed(6)}`,
+        `Stage: ${toPdfAscii(l.event_stage ?? "-")} | ${coordinates}`,
         fmtDt(l.captured_at),
         [
           ["Consultation ID", toPdfAscii(l.consultation_id ?? "-")],
@@ -582,7 +589,7 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
   doc.addTitleBanner(
     "MedLive Control Center - Complete Clinician Dossier",
     fullName,
-    `Doctor ID: ${doctorId}   |   Reg: ${toPdfAscii(profile.registration_number ?? "-")} (${toPdfAscii(profile.registration_council ?? "-")})   |   Verification: ${toPdfAscii(profile.verification_status ?? "pending")}`,
+    `Doctor ID: ${doctorId}   |   Verification: ${toPdfAscii(profile.verification_status ?? "pending")}`,
   );
 
   doc.addKpiStrip([
@@ -598,9 +605,7 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
     ["Doctor ID", doctorId],
     ["Email Address", toPdfAscii(authUser?.email ?? "-")],
     ["Email Verified At", fmtDt(authUser?.email_confirmed_at)],
-    ["Phone Number", toPdfAscii(profile.phone ?? authUser?.phone ?? "-")],
     ["Verification Status", toPdfAscii(profile.verification_status ?? "pending")],
-    ["Verification Notes", toPdfAscii(profile.verification_notes ?? "-")],
     ["Online / Accepting Calls", profile.is_accepting_requests ? "Online / Accepting" : "Offline"],
     ["Max Concurrent Calls", toPdfAscii(profile.max_concurrent_consultations ?? 2)],
     ["Operational Account Hold", `${toPdfAscii(restriction.status ?? "active")} (${toPdfAscii(restriction.reason ?? "None")})`],
@@ -611,11 +616,9 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
 
   doc.addSectionHeading("2. Medical Practice, Bio & Specialties");
   doc.addKeyValueRows([
-    ["Medical Reg. Number", toPdfAscii(profile.registration_number ?? "-")],
-    ["Medical Council", toPdfAscii(profile.registration_council ?? "-")],
+    ["Professional Credentials", "Exact-resource review required"],
     ["Years of Experience", `${toPdfAscii(profile.years_experience ?? 0)} years`],
-    ["Preferred Language", toPdfAscii(profile.preferred_language ?? "en")],
-    ["Signature On File", profile.signature_storage_path ? toPdfAscii(profile.signature_storage_path) : "Not uploaded"],
+    ["Signature On File", profile.signature_encrypted ? "Encrypted" : "Legacy or not migrated"],
     ["Clinical Bio", toPdfAscii(profile.bio ?? "-")],
     ["Specialties", specialties.length > 0 ? specialties.map((s) => toPdfAscii(s.specialty ?? s.name ?? "-")).join(", ") : "-"],
     ["Cancellations", String(Number(perf.cancellationCount ?? 0))],
@@ -652,11 +655,13 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
   } else {
     for (const cr of credentials) {
       doc.addRecordCard(
-        `${toPdfAscii(cr.title || cr.document_type || "Credential")} [${toPdfAscii(cr.verification_status ?? "submitted")}]`,
-        fmtDt(cr.created_at),
+        "Professional credential",
+        fmtDt(cr.submitted_at),
         [
-          ["File Name", toPdfAscii(cr.file_name ?? "-")],
-          ["Storage Path", toPdfAscii(cr.storage_path ?? "-")],
+          ["Review Status", toPdfAscii(cr.review_status ?? "submitted")],
+          ["Reviewed At", fmtDt(cr.reviewed_at)],
+          ["Encrypted Metadata", cr.metadata_encrypted ? "Yes" : "No"],
+          ["Encrypted File", cr.file_encrypted ? "Yes" : "No"],
         ],
       );
     }
@@ -697,8 +702,12 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
     doc.addNoticeBox("No consultations assigned to this doctor.");
   } else {
     for (const c of consultations) {
-      const pGps = c.patient_live_latitude != null ? `${Number(c.patient_live_latitude).toFixed(5)}, ${Number(c.patient_live_longitude).toFixed(5)}` : "-";
-      const dGps = c.doctor_live_latitude != null ? `${Number(c.doctor_live_latitude).toFixed(5)}, ${Number(c.doctor_live_longitude).toFixed(5)}` : "-";
+      const pGps = c.patient_live_latitude != null && c.patient_live_longitude != null
+        ? `${Number(c.patient_live_latitude).toFixed(5)}, ${Number(c.patient_live_longitude).toFixed(5)}`
+        : "Not recorded";
+      const dGps = c.doctor_live_latitude != null && c.doctor_live_longitude != null
+        ? `${Number(c.doctor_live_latitude).toFixed(5)}, ${Number(c.doctor_live_longitude).toFixed(5)}`
+        : "Not recorded";
       doc.addRecordCard(
         `Patient: ${toPdfAscii(c.patient_display_name ?? c.patient_id ?? "-")} | ${toPdfAscii(c.specialty ?? "General")} (${toPdfAscii(c.status)})`,
         `ID: ${toPdfAscii(c.id)}   |   Created: ${fmtDt(c.created_at)}`,
@@ -715,7 +724,7 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
 
   doc.addSectionHeading(`7. Clinical Notes (${recordsLocked ? "Locked" : clinicalNotes.length}) & Prescriptions (${recordsLocked ? "Locked" : prescriptions.length})`);
   if (recordsLocked) {
-    doc.addNoticeBox("Restricted clinical notes and prescriptions are currently locked. Unlock Clinical Records in Doctor Detail Drawer before exporting to include them.");
+    doc.addNoticeBox("Restricted clinical notes and prescriptions were omitted. Request each required resource through Governance, Medical Access Requests, and obtain second-administrator approval before exporting.");
   } else {
     for (const n of clinicalNotes) {
       doc.addRecordCard(
@@ -750,8 +759,11 @@ export function downloadDoctorDossierPdf(doctorId: string, data: Record<string, 
     doc.addNoticeBox("No call/consulting GPS location logs recorded yet for this doctor.");
   } else {
     for (const l of locationLogs) {
+      const coordinates = l.latitude != null && l.longitude != null
+        ? `${Number(l.latitude).toFixed(6)}, ${Number(l.longitude).toFixed(6)}`
+        : "Not recorded";
       doc.addRecordCard(
-        `Stage: ${toPdfAscii(l.event_stage ?? "-")} | ${Number(l.latitude).toFixed(6)}, ${Number(l.longitude).toFixed(6)}`,
+        `Stage: ${toPdfAscii(l.event_stage ?? "-")} | ${coordinates}`,
         fmtDt(l.captured_at),
         [
           ["Consultation ID", toPdfAscii(l.consultation_id ?? "-")],

@@ -1,0 +1,185 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Medlive independent medical key broker. Deploy in a separate AWS security account.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: staging
+    AllowedValues:
+      - staging
+      - prod
+  PatientKmsKeyArn:
+    Type: String
+  DoctorKmsKeyArn:
+    Type: String
+  PreviousPatientKmsKeyArns:
+    Type: String
+    Default: ""
+    Description: Optional comma-separated previous Patient KMS key ARNs retained for decrypt-only reads during rotation.
+  PreviousDoctorKmsKeyArns:
+    Type: String
+    Default: ""
+    Description: Optional comma-separated previous Doctor KMS key ARNs retained for decrypt-only reads during rotation.
+  DatabaseSecretArn:
+    Type: String
+  PatientSupabaseUrl:
+    Type: String
+  PatientSupabasePublishableKey:
+    Type: String
+    NoEcho: true
+  DoctorSupabaseUrl:
+    Type: String
+  DoctorSupabasePublishableKey:
+    Type: String
+    NoEcho: true
+  AdminSupabaseUrl:
+    Type: String
+  AdminSupabasePublishableKey:
+    Type: String
+    NoEcho: true
+  AllowedOrigins:
+    Type: String
+    Description: Comma-separated exact browser origins for this environment. Do not use a wildcard.
+
+Conditions:
+  HasPreviousPatientKmsKeys: !Not [!Equals [!Ref PreviousPatientKmsKeyArns, ""]]
+  HasPreviousDoctorKmsKeys: !Not [!Equals [!Ref PreviousDoctorKmsKeyArns, ""]]
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures:
+      - arm64
+    MemorySize: 512
+    Timeout: 20
+    Tracing: Active
+
+Resources:
+  MedliveMedicalKeyBrokerApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Environment
+      CorsConfiguration:
+        AllowOrigins: !Split [",", !Ref AllowedOrigins]
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+        AllowMethods:
+          - POST
+          - OPTIONS
+        MaxAge: 300
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 30
+        ThrottlingRateLimit: 15
+
+  MedliveMedicalKeyBrokerLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/medlive-medical-key-broker-${Environment}"
+      RetentionInDays: 90
+
+  MedliveMedicalKeyBrokerFunction:
+    Type: AWS::Serverless::Function
+    DependsOn:
+      - MedliveMedicalKeyBrokerLogGroup
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/index.ts
+        Target: es2022
+        Format: esm
+        OutExtension:
+          - .js=.js
+        Minify: true
+        External:
+          - pg
+          - "@aws-sdk/client-kms"
+          - "@aws-sdk/client-secrets-manager"
+    Properties:
+      FunctionName: !Sub "medlive-medical-key-broker-${Environment}"
+      ReservedConcurrentExecutions: 10
+      CodeUri: .
+      Handler: index.handler
+      Environment:
+        Variables:
+          MEDLIVE_DATABASE_SECRET_ARN: !Ref DatabaseSecretArn
+          PATIENT_KMS_KEY_ARN: !Ref PatientKmsKeyArn
+          DOCTOR_KMS_KEY_ARN: !Ref DoctorKmsKeyArn
+          PATIENT_KMS_KEY_ARN_PREVIOUS: !Ref PreviousPatientKmsKeyArns
+          DOCTOR_KMS_KEY_ARN_PREVIOUS: !Ref PreviousDoctorKmsKeyArns
+          PATIENT_SUPABASE_URL: !Ref PatientSupabaseUrl
+          PATIENT_SUPABASE_PUBLISHABLE_KEY: !Ref PatientSupabasePublishableKey
+          DOCTOR_SUPABASE_URL: !Ref DoctorSupabaseUrl
+          DOCTOR_SUPABASE_PUBLISHABLE_KEY: !Ref DoctorSupabasePublishableKey
+          ADMIN_SUPABASE_URL: !Ref AdminSupabaseUrl
+          ADMIN_SUPABASE_PUBLISHABLE_KEY: !Ref AdminSupabasePublishableKey
+          MEDLIVE_ALLOWED_ORIGINS: !Ref AllowedOrigins
+      Policies:
+        - Statement:
+            - Sid: GenerateAndUnwrapOnlyMedliveKeys
+              Effect: Allow
+              Action:
+                - kms:GenerateDataKey
+                - kms:Decrypt
+              Resource:
+                - !Ref PatientKmsKeyArn
+                - !Ref DoctorKmsKeyArn
+            - !If
+              - HasPreviousPatientKmsKeys
+              - Sid: DecryptPreviousPatientKeysDuringRotation
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: !Split [",", !Ref PreviousPatientKmsKeyArns]
+              - !Ref AWS::NoValue
+            - !If
+              - HasPreviousDoctorKmsKeys
+              - Sid: DecryptPreviousDoctorKeysDuringRotation
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: !Split [",", !Ref PreviousDoctorKmsKeyArns]
+              - !Ref AWS::NoValue
+            - Sid: ReadDedicatedBrokerDatabaseCredentials
+              Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource:
+                - !Ref DatabaseSecretArn
+      Events:
+        GenerateDataKey:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MedliveMedicalKeyBrokerApi
+            Path: /v1/data-keys/generate
+            Method: POST
+        RegisterEnvelope:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MedliveMedicalKeyBrokerApi
+            Path: /v1/envelopes/register
+            Method: POST
+        UnwrapDataKey:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MedliveMedicalKeyBrokerApi
+            Path: /v1/data-keys/unwrap
+            Method: POST
+        UnwrapDataKeysBatch:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MedliveMedicalKeyBrokerApi
+            Path: /v1/data-keys/unwrap-batch
+            Method: POST
+
+Outputs:
+  KeyBrokerBaseUrl:
+    Description: Base URL for the Medlive medical key broker
+    Value: !Sub "https://${MedliveMedicalKeyBrokerApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}"
+  BrokerExecutionRoleArn:
+    Description: Grant this role only kms:GenerateDataKey and kms:Decrypt on the Patient and Doctor KMS keys
+    Value: !GetAtt MedliveMedicalKeyBrokerFunctionRole.Arn

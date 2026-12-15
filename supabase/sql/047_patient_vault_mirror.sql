@@ -13,6 +13,10 @@ create table if not exists public.patient_health_vault_index (
   created_at timestamptz not null default now()
 );
 
+alter table public.patient_health_vault_index
+  add column if not exists metadata_encrypted boolean not null default false,
+  add column if not exists file_encrypted boolean not null default false;
+
 create index if not exists idx_patient_health_vault_index_patient
   on public.patient_health_vault_index (patient_id, created_at desc);
 

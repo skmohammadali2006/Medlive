@@ -265,12 +265,9 @@ async function notifyDoctorIncomingOffer(
 ) {
   const row = await readConsultation(doctorUrl, serviceRoleKey, requestId);
   const specialty = String(offer?.matched_doctor_specialty ?? row?.specialty ?? "General Medicine");
-  const locality = typeof row?.patient_locality === "string" && row.patient_locality.trim()
-    ? row.patient_locality.trim()
-    : null;
-  const patientName = typeof row?.patient_display_name === "string" && row.patient_display_name.trim()
-    ? row.patient_display_name.trim()
-    : "A Medlive patient";
+  // Patient identity and locality are not placed in generic push previews.
+  const locality: string | null = null;
+  const patientName = "A Medlive patient";
   const expiresAt = typeof offer?.offer_expires_at === "string" ? offer.offer_expires_at : "";
 
   await sendPushNotification(doctorUrl, serviceRoleKey, {
@@ -290,6 +287,26 @@ async function notifyDoctorIncomingOffer(
       expires_at: expiresAt,
     },
   });
+}
+
+async function hasCurrentSymptomsEnvelope(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  requestId: string,
+  patientId: string,
+): Promise<boolean> {
+  const url = new URL(`${doctorUrl}/rest/v1/medical_encryption_envelopes`);
+  url.searchParams.set("select", "id");
+  url.searchParams.set("resource_type", "eq.consultation_symptoms");
+  url.searchParams.set("resource_id", `eq.${requestId}`);
+  url.searchParams.set("consultation_id", `eq.${requestId}`);
+  url.searchParams.set("patient_id", `eq.${patientId}`);
+  url.searchParams.set("is_current", "eq.true");
+  url.searchParams.set("limit", "1");
+  const response = await fetch(url, { headers: adminHeaders(serviceRoleKey) }).catch(() => null);
+  if (!response?.ok) return false;
+  const rows = await response.json().catch(() => []);
+  return Array.isArray(rows) && rows.length === 1 && typeof rows[0]?.id === "string";
 }
 
 async function offerNextDoctor(
@@ -424,14 +441,39 @@ Deno.serve(async (req: Request) => {
     if (!/^[0-9a-f-]{36}$/i.test(requestId)) return reply(400, { error: "A valid consultation request ID is required." });
     const current = await readConsultation(doctorUrl, serviceRoleKey, requestId);
     if (!current || current.patient_id !== user.id) return reply(404, { error: "Consultation request not found." });
+    if (current.symptoms_summary === "[encrypted]") {
+      const envelopeReady = await hasCurrentSymptomsEnvelope(
+        doctorUrl,
+        serviceRoleKey,
+        requestId,
+        String(user.id),
+      );
+      if (!envelopeReady) {
+        return reply(409, {
+          error: "Secure consultation details are not ready yet. The request has not been sent to a doctor.",
+          code: "SECURE_SYMPTOMS_NOT_REGISTERED",
+        });
+      }
+    }
     if (!["pending", "offered", "declined"].includes(current.status) || !["paid", "deferred"].includes(current.payment_status)) {
       return reply(409, { error: "This consultation is not ready for doctor matching." });
     }
     const offer = await offerNextDoctor(doctorUrl, serviceRoleKey, requestId, OFFER_LEASE_SECONDS);
-    if (offer?.assigned_doctor_id) {
-      const assignedId = String(offer.assigned_doctor_id);
-      await notifyDoctorIncomingOffer(doctorUrl, serviceRoleKey, requestId, assignedId, offer);
+    if (!offer?.assigned_doctor_id) {
+      // No eligible Doctor remains. Expire the request through the shared terminal
+      // transition so the paid consultation is refunded exactly once.
+      await updateTerminalRequestState(doctorUrl, serviceRoleKey, requestId, "expired");
+      const expired = (await readConsultation(doctorUrl, serviceRoleKey, requestId)) ?? current;
+      const walletBalancePaise = await readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id));
+      return reply(200, {
+        request: expired,
+        matched_doctor: null,
+        dispatch_started: false,
+        wallet_balance_paise: walletBalancePaise,
+      });
     }
+    const assignedId = String(offer.assigned_doctor_id);
+    await notifyDoctorIncomingOffer(doctorUrl, serviceRoleKey, requestId, assignedId, offer);
     const updated = (await readConsultation(doctorUrl, serviceRoleKey, requestId)) ?? current;
     const matchedDoctor = updated.doctor_id
       ? await readDoctorSummary(
@@ -447,13 +489,20 @@ Deno.serve(async (req: Request) => {
   }
 
   const profileResponse = await fetch(
-    `${MEDLIVE_URL}/rest/v1/patient_profiles?select=full_name,locality,phone&id=eq.${encodeURIComponent(user.id)}`,
+    `${MEDLIVE_URL}/rest/v1/patient_profiles?select=id,profile_encrypted,full_name,locality&id=eq.${encodeURIComponent(user.id)}`,
     { headers: { apikey: MEDLIVE_PUBLISHABLE_KEY, Authorization: `Bearer ${accessToken}` } },
   );
   if (!profileResponse.ok) return reply(403, { error: "Complete your patient profile before requesting a consultation." });
   const profiles = await profileResponse.json();
   const profile = profiles?.[0];
-  if (!profile?.full_name) return reply(403, { error: "Complete your patient profile before requesting a consultation." });
+  if (!profile?.id || (!profile.profile_encrypted && !profile.full_name)) {
+    return reply(403, { error: "Complete your patient profile before requesting a consultation." });
+  }
+  // Do not duplicate a patient's name into the consultation record.
+  // A legacy city/locality may still be used as a coarse matching fallback
+  // until the owner's profile is encrypted; the migration inventory tracks it.
+  const patientDisplayName = "Patient";
+  const patientLocality = profile.profile_encrypted === true ? null : profile.locality ?? null;
 
   const rawRequestType = typeof input.request_type === "string"
     ? input.request_type.trim().toLowerCase()
@@ -464,11 +513,23 @@ Deno.serve(async (req: Request) => {
     return reply(400, { error: "Choose a valid consultation type.", code: "INVALID_REQUEST_TYPE" });
   }
   const requestType = rawRequestType;
-  const immediateDispatch = true;
+  const immediateDispatch = input.immediate_dispatch !== false;
   // Specialty fallback is opt-in. The database keeps it within coverage and general-medicine scope.
   const allowSpecialtyFallback = input.allow_specialty_fallback === true;
   const specialty = typeof input.specialty === "string" ? input.specialty.trim().slice(0, 80) : "";
-  const symptoms = typeof input.symptoms_summary === "string" ? input.symptoms_summary.trim().slice(0, 4000) : "";
+  const symptomsPresent = input.symptoms_present === true;
+  const legacySymptoms = typeof input.symptoms_summary === "string"
+    ? input.symptoms_summary.trim().slice(0, 4000)
+    : "";
+  const requireMedicalEncryption = Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true";
+  if (requireMedicalEncryption && legacySymptoms && !symptomsPresent) {
+    return reply(426, {
+      error: "This app version cannot submit clinical symptoms securely. Update Medlive and try again.",
+      code: "MEDICAL_ENCRYPTION_REQUIRED",
+    });
+  }
+  const symptoms = symptomsPresent ? "[encrypted]" : legacySymptoms;
+  const dispatchAfterSecureWrite = immediateDispatch && !symptomsPresent;
   const latitude = input.patient_latitude == null ? null : Number(input.patient_latitude);
   const longitude = input.patient_longitude == null ? null : Number(input.patient_longitude);
   if ((latitude === null) !== (longitude === null) ||
@@ -529,14 +590,14 @@ Deno.serve(async (req: Request) => {
     headers: adminHeaders(serviceRoleKey),
     body: JSON.stringify({
       p_patient_id: user.id,
-      p_patient_display_name: profile.full_name,
+      p_patient_display_name: patientDisplayName,
       p_specialty: specialty || null,
-      p_patient_locality: profile.locality ?? null,
+      p_patient_locality: patientLocality,
       p_request_type: requestType,
       p_symptoms_summary: symptoms || null,
       p_patient_latitude: latitude,
       p_patient_longitude: longitude,
-      p_immediate_dispatch: immediateDispatch,
+      p_immediate_dispatch: dispatchAfterSecureWrite,
       p_allow_specialty_fallback: allowSpecialtyFallback,
     }),
   });
@@ -565,39 +626,35 @@ Deno.serve(async (req: Request) => {
   const created = Array.isArray(result) ? result[0] : result;
   if (!created?.request_id) return reply(502, { error: "The consultation request ID was not returned." });
 
+  // Precise coordinates were already used by the transactional matching RPC,
+  // which places them in the restricted, short-lived PostGIS match table.
+  // Keep only a non-sensitive event marker in the long-lived timeline.
   if (latitude !== null && longitude !== null) {
-    const nowIso = new Date().toISOString();
-    const requestId = String(created.request_id);
-    await Promise.all([
-      fetch(`${doctorUrl}/rest/v1/consultation_requests?id=eq.${encodeURIComponent(requestId)}`, {
-        method: "PATCH",
-        headers: { ...adminHeaders(serviceRoleKey), "Content-Type": "application/json", Prefer: "return=minimal" },
-        body: JSON.stringify({
-          patient_live_latitude: latitude,
-          patient_live_longitude: longitude,
-          patient_location_updated_at: nowIso,
-        }),
-      }).catch(() => undefined),
-      fetch(`${doctorUrl}/rest/v1/consultation_location_logs`, {
-        method: "POST",
-        headers: { ...adminHeaders(serviceRoleKey), "Content-Type": "application/json", Prefer: "return=minimal" },
-        body: JSON.stringify({
-          consultation_id: requestId,
-          participant_id: user.id,
-          participant_role: "patient",
-          event_stage: "request_created",
-          latitude,
-          longitude,
-          locality: profile.locality ?? null,
-          captured_at: nowIso,
-        }),
-      }).catch(() => undefined),
-    ]);
+    await fetch(`${doctorUrl}/rest/v1/consultation_location_logs`, {
+      method: "POST",
+      headers: { ...adminHeaders(serviceRoleKey), "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({
+        consultation_id: String(created.request_id),
+        participant_id: user.id,
+        participant_role: "patient",
+        event_stage: "request_created",
+        latitude: null,
+        longitude: null,
+        accuracy_meters: null,
+        locality: null,
+        captured_at: new Date().toISOString(),
+      }),
+    }).catch(() => undefined);
   }
 
-  if (!immediateDispatch) {
+
+  if (symptomsPresent || !immediateDispatch) {
     const walletBalancePaise = await readWalletBalancePaise(doctorUrl, serviceRoleKey, String(user.id));
-    return reply(200, { request: { ...created, wallet_balance_paise: walletBalancePaise }, dispatch_started: false });
+    return reply(200, {
+      request: { ...created, wallet_balance_paise: walletBalancePaise },
+      dispatch_started: false,
+      secure_symptoms_pending_dispatch: symptomsPresent,
+    });
   }
 
   const firstOffer = await offerNextDoctor(

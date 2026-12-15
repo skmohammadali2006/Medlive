@@ -18,6 +18,108 @@ function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: CORS });
 }
 
+type TranscriptBrokerScope = {
+  project: "doctor";
+  auth_project: "patient" | "doctor";
+  resource_type: "transcript_segment" | "transcript_summary";
+  resource_id: string;
+  patient_id: string;
+  consultation_id: string;
+  purpose: "consultation";
+};
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+async function brokerRequest<T>(
+  accessToken: string,
+  endpoint: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  let base = (Deno.env.get("MEDLIVE_KEY_BROKER_URL") ?? "").trim();
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  if (!base || !base.startsWith("https://")) {
+    throw new Error("The independent medical key broker is not configured.");
+  }
+  const response = await fetch(base + endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + accessToken,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof result?.error === "string" ? result.error : "Secure transcript storage is unavailable.");
+  }
+  return result as T;
+}
+
+async function encryptTranscriptPayload(
+  accessToken: string,
+  scope: TranscriptBrokerScope,
+  value: Record<string, unknown>,
+): Promise<void> {
+  const generated = await brokerRequest<{
+    plaintext_key_b64: string;
+    wrapped_dek_b64: string;
+    algorithm: string;
+  }>(accessToken, "/v1/data-keys/generate", scope);
+  if (generated.algorithm !== "AES-256-GCM") throw new Error("Unsupported transcript key algorithm.");
+
+  const rawKey = decodeBase64(generated.plaintext_key_b64);
+  if (rawKey.length !== 32) throw new Error("The transcript data key has an invalid size.");
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey("raw", toArrayBuffer(rawKey), { name: "AES-GCM" }, false, ["encrypt"]);
+  } finally {
+    rawKey.fill(0);
+  }
+
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const aad = new TextEncoder().encode(
+    "medlive:v1:doctor:" + scope.resource_type + ":" + scope.resource_id,
+  );
+  const plaintext = new TextEncoder().encode(JSON.stringify(value));
+  let ciphertext: ArrayBuffer;
+  try {
+    ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: toArrayBuffer(nonce), additionalData: toArrayBuffer(aad), tagLength: 128 },
+      key,
+      toArrayBuffer(plaintext),
+    );
+  } finally {
+    plaintext.fill(0);
+  }
+
+  await brokerRequest(accessToken, "/v1/envelopes/register", {
+    ...scope,
+    wrapped_dek_b64: generated.wrapped_dek_b64,
+    nonce_b64: encodeBase64(nonce),
+    ciphertext_b64: encodeBase64(new Uint8Array(ciphertext)),
+    content_type: "application/json",
+  });
+}
+
 function adminHeaders(serviceRoleKey: string) {
   return {
     apikey: serviceRoleKey,
@@ -56,6 +158,132 @@ type TranscriptSegmentRow = {
   started_at_ms: number;
   created_at: string;
 };
+
+async function loadAndDecryptConversationSegments(
+  doctorUrl: string,
+  serviceRoleKey: string,
+  consultationId: string,
+  accessToken: string,
+  authProject: "patient" | "doctor",
+  patientId: string,
+): Promise<TranscriptSegmentRow[]> {
+  const segUrl = new URL(`${doctorUrl}/rest/v1/consultation_transcript_segments`);
+  segUrl.searchParams.set(
+    "select",
+    "id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
+  );
+  segUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+  segUrl.searchParams.set("audio_call_session_id", "not.is.null");
+  segUrl.searchParams.set("order", "started_at_ms.asc,seq.asc");
+  segUrl.searchParams.set("limit", "500");
+
+  const response = await fetch(segUrl, { headers: adminHeaders(serviceRoleKey) });
+  if (!response.ok) throw new Error("Could not read verified call transcript segments.");
+  const segments = await response.json() as TranscriptSegmentRow[];
+  if (!Array.isArray(segments) || segments.length === 0) return [];
+
+  const encryptedSegments = segments.filter((segment) => segment.transcript_text === "[encrypted]");
+  const envelopes = new Map<string, {
+    envelope_version?: number;
+    algorithm?: string;
+    plaintext_key_b64?: string;
+    nonce_b64?: string;
+    ciphertext_b64?: string | null;
+    ciphertext_sha256?: string | null;
+    error?: string;
+  }>();
+  for (let offset = 0; offset < encryptedSegments.length; offset += 20) {
+    const chunk = encryptedSegments.slice(offset, offset + 20);
+    const batch = await brokerRequest<{
+      results?: Array<{
+        resource_type: string;
+        resource_id: string;
+        envelope_version?: number;
+        algorithm?: string;
+        plaintext_key_b64?: string;
+        nonce_b64?: string;
+        ciphertext_b64?: string | null;
+        ciphertext_sha256?: string | null;
+        error?: string;
+      }>;
+    }>(accessToken, "/v1/data-keys/unwrap-batch", {
+      project: "doctor",
+      auth_project: authProject,
+      purpose: "consultation",
+      resources: chunk.map((segment) => ({
+        resource_type: "transcript_segment",
+        resource_id: segment.id,
+        patient_id: patientId,
+        consultation_id: consultationId,
+      })),
+    });
+    for (const item of batch.results ?? []) {
+      if (item.resource_type === "transcript_segment") envelopes.set(item.resource_id, item);
+    }
+  }
+
+  for (const segment of encryptedSegments) {
+    const envelope = envelopes.get(segment.id);
+    if (!envelope || envelope.error || envelope.envelope_version !== 1 ||
+      envelope.algorithm !== "AES-256-GCM" || !envelope.ciphertext_b64) {
+      throw new Error("A transcript segment has no valid encryption envelope.");
+    }
+
+    const ciphertext = decodeBase64(envelope.ciphertext_b64);
+    if (envelope.ciphertext_sha256) {
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(ciphertext)));
+      const digestHex = Array.from(digest).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      if (digestHex.toLowerCase() !== envelope.ciphertext_sha256.toLowerCase()) {
+        ciphertext.fill(0);
+        throw new Error("A transcript segment failed its integrity check.");
+      }
+    }
+
+    const rawKey = decodeBase64(envelope.plaintext_key_b64!);
+    if (rawKey.length !== 32) throw new Error("A transcript data key has an invalid size.");
+    let key: CryptoKey;
+    try {
+      key = await crypto.subtle.importKey("raw", toArrayBuffer(rawKey), { name: "AES-GCM" }, false, ["decrypt"]);
+    } finally {
+      rawKey.fill(0);
+    }
+
+    const aad = new TextEncoder().encode(
+      "medlive:v1:doctor:transcript_segment:" + segment.id,
+    );
+    let plaintext: ArrayBuffer;
+    try {
+      plaintext = await crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: toArrayBuffer(decodeBase64(envelope.nonce_b64!)),
+          additionalData: toArrayBuffer(aad),
+          tagLength: 128,
+        },
+        key,
+        toArrayBuffer(ciphertext),
+      );
+    } catch {
+      throw new Error("A transcript segment failed authenticated decryption.");
+    } finally {
+      ciphertext.fill(0);
+    }
+
+    const clearBytes = new Uint8Array(plaintext);
+    let clear: Record<string, unknown>;
+    try {
+      clear = JSON.parse(new TextDecoder().decode(clearBytes)) as Record<string, unknown>;
+    } finally {
+      clearBytes.fill(0);
+    }
+    segment.speaker_name = typeof clear.speaker_name === "string" ? clear.speaker_name : segment.speaker_name;
+    segment.transcript_text = typeof clear.transcript_text === "string" ? clear.transcript_text : "";
+    segment.english_translation = typeof clear.english_translation === "string"
+      ? clear.english_translation
+      : null;
+  }
+  return segments;
+}
 
 function formatDoctorSpeakerName(name?: string | null): string {
   const clean = (name ?? "").trim();
@@ -300,24 +528,14 @@ async function generateConversationSummary(
   doctorUrl: string,
   serviceRoleKey: string,
   consultationId: string,
+  accessToken: string,
+  authProject: "patient" | "doctor",
+  patientId: string,
+  segments: TranscriptSegmentRow[],
 ) {
-  const segUrl = new URL(`${doctorUrl}/rest/v1/consultation_transcript_segments`);
-  segUrl.searchParams.set(
-    "select",
-    "id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at",
-  );
-  segUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
-  segUrl.searchParams.set("audio_call_session_id", "not.is.null");
-  segUrl.searchParams.set("order", "started_at_ms.asc,seq.asc");
-  segUrl.searchParams.set("limit", "500");
-
-  const segRes = await fetch(segUrl, { headers: adminHeaders(serviceRoleKey) });
-  if (!segRes.ok) {
-    throw new Error("Could not read verified call transcript segments.");
-  }
-  const segments = (await segRes.json()) as TranscriptSegmentRow[];
-  if (!Array.isArray(segments) || segments.length === 0) {
-    return null;
+  if (!Array.isArray(segments) || segments.length === 0) return null;
+  if (segments.some((segment) => segment.transcript_text === "[encrypted]")) {
+    throw new Error("A transcript segment remains encrypted after the unwrap pass.");
   }
 
   const languagesUsed = Array.from(new Set(segments.map((s) => s.detected_language).filter(Boolean)));
@@ -425,31 +643,74 @@ async function generateConversationSummary(
     ];
   }
 
-  const upsertUrl = new URL(`${doctorUrl}/rest/v1/consultation_transcript_summaries`);
+  const upsertUrl = new URL(doctorUrl + "/rest/v1/consultation_transcript_summaries");
   upsertUrl.searchParams.set("on_conflict", "consultation_id");
   const upsertRes = await fetch(upsertUrl, {
     method: "POST",
     headers: {
       ...adminHeaders(serviceRoleKey),
-      Prefer: "resolution=merge-duplicates,return=representation",
+      // Insert a placeholder only for a first summary. Existing summaries stay
+      // intact until the broker commits the replacement envelope and finalizer.
+      Prefer: "resolution=ignore-duplicates,return=minimal",
     },
     body: JSON.stringify({
       consultation_id: consultationId,
-      chief_complaint: chiefComplaint || null,
-      summary_text: summaryText,
-      key_points: keyPoints,
+      chief_complaint: null,
+      summary_text: "[encrypted]",
+      key_points: [],
       languages_used: languagesUsed,
       segment_count: segments.length,
-      generated_by: generatedBy,
+      generated_by: "encrypted",
       updated_at: new Date().toISOString(),
     }),
   });
   if (!upsertRes.ok) {
     const detail = await upsertRes.text().catch(() => "");
-    throw new Error(`Could not save transcript summary: ${detail.slice(0, 200)}`);
+    throw new Error("Could not create transcript summary metadata: " + detail.slice(0, 200));
   }
-  const savedRows = await upsertRes.json();
-  return Array.isArray(savedRows) ? savedRows[0] : savedRows;
+
+  const scope: TranscriptBrokerScope = {
+    project: "doctor",
+    auth_project: authProject,
+    resource_type: "transcript_summary",
+    resource_id: consultationId,
+    patient_id: patientId,
+    consultation_id: consultationId,
+    purpose: "consultation",
+  };
+  const clearSummary = {
+    chief_complaint: chiefComplaint || null,
+    summary_text: summaryText,
+    key_points: keyPoints,
+    languages_used: languagesUsed,
+    segment_count: segments.length,
+    generated_by: generatedBy,
+  };
+  await encryptTranscriptPayload(accessToken, scope, clearSummary);
+  const updatedAt = new Date().toISOString();
+  const metaPatchRes = await fetch(
+    `${doctorUrl}/rest/v1/consultation_transcript_summaries?consultation_id=eq.${encodeURIComponent(consultationId)}`,
+    {
+      method: "PATCH",
+      headers: {
+        ...adminHeaders(serviceRoleKey),
+        Prefer: "return=minimal",
+      },
+      body: JSON.stringify({
+        languages_used: languagesUsed,
+        segment_count: segments.length,
+        updated_at: updatedAt,
+      }),
+    },
+  );
+  if (!metaPatchRes.ok) {
+    console.warn("Could not refresh transcript summary metadata counts", metaPatchRes.status);
+  }
+  return {
+    consultation_id: consultationId,
+    ...clearSummary,
+    updated_at: updatedAt,
+  };
 }
 
 Deno.serve(async (req: Request) => {
@@ -519,6 +780,7 @@ Deno.serve(async (req: Request) => {
     const segments = await segRes.json();
     const sumRows = sumRes.ok ? await sumRes.json() : [];
     return reply(200, {
+      patient_id: String(consultation.patient_id),
       segments: Array.isArray(segments) ? segments : [],
       summary: Array.isArray(sumRows) ? (sumRows[0] ?? null) : null,
     });
@@ -564,8 +826,8 @@ Deno.serve(async (req: Request) => {
   }
 
   if (action === "summarize") {
-    if (!isInternal && participant?.role !== "doctor") {
-      return reply(403, { error: "Only the assigned doctor can generate the clinical conversation summary." });
+    if (!participant || !isMember) {
+      return reply(403, { error: "A signed-in Patient or Doctor who belongs to this consultation is required to generate its summary." });
     }
     if (!["in_progress", "completed"].includes(String(consultation.status))) {
       return reply(409, { error: "A summary is available only for a started consultation." });
@@ -585,9 +847,28 @@ Deno.serve(async (req: Request) => {
       return reply(409, { error: "A verified audio call session is required before summarizing." });
     }
 
-    const actorId = isInternal ? String(consultation.doctor_id ?? "") : String(participant?.id ?? "");
-    if (!actorId) return reply(403, { error: "A doctor identity is required to generate the summary." });
+    // Decrypt first. Missing envelopes, invalid scopes and empty transcripts
+    // must not consume the user's summary allowance.
+    let segments: TranscriptSegmentRow[];
+    try {
+      segments = await loadAndDecryptConversationSegments(
+        doctorUrl,
+        serviceRoleKey,
+        consultationId,
+        token,
+        participant.role,
+        String(consultation.patient_id),
+      );
+    } catch (err) {
+      console.error("Transcript segment unwrap failed", err instanceof Error ? err.name : "UnknownError");
+      return reply(502, { error: "The encrypted transcript could not be prepared for summarization." });
+    }
+    if (segments.length === 0) {
+      return reply(200, { ok: true, summary: null, reason: "No verified transcript segments are available." });
+    }
 
+    const actorId = participant.id;
+    const quotaReservationId = crypto.randomUUID();
     let quotaAllowed = false;
     try {
       const quotaRes = await fetch(`${doctorUrl}/rest/v1/rpc/consume_consultation_transcript_quota`, {
@@ -597,6 +878,7 @@ Deno.serve(async (req: Request) => {
           p_consultation_id: consultationId,
           p_user_id: actorId,
           p_action: "summarize",
+          p_reservation_id: quotaReservationId,
         }),
       });
       if (!quotaRes.ok) {
@@ -612,10 +894,29 @@ Deno.serve(async (req: Request) => {
     }
 
     try {
-      const summary = await generateConversationSummary(doctorUrl, serviceRoleKey, consultationId);
+      const summary = await generateConversationSummary(
+        doctorUrl,
+        serviceRoleKey,
+        consultationId,
+        token,
+        participant.role,
+        String(consultation.patient_id),
+        segments,
+      );
       return reply(200, { ok: true, summary });
     } catch (err) {
       console.error("Consultation summary failed", err instanceof Error ? err.name : "UnknownError");
+      try {
+        const releaseRes = await fetch(`${doctorUrl}/rest/v1/rpc/release_consultation_transcript_quota`, {
+          method: "POST",
+          headers: adminHeaders(serviceRoleKey),
+          body: JSON.stringify({ p_reservation_id: quotaReservationId }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!releaseRes.ok) console.error("Transcript summary quota reservation could not be released", releaseRes.status);
+      } catch {
+        console.error("Transcript summary quota release request failed.");
+      }
       return reply(502, { error: "The consultation summary could not be generated." });
     }
   }
@@ -661,7 +962,8 @@ Deno.serve(async (req: Request) => {
     return reply(200, { configured: true, skipped: true, segment: null });
   }
 
-  let quotaAllowed = true;
+  const quotaReservationId = crypto.randomUUID();
+  let quotaAllowed = false;
   try {
     const quotaRes = await fetch(`${doctorUrl}/rest/v1/rpc/consume_consultation_transcript_quota`, {
       method: "POST",
@@ -670,10 +972,11 @@ Deno.serve(async (req: Request) => {
         p_consultation_id: consultationId,
         p_user_id: participant.id,
         p_action: "transcribe-chunk",
+        p_reservation_id: quotaReservationId,
       }),
     });
     if (!quotaRes.ok) {
-      console.error("Transcript quota check failed", quotaRes.status);
+      console.error("Transcript quota reservation failed", quotaRes.status);
       return reply(503, { error: "Live transcription quota could not be verified. Try again shortly." });
     }
     quotaAllowed = (await quotaRes.json()) === true;
@@ -683,6 +986,21 @@ Deno.serve(async (req: Request) => {
   if (!quotaAllowed) {
     return reply(429, { error: "Live transcription limit reached for this call. Try again shortly." });
   }
+
+  const releaseQuota = async (): Promise<void> => {
+    try {
+      const releaseRes = await fetch(`${doctorUrl}/rest/v1/rpc/release_consultation_transcript_quota`, {
+        method: "POST",
+        headers: adminHeaders(serviceRoleKey),
+        body: JSON.stringify({ p_reservation_id: quotaReservationId }),
+      });
+      if (!releaseRes.ok) {
+        console.error("Transcript quota reservation release failed", releaseRes.status);
+      }
+    } catch (error) {
+      console.error("Transcript quota reservation release failed", error instanceof Error ? error.name : "UnknownError");
+    }
+  };
 
   const languageMode =
     input.language_mode === "en" || input.language_mode === "bn" || input.language_mode === "hi"
@@ -708,8 +1026,16 @@ Deno.serve(async (req: Request) => {
   }
 
   const mimeType = sanitizeAudioMime(input.mime_type);
-  const tx = await transcribeWithGemini(audioBase64, mimeType, languageMode, participant.role);
+  let tx: Awaited<ReturnType<typeof transcribeWithGemini>>;
+  try {
+    tx = await transcribeWithGemini(audioBase64, mimeType, languageMode, participant.role);
+  } catch (error) {
+    await releaseQuota();
+    console.error("Live transcription provider failed", error instanceof Error ? error.name : "UnknownError");
+    return reply(503, { error: "Live transcription is temporarily unavailable." });
+  }
   if (!tx.spokenText) {
+    await releaseQuota();
     return reply(200, {
       configured: tx.configured,
       skipped: true,
@@ -718,30 +1044,81 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  const insertRes = await fetch(`${doctorUrl}/rest/v1/consultation_transcript_segments`, {
+  const segmentId = crypto.randomUUID();
+  const safeSpeakerName = participant.role === "doctor" ? "Doctor" : "Patient";
+  const insertRes = await fetch(doctorUrl + "/rest/v1/consultation_transcript_segments", {
     method: "POST",
     headers: {
       ...adminHeaders(serviceRoleKey),
       Prefer: "return=representation",
     },
     body: JSON.stringify({
+      id: segmentId,
       consultation_id: consultationId,
       audio_call_session_id: callSessionId,
       speaker_id: participant.id,
       speaker_role: participant.role,
-      speaker_name: speakerName,
+      speaker_name: safeSpeakerName,
       language_mode: languageMode,
       detected_language: tx.detectedLanguage,
-      transcript_text: tx.spokenText,
-      english_translation: tx.englishTranslation,
+      transcript_text: "[encrypted]",
+      english_translation: null,
       started_at_ms: startedAtMs,
     }),
+  }).catch((error) => {
+    console.error("Transcript metadata insert request failed", error instanceof Error ? error.name : "UnknownError");
+    return null;
   });
-  if (!insertRes.ok) {
-    console.error("Failed to save transcript segment", insertRes.status);
+  if (!insertRes?.ok) {
+    await fetch(doctorUrl + "/rest/v1/consultation_transcript_segments?id=eq." + encodeURIComponent(segmentId), {
+      method: "DELETE",
+      headers: adminHeaders(serviceRoleKey),
+    }).catch(() => null);
+    await releaseQuota();
+    console.error("Failed to save transcript metadata", insertRes?.status ?? "NetworkError");
     return reply(502, { error: "Could not save live transcript." });
   }
-  const inserted = await insertRes.json();
+  const inserted = await insertRes.json().catch(() => null);
   const segment = Array.isArray(inserted) ? inserted[0] : inserted;
-  return reply(201, { configured: tx.configured, segment });
+  if (!segment?.id || String(segment.id) !== segmentId) {
+    await fetch(doctorUrl + "/rest/v1/consultation_transcript_segments?id=eq." + encodeURIComponent(segmentId), {
+      method: "DELETE", headers: adminHeaders(serviceRoleKey),
+    }).catch(() => null);
+    await releaseQuota();
+    return reply(502, { error: "Transcript metadata could not be confirmed." });
+  }
+
+  try {
+    await encryptTranscriptPayload(token, {
+      project: "doctor",
+      auth_project: participant.role,
+      resource_type: "transcript_segment",
+      resource_id: segmentId,
+      patient_id: String(consultation.patient_id),
+      consultation_id: consultationId,
+      purpose: "consultation",
+    }, {
+      speaker_name: speakerName,
+      transcript_text: tx.spokenText,
+      english_translation: tx.englishTranslation,
+    });
+  } catch (error) {
+    await fetch(doctorUrl + "/rest/v1/consultation_transcript_segments?id=eq." + encodeURIComponent(segmentId), {
+      method: "DELETE",
+      headers: adminHeaders(serviceRoleKey),
+    }).catch(() => null);
+    await releaseQuota();
+    console.error("Transcript envelope registration failed", error instanceof Error ? error.name : "UnknownError");
+    return reply(503, { error: "Secure transcript storage is temporarily unavailable." });
+  }
+
+  return reply(201, {
+    configured: tx.configured,
+    segment: {
+      ...segment,
+      speaker_name: speakerName,
+      transcript_text: tx.spokenText,
+      english_translation: tx.englishTranslation,
+    },
+  });
 });

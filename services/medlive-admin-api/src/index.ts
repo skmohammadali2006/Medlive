@@ -53,6 +53,7 @@ app.use("*", async (c, next) => {
     const headers: Record<string, string> = {
       "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Medlive-Dev-Admin-Email",
+      "Access-Control-Expose-Headers": "X-Medlive-Ciphertext-Sha256, X-Medlive-Content-Type, X-Medlive-Envelope-Version",
       "Access-Control-Max-Age": "600",
       Vary: "Origin",
     };
@@ -69,6 +70,7 @@ app.use("*", async (c, next) => {
   c.header("X-Frame-Options", "DENY");
   c.header("Referrer-Policy", "no-referrer");
   c.header("Cache-Control", "no-store");
+  c.header("Access-Control-Expose-Headers", "X-Medlive-Ciphertext-Sha256, X-Medlive-Content-Type, X-Medlive-Envelope-Version");
   if (origin) {
     c.header("Access-Control-Allow-Origin", origin);
     c.header("Access-Control-Allow-Credentials", "true");

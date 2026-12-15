@@ -219,6 +219,8 @@ overviewRoutes.get("/search", async (c) => {
     return c.json({ patients: [], doctors: [], consultations: [], transactions: [], tickets: [] });
   }
   const ilike = `ilike.*${q.replace(/[*(),]/g, "")}*`;
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const exactUserId = uuidPattern.test(q);
   const { patient, doctor } = ctx.clients;
   const canPatients = ctx.identity.effectivePermissions.includes("patients.view");
   const canDoctors = ctx.identity.effectivePermissions.includes("doctors.view");
@@ -227,20 +229,20 @@ overviewRoutes.get("/search", async (c) => {
   const canSupport = ctx.identity.effectivePermissions.includes("support.view");
 
   const [patients, doctors, consultations, walletTxs, supportTickets] = await Promise.all([
-    canPatients
-      ? patient.select("patient_profiles", { or: `(full_name.${ilike},phone.${ilike},locality.${ilike})`, select: "id,full_name,phone,locality,created_at", limit: "8" }).catch(() => [])
+    canPatients && exactUserId
+      ? patient.select("patient_profiles", { id: `eq.${q}`, select: "id,preferred_language,created_at", limit: "1" }).catch(() => [])
       : Promise.resolve([]),
     canDoctors
-      ? doctor.select("doctor_profiles", { or: `(full_name.${ilike},registration_number.${ilike})`, select: "id,full_name,verification_status,registration_number", limit: "8" }).catch(() => [])
+      ? doctor.select("doctor_profiles", { full_name: ilike, select: "id,full_name,verification_status", limit: "8" }).catch(() => [])
       : Promise.resolve([]),
     canConsults
-      ? doctor.select("consultation_requests", { or: `(specialty.${ilike},symptoms_summary.${ilike})`, select: "id,specialty,status,request_type,created_at", limit: "8" }).catch(() => [])
+      ? doctor.select("consultation_requests", { specialty: ilike, select: "id,specialty,status,request_type,created_at", limit: "8" }).catch(() => [])
       : Promise.resolve([]),
     canFinance
       ? doctor.select("patient_wallet_transactions", { description: ilike, select: "id,patient_id,entry_type,amount_paise,description,created_at", limit: "8" }).catch(() => [])
       : Promise.resolve([]),
     canSupport
-      ? patient.select("support_requests", { subject: ilike, select: "id,subject,category,status,created_at", limit: "8" }).catch(() => [])
+      ? patient.select("support_requests", { category: ilike, select: "id,category,status,created_at", limit: "8" }).catch(() => [])
       : Promise.resolve([]),
   ]);
 

@@ -379,6 +379,23 @@ fn open_patient_document_url(url: &str) {
     if medlive_location::open_document(url) {
         return;
     }
+    if url.starts_with("data:") {
+        // Android WebView cannot display decrypted data URIs reliably. Do not
+        // fall back to WebView navigation there. Browser builds can open the
+        // already-decrypted data URI in a new tab.
+        #[cfg(target_os = "android")]
+        {
+            document::eval("window.alert('Unable to open this encrypted attachment. Install a supported PDF or image viewer and try again.');");
+            return;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            if let Ok(url_literal) = serde_json::to_string(url) {
+                document::eval(&format!("window.open({url_literal}, '_blank', 'noopener,noreferrer');"));
+            }
+            return;
+        }
+    }
     if let Ok(url_literal) = serde_json::to_string(url) {
         document::eval(&format!("window.location.assign({url_literal});"));
     }
@@ -613,13 +630,17 @@ fn App() -> Element {
             option_env!("MEDLIVE_SUPABASE_URL"),
             option_env!("MEDLIVE_SUPABASE_PUBLISHABLE_KEY"),
         ) {
-            (Some(url), Some(key)) => SupabaseClient::new(url, key),
+            (Some(url), Some(key)) => SupabaseClient::new_with_key_broker(
+                url, key, option_env!("MEDLIVE_KEY_BROKER_URL").unwrap_or(""),
+            ),
             _ => Err(SupabaseError::ConfigurationMissing),
         }
     });
     let doctor_directory_client = use_signal(|| {
         let (doctor_url, doctor_key) = doctor_endpoint_config();
-        SupabaseClient::new(&doctor_url, &doctor_key)
+        SupabaseClient::new_with_key_broker(
+            &doctor_url, &doctor_key, option_env!("MEDLIVE_KEY_BROKER_URL").unwrap_or(""),
+        )
     });
     let mut screen = use_signal(|| Screen::SignIn);
     let mut onboarding_open = use_signal(|| false);
@@ -826,6 +847,7 @@ fn App() -> Element {
                                 profile.set(None);
                                 session.set(None);
                                 screen.set(Screen::SignIn);
+                                let _ = medlive_location::clear_document_cache();
                                 let _ = SecureSessionStore::clear_async().await;
                             } else {
                                 // Network, DNS, and transient server failures are not
@@ -1336,6 +1358,7 @@ fn App() -> Element {
         if let (Some(client), Some(mut active_session)) = (patient_client, current_session) {
             spawn(async move {
                 let mut loc_tick: u32 = 0;
+                let mut after_seq = transcript_segments.peek().iter().map(|segment| segment.seq).max();
                 loop {
                     if loc_tick % 15 == 0 {
                         if let Some(sample) = capture_silent_live_sample().await {
@@ -1360,17 +1383,33 @@ fn App() -> Element {
                     }
                     loc_tick = loc_tick.wrapping_add(1);
                     if let Ok((updated_session, segs, summ)) = client
-                        .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, None)
+                        .list_consultation_transcript(&active_session, &doctor_url, &doctor_key, &cid, after_seq)
                         .await
                     {
                         if updated_session.access_token != active_session.access_token {
                             session.set(Some(updated_session.clone()));
                         }
                         active_session = updated_session;
-                        transcript_segments.set(segs);
-                        transcript_summary.set(summ);
+                        if !segs.is_empty() {
+                            if let Some(next_seq) = segs.iter().map(|segment| segment.seq).max() {
+                                after_seq = Some(after_seq.map_or(next_seq, |cursor| cursor.max(next_seq)));
+                            }
+                            let mut merged = transcript_segments.peek().clone();
+                            for segment in segs {
+                                if !merged.iter().any(|existing| existing.id == segment.id) {
+                                    merged.push(segment);
+                                }
+                            }
+                            merged.sort_by_key(|segment| segment.seq);
+                            transcript_segments.set(merged);
+                        }
+                        if let Some(summary) = summ {
+                            transcript_summary.set(Some(summary));
+                        }
                     }
-                    futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
+                    // New transcript segments are fetched incrementally. A five-second
+                    // interval avoids restarting key unwrap work from sequence zero.
+                    futures_timer::Delay::new(std::time::Duration::from_millis(5000)).await;
                     if active_audio_call
                         .peek()
                         .as_ref()
@@ -4089,13 +4128,12 @@ fn App() -> Element {
                                         }
                                         if let Some(pdf_url) = detail_pdf_url() {
                                             div { class: "ml-wallet-bar",
-                                                span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Signed prescription PDF ready (5 min)")} }
-                                                a {
+                                                span { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Signed prescription PDF ready. Open securely on this device.")} }
+                                                button {
+                                                    r#type: "button",
                                                     class: "ml-button ml-button--secondary",
                                                     style: "width:auto;padding:0 14px;",
-                                                    href: "{pdf_url}",
-                                                    target: "_blank",
-                                                    rel: "noopener",
+                                                    onclick: move |_| open_patient_document_url(&pdf_url),
                                                     {crate::i18n::tr(&language(), "Open PDF")}
                                                 }
                                             }
@@ -4560,8 +4598,42 @@ fn App() -> Element {
                                 let message_type = message.message_type.clone();
                                 let body_display = if message_type == "text" { body.clone() } else { format!("Attachment: {body}") };
                                 let own_message = message.sender_id == current_patient_id;
+                                let consultation_for_attachment_open = chat_id_for_attachment.clone();
                                 rsx! {
-                                ChatBubble { key: "{msg_key}", body: body_display, own: own_message, attachment_url, language: language() }
+                                ChatBubble {
+                                    key: "{msg_key}",
+                                    body: body_display,
+                                    own: own_message,
+                                    attachment_url,
+                                    on_attachment_open: move |url: String| {
+                                        if let Some(message_id) = url.strip_prefix("medlive-attachment://") {
+                                            let client = api.read().as_ref().ok().cloned();
+                                            let active_session = session();
+                                            let doctor_url = option_env!("MEDLIVE_DOCTOR_SUPABASE_URL").unwrap_or("").to_string();
+                                            let doctor_key = option_env!("MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY").unwrap_or("").to_string();
+                                            let consultation_id = consultation_for_attachment_open.clone();
+                                            let message_id = message_id.to_string();
+                                            spawn(async move {
+                                                if let (Some(client), Some(active_session)) = (client, active_session) {
+                                                    match client.get_consultation_message_attachment_url(
+                                                        &active_session, &doctor_url, &doctor_key, &consultation_id, &message_id,
+                                                    ).await {
+                                                        Ok((updated_session, document_url)) => {
+                                                            session.set(Some(updated_session));
+                                                            open_patient_document_url(&document_url);
+                                                        }
+                                                        Err(err) => consultation_error.set(Some(err.to_string())),
+                                                    }
+                                                } else {
+                                                    consultation_error.set(Some("Sign in again to open this attachment.".to_string()));
+                                                }
+                                            });
+                                        } else {
+                                            open_patient_document_url(&url);
+                                        }
+                                    },
+                                    language: language()
+                                }
                                 }
                             })}
                         }
@@ -5058,8 +5130,13 @@ fn App() -> Element {
                 }
                 if let Some(url) = health_document_url() {
                     div { class: "ml-card ml-list",
-                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "This temporary document link expires after five minutes.")} }
-                        a { class: "ml-button ml-button--primary ml-button--block", href: "{url}", target: "_blank", rel: "noopener", {crate::i18n::tr(&language(), "Open selected document")} }
+                        p { class: "ml-small ml-muted", {crate::i18n::tr(&language(), "Encrypted document. Opened securely on this device.")} }
+                        button {
+                            r#type: "button",
+                            class: "ml-button ml-button--primary ml-button--block",
+                            onclick: move |_| open_patient_document_url(&url),
+                            {crate::i18n::tr(&language(), "Open selected document")}
+                        }
                     }
                 }
             }
@@ -5264,6 +5341,7 @@ fn App() -> Element {
                                         )
                                         .await;
                                     let _ = client.sign_out(&active_session).await;
+                                    let _ = medlive_location::clear_document_cache();
                                 }
                                 registered_push_user.set(None);
                                 registered_fcm_token.set(None);
@@ -7150,6 +7228,7 @@ fn App() -> Element {
                                         match client.delete_patient_account(&active_session).await {
                                             Ok(()) => {
                                                 document::eval("window.medliveAudio?.hangup();");
+                                                let _ = medlive_location::clear_document_cache();
                                                 session.set(None);
                                                 profile.set(None);
                                                 password.set(String::new());

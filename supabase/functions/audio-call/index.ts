@@ -1,5 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
+declare const EdgeRuntime: {
+  waitUntil(promise: Promise<unknown>): void;
+};
+
 const PATIENT_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co";
 const PATIENT_PUBLISHABLE_KEY = "sb_publishable_cKvKJ7_DTKNjQ_xkngcEZA_HlS1roZW";
 const DOCTOR_PUBLISHABLE_KEY = "sb_publishable_1ziIYspoY0SIm44ka4MkEw_7XcrRh-J";
@@ -44,59 +48,31 @@ async function recordParticipantLocation(
   location: LocationSample | null,
 ) {
   if (!location || !ALLOWED_LOCATION_STAGES.has(eventStage)) return;
-  const nowIso = new Date().toISOString();
-  const patchBody = participant.role === "doctor"
-    ? {
-        doctor_live_latitude: location.latitude,
-        doctor_live_longitude: location.longitude,
-        doctor_live_accuracy_m: location.accuracy_meters,
-        doctor_location_updated_at: nowIso,
-      }
-    : {
-        patient_live_latitude: location.latitude,
-        patient_live_longitude: location.longitude,
-        patient_live_accuracy_m: location.accuracy_meters,
-        patient_location_updated_at: nowIso,
-      };
   const base = Deno.env.get("SUPABASE_URL");
   if (!base) return;
-  const ops: Promise<unknown>[] = [
-    fetch(`${base}/rest/v1/consultation_requests?id=eq.${encodeURIComponent(consultationId)}`, {
-      method: "PATCH",
-      headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
-      body: JSON.stringify(patchBody),
-    }).catch(() => undefined),
-    fetch(`${base}/rest/v1/consultation_location_logs`, {
-      method: "POST",
-      headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
-      body: JSON.stringify({
-        consultation_id: consultationId,
-        audio_call_session_id: sessionId,
-        participant_id: participant.id,
-        participant_role: participant.role,
-        event_stage: eventStage,
-        latitude: location.latitude,
-        longitude: location.longitude,
-        accuracy_meters: location.accuracy_meters,
-        captured_at: nowIso,
-      }),
-    }).catch(() => undefined),
-  ];
-  if (sessionId && (eventStage === "call_started" || eventStage === "call_accepted")) {
-    const callPatch = participant.role === "doctor"
-      ? { doctor_start_latitude: location.latitude, doctor_start_longitude: location.longitude }
-      : { patient_start_latitude: location.latitude, patient_start_longitude: location.longitude };
-    ops.push(
-      fetch(`${base}/rest/v1/audio_call_sessions?id=eq.${encodeURIComponent(sessionId)}`, {
-        method: "PATCH",
-        headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
-        body: JSON.stringify(callPatch),
-      }).catch(() => undefined),
-    );
-  }
-  await Promise.all(ops);
-}
 
+  // Preserve a non-sensitive call timeline event only. Precise coordinates,
+  // accuracy and locality are deliberately not persisted by the audio-call API.
+  const result = await fetch(`${base}/rest/v1/consultation_location_logs`, {
+    method: "POST",
+    headers: { ...adminHeaders(), "Content-Type": "application/json", Prefer: "return=minimal" },
+    body: JSON.stringify({
+      consultation_id: consultationId,
+      audio_call_session_id: sessionId,
+      participant_id: participant.id,
+      participant_role: participant.role,
+      event_stage: eventStage,
+      latitude: null,
+      longitude: null,
+      accuracy_meters: null,
+      locality: null,
+      captured_at: new Date().toISOString(),
+    }),
+  }).catch(() => null);
+  if (result && !result.ok) {
+    console.warn("Non-sensitive consultation location event could not be recorded.", result.status);
+  }
+}
 function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: CORS });
 }
@@ -587,20 +563,27 @@ Deno.serve(async (req: Request) => {
               call_session_id: sessionId,
             },
           }),
-          fetch(`${doctorUrl}/functions/v1/consultation-transcript`, {
+          EdgeRuntime.waitUntil(fetch(`${doctorUrl}/functions/v1/consultation-transcript`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               "apikey": serviceKey,
-              "Authorization": `Bearer ${serviceKey}`,
-              "x-medlive-internal-key": serviceKey,
+              // Delegate the caller's own authenticated session so the key
+              // broker can enforce the same Patient/Doctor authorization as
+              // any direct transcript-summary request.
+              "Authorization": `Bearer ${token}`,
             },
             body: JSON.stringify({
               action: "summarize",
               consultation_id: String(call.consultation_id),
             }),
-            signal: AbortSignal.timeout(4000),
-          }).catch(() => undefined),
+            signal: AbortSignal.timeout(45_000),
+          }).catch((error) => {
+            console.warn("Post-call transcript summarization was deferred or failed.", {
+              consultationId: String(call.consultation_id),
+              error: error instanceof Error ? error.name : "UnknownError",
+            });
+          })),
         ]);
       }
       return reply(200, { call: rows?.[0] ?? call });

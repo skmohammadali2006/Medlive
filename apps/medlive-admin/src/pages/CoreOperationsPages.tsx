@@ -551,7 +551,7 @@ export function DoctorsPage({ onOpenDoctor }: { onOpenDoctor: (id: string) => vo
             <option value="online">Online Now</option>
             <option value="offline">Offline</option>
           </select>
-          <input className="input" placeholder="Search name, reg no, council..." value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="input" placeholder="Search Doctor name..." value={q} onChange={(e) => setQ(e.target.value)} />
           <button type="button" className="btn btn-primary" onClick={() => load(statusFilter, onlineFilter, q)}>Filter</button>
         </div>
       </div>
@@ -566,7 +566,7 @@ export function DoctorsPage({ onOpenDoctor }: { onOpenDoctor: (id: string) => vo
       <div className="card table-wrap">
         <table>
           <thead>
-            <tr><th>Doctor</th><th>Registration &amp; Council</th><th>Verification</th><th>Live Dispatch</th><th>Exp</th><th>Inspect</th></tr>
+            <tr><th>Doctor</th><th>Private Credentials</th><th>Verification</th><th>Live Dispatch</th><th>Exp</th><th>Inspect</th></tr>
           </thead>
           <tbody>
             {doctors.map((d) => (
@@ -575,7 +575,7 @@ export function DoctorsPage({ onOpenDoctor }: { onOpenDoctor: (id: string) => vo
                   <strong>Dr. {String(d.full_name || "Unnamed")}</strong>
                   <div className="kpi-meta mono">{shortId(String(d.id))}</div>
                 </td>
-                <td>{String(d.registration_number || "—")} ({String(d.registration_council || "—")})</td>
+                <td><span className="kpi-meta">Exact-resource approval required</span></td>
                 <td><span className={`badge ${badgeTone(String(d.verification_status))}`}>{String(d.verification_status || "pending")}</span></td>
                 <td><span className={`badge ${d.is_online ? "success" : "neutral"}`}>{d.is_online ? "Online" : "Offline"}</span></td>
                 <td className="num">{Number(d.years_experience ?? 0)} yrs</td>

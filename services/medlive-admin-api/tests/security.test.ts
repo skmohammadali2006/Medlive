@@ -3,7 +3,7 @@ import { hasPermission, ROLE_PERMISSION_MATRIX } from "@medlive/admin-shared";
 import app from "../src/index";
 import { redactSensitiveValues } from "../src/clients/supabase";
 import type { Env } from "../src/env";
-import { createAccessSessionId, hasBiometricMfaEvidence, verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
+import { createAccessSessionId, hasBiometricMfaEvidence, isMfaVerified, verifyCloudflareAccessAssertion } from "../src/security/cloudflareAccess";
 import {
   AuthorizationError,
   assertCanDecideApproval,
@@ -70,6 +70,14 @@ describe("Medlive Admin Security & RBAC", () => {
       expect(hasBiometricMfaEvidence([method])).toBe(false);
     }
     expect(hasBiometricMfaEvidence([])).toBe(false);
+  });
+
+  it("accepts either verified biometric AMR or enforced independent Cloudflare MFA", () => {
+    expect(isMfaVerified(["fpt"], false)).toBe(true);
+    expect(isMfaVerified(["face"], false)).toBe(true);
+    expect(isMfaVerified([], true)).toBe(true);
+    expect(isMfaVerified(["otp"], false)).toBe(false);
+    expect(isMfaVerified([], false)).toBe(false);
   });
 
   it("applies active allow/deny overrides and ignores expired overrides", () => {
@@ -208,9 +216,11 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
     expect(deniedUnlockRes.status).toBe(403);
   });
 
-  it("unlocks consultation transcript segments, summary, SOAP notes, and prescriptions for clinical_admin", async () => {
+  it("blocks unscoped clinical-record batch reads even for clinical_admin", async () => {
+    const upstreamRequests: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = requestUrl(input);
+      upstreamRequests.push(url);
       if (url.includes("/rest/v1/admin_users")) {
         return Response.json([
           {
@@ -229,51 +239,11 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
           },
         ]);
       }
-      if (url.includes("/rest/v1/consultation_requests")) {
-        return Response.json([{ id: "c-2", patient_id: "p-2", doctor_id: "d-2", status: "completed" }]);
+      if (url.includes("/rest/v1/admin_role_permissions")) {
+        return Response.json([{ permission_key: "consultations.view" }, { permission_key: "records.view_restricted" }]);
       }
-      if (url.includes("/rest/v1/clinical_notes")) {
-        expect(url).toContain("subjective");
-        expect(url).toContain("objective");
-        return Response.json([{ id: "n-1", subjective: "Fever", assessment: "Viral URI", plan: "Rest & fluids" }]);
-      }
-      if (url.includes("/rest/v1/prescriptions")) {
-        expect(url).toContain("medicines");
-        return Response.json([{ id: "rx-1", diagnosis: "Viral URI", medicines: [{ name: "Paracetamol" }], status: "signed" }]);
-      }
-      if (url.includes("/rest/v1/consultation_transcript_segments")) {
-        return Response.json([
-          {
-            id: "seg-1",
-            seq: 1,
-            speaker_role: "doctor",
-            speaker_name: "Dr. Sen",
-            detected_language: "bn",
-            transcript_text: "আপনার কতদিন ধরে জ্বর?",
-            english_translation: "How long have you had a fever?",
-          },
-          {
-            id: "seg-2",
-            seq: 2,
-            speaker_role: "patient",
-            speaker_name: "Patient",
-            detected_language: "hi",
-            transcript_text: "दो दिन से हल्का बुखार है।",
-            english_translation: "I have had mild fever for two days.",
-          },
-        ]);
-      }
-      if (url.includes("/rest/v1/consultation_transcript_summaries")) {
-        return Response.json([
-          {
-            consultation_id: "c-2",
-            chief_complaint: "2-day mild fever",
-            summary_text: "Doctor and patient discussed 2-day fever across Bengali and Hindi.",
-            key_points: ["Fever for 2 days"],
-            segment_count: 2,
-          },
-        ]);
-      }
+      if (url.includes("/rest/v1/admin_user_permission_overrides")) return Response.json([]);
+      if (url.includes("/rest/v1/admin_approval_requests")) return Response.json([]);
       return Response.json([]);
     });
 
@@ -283,26 +253,16 @@ describe("Medlive Admin Route Security & Operational Enforcement", () => {
       }),
       devEnv,
     );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      records_locked: boolean;
-      tabs: {
-        clinical_notes: Array<{ assessment: string }>;
-        prescriptions: Array<{ diagnosis: string }>;
-        transcript_segments: Array<{ speaker_role: string; detected_language: string }>;
-        transcript_summary: { summary_text: string } | null;
-      };
-    };
-    expect(body.records_locked).toBe(false);
-    expect(body.tabs.clinical_notes[0]?.assessment).toBe("Viral URI");
-    expect(body.tabs.prescriptions[0]?.diagnosis).toBe("Viral URI");
-    expect(body.tabs.transcript_segments.map((s) => `${s.speaker_role}:${s.detected_language}`)).toEqual([
-      "doctor:bn",
-      "patient:hi",
-    ]);
-    expect(body.tabs.transcript_summary?.summary_text).toContain("Bengali and Hindi");
+    expect(res.status).toBe(403);
+    const body = await res.json() as { error?: string };
+    expect(body.error).toContain("two-person grant for one exact medical resource");
+    expect(upstreamRequests.some((url) =>
+      url.includes("/rest/v1/clinical_notes") ||
+      url.includes("/rest/v1/prescriptions") ||
+      url.includes("/rest/v1/consultation_transcript_segments") ||
+      url.includes("/rest/v1/consultation_transcript_summaries")
+    )).toBe(false);
   });
-
   it("atomically claims pending approvals so concurrent co-approvers cannot double-execute", async () => {
     let approvalStatus = "pending";
     let doctorLedgerInsertCount = 0;

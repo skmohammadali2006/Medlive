@@ -443,6 +443,22 @@ export async function enforcePermission(
     throw new AuthorizationError(403, `Permission denied: requires '${permission}'.`);
   }
 
+  if (permission === "records.view_restricted") {
+    await recordAuditLog(ctx.clients, {
+      admin: ctx.identity.admin,
+      action: "records.unscoped_access_blocked",
+      moduleKey: "medical_records",
+      targetProject: "admin",
+      ipAddress: ctx.ipAddress,
+      result: "denied",
+      errorDetail: "Unscoped medical-record reads are disabled. Use an exact-resource request and two-person approval.",
+    });
+    throw new AuthorizationError(
+      428,
+      "Medical records require an exact-resource access request and separate approval. Broad record-list access is disabled.",
+    );
+  }
+
   if (meta?.requiresFreshMfa) {
     const mfaAge = ctx.claims.mfaAgeSeconds;
     if (!ctx.claims.mfaVerified || (mfaAge !== null && mfaAge > 900)) {

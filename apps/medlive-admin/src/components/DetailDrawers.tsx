@@ -36,17 +36,15 @@ export function PatientDetailDrawer({
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [unlockReason, setUnlockReason] = useState("");
   const [exportApprovalId, setExportApprovalId] = useState<string | null>(null);
   const [pendingModal, setPendingModal] = useState<
     "suspend" | "restrict" | "reactivate" | "delete_request" | "privacy_export" | null
   >(null);
 
-  const load = async (unlock = false) => {
+  const load = async () => {
     setError(null);
     try {
-      const qs = unlock ? `?unlock_records=true&reason=${encodeURIComponent(unlockReason)}` : "";
-      const res = await apiRequest<Record<string, unknown>>(`/api/patients/${patientId}${qs}`);
+      const res = await apiRequest<Record<string, unknown>>(`/api/patients/${patientId}`);
       setData(res);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load patient details");
@@ -54,7 +52,7 @@ export function PatientDetailDrawer({
   };
 
   useEffect(() => {
-    load(false);
+    load();
   }, [patientId]);
 
   const executeStatusModal = async (reason: string) => {
@@ -83,7 +81,7 @@ export function PatientDetailDrawer({
         ? `Permanent erasure queued for two-person co-approval (${shortId(res.queuedApproval.id)}).`
         : `Account operational status updated to '${res.status}'.`,
     );
-    await load(false);
+    await load();
     onUpdated?.();
   };
 
@@ -117,7 +115,6 @@ export function PatientDetailDrawer({
   };
   const canSuspend = identity.effectivePermissions.includes("patients.suspend");
   const canDelete = identity.effectivePermissions.includes("patients.delete");
-  const canUnlockRecords = identity.effectivePermissions.includes("records.view_restricted");
   const canExportSensitive = identity.effectivePermissions.includes("records.export_sensitive");
 
   return (
@@ -260,20 +257,9 @@ export function PatientDetailDrawer({
                         <strong>Protected Patient Prescriptions</strong>
                       </div>
                       <p className="kpi-meta" style={{ marginTop: 0 }}>
-                        Viewing prescription medications requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a logged justification.
+                        Viewing prescription medications requires <span className="mono">records.access_request</span> and <span className="mono">records.decrypt_approved</span>, fresh Passkey MFA (&le; 15m), and a logged justification.
                       </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input
-                          className="input"
-                          style={{ flex: 1 }}
-                          placeholder="Reason for unlocking prescriptions (min 5 chars)..."
-                          value={unlockReason}
-                          onChange={(e) => setUnlockReason(e.target.value)}
-                        />
-                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>
-                          Unlock &amp; Audit Access
-                        </button>
-                      </div>
+                      <p className="kpi-meta">Bulk unlocking is disabled. Request each exact clinical resource through Governance, Medical Access Requests. A second administrator must approve the documented request.</p>
                     </div>
                   ) : (
                     <>
@@ -293,20 +279,9 @@ export function PatientDetailDrawer({
                         <strong>Protected Medical Vault Records</strong>
                       </div>
                       <p className="kpi-meta" style={{ marginTop: 0 }}>
-                        Viewing uploaded clinical files requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a logged justification.
+                        Viewing uploaded clinical files requires <span className="mono">records.access_request</span> and <span className="mono">records.decrypt_approved</span>, fresh Passkey MFA (&le; 15m), and a logged justification.
                       </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input
-                          className="input"
-                          style={{ flex: 1 }}
-                          placeholder="Reason for unlocking medical vault (min 5 chars)..."
-                          value={unlockReason}
-                          onChange={(e) => setUnlockReason(e.target.value)}
-                        />
-                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>
-                          Unlock &amp; Audit Access
-                        </button>
-                      </div>
+                      <p className="kpi-meta">Bulk unlocking is disabled. Request each exact clinical resource through Governance, Medical Access Requests. A second administrator must approve the documented request.</p>
                     </div>
                   ) : (
                     <>
@@ -419,7 +394,6 @@ export function DoctorDetailDrawer({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [verifyModal, setVerifyModal] = useState<"verified" | "rejected" | "under_review" | "suspended" | null>(null);
-  const [unlockReason, setUnlockReason] = useState("");
   const [exportApprovalId, setExportApprovalId] = useState<string | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
 
@@ -430,11 +404,10 @@ export function DoctorDetailDrawer({
   const [editAccepting, setEditAccepting] = useState(true);
   const [editReason, setEditReason] = useState("");
 
-  const load = async (unlock = false) => {
+  const load = async () => {
     setError(null);
     try {
-      const qs = unlock ? `?unlock_records=true&reason=${encodeURIComponent(unlockReason)}` : "";
-      const res = await apiRequest<Record<string, unknown>>(`/api/doctors/${doctorId}${qs}`);
+      const res = await apiRequest<Record<string, unknown>>(`/api/doctors/${doctorId}`);
       setData(res);
       const p = (res.profile ?? {}) as Record<string, unknown>;
       setEditName(String(p.full_name ?? ""));
@@ -447,7 +420,7 @@ export function DoctorDetailDrawer({
   };
 
   useEffect(() => {
-    load(false);
+    load();
   }, [doctorId]);
 
   const executeVerify = async (reason: string) => {
@@ -511,7 +484,6 @@ export function DoctorDetailDrawer({
   const perf = (data?.performance ?? {}) as Record<string, unknown>;
   const canVerify = identity.effectivePermissions.includes("doctors.verify");
   const canSuspend = identity.effectivePermissions.includes("doctors.suspend");
-  const canUnlockRecords = identity.effectivePermissions.includes("records.view_restricted");
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
@@ -525,7 +497,7 @@ export function DoctorDetailDrawer({
               </span>
             </div>
             <div className="kpi-meta">
-              Reg: <span className="mono">{String(profile.registration_number || "N/A")}</span> ({String(profile.registration_council || "—")})
+              Professional credential details require an exact-resource two-person approval.
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -653,12 +625,9 @@ export function DoctorDetailDrawer({
                         <strong>Protected Clinical Notes</strong>
                       </div>
                       <p className="kpi-meta" style={{ marginTop: 0 }}>
-                        Viewing clinical notes requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
+                        Viewing clinical notes requires <span className="mono">records.access_request</span> and <span className="mono">records.decrypt_approved</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
                       </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input className="input" style={{ flex: 1 }} placeholder="Reason for unlocking clinical records..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
-                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>Unlock &amp; Audit</button>
-                      </div>
+                      <p className="kpi-meta">Bulk unlocking is disabled. Request each exact clinical resource through Governance, Medical Access Requests. A second administrator must approve the documented request.</p>
                     </div>
                   ) : (
                     <DataTable rows={(data.clinicalNotes as Array<Record<string, unknown>>) ?? []} empty="No clinical notes filed." />
@@ -674,12 +643,9 @@ export function DoctorDetailDrawer({
                         <strong>Protected Doctor Prescriptions</strong>
                       </div>
                       <p className="kpi-meta" style={{ marginTop: 0 }}>
-                        Viewing signed prescriptions requires <span className="mono">records.view_restricted</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
+                        Viewing signed prescriptions requires <span className="mono">records.access_request</span> and <span className="mono">records.decrypt_approved</span>, fresh Passkey MFA (&le; 15m), and a documented reason.
                       </p>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input className="input" style={{ flex: 1 }} placeholder="Reason for unlocking prescriptions..." value={unlockReason} onChange={(e) => setUnlockReason(e.target.value)} />
-                        <button type="button" className="btn btn-primary" disabled={!canUnlockRecords} onClick={() => load(true)}>Unlock &amp; Audit</button>
-                      </div>
+                      <p className="kpi-meta">Bulk unlocking is disabled. Request each exact clinical resource through Governance, Medical Access Requests. A second administrator must approve the documented request.</p>
                     </div>
                   ) : (
                     <DataTable rows={(data.prescriptions as Array<Record<string, unknown>>) ?? []} empty="No prescriptions signed." />
@@ -768,17 +734,9 @@ const CONSULT_TABS = [
 function RestrictedRecordUnlock({
   title,
   description,
-  unlockReason,
-  setUnlockReason,
-  canUnlock,
-  onUnlock,
 }: {
   title: string;
   description: string;
-  unlockReason: string;
-  setUnlockReason: (val: string) => void;
-  canUnlock: boolean;
-  onUnlock: () => void;
 }) {
   return (
     <div>
@@ -787,20 +745,8 @@ function RestrictedRecordUnlock({
         <strong>{title}</strong>
       </div>
       <p className="kpi-meta" style={{ marginTop: 0 }}>
-        {description} (<span className="mono">records.view_restricted</span>, fresh Passkey MFA &le; 15m, and documented reason).
+        {description} <span className="mono">records.access_request</span> and <span className="mono">records.decrypt_approved</span>. Use Governance, Medical Access Requests for this exact resource. Fresh Passkey MFA, a documented reason, and second-administrator approval are required.
       </p>
-      <div style={{ display: "flex", gap: 8 }}>
-        <input
-          className="input"
-          style={{ flex: 1 }}
-          placeholder="Clinical reason for unlocking (min 5 chars)..."
-          value={unlockReason}
-          onChange={(e) => setUnlockReason(e.target.value)}
-        />
-        <button type="button" className="btn btn-primary" disabled={!canUnlock} onClick={onUnlock}>
-          Unlock &amp; Audit
-        </button>
-      </div>
     </div>
   );
 }
@@ -822,17 +768,15 @@ export function ConsultationDetailDrawer({
   const [payload, setPayload] = useState<{ consultation?: Record<string, unknown>; records_locked?: boolean; tabs?: Record<string, unknown> } | null>(null);
   const [verifiedDoctors, setVerifiedDoctors] = useState<Array<{ id: string; full_name: string }>>([]);
   const [targetDoctorId, setTargetDoctorId] = useState("");
-  const [unlockReason, setUnlockReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<"retry_match" | "reassign" | "escalate" | "cancel" | null>(null);
 
-  const load = async (unlock = false) => {
+  const load = async () => {
     setError(null);
     try {
-      const qs = unlock ? `?unlock_records=true&reason=${encodeURIComponent(unlockReason)}` : "";
       const [res, docsRes] = await Promise.all([
-        apiRequest<{ consultation?: Record<string, unknown>; records_locked?: boolean; tabs?: Record<string, unknown> }>(`/api/consultations/${consultationId}${qs}`),
+        apiRequest<{ consultation?: Record<string, unknown>; records_locked?: boolean; tabs?: Record<string, unknown> }>(`/api/consultations/${consultationId}`),
         apiRequest<{ doctors: Array<{ id: string; full_name: string }> }>("/api/doctors?status=verified").catch(() => ({ doctors: [] })),
       ]);
       setPayload(res);
@@ -848,7 +792,7 @@ export function ConsultationDetailDrawer({
   }, [consultationId, initialTab]);
 
   useEffect(() => {
-    load(false);
+    load();
   }, [consultationId]);
 
   const executeIntervention = async (reason: string) => {
@@ -888,7 +832,6 @@ export function ConsultationDetailDrawer({
     logs?: Array<Record<string, unknown>>;
   } | undefined) ?? {};
   const locationLogs = locationTelemetry.logs ?? [];
-  const canUnlockRestricted = identity.effectivePermissions.includes("records.view_restricted");
 
   const downloadConsultationDossier = () => {
     const patientObj = (tabs.patient as Record<string, unknown> | null | undefined) ?? {};
@@ -900,7 +843,7 @@ export function ConsultationDetailDrawer({
       `Specialty: ${String(cReq.specialty ?? "General Medicine")}`,
       `Created At: ${formatDateTime(String(cReq.created_at ?? ""))}`,
       `Patient: ${String(patientObj.full_name ?? "—")} (${String(patientObj.locality ?? "—")})`,
-      `Doctor: ${String(doctorObj.full_name ?? "—")} (Reg: ${String(doctorObj.registration_number ?? "—")})`,
+      `Doctor: ${String(doctorObj.full_name ?? "—")}`,
       ...(locationTelemetry.patient_live?.latitude != null && locationTelemetry.patient_live?.longitude != null
         ? [`Patient Live GPS: ${locationTelemetry.patient_live.latitude.toFixed(6)}, ${locationTelemetry.patient_live.longitude.toFixed(6)}`]
         : []),
@@ -1096,9 +1039,13 @@ export function ConsultationDetailDrawer({
                       rows={locationLogs.map((row) => ({
                         Role: String(row.participant_role ?? "—").toUpperCase(),
                         Stage: String(row.event_stage ?? "—"),
-                        Coordinates: `${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}`,
+                        Coordinates: row.latitude != null && row.longitude != null
+                          ? `${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}`
+                          : "—",
                         Accuracy: row.accuracy_meters != null ? `±${Math.round(Number(row.accuracy_meters))}m` : "—",
-                        Map: `https://maps.google.com/?q=${Number(row.latitude)},${Number(row.longitude)}`,
+                        Map: row.latitude != null && row.longitude != null
+                          ? `https://maps.google.com/?q=${Number(row.latitude)},${Number(row.longitude)}`
+                          : "—",
                         Captured: row.captured_at ? formatDateTime(String(row.captured_at)) : "—",
                       }))}
                       empty="No live location checkpoints logged for this consultation yet."
@@ -1150,10 +1097,6 @@ export function ConsultationDetailDrawer({
                     <RestrictedRecordUnlock
                       title="Protected Spoken Consultation Transcript & Summary"
                       description="Viewing doctor-patient voice conversation transcripts and clinical summaries requires"
-                      unlockReason={unlockReason}
-                      setUnlockReason={setUnlockReason}
-                      canUnlock={canUnlockRestricted}
-                      onUnlock={() => load(true)}
                     />
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -1232,10 +1175,6 @@ export function ConsultationDetailDrawer({
                     <RestrictedRecordUnlock
                       title="Protected Consultation Clinical Notes"
                       description="Diagnoses, assessments, and plans require"
-                      unlockReason={unlockReason}
-                      setUnlockReason={setUnlockReason}
-                      canUnlock={canUnlockRestricted}
-                      onUnlock={() => load(true)}
                     />
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -1268,10 +1207,6 @@ export function ConsultationDetailDrawer({
                     <RestrictedRecordUnlock
                       title="Protected Consultation Prescription"
                       description="Viewing prescribed medications requires"
-                      unlockReason={unlockReason}
-                      setUnlockReason={setUnlockReason}
-                      canUnlock={canUnlockRestricted}
-                      onUnlock={() => load(true)}
                     />
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>

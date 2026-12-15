@@ -114,6 +114,10 @@ begin
   perform set_config('request.jwt.claim.role', 'service_role', true);
   perform set_config('medlive.internal_dispatch', 'on', true);
 
+  -- Opportunistically purge expired precise locations whenever dispatch runs.
+  delete from public.consultation_match_locations
+  where expires_at <= now();
+
   select * into v_request
   from public.consultation_requests r
   where r.id = p_request_id
@@ -131,6 +135,8 @@ begin
     and ml.expires_at > now();
 
   if v_request.status in ('accepted', 'in_progress', 'completed', 'cancelled', 'expired') then
+    delete from public.consultation_match_locations
+    where consultation_id = v_request.id;
     if v_request.doctor_id is not null then
       select
         p.full_name,
@@ -192,6 +198,9 @@ begin
     into v_doctor_name, v_doctor_specialty, v_distance_km
     from public.doctor_profiles p
     where p.id = v_request.doctor_id;
+
+    delete from public.consultation_match_locations
+    where consultation_id = v_request.id;
 
     return query select
       v_request.id,
@@ -404,6 +413,10 @@ begin
   into v_doctor_name, v_doctor_specialty, v_distance_km
   from public.doctor_profiles p
   where p.id = v_doctor_id;
+
+  -- A successful match no longer needs the exact patient GPS point.
+  delete from public.consultation_match_locations
+  where consultation_id = v_request.id;
 
   return query select
     v_request.id,

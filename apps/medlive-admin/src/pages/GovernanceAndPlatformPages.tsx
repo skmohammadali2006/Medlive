@@ -14,8 +14,178 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { apiRequest, badgeTone, formatDateTime, formatInr, shortId } from "../api/client";
+import { apiRequest, apiRequestBinary, badgeTone, formatDateTime, formatInr, medicalKeyBrokerRequest, shortId } from "../api/client";
 import { DataTable, KeyValueCard, ReasonActionModal, TimelineList } from "../components/UiPrimitives";
+
+function decodeMedicalBase64(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+const ADMIN_ENCRYPTED_BINARY_RESOURCE_TYPES = new Set([
+  "patient_health_record",
+  "patient_health_vault_record",
+  "doctor_credential_file",
+  "doctor_signature",
+  "consultation_attachment",
+  "prescription_pdf",
+]);
+
+async function decryptAdminEncryptedContent(
+  envelope: {
+    plaintext_key_b64: string;
+    envelope_version: number;
+    algorithm: string;
+    nonce_b64: string;
+    ciphertext_b64?: string | null;
+  },
+  project: "patient" | "doctor",
+  resourceType: string,
+  resourceId: string,
+): Promise<unknown> {
+  if (
+    envelope.algorithm !== "AES-256-GCM" ||
+    envelope.envelope_version !== 1 ||
+    !envelope.ciphertext_b64
+  ) {
+    throw new Error("The approved encrypted medical resource is incomplete.");
+  }
+
+  const rawKey = decodeMedicalBase64(envelope.plaintext_key_b64);
+  if (rawKey.length !== 32) throw new Error("The medical data key has an invalid size.");
+  const key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["decrypt"]);
+  rawKey.fill(0);
+
+  const clear = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: decodeMedicalBase64(envelope.nonce_b64),
+      additionalData: new TextEncoder().encode(`medlive:v1:${project}:${resourceType}:${resourceId}`),
+      tagLength: 128,
+    },
+    key,
+    decodeMedicalBase64(envelope.ciphertext_b64),
+  );
+
+  const plaintext = new TextDecoder("utf-8", { fatal: true }).decode(clear);
+  try {
+    return JSON.parse(plaintext) as unknown;
+  } catch {
+    return plaintext;
+  }
+}
+
+async function decryptAdminClinicalNote(
+  envelope: {
+    plaintext_key_b64: string;
+    envelope_version: number;
+    algorithm: string;
+    nonce_b64: string;
+    ciphertext_b64?: string | null;
+  },
+  resourceId: string,
+): Promise<Record<string, unknown>> {
+  if (
+    envelope.algorithm !== "AES-256-GCM" ||
+    envelope.envelope_version !== 1 ||
+    !envelope.ciphertext_b64
+  ) {
+    throw new Error("The approved clinical-note encryption envelope is incomplete.");
+  }
+  const rawKey = decodeMedicalBase64(envelope.plaintext_key_b64);
+  if (rawKey.length !== 32) throw new Error("The clinical-note data key has an invalid size.");
+  const key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["decrypt"]);
+  rawKey.fill(0);
+  const clear = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: decodeMedicalBase64(envelope.nonce_b64),
+      additionalData: new TextEncoder().encode(`medlive:v1:doctor:clinical_note:${resourceId}`),
+      tagLength: 128,
+    },
+    key,
+    decodeMedicalBase64(envelope.ciphertext_b64),
+  );
+  return JSON.parse(new TextDecoder().decode(clear)) as Record<string, unknown>;
+}
+
+async function decryptAdminEncryptedBinary(
+  envelope: {
+    plaintext_key_b64: string;
+    envelope_version: number;
+    algorithm: string;
+    nonce_b64: string;
+    ciphertext_sha256: string | null;
+    content_type: string | null;
+  },
+  ciphertext: ArrayBuffer,
+  project: "patient" | "doctor",
+  resourceType: string,
+  resourceId: string,
+): Promise<Blob> {
+  if (
+    envelope.algorithm !== "AES-256-GCM" ||
+    envelope.envelope_version !== 1 ||
+    !envelope.ciphertext_sha256 ||
+    !envelope.content_type ||
+    !["application/pdf", "image/png", "image/jpeg"].includes(envelope.content_type)
+  ) {
+    throw new Error("The approved binary encryption envelope is incomplete or unsupported.");
+  }
+
+  const digest = await crypto.subtle.digest("SHA-256", ciphertext);
+  const digestHex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (digestHex !== envelope.ciphertext_sha256.toLowerCase()) {
+    throw new Error("The encrypted medical file failed its browser-side integrity check.");
+  }
+
+  const rawKey = decodeMedicalBase64(envelope.plaintext_key_b64);
+  envelope.plaintext_key_b64 = "";
+  if (rawKey.length !== 32) {
+    rawKey.fill(0);
+    throw new Error("The medical file data key has an invalid size.");
+  }
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["decrypt"]);
+  } finally {
+    rawKey.fill(0);
+  }
+
+  let clear: ArrayBuffer;
+  try {
+    clear = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: decodeMedicalBase64(envelope.nonce_b64),
+        additionalData: new TextEncoder().encode(`medlive:v1:${project}:${resourceType}:${resourceId}`),
+        tagLength: 128,
+      },
+      key,
+      ciphertext,
+    );
+  } catch {
+    throw new Error("The medical file failed authenticated AES-256-GCM decryption.");
+  }
+
+  const bytes = new Uint8Array(clear);
+  const matches =
+    envelope.content_type === "application/pdf"
+      ? bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d
+      : envelope.content_type === "image/png"
+        ? bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+          bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+        : bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (!matches) {
+    bytes.fill(0);
+    throw new Error("The decrypted medical file does not match its recorded PDF/JPEG/PNG type.");
+  }
+  const blob = new Blob([bytes], { type: envelope.content_type });
+  bytes.fill(0);
+  return blob;
+}
 
 /* ============================================================================
  * 6) Walk & Earn Governance (Section F)
@@ -310,155 +480,457 @@ export function WalkEarnPage({ identity }: { identity: AdminIdentity }) {
  * 7) Medical Records & Prescriptions (Section G)
  * ========================================================================== */
 export function MedicalRecordsPage() {
-  const [tab, setTab] = useState<"prescriptions" | "vault" | "notes" | "transcripts">("prescriptions");
+  type ResourceType =
+    | "doctor_profile"
+    | "doctor_credential_metadata"
+    | "doctor_credential_file"
+    | "doctor_signature"
+    | "patient_health_record"
+    | "patient_health_vault_record"
+    | "consultation_attachment"
+    | "prescription_pdf"
+    | "patient_health_vault_metadata"
+    | "patient_profile"
+    | "carecore_ai_log"
+    | "consultation_symptoms"
+    | "clinical_note"
+    | "prescription"
+    | "consultation_message"
+    | "transcript_segment"
+    | "transcript_summary";
+
+  const [patientId, setPatientId] = useState("");
+  const [resourceType, setResourceType] = useState<ResourceType>("patient_profile");
+  const [resourceId, setResourceId] = useState("");
+  const [consultationId, setConsultationId] = useState("");
   const [reason, setReason] = useState("");
-  const [filterMissingPdf, setFilterMissingPdf] = useState(false);
-  const [data, setData] = useState<{
-    vault_documents: Array<Record<string, unknown>>;
-    prescriptions: Array<Record<string, unknown>>;
-    clinical_notes: Array<Record<string, unknown>>;
-    transcript_segments?: Array<Record<string, unknown>>;
-    transcript_summaries?: Array<Record<string, unknown>>;
-    r2_binding_configured: boolean;
-  } | null>(null);
+  const [grantId, setGrantId] = useState("");
+  const [approvalId, setApprovalId] = useState<string | null>(null);
+  const [approvalStatus, setApprovalStatus] = useState<string | null>(null);
+  const [grantExpiry, setGrantExpiry] = useState<string | null>(null);
+  const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  const [binaryPreview, setBinaryPreview] = useState<{ url: string; mimeType: string; resourceType: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const load = async () => {
-    const auditReason = reason.trim();
-    if (auditReason.length < 5) {
-      setError("Enter a documented clinical or compliance reason of at least 5 characters before opening restricted records.");
-      return;
-    }
-    setLoading(true);
+  const doctorConsultationResource = [
+    "consultation_symptoms",
+    "clinical_note",
+    "prescription",
+    "prescription_pdf",
+    "consultation_attachment",
+    "consultation_message",
+    "transcript_segment",
+    "transcript_summary",
+  ].includes(resourceType);
+
+  useEffect(() => {
+    if (!binaryPreview?.url) return;
+    const url = binaryPreview.url;
+    return () => URL.revokeObjectURL(url);
+  }, [binaryPreview?.url]);
+
+  const submitAccessRequest = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setNotice(null);
     setError(null);
+    setResult(null);
+    setBinaryPreview(null);
+    setApprovalId(null);
+    setApprovalStatus(null);
+    setGrantExpiry(null);
+    setLoading(true);
     try {
-      const qs = `?reason=${encodeURIComponent(auditReason)}`;
-      const res = await apiRequest<typeof data>(`/api/records${qs}`);
-      setData(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Restricted clinical permission or fresh passkey MFA required");
+      const response = await apiRequest<{
+        approval_id: string;
+        status: string;
+        message: string;
+      }>("/api/records/access-requests", {
+        method: "POST",
+        body: JSON.stringify({
+          patient_id: patientId.trim(),
+          resource_type: resourceType,
+          resource_id: resourceId.trim(),
+          ...(doctorConsultationResource ? { consultation_id: consultationId.trim() } : {}),
+          reason: reason.trim(),
+        }),
+      });
+      setApprovalId(response.approval_id);
+      setApprovalStatus(response.status);
+      setNotice(response.message || "Access request submitted for separate approval.");
+      setGrantId("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The medical access request could not be submitted.");
     } finally {
       setLoading(false);
     }
   };
 
-  if (!data) {
-    return (
-      <div className="card" style={{ maxWidth: 760 }}>
-        <h1 className="page-title">Restricted Medical Records</h1>
-        <p className="page-subtitle">
-          This page contains patient vault metadata, prescriptions, clinical notes and consultation transcripts.
-          Access requires the appropriate permission and a recorded audit reason.
-        </p>
-        {error ? <div className="banner danger" role="alert"><Lock size={16} /> {error}</div> : null}
-        <label style={{ display: "grid", gap: 8 }}>
-          <span className="kpi-meta">Clinical or compliance reason, minimum 5 characters</span>
-          <input
-            className="input"
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="Example: Review requested by patient support ticket..."
-            maxLength={300}
-          />
-        </label>
-        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-          <button type="button" className="btn btn-primary" disabled={loading || reason.trim().length < 5} onClick={() => void load()}>
-            {loading ? "Loading restricted records..." : "Log Reason and Open Records"}
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const checkApprovalStatus = async () => {
+    if (!approvalId) return;
+    setNotice(null);
+    setError(null);
+    setLoading(true);
+    try {
+      const response = await apiRequest<{
+        approval_id: string;
+        status: string;
+        grant_id: string | null;
+        grant_expires_at: string | null;
+      }>(`/api/records/access-requests/${encodeURIComponent(approvalId)}`);
+      setApprovalStatus(response.status);
+      setGrantExpiry(response.grant_expires_at);
+      if (response.grant_id) {
+        setGrantId(response.grant_id);
+        setNotice("The approval executed. The short-lived grant ID has been filled into the access form below.");
+      } else {
+        setNotice(`Approval status: ${response.status}. A separate authorised administrator must approve the request.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The approval status could not be checked.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
-  const displayedRx = filterMissingPdf
-    ? data.prescriptions.filter((rx) => !rx.pdf_storage_path)
-    : data.prescriptions;
+  const revokeApprovedGrant = async () => {
+    if (!grantId.trim()) return;
+    setNotice(null);
+    setError(null);
+    setResult(null);
+    setBinaryPreview(null);
+    setLoading(true);
+    try {
+      await apiRequest<{ revoked: boolean }>(
+        `/api/records/access-grants/${encodeURIComponent(grantId.trim())}/revoke`,
+        { method: "POST" },
+      );
+      setNotice("The medical access grant was revoked. Further key unwrap requests will be denied.");
+      setGrantExpiry(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The medical access grant could not be revoked.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openApprovedGrant = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setNotice(null);
+    setError(null);
+    setResult(null);
+    setBinaryPreview(null);
+    setLoading(true);
+    try {
+      const response = await apiRequest<Record<string, unknown>>(
+        `/api/records/access-grants/${encodeURIComponent(grantId.trim())}`,
+      );
+      let displayResponse = response;
+      if (ADMIN_ENCRYPTED_BINARY_RESOURCE_TYPES.has(String(response.resource_type))) {
+        const resourceType = String(response.resource_type);
+        const resource = response.resource && typeof response.resource === "object"
+          ? response.resource as Record<string, unknown>
+          : {};
+        const project = ["patient_health_record", "patient_health_vault_record"].includes(resourceType) ? "patient" : "doctor";
+        const resourceId = String(resource.id ?? response.resource_id ?? "");
+        const patientId = String(response.patient_id ?? "");
+        const consultationId = typeof response.consultation_id === "string" ? response.consultation_id : null;
+        if (!resourceId || !patientId) throw new Error("The approved binary grant is missing its exact resource scope.");
+
+        const envelope = await medicalKeyBrokerRequest<{
+          plaintext_key_b64: string;
+          envelope_version: number;
+          algorithm: string;
+          nonce_b64: string;
+          storage_path: string | null;
+          ciphertext_sha256: string | null;
+          content_type: string | null;
+        }>("/v1/data-keys/unwrap", {
+          project,
+          auth_project: "admin",
+          resource_type: resourceType,
+          resource_id: resourceId,
+          patient_id: patientId,
+          consultation_id: consultationId,
+          purpose: "admin_medical_review",
+          mfa_challenge_id: String(response.mfa_challenge_id ?? ""),
+        });
+        if (!envelope.storage_path || !envelope.ciphertext_sha256) {
+          throw new Error("The broker returned an incomplete binary envelope.");
+        }
+
+        const binary = await apiRequestBinary(
+          `/api/records/access-grants/${encodeURIComponent(grantId.trim())}/binary`,
+        );
+        const responseHash = binary.headers.get("X-Medlive-Ciphertext-Sha256");
+        const responseMime = binary.headers.get("X-Medlive-Content-Type");
+        const responseVersion = binary.headers.get("X-Medlive-Envelope-Version");
+        if (
+          responseHash?.toLowerCase() !== envelope.ciphertext_sha256.toLowerCase() ||
+          responseMime !== envelope.content_type ||
+          responseVersion !== String(envelope.envelope_version)
+        ) {
+          throw new Error("The ciphertext response headers do not match the approved encryption envelope.");
+        }
+
+        const blob = await decryptAdminEncryptedBinary(
+          envelope,
+          binary.bytes,
+          project,
+          project === "patient" && resourceType === "patient_health_vault_record"
+            ? "patient_health_record"
+            : resourceType,
+          resourceId,
+        );
+        const url = URL.createObjectURL(blob);
+        setBinaryPreview({ url, mimeType: blob.type, resourceType });
+
+        const safeResource = { ...resource };
+        delete safeResource.storage_path;
+        delete safeResource.pdf_storage_path;
+        displayResponse = {
+          ...response,
+          resource: { ...safeResource, encrypted_binary_available: true },
+          decryption: "AES-256-GCM, integrity verified and decrypted in this browser",
+        };
+      } else if (response.resource_type === "clinical_note" && response.resource && typeof response.resource === "object") {
+        const resource = response.resource as Record<string, unknown>;
+        const hasLegacyPlaintext = ["subjective", "objective", "assessment", "plan"]
+          .some((key) => typeof resource[key] === "string" && String(resource[key]).length > 0);
+        if (!hasLegacyPlaintext) {
+          const envelope = await medicalKeyBrokerRequest<{
+            plaintext_key_b64: string;
+            envelope_version: number;
+            algorithm: string;
+            nonce_b64: string;
+            ciphertext_b64?: string | null;
+          }>("/v1/data-keys/unwrap", {
+            project: "doctor",
+            auth_project: "admin",
+            resource_type: "clinical_note",
+            resource_id: String(resource.id ?? ""),
+            patient_id: String(response.patient_id ?? ""),
+            consultation_id: String(response.consultation_id ?? resource.consultation_id ?? ""),
+            purpose: "admin_medical_review",
+            mfa_challenge_id: String(response.mfa_challenge_id ?? ""),
+          });
+          const decrypted = await decryptAdminClinicalNote(envelope, String(resource.id ?? ""));
+          displayResponse = {
+            ...response,
+            resource: {
+              ...resource,
+              subjective: decrypted.subjective ?? null,
+              objective: decrypted.objective ?? null,
+              assessment: decrypted.assessment ?? null,
+              plan: decrypted.plan ?? null,
+              ai_draft: decrypted.ai_draft ?? null,
+            },
+            decryption: "AES-256-GCM, decrypted in this browser",
+          };
+        } else {
+          displayResponse = { ...response, decryption: "Legacy plaintext record, read under scoped approval" };
+        }
+      } else if (
+        response.resource &&
+        typeof response.resource === "object" &&
+        ["doctor_profile", "doctor_credential_metadata", "patient_health_vault_metadata", "patient_profile", "carecore_ai_log", "consultation_symptoms", "prescription", "consultation_message", "transcript_segment", "transcript_summary"].includes(String(response.resource_type))
+      ) {
+        const resourceType = String(response.resource_type);
+        const resource = response.resource as Record<string, unknown>;
+        const encryptedFields: Record<string, string[]> = {
+          doctor_profile: ["phone", "registration_number", "registration_council"],
+          doctor_credential_metadata: ["title", "credential_type"],
+          patient_health_vault_metadata: ["title"],
+          patient_profile: ["full_name"],
+          carecore_ai_log: ["user_prompt", "ai_response"],
+          consultation_symptoms: ["symptoms_summary"],
+          prescription: ["diagnosis", "medicines", "instructions"],
+          consultation_message: ["body"],
+          transcript_segment: ["transcript_text", "english_translation"],
+          transcript_summary: ["chief_complaint", "summary_text"],
+        };
+        const markerFields = encryptedFields[resourceType] ?? [];
+        const isMarkerOnly = ["patient_profile", "doctor_profile"].includes(resourceType)
+          ? resource.profile_encrypted === true
+          : resourceType === "doctor_credential_metadata"
+            ? resource.metadata_encrypted === true
+            : markerFields.some((key) => resource[key] === "[encrypted]");
+        if (isMarkerOnly) {
+          const project = ["patient_health_vault_metadata", "patient_profile", "carecore_ai_log"].includes(resourceType) ? "patient" : "doctor";
+          const envelope = await medicalKeyBrokerRequest<{
+            plaintext_key_b64: string;
+            envelope_version: number;
+            algorithm: string;
+            nonce_b64: string;
+            ciphertext_b64?: string | null;
+          }>("/v1/data-keys/unwrap", {
+            project,
+            auth_project: "admin",
+            resource_type: resourceType,
+            resource_id: String(resource.id ?? response.resource_id ?? ""),
+            patient_id: String(response.patient_id ?? ""),
+            consultation_id: response.consultation_id ?? null,
+            purpose: "admin_medical_review",
+            mfa_challenge_id: String(response.mfa_challenge_id ?? ""),
+          });
+          const decryptedContent = await decryptAdminEncryptedContent(
+            envelope,
+            project,
+            resourceType,
+            String(resource.id ?? response.resource_id ?? ""),
+          );
+          displayResponse = {
+            ...response,
+            resource: { ...resource, decrypted_content: decryptedContent },
+            decryption: "AES-256-GCM, decrypted in this browser",
+          };
+        } else {
+          displayResponse = { ...response, decryption: "Legacy plaintext record, read under scoped approval" };
+        }
+      }
+      setResult(displayResponse);
+      setNotice("The approved, resource-scoped record was opened and audited.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The approved medical record could not be opened.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
-    <>
+    <div style={{ display: "grid", gap: 16, maxWidth: 980 }}>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Medical Records, Prescriptions &amp; R2 Vault Audit</h1>
-          <p className="page-subtitle">Clinical-admin access log • R2 Private Storage: {data.r2_binding_configured ? "Configured" : "Pending R2 Secrets"}</p>
+          <h1 className="page-title">Restricted Medical Records</h1>
+          <p className="page-subtitle">
+            Request access to one exact medical resource. A different active clinical administrator or Owner / Root Admin must approve it.
+            Approved access expires after ten minutes and every read is audited.
+          </p>
         </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <input className="input" placeholder="Log explicit clinical reason..." value={reason} onChange={(e) => setReason(e.target.value)} />
-          <button type="button" className="btn btn-primary" disabled={loading || reason.trim().length < 5} onClick={() => void load()}>
-            {loading ? "Refreshing..." : "Log Audit Access"}
+      </div>
+
+      {notice ? <div className="banner success" role="status">{notice}</div> : null}
+      {error ? <div className="banner danger" role="alert"><Lock size={16} /> {error}</div> : null}
+
+      <form className="card" onSubmit={(event) => void submitAccessRequest(event)}>
+        <h2 style={{ marginTop: 0, fontSize: 17 }}>Request clinical record access</h2>
+        <p className="kpi-meta">
+          Do not request broad patient lists. Each request must identify one patient and one resource.
+          Your request cannot be approved by your own account.
+        </p>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
+          <label style={{ display: "grid", gap: 6 }}>
+            <span className="kpi-meta">{["doctor_profile", "doctor_signature", "doctor_credential_metadata", "doctor_credential_file"].includes(resourceType) ? "Doctor owner UUID" : "Patient UUID"}</span>
+            <input className="input" value={patientId} onChange={(e) => setPatientId(e.target.value)} required placeholder={["doctor_profile", "doctor_credential_metadata", "doctor_credential_file", "doctor_signature"].includes(resourceType) ? "Doctor UUID" : "Patient UUID"} />
+          </label>
+          <label style={{ display: "grid", gap: 6 }}>
+            <span className="kpi-meta">Medical resource type</span>
+            <select className="input" value={resourceType} onChange={(e) => setResourceType(e.target.value as ResourceType)}>
+              <option value="doctor_profile">Doctor private profile</option>
+              <option value="doctor_credential_metadata">Doctor credential metadata</option>
+              <option value="doctor_credential_file">Doctor credential file</option>
+              <option value="doctor_signature">Doctor signature image</option>
+              <option value="patient_health_vault_record">Patient Health Vault file</option>
+              <option value="consultation_attachment">Consultation attachment</option>
+              <option value="prescription_pdf">Signed prescription PDF</option>
+              <option value="patient_health_vault_metadata">Patient Health Vault metadata</option>
+              <option value="patient_profile">Patient personal profile</option>
+              <option value="carecore_ai_log">CareCore AI interaction log</option>
+              <option value="consultation_symptoms">Consultation symptoms</option>
+              <option value="clinical_note">Clinical SOAP note</option>
+              <option value="prescription">Prescription</option>
+              <option value="consultation_message">Consultation message</option>
+              <option value="transcript_segment">Transcript segment</option>
+              <option value="transcript_summary">Transcript summary</option>
+            </select>
+          </label>
+          <label style={{ display: "grid", gap: 6 }}>
+            <span className="kpi-meta">Resource UUID</span>
+            <input className="input" value={resourceId} onChange={(e) => setResourceId(e.target.value)} required placeholder="Exact record UUID" />
+          </label>
+          {doctorConsultationResource ? (
+            <label style={{ display: "grid", gap: 6 }}>
+              <span className="kpi-meta">Consultation UUID</span>
+              <input className="input" value={consultationId} onChange={(e) => setConsultationId(e.target.value)} required placeholder="Consultation UUID" />
+            </label>
+          ) : null}
+        </div>
+
+        <label style={{ display: "grid", gap: 6, marginTop: 12 }}>
+          <span className="kpi-meta">Clinical or compliance purpose, 10 to 500 characters</span>
+          <textarea className="input" value={reason} onChange={(e) => setReason(e.target.value)} required minLength={10} maxLength={500} rows={3} placeholder="Document the reason this exact resource must be reviewed." />
+        </label>
+        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+          <button type="submit" className="btn btn-primary" disabled={loading || !patientId.trim() || !resourceId.trim() || reason.trim().length < 10 || (doctorConsultationResource && !consultationId.trim())}>
+            {loading ? "Submitting..." : "Request two-person approval"}
           </button>
         </div>
-      </div>
-
-      {error ? <div className="banner danger" role="alert"><Lock size={16} /> {error}</div> : null}
-      <div className="tabs">
-        <button type="button" className={`tab-btn ${tab === "prescriptions" ? "active" : ""}`} onClick={() => setTab("prescriptions")}>Prescriptions ({data.prescriptions.length})</button>
-        <button type="button" className={`tab-btn ${tab === "vault" ? "active" : ""}`} onClick={() => setTab("vault")}>Patient Vault Files ({data.vault_documents.length})</button>
-        <button type="button" className={`tab-btn ${tab === "notes" ? "active" : ""}`} onClick={() => setTab("notes")}>Clinical SOAP Notes ({data.clinical_notes.length})</button>
-        <button type="button" className={`tab-btn ${tab === "transcripts" ? "active" : ""}`} onClick={() => setTab("transcripts")}>Live Transcripts &amp; Translations ({(data.transcript_segments ?? []).length})</button>
-      </div>
-
-      {tab === "prescriptions" && (
-        <div className="card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-            <h3 style={{ margin: 0, fontSize: 15 }}>Prescription Audit Queue</h3>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
-              <input type="checkbox" checked={filterMissingPdf} onChange={(e) => setFilterMissingPdf(e.target.checked)} />
-              Show only missing PDFs
-            </label>
+        {approvalId ? (
+          <div className="banner info" style={{ marginTop: 12, display: "grid", gap: 8 }}>
+            <div>
+              Approval request ID: <span className="mono">{approvalId}</span>.
+              {approvalStatus ? ` Current status: ${approvalStatus}.` : ""}
+              {grantExpiry ? ` Grant expires: ${new Date(grantExpiry).toLocaleString()}.` : ""}
+            </div>
+            <div>
+              <button type="button" className="btn btn-secondary" disabled={loading} onClick={() => void checkApprovalStatus()}>
+                {loading ? "Checking..." : "Check approval status"}
+              </button>
+            </div>
           </div>
-          <DataTable rows={displayedRx} empty="No matching prescription records." />
-        </div>
-      )}
+        ) : null}
+      </form>
 
-      {tab === "vault" && (
+      <form className="card" onSubmit={(event) => void openApprovedGrant(event)}>
+        <h2 style={{ marginTop: 0, fontSize: 17 }}>Open an approved resource</h2>
+        <p className="kpi-meta">
+          Enter the grant ID returned when the two-person approval executes. The system re-checks the requester, approver, patient, resource and expiry before opening the record.
+        </p>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input className="input" style={{ flex: "1 1 360px" }} value={grantId} onChange={(e) => setGrantId(e.target.value)} required placeholder="Approved medical access grant UUID" />
+          <button type="submit" className="btn btn-primary" disabled={loading || !grantId.trim()}>
+            {loading ? "Opening..." : "Open approved record"}
+          </button>
+          <button type="button" className="btn btn-secondary" disabled={loading || !grantId.trim()} onClick={() => void revokeApprovedGrant()}>
+            Revoke grant
+          </button>
+        </div>
+      </form>
+
+      {binaryPreview ? (
         <div className="card">
-          <h3 style={{ marginTop: 0, fontSize: 15 }}>Patient Uploaded Medical Vault Metadata</h3>
-          <DataTable rows={data.vault_documents} empty="No patient health vault files uploaded." />
+          <h2 style={{ marginTop: 0, fontSize: 17 }}>Approved encrypted medical file</h2>
+          <p className="kpi-meta">
+            The file was retrieved as ciphertext, integrity-checked, and decrypted in this browser under the approved resource grant.
+            The preview is temporary and is cleared when you leave this page.
+          </p>
+          {binaryPreview.mimeType === "application/pdf" ? (
+            <iframe
+              title="Approved medical PDF preview"
+              src={binaryPreview.url}
+              style={{ width: "100%", height: 680, border: "1px solid var(--border, #d1d5db)", borderRadius: 8 }}
+            />
+          ) : (
+            <img
+              src={binaryPreview.url}
+              alt="Approved medical document preview"
+              style={{ display: "block", maxWidth: "100%", maxHeight: 680, objectFit: "contain", margin: "0 auto" }}
+            />
+          )}
         </div>
-      )}
+      ) : null}
 
-      {tab === "notes" && (
+      {result ? (
         <div className="card">
-          <h3 style={{ marginTop: 0, fontSize: 15 }}>Doctor Clinical Notes Audit</h3>
-          <DataTable rows={data.clinical_notes} empty="No clinical notes logged." />
+          <h2 style={{ marginTop: 0, fontSize: 17 }}>Approved resource</h2>
+          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 520, overflow: "auto", fontSize: 12.5, lineHeight: 1.5 }}>
+            {JSON.stringify(result, null, 2)}
+          </pre>
         </div>
-      )}
-
-      {tab === "transcripts" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div className="card">
-            <h3 style={{ marginTop: 0, fontSize: 15 }}>Conversation AI Summaries</h3>
-            <DataTable rows={data.transcript_summaries ?? []} empty="No conversation summaries generated yet." />
-          </div>
-          <div className="card">
-            <h3 style={{ marginTop: 0, fontSize: 15 }}>Live Spoken Utterances &amp; Bilingual Translations</h3>
-            {(data.transcript_segments ?? []).length === 0 ? (
-              <div className="kpi-meta">No live audio transcript or translation turns recorded yet.</div>
-            ) : (
-              <div style={{ display: "grid", gap: 10 }}>
-                {(data.transcript_segments ?? []).map((seg, idx) => (
-                  <div key={String(seg.id ?? idx)} style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", display: "grid", gap: 4 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
-                      <strong>{String(seg.speaker_name ?? seg.speaker_role ?? "Speaker")} ({String(seg.speaker_role ?? "")})</strong>
-                      <span className="kpi-meta">
-                        {String(seg.detected_language ?? "en").toUpperCase()} &bull; Consultation {shortId(String(seg.consultation_id ?? ""))} &bull; {formatDateTime(String(seg.created_at ?? ""))}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 13.5 }}>{String(seg.transcript_text ?? "")}</div>
-                    {seg.english_translation ? (
-                      <div style={{ fontSize: 12.5, padding: "4px 8px", borderRadius: 6, background: "rgba(15, 23, 42, 0.04)" }}>
-                        <strong>Live Translation (EN):</strong> {String(seg.english_translation)}
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-    </>
+      ) : null}
+    </div>
   );
 }
 

@@ -83,15 +83,43 @@ Deno.serve(async (req: Request) => {
 
   let consultationId = "";
   let messageBody = "";
+  let rollbackMessageId = "";
+  let rollbackEncryptedMessage = false;
+  let notifyEncryptedMessage = false;
+  let notifyMessageId = "";
+  let input: Record<string, unknown> = {};
   if (req.method === "GET") {
     consultationId = new URL(req.url).searchParams.get("consultation_id") ?? "";
   } else {
-    let input: Record<string, unknown>;
     try { input = await req.json(); } catch { return reply(400, { error: "Invalid message request." }); }
     consultationId = typeof input.consultation_id === "string" ? input.consultation_id : "";
-    messageBody = typeof input.body === "string" ? input.body.trim() : "";
-    if (!messageBody || [...messageBody].length > 4000) {
-      return reply(400, { error: "Messages must contain 1 to 4,000 characters." });
+    rollbackEncryptedMessage = input.action === "rollback_encrypted_message";
+    notifyEncryptedMessage = input.action === "notify_encrypted_message";
+    if (rollbackEncryptedMessage) {
+      rollbackMessageId = typeof input.message_id === "string" ? input.message_id.trim() : "";
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rollbackMessageId)) {
+        return reply(400, { error: "A valid message ID is required for secure message rollback." });
+      }
+    } else if (notifyEncryptedMessage) {
+      notifyMessageId = typeof input.message_id === "string" ? input.message_id.trim() : "";
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(notifyMessageId)) {
+        return reply(400, { error: "A valid message ID is required for secure message notification." });
+      }
+    } else {
+      const requireEncryptedWrites = Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true";
+      if (requireEncryptedWrites && input.encrypted !== true) {
+        return reply(426, { error: "This Medlive version requires encrypted consultation messages. Update the app." });
+      }
+      const encryptedMessage = input.encrypted === true;
+      messageBody = typeof input.body === "string" ? input.body.trim() : "";
+      if (encryptedMessage) {
+        if (messageBody !== "[encrypted]" || typeof input.resource_id !== "string" ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.resource_id)) {
+          return reply(400, { error: "A valid encrypted message resource is required." });
+        }
+      } else if (!messageBody || [...messageBody].length > 4000) {
+        return reply(400, { error: "Messages must contain 1 to 4,000 characters." });
+      }
     }
   }
   if (!/^[0-9a-f-]{36}$/i.test(consultationId)) return reply(400, { error: "A valid consultation ID is required." });
@@ -110,6 +138,7 @@ Deno.serve(async (req: Request) => {
   const isPatient = participant.role === "patient" && consultation.patient_id === participant.id;
   const isDoctor = participant.role === "doctor" && consultation.doctor_id === participant.id;
   if (!isPatient && !isDoctor) return reply(403, { error: "You are not a participant in this consultation." });
+
   const canReadHistory = req.method === "GET" && (
     consultation.status === "completed" ||
     consultation.status === "in_progress" ||
@@ -124,9 +153,101 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  if (rollbackEncryptedMessage) {
+    const existingEnvelopeUrl = new URL(`${doctorUrl}/rest/v1/medical_encryption_envelopes`);
+    existingEnvelopeUrl.searchParams.set("select", "id");
+    existingEnvelopeUrl.searchParams.set("resource_type", "eq.consultation_message");
+    existingEnvelopeUrl.searchParams.set("resource_id", `eq.${rollbackMessageId}`);
+    existingEnvelopeUrl.searchParams.set("is_current", "eq.true");
+    existingEnvelopeUrl.searchParams.set("limit", "1");
+    const envelopeCheck = await fetch(existingEnvelopeUrl, {
+      headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` },
+    });
+    if (!envelopeCheck.ok) {
+      return reply(502, { error: "Could not verify encrypted message state for rollback." });
+    }
+    const existingEnvelopes = await envelopeCheck.json();
+    if (Array.isArray(existingEnvelopes) && existingEnvelopes.length > 0) {
+      return reply(409, { error: "Registered encrypted messages cannot be rolled back." });
+    }
+    const rollbackUrl = new URL(`${doctorUrl}/rest/v1/consultation_messages`);
+    rollbackUrl.searchParams.set("id", `eq.${rollbackMessageId}`);
+    rollbackUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+    rollbackUrl.searchParams.set("sender_id", `eq.${participant.id}`);
+    rollbackUrl.searchParams.set("body", "eq.[encrypted]");
+    rollbackUrl.searchParams.set("storage_path", "is.null");
+    rollbackUrl.searchParams.set("message_type", "eq.text");
+    const rollbackResponse = await fetch(rollbackUrl, {
+      method: "DELETE",
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        Prefer: "return=minimal",
+      },
+    });
+    if (!rollbackResponse.ok) return reply(502, { error: "The incomplete secure message could not be removed." });
+    return reply(200, { rolled_back: true });
+  }
+
+  if (notifyEncryptedMessage) {
+    const checkMsgUrl = new URL(`${doctorUrl}/rest/v1/consultation_messages`);
+    checkMsgUrl.searchParams.set("select", "id");
+    checkMsgUrl.searchParams.set("id", `eq.${notifyMessageId}`);
+    checkMsgUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+    checkMsgUrl.searchParams.set("sender_id", `eq.${participant.id}`);
+    checkMsgUrl.searchParams.set("limit", "1");
+    const checkEnvUrl = new URL(`${doctorUrl}/rest/v1/medical_encryption_envelopes`);
+    checkEnvUrl.searchParams.set("select", "id");
+    checkEnvUrl.searchParams.set("resource_type", "eq.consultation_message");
+    checkEnvUrl.searchParams.set("resource_id", `eq.${notifyMessageId}`);
+    checkEnvUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+    checkEnvUrl.searchParams.set("is_current", "eq.true");
+    checkEnvUrl.searchParams.set("limit", "1");
+    const [msgCheckRes, envCheckRes] = await Promise.all([
+      fetch(checkMsgUrl, { headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` } }),
+      fetch(checkEnvUrl, { headers: { apikey: serviceRoleKey, Authorization: `Bearer ${serviceRoleKey}` } }),
+    ]);
+    const msgRows = msgCheckRes.ok ? await msgCheckRes.json() : [];
+    const envRows = envCheckRes.ok ? await envCheckRes.json() : [];
+    if (!Array.isArray(msgRows) || msgRows.length === 0 || !Array.isArray(envRows) || envRows.length === 0) {
+      return reply(409, { error: "The encrypted message envelope is not registered yet." });
+    }
+    const recipientIsDoctor = participant.role === "patient";
+    const recipientId = recipientIsDoctor ? consultation.doctor_id : consultation.patient_id;
+    if (recipientId) {
+      await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "apikey": serviceRoleKey,
+          "Authorization": `Bearer ${serviceRoleKey}`,
+          "x-medlive-internal-key": serviceRoleKey,
+        },
+        body: JSON.stringify({
+          action: "dispatch",
+          app_target: recipientIsDoctor ? "medlive_doctor" : "medlive_patient",
+          user_ids: [String(recipientId)],
+          notification_type: "chat_message",
+          channel: "medlive_updates",
+          title: recipientIsDoctor ? "New message from patient" : "New message from your doctor",
+          body: "New secure consultation message",
+          data: { consultation_id: consultationId, message_id: notifyMessageId },
+        }),
+        signal: AbortSignal.timeout(2500),
+      }).catch((err) => console.error("Chat push dispatch warning:", err));
+    }
+    return reply(200, { notified: true });
+  }
+
+  const afterCreatedAt = req.method === "GET"
+    ? (new URL(req.url).searchParams.get("after_created_at") ?? "").trim()
+    : "";
   const messagesUrl = new URL(`${doctorUrl}/rest/v1/consultation_messages`);
-  messagesUrl.searchParams.set("select", "id,consultation_id,sender_id,message_type,body,storage_path,created_at");
+  messagesUrl.searchParams.set("select", "id,consultation_id,sender_id,message_type,body,storage_path,attachment_encrypted,created_at");
   messagesUrl.searchParams.set("consultation_id", `eq.${consultationId}`);
+  if (afterCreatedAt && !Number.isNaN(Date.parse(afterCreatedAt))) {
+    messagesUrl.searchParams.set("created_at", `gt.${afterCreatedAt}`);
+  }
   messagesUrl.searchParams.set("order", "created_at.asc");
   messagesUrl.searchParams.set("limit", "200");
 
@@ -140,6 +261,20 @@ Deno.serve(async (req: Request) => {
       const objectPath = typeof message.storage_path === "string" ? message.storage_path : "";
       if (!objectPath) return { ...message, attachment_url: null };
       const r2Prefix = `consultations/${consultationId}/attachments/`;
+      const encrypted = message.attachment_encrypted === true;
+      const expectedEncryptedPath = `consultations/${consultationId}/attachments/${String(message.id)}/encrypted.bin`;
+      if (encrypted && objectPath !== expectedEncryptedPath) {
+        return { ...message, attachment_url: null };
+      }
+      if (!encrypted && objectPath.endsWith("/encrypted.bin")) {
+        return { ...message, attachment_url: null };
+      }
+      if (encrypted) {
+        // Never expose a presigned URL to the encrypted .bin object in chat
+        // payloads. The app requests ciphertext internally through r2-files
+        // and decrypts it locally via the medical key broker.
+        return { ...message, attachment_url: null };
+      }
       if (objectPath.startsWith(r2Prefix)) {
         try {
           const signedURL = await signR2Object(objectPath);
@@ -170,7 +305,7 @@ Deno.serve(async (req: Request) => {
         : null;
       return { ...message, attachment_url: signedURL };
     }));
-    return reply(200, { messages });
+    return reply(200, { messages, patient_id: String(consultation.patient_id) });
   }
 
   const insertResponse = await fetch(`${doctorUrl}/rest/v1/consultation_messages`, {
@@ -182,6 +317,7 @@ Deno.serve(async (req: Request) => {
       Prefer: "return=representation",
     },
     body: JSON.stringify({
+      ...(input.encrypted === true ? { id: String(input.resource_id) } : {}),
       consultation_id: consultationId,
       sender_id: participant.id,
       message_type: "text",
@@ -191,34 +327,39 @@ Deno.serve(async (req: Request) => {
   if (!insertResponse.ok) return reply(502, { error: "The message could not be sent." });
   const inserted = await insertResponse.json();
   const message = Array.isArray(inserted) ? inserted[0] : inserted;
-  try {
-    const recipientIsDoctor = participant.role === "patient";
-    const recipientId = recipientIsDoctor ? consultation.doctor_id : consultation.patient_id;
-    if (recipientId) {
-      const preview = messageBody.length > 90 ? `${messageBody.slice(0, 87)}...` : messageBody;
-      await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "apikey": serviceRoleKey,
-          "Authorization": `Bearer ${serviceRoleKey}`,
-          "x-medlive-internal-key": serviceRoleKey,
-        },
-        body: JSON.stringify({
-          action: "dispatch",
-          app_target: recipientIsDoctor ? "medlive_doctor" : "medlive_patient",
-          user_ids: [String(recipientId)],
-          notification_type: "chat_message",
-          channel: "medlive_updates",
-          title: recipientIsDoctor ? "New message from patient" : "New message from your doctor",
-          body: preview,
-          data: { consultation_id: consultationId, message_id: String(message?.id ?? "") },
-        }),
-        signal: AbortSignal.timeout(2500),
-      });
+  if (input.encrypted !== true) {
+    try {
+      const recipientIsDoctor = participant.role === "patient";
+      const recipientId = recipientIsDoctor ? consultation.doctor_id : consultation.patient_id;
+      if (recipientId) {
+        const preview = messageBody.length > 90 ? messageBody.slice(0, 87) + "..." : messageBody;
+        await fetch(`${doctorUrl}/functions/v1/push-tokens`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "apikey": serviceRoleKey,
+            "Authorization": `Bearer ${serviceRoleKey}`,
+            "x-medlive-internal-key": serviceRoleKey,
+          },
+          body: JSON.stringify({
+            action: "dispatch",
+            app_target: recipientIsDoctor ? "medlive_doctor" : "medlive_patient",
+            user_ids: [String(recipientId)],
+            notification_type: "chat_message",
+            channel: "medlive_updates",
+            title: recipientIsDoctor ? "New message from patient" : "New message from your doctor",
+            body: preview,
+            data: { consultation_id: consultationId, message_id: String(message?.id ?? "") },
+          }),
+          signal: AbortSignal.timeout(2500),
+        });
+      }
+    } catch (err) {
+      console.error("Chat push dispatch warning:", err);
     }
-  } catch (err) {
-    console.error("Chat push dispatch warning:", err);
   }
-  return reply(201, { message: { ...message, attachment_url: null } });
+  return reply(201, {
+    message: { ...message, attachment_url: null },
+    patient_id: String(consultation.patient_id),
+  });
 });

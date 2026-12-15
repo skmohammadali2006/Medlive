@@ -1,0 +1,13 @@
+[package]
+name = "medlive-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes-gcm = "0.10.3"
+base64 = "0.22.1"
+getrandom = { version = "0.2.16", features = ["js"] }
+serde = { version = "1.0.228", features = ["derive"] }
+thiserror = "2.0.17"
+zeroize = "1.8.1"

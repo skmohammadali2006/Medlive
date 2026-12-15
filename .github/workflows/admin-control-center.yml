@@ -16,24 +16,57 @@ on:
       - "pnpm-workspace.yaml"
       - "packages/admin-shared/**"
       - "services/medlive-admin-api/**"
+      - "services/medical-key-broker/**"
+      - "crates/medlive-crypto/**"
       - "apps/medlive-admin/**"
       - "supabase/admin-sql/**"
       - "supabase/sql/**"
+      - "supabase/functions/my-consultations/**"
+      - "supabase/functions/request-consultation/**"
+      - "supabase/functions/consultation-chat/**"
+      - "supabase/functions/consultation-transcript/**"
+      - "supabase/functions/consultation-attachment/**"
+      - "supabase/functions/carecore-ai-log/**"
+      - "supabase/functions/carecore-ai/**"
+      - "supabase/functions/audio-call/**"
+      - "supabase/functions/r2-files/**"
       - "crates/medlive-supabase/**"
       - "apps/medlive/**"
+      - "apps/medlive-care/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "pnpm-lock.yaml"
+      - "package.json"
       - ".github/workflows/admin-control-center.yml"
+
   pull_request:
     branches:
       - main
     paths:
+      - "supabase/functions/my-consultations/**"
+      - "supabase/functions/request-consultation/**"
+      - "supabase/functions/consultation-chat/**"
+      - "supabase/functions/consultation-transcript/**"
+      - "supabase/functions/consultation-attachment/**"
+      - "supabase/functions/carecore-ai-log/**"
+      - "supabase/functions/carecore-ai/**"
+      - "supabase/functions/audio-call/**"
+      - "supabase/functions/r2-files/**"
       - "pnpm-workspace.yaml"
       - "packages/admin-shared/**"
       - "services/medlive-admin-api/**"
+      - "services/medical-key-broker/**"
+      - "crates/medlive-crypto/**"
       - "apps/medlive-admin/**"
       - "supabase/admin-sql/**"
       - "supabase/sql/**"
       - "crates/medlive-supabase/**"
       - "apps/medlive/**"
+      - "apps/medlive-care/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "pnpm-lock.yaml"
+      - "package.json"
       - ".github/workflows/admin-control-center.yml"
 
 jobs:
@@ -49,16 +82,51 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install Admin workspace dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Set up Deno for Patient consultation Edge Function
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Typecheck encrypted medical Edge Functions
+        run: |
+          deno check \
+            supabase/functions/my-consultations/index.ts \
+            supabase/functions/request-consultation/index.ts \
+            supabase/functions/carecore-ai-log/index.ts \
+            supabase/functions/carecore-ai/index.ts \
+            supabase/functions/audio-call/index.ts \
+            supabase/functions/consultation-chat/index.ts \
+            supabase/functions/consultation-transcript/index.ts \
+            supabase/functions/consultation-attachment/index.ts \
+            supabase/functions/r2-files/index.ts
+
+      - name: Set up AWS SAM CLI for key broker template validation
+        uses: aws-actions/setup-sam@v3
+        with:
+          use-installer: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Validate and build AWS SAM key broker
+        working-directory: services/medical-key-broker
+        run: |
+          export PATH="$PWD/node_modules/.bin:$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
+          esbuild --version
+          sam validate --lint
+          sam build
 
       - name: Typecheck shared contract, Worker API & Admin Web UI
         run: |
           pnpm --filter @medlive/admin-shared typecheck
           pnpm --filter @medlive/admin-api typecheck
           pnpm --filter @medlive/admin-web typecheck
+          pnpm --filter @medlive/medical-key-broker typecheck
+          pnpm --filter @medlive/medical-key-broker build
+          pnpm --filter @medlive/medical-key-broker test
 
       - name: Run Admin API RBAC & security tests
         run: pnpm --filter @medlive/admin-api test
@@ -83,7 +151,7 @@ jobs:
         with:
           node-version: "20"
       - name: Install workspace dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
       - name: Build Worker bundle without deploying
         working-directory: services/medlive-admin-api
         run: pnpm exec wrangler deploy --dry-run --outdir ../../worker-dist

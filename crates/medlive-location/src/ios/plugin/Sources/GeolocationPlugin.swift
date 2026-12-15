@@ -6,6 +6,7 @@ import CoreLocation
 import Foundation
 import Security
 import Dispatch
+import UIKit
 
 private final class LocationRequestResult: @unchecked Sendable {
   let semaphore = DispatchSemaphore(value: 0)
@@ -50,7 +51,7 @@ private final class LocationRequestResult: @unchecked Sendable {
  * This can be shared with Tauri plugins with minimal changes.
  */
 @objc(GeolocationPlugin)
-public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
+public class GeolocationPlugin: NSObject, CLLocationManagerDelegate, UIDocumentInteractionControllerDelegate {
   // CLLocationManager must be created and used on the main thread. The Rust
   // bridge waits on a worker thread, while this object receives native callbacks
   // on the main queue.
@@ -59,9 +60,135 @@ public class GeolocationPlugin: NSObject, CLLocationManagerDelegate {
   // CLLocationManager update from being broadcast to concurrent callers.
   private var positionManagers: [ObjectIdentifier: CLLocationManager] = [:]
   private var positionCallbacks: [ObjectIdentifier: (String) -> Void] = [:]
+  private var activeDocumentController: UIDocumentInteractionController?
 
   override init() {
     super.init()
+  }
+
+  /// Open HTTPS URLs in the system handler and authenticated decrypted data URLs
+  /// in an iOS document preview. Plaintext is stored only in the app cache.
+  @objc public func openDocument(_ documentUrl: String) -> Int32 {
+    let clean = documentUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty, clean.utf8.count <= 30 * 1024 * 1024 else { return 0 }
+
+    if let url = URL(string: clean), url.scheme?.lowercased() == "https",
+       let host = url.host, !host.isEmpty {
+      let launch = { UIApplication.shared.open(url, options: [:]) }
+      if Thread.isMainThread {
+        launch()
+      } else {
+        DispatchQueue.main.async(execute: launch)
+      }
+      return 1
+    }
+
+    let parts = clean.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
+    guard parts.count == 2 else { return 0 }
+    let metadata = String(parts[0].dropFirst(5))
+    guard metadata.lowercased().hasSuffix(";base64") else { return 0 }
+    let mimeType = metadata.components(separatedBy: ";").first?.lowercased() ?? ""
+    guard ["application/pdf", "image/jpeg", "image/png"].contains(mimeType) else { return 0 }
+    let encoded = String(parts[1])
+    guard encoded.utf8.count <= 28 * 1024 * 1024,
+          let bytes = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
+          !bytes.isEmpty, bytes.count <= 20 * 1024 * 1024,
+          Self.documentBytesMatch(bytes, mimeType: mimeType) else {
+      return 0
+    }
+
+    let fileExtension = mimeType == "application/pdf" ? "pdf" : (mimeType == "image/jpeg" ? "jpg" : "png")
+    let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("medlive-documents", isDirectory: true)
+    let fileURL = directory.appendingPathComponent(UUID().uuidString + "." + fileExtension)
+    do {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      for oldFile in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
+        try? FileManager.default.removeItem(at: oldFile)
+      }
+      try bytes.write(to: fileURL, options: .atomic)
+    } catch {
+      return 0
+    }
+
+    let present = {
+      let controller = UIDocumentInteractionController(url: fileURL)
+      controller.delegate = self
+      self.activeDocumentController = controller
+      if !controller.presentPreview(animated: true) {
+        self.activeDocumentController = nil
+        try? FileManager.default.removeItem(at: fileURL)
+      }
+    }
+    if Thread.isMainThread {
+      present()
+    } else {
+      DispatchQueue.main.async(execute: present)
+    }
+    return 1
+  }
+
+  @objc public func clearDocumentCache() -> Int32 {
+    let clear = {
+      self.activeDocumentController?.dismissPreview(animated: false)
+      self.activeDocumentController = nil
+      let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("medlive-documents", isDirectory: true)
+      do {
+        if FileManager.default.fileExists(atPath: directory.path) {
+          try FileManager.default.removeItem(at: directory)
+        }
+        return Int32(1)
+      } catch {
+        return Int32(0)
+      }
+    }
+    if Thread.isMainThread {
+      return clear()
+    }
+    var result: Int32 = 0
+    DispatchQueue.main.sync { result = clear() }
+    return result
+  }
+
+  public func documentInteractionControllerViewControllerForPreview(
+    _ controller: UIDocumentInteractionController
+  ) -> UIViewController {
+    let windows = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .flatMap { $0.windows }
+    var current = windows.first(where: { $0.isKeyWindow })?.rootViewController
+    while let presented = current?.presentedViewController { current = presented }
+    if let navigation = current as? UINavigationController {
+      current = navigation.visibleViewController
+    } else if let tab = current as? UITabBarController {
+      current = tab.selectedViewController
+    }
+    return current ?? UIViewController()
+  }
+
+  public func documentInteractionControllerDidEndPreview(
+    _ controller: UIDocumentInteractionController
+  ) {
+    if let url = controller.url {
+      try? FileManager.default.removeItem(at: url)
+    }
+    if activeDocumentController === controller {
+      activeDocumentController = nil
+    }
+  }
+
+  private static func documentBytesMatch(_ data: Data, mimeType: String) -> Bool {
+    switch mimeType {
+    case "application/pdf":
+      return data.count >= 5 && data.prefix(5) == Data("%PDF-".utf8)
+    case "image/jpeg":
+      return data.count >= 3 && data.prefix(3) == Data([0xff, 0xd8, 0xff])
+    case "image/png":
+      return data.count >= 8 && data.prefix(8) == Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    default:
+      return false
+    }
   }
 
   private func locationManagerOnMainThread() -> CLLocationManager {

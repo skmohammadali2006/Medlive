@@ -18,4 +18,31 @@ ALLOWED_ADMIN_ORIGINS = "https://medlive-admin-panel.pages.dev,https://admin.med
 ADMIN_SUPABASE_URL = "https://othheawauygfwsdghyph.supabase.co"
 PATIENT_SUPABASE_URL = "https://psfbuzkgbvusqmiogrmt.supabase.co"
 DOCTOR_SUPABASE_URL = "https://tmnweivuerlpjypoddsd.supabase.co"
+R2_ACCOUNT_ID = "663533a32afb02b55c77a6eda9aad9d4"
+R2_BUCKET_NAME = "medlive-private-files"
+# Set R2_ACCOUNT_ID as a Worker variable. Store R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY
+# as Wrangler Secrets for an Object Read Only R2 token scoped only to medlive-private-files.
 # Store ADMIN_SUPABASE_SERVICE_ROLE_KEY, PATIENT_SUPABASE_SERVICE_ROLE_KEY, DOCTOR_SUPABASE_SERVICE_ROLE_KEY, and FCM_SERVICE_ACCOUNT_JSON strictly as Wrangler Secrets.
+
+# Isolated staging Worker. The production [vars] above continue to target the
+# production Supabase projects and production R2 bucket. Do not copy those
+# endpoints or R2 credentials into this environment.
+[env.staging]
+name = "medlive-admin-api-staging"
+
+[env.staging.vars]
+ENVIRONMENT = "staging"
+ALLOW_DEV_ACCESS_BYPASS = "false"
+CF_ACCESS_TEAM_DOMAIN = "medlive-team.cloudflareaccess.com"
+CF_ACCESS_MFA_ENFORCED = "true"
+R2_ACCOUNT_ID = "663533a32afb02b55c77a6eda9aad9d4"
+R2_BUCKET_NAME = "medlive-private-files-staging"
+
+# Required before staging deploy/use. Set these to the staging Admin Access
+# application and the three staging Supabase branch URLs. Do not fall back to
+# the production values from the top-level [vars] section.
+# CF_ACCESS_AUD = "<STAGING_CLOUDFLARE_ACCESS_APPLICATION_AUD>"
+# ALLOWED_ADMIN_ORIGINS = "https://<STAGING_ADMIN_ORIGIN>"
+# ADMIN_SUPABASE_URL = "https://<ADMIN_STAGING_BRANCH_REF>.supabase.co"
+# PATIENT_SUPABASE_URL = "https://<PATIENT_STAGING_BRANCH_REF>.supabase.co"
+# DOCTOR_SUPABASE_URL = "https://<DOCTOR_STAGING_BRANCH_REF>.supabase.co"

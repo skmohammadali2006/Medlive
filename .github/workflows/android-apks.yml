@@ -27,6 +27,14 @@ jobs:
 
       - name: Install Linux build dependencies
         run: |
+          # GitHub-hosted runners can include Microsoft's optional apt feed.
+          # It is not used by this build and intermittent 403 responses must
+          # not block installation of the Ubuntu system libraries we need.
+          for source in /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && grep -q "packages.microsoft.com" "$source"; then
+              sudo mv "$source" "$source.disabled"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
@@ -79,6 +87,7 @@ jobs:
           MEDLIVE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.MEDLIVE_SUPABASE_PUBLISHABLE_KEY }}
           MEDLIVE_DOCTOR_SUPABASE_URL: ${{ secrets.MEDLIVE_DOCTOR_SUPABASE_URL }}
           MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY }}
+          MEDLIVE_KEY_BROKER_URL: ${{ secrets.MEDLIVE_KEY_BROKER_URL }}
           MEDLIVE_FIREBASE_PROJECT_ID: ${{ secrets.MEDLIVE_FIREBASE_PROJECT_ID }}
           MEDLIVE_FIREBASE_API_KEY: ${{ secrets.MEDLIVE_FIREBASE_API_KEY }}
           MEDLIVE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.MEDLIVE_FIREBASE_MESSAGING_SENDER_ID }}
@@ -90,6 +99,7 @@ jobs:
             echo "MEDLIVE_SUPABASE_PUBLISHABLE_KEY=$MEDLIVE_SUPABASE_PUBLISHABLE_KEY"
             echo "MEDLIVE_DOCTOR_SUPABASE_URL=$MEDLIVE_DOCTOR_SUPABASE_URL"
             echo "MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY=$MEDLIVE_DOCTOR_SUPABASE_PUBLISHABLE_KEY"
+            echo "MEDLIVE_KEY_BROKER_URL=$MEDLIVE_KEY_BROKER_URL"
             echo "MEDLIVE_FIREBASE_PROJECT_ID=$MEDLIVE_FIREBASE_PROJECT_ID"
             echo "MEDLIVE_FIREBASE_API_KEY=$MEDLIVE_FIREBASE_API_KEY"
             echo "MEDLIVE_FIREBASE_MESSAGING_SENDER_ID=$MEDLIVE_FIREBASE_MESSAGING_SENDER_ID"

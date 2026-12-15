@@ -1,0 +1,63 @@
+name: Medical Key Broker checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "services/medical-key-broker/**"
+      - "supabase/sql/*.sql"
+      - "supabase/admin-sql/*.sql"
+      - ".github/workflows/medical-key-broker.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/medical-key-broker/**"
+      - "supabase/sql/*.sql"
+      - "supabase/admin-sql/*.sql"
+      - ".github/workflows/medical-key-broker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: medical-key-broker-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Typecheck and build broker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install broker dependencies from committed lockfile
+        working-directory: services/medical-key-broker
+        run: npm ci --no-audit --no-fund
+
+      - name: Upload generated npm lockfile for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: medical-key-broker-package-lock
+          path: services/medical-key-broker/package-lock.json
+          if-no-files-found: error
+
+      - name: Typecheck broker and migration verifier
+        working-directory: services/medical-key-broker
+        run: npm run typecheck
+
+      - name: Run broker unit tests
+        working-directory: services/medical-key-broker
+        run: npm test
+
+      - name: Build Lambda bundle
+        working-directory: services/medical-key-broker
+        run: npm run build

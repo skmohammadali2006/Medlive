@@ -318,6 +318,8 @@ extern "Swift" {
     pub fn readStoredSessionJson(this: &GeolocationPlugin) -> String;
     pub fn saveStoredSessionJson(this: &GeolocationPlugin, sessionJson: String) -> i32;
     pub fn clearStoredSession(this: &GeolocationPlugin) -> i32;
+    pub fn openDocument(this: &GeolocationPlugin, documentUrl: String) -> i32;
+    pub fn clearDocumentCache(this: &GeolocationPlugin) -> i32;
 }
 
 #[cfg(target_os = "android")]
@@ -587,6 +589,13 @@ mod android_bridge {
         document_url: String,
     ) -> std::result::Result<i32, String> {
         call_i32_method(plugin, "openDocument", Some(&document_url))
+    }
+
+    #[allow(non_snake_case)]
+    pub(super) fn clearDocumentCache(
+        plugin: &GeolocationPlugin,
+    ) -> std::result::Result<i32, String> {
+        call_i32_method(plugin, "clearDocumentCache", None)
     }
 
     #[allow(non_snake_case)]
@@ -979,8 +988,8 @@ pub fn open_email(email: &str) -> bool {
     }
 }
 
-/// Open an HTTPS document in Android's PDF viewer or browser.
-/// Returns false on non-Android platforms so the caller can use the WebView fallback.
+/// Open an HTTPS document in a native document/browser handler where available.
+/// Decrypted data: URLs remain in the app WebView fallback on iOS and use FileProvider on Android.
 pub fn open_document(url: &str) -> bool {
     #[cfg(target_os = "android")]
     {
@@ -989,10 +998,39 @@ pub fn open_document(url: &str) -> bool {
         }
         false
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(openDocument(&plugin, url.to_string()), Ok(1));
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = url;
         false
+    }
+}
+
+/// Remove decrypted document copies from the app cache during sign-out.
+pub fn clear_document_cache() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(android_bridge::clearDocumentCache(&plugin), Ok(1));
+        }
+        false
+    }
+    #[cfg(target_os = "ios")]
+    {
+        if let Ok(plugin) = GeolocationPlugin::new() {
+            return matches!(clearDocumentCache(&plugin), Ok(1));
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        true
     }
 }
 

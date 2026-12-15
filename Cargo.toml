@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/medlive-design-system",
     "crates/medlive-supabase",
+    "crates/medlive-crypto",
     "crates/medlive-location",
     "crates/medlive-audio",
     "apps/medlive",

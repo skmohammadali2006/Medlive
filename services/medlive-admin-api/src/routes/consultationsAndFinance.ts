@@ -19,22 +19,6 @@ const ALLOWED_INTERVENTION_TRANSITIONS: Record<string, string[]> = {
   escalate: ["payment_pending", "pending", "offered", "declined", "accepted", "in_progress"],
 };
 
-function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const r = 6371;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return Number((2 * r * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
-}
-
-function asCoord(v: unknown): number | null {
-  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : Number.NaN;
-  return Number.isFinite(n) ? n : null;
-}
-
 consultationRoutes.get("/", async (c) => {
   const ctx = c.get("adminCtx");
   await enforcePermission(ctx, "consultations.view", {
@@ -45,7 +29,7 @@ consultationRoutes.get("/", async (c) => {
   const status = (c.req.query("status") ?? "").trim();
   const q = (c.req.query("q") ?? "").trim();
   const query: Record<string, string> = {
-    select: "*",
+    select: "id,patient_id,doctor_id,patient_display_name,specialty,request_type,status,payment_status,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at",
     order: "created_at.desc",
     limit: "120",
   };
@@ -54,7 +38,8 @@ consultationRoutes.get("/", async (c) => {
   }
   if (q.length >= 2) {
     const clean = q.replace(/[*(),]/g, "");
-    query.or = `(symptoms_summary.ilike.*${clean}*,specialty.ilike.*${clean}*)`;
+    // Symptoms are clinical content. Search only non-clinical specialty metadata.
+    query.or = `(specialty.ilike.*${clean}*)`;
   }
 
   const [rows, summaryRows, segMetaRows] = await Promise.all([
@@ -101,6 +86,8 @@ consultationRoutes.get("/", async (c) => {
     const cid = String(r.id ?? "");
     return {
       ...r,
+      // Do not send identifying or clinical request details in the general list.
+      patient_display_name: "Patient",
       transcript_segment_count: countByCid.get(cid) ?? 0,
       transcript_languages: Array.from(langsByCid.get(cid) ?? []),
     };
@@ -121,45 +108,21 @@ consultationRoutes.get("/:id", async (c) => {
 
   const { doctor, patient, admin } = ctx.clients;
   const canViewAudit = ctx.identity.effectivePermissions.includes("audit.view");
+  const canViewFinance = ctx.identity.effectivePermissions.includes("finance.view");
   const cidEq = `eq.${consultationId}`;
   const includeClinicalRecords = c.req.query("unlock_records") === "true";
-  const reason = (c.req.query("reason") ?? "").trim();
-
-  let clinicalNotes: unknown[] = [];
-  let prescriptions: Record<string, unknown>[] = [];
-  let transcriptSegments: Record<string, unknown>[] = [];
-  let transcriptSummary: Record<string, unknown> | null = null;
   if (includeClinicalRecords) {
-    await enforcePermission(ctx, "records.view_restricted", {
-      action: "consultations.clinical_records_unlock",
-      moduleKey: "medical_records",
-      targetProject: "doctor",
-      targetId: consultationId,
-    });
-    if (reason.length < 5) {
-      return c.json({ error: "A documented clinical reason (>= 5 chars) is required to unlock clinical notes and prescriptions." }, 400);
-    }
-    const [notesRows, rxRows, segmentRows, summaryRows] = await Promise.all([
-      doctor.select("clinical_notes", { consultation_id: cidEq, select: "id,consultation_id,subjective,objective,assessment,plan,approved_at,created_at,updated_at", order: "created_at.desc", limit: "10" }).catch(() => []),
-      doctor.select<Record<string, unknown>>("prescriptions", { consultation_id: cidEq, select: "id,consultation_id,diagnosis,medicines,instructions,follow_up_on,status,pdf_storage_path,signed_at,created_at", order: "created_at.desc", limit: "10" }).catch(() => []),
-      doctor.select<Record<string, unknown>>("consultation_transcript_segments", { consultation_id: cidEq, select: "id,seq,speaker_role,speaker_name,language_mode,detected_language,transcript_text,english_translation,started_at_ms,created_at", order: "started_at_ms.asc,seq.asc", limit: "500" }).catch(() => []),
-      doctor.select<Record<string, unknown>>("consultation_transcript_summaries", { consultation_id: cidEq, select: "consultation_id,chief_complaint,summary_text,key_points,languages_used,segment_count,updated_at", limit: "1" }).catch(() => []),
-    ]);
-    clinicalNotes = notesRows;
-    prescriptions = rxRows;
-    transcriptSegments = segmentRows;
-    transcriptSummary = summaryRows[0] ?? null;
-    await recordAuditLog(ctx.clients, {
-      admin: ctx.identity.admin,
-      action: "consultations.clinical_records_viewed",
-      moduleKey: "medical_records",
-      targetProject: "doctor",
-      targetId: consultationId,
-      reason,
-      ipAddress: ctx.ipAddress,
-      result: "success",
-    });
+    return c.json({
+      error: "Bulk clinical-record access is disabled. Request a two-person grant for one exact medical resource.",
+    }, 403);
   }
+
+  // Clinical records remain locked in consultation detail. A reviewer must use
+  // the exact-resource grant flow in Medical Records for each requested item.
+  const clinicalNotes: unknown[] = [];
+  const prescriptions: Record<string, unknown>[] = [];
+  const transcriptSegments: Record<string, unknown>[] = [];
+  const transcriptSummary: Record<string, unknown> | null = null;
 
   const rows = await doctor
     .select<{
@@ -168,7 +131,11 @@ consultationRoutes.get("/:id", async (c) => {
       doctor_id?: string | null;
       status: string;
       [k: string]: unknown;
-    }>("consultation_requests", { id: cidEq, select: "*", limit: "1" })
+    }>("consultation_requests", {
+      id: cidEq,
+      select: "id,patient_id,doctor_id,specialty,request_type,status,payment_status,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,offer_attempt_count,offer_expires_at,created_at,accepted_at,completed_at,patient_location_updated_at,doctor_location_updated_at",
+      limit: "1",
+    })
     .catch(() => []);
 
   const request = rows[0] ?? null;
@@ -191,23 +158,37 @@ consultationRoutes.get("/:id", async (c) => {
   ] = await Promise.all([
     request.patient_id
       ? patient
-          .select("patient_profiles", { id: `eq.${request.patient_id}`, select: "id,full_name,phone,locality,preferred_language,created_at", limit: "1" })
+          .select("patient_profiles", { id: `eq.${request.patient_id}`, select: "id,preferred_language,created_at", limit: "1" })
           .catch(() => [])
       : Promise.resolve([]),
     request.doctor_id
       ? doctor
-          .select("doctor_profiles", { id: `eq.${request.doctor_id}`, select: "id,full_name,registration_number,verification_status,is_accepting_requests,created_at", limit: "1" })
+          .select("doctor_profiles", { id: `eq.${request.doctor_id}`, select: "id,full_name,verification_status,is_accepting_requests,created_at", limit: "1" })
           .catch(() => [])
       : Promise.resolve([]),
     doctor.select("doctor_offer_attempts", { consultation_id: cidEq, select: "id,consultation_id,doctor_id,attempt_number,state,offered_at,expires_at,responded_at,created_at", order: "attempt_number.desc", limit: "30" }).catch(() => []),
-    doctor.select("doctor_ledger_entries", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
-    doctor.select("patient_wallet_transactions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "20" }).catch(() => []),
-    doctor.select<Record<string, unknown>>("audio_call_sessions", { consultation_id: cidEq, select: "*", order: "created_at.desc", limit: "10" }).catch(() => []),
+    canViewFinance
+      ? doctor.select("doctor_ledger_entries", {
+          consultation_id: cidEq,
+          select: "id,doctor_id,consultation_id,entry_type,amount_paise,currency,description,created_at,admin_approval_id,withdrawal_request_id",
+          order: "created_at.desc",
+          limit: "20",
+        }).catch(() => [])
+      : Promise.resolve([]),
+    canViewFinance
+      ? doctor.select("patient_wallet_transactions", {
+          consultation_id: cidEq,
+          select: "id,patient_id,consultation_id,entry_type,amount_paise,balance_after_paise,currency,description,created_at,walk_withdrawal_id,admin_approval_id",
+          order: "created_at.desc",
+          limit: "20",
+        }).catch(() => [])
+      : Promise.resolve([]),
+    doctor.select<Record<string, unknown>>("audio_call_sessions", { consultation_id: cidEq, select: "id,consultation_id,patient_id,doctor_id,status,created_at,started_at,ended_at,duration_seconds", order: "created_at.desc", limit: "10" }).catch(() => []),
     doctor.select("audio_call_signals", { consultation_id: cidEq, select: "id,audio_call_session_id,room_id,consultation_id,sender_id,recipient_id,signal_type,created_at", order: "created_at.desc", limit: "50" }).catch(() => []),
-    doctor.select("consultation_messages", { consultation_id: cidEq, select: "id,consultation_id,sender_id,message_type,body,storage_path,created_at", order: "created_at.asc", limit: "100" }).catch(() => []),
-    doctor.select<Record<string, unknown>>("consultation_location_logs", { consultation_id: cidEq, select: "*", order: "captured_at.desc", limit: "120" }).catch(() => []),
+    doctor.select("consultation_messages", { consultation_id: cidEq, select: "id,consultation_id,sender_id,message_type,created_at", order: "created_at.asc", limit: "100" }).catch(() => []),
+    doctor.select<Record<string, unknown>>("consultation_location_logs", { consultation_id: cidEq, select: "id,consultation_id,participant_id,participant_role,event_stage,captured_at", order: "captured_at.desc", limit: "120" }).catch(() => []),
     request.doctor_id
-      ? doctor.select<Record<string, unknown>>("doctor_service_areas", { doctor_id: `eq.${request.doctor_id}`, select: "id,locality,city,state,radius_km,latitude,longitude,created_at", limit: "5" }).catch(() => [])
+      ? doctor.select<Record<string, unknown>>("doctor_service_areas", { doctor_id: `eq.${request.doctor_id}`, select: "id,locality,city,state,country_code,radius_km,created_at", limit: "5" }).catch(() => [])
       : Promise.resolve([]),
     canViewAudit
       ? admin.select("admin_audit_logs", { target_id: cidEq, select: "id,admin_email,admin_role,action,reason,result,created_at", order: "created_at.desc", limit: "30" })
@@ -216,27 +197,24 @@ consultationRoutes.get("/:id", async (c) => {
 
   const latestPatientLog = locationLogs.find((l) => l.participant_role === "patient") ?? null;
   const latestDoctorLog = locationLogs.find((l) => l.participant_role === "doctor") ?? null;
-  const pLat = asCoord(request.patient_live_latitude) ?? asCoord(latestPatientLog?.latitude);
-  const pLng = asCoord(request.patient_live_longitude) ?? asCoord(latestPatientLog?.longitude);
-  const dLat = asCoord(request.doctor_live_latitude) ?? asCoord(latestDoctorLog?.latitude);
-  const dLng = asCoord(request.doctor_live_longitude) ?? asCoord(latestDoctorLog?.longitude);
-  const liveDistanceKm =
-    pLat !== null && pLng !== null && dLat !== null && dLng !== null
-      ? haversineKm(pLat, pLng, dLat, dLng)
-      : null;
-  const patientProfileObj = (patientRows[0] as Record<string, unknown> | undefined) ?? null;
+  // Precise GPS and locality are not included in ordinary Admin consultation detail.
+  const pLat: number | null = null;
+  const pLng: number | null = null;
+  const dLat: number | null = null;
+  const dLng: number | null = null;
+  const liveDistanceKm: number | null = null;
   const locationTelemetry = {
     patient_live: {
       latitude: pLat,
       longitude: pLng,
-      accuracy_meters: asCoord(request.patient_live_accuracy_m) ?? asCoord(latestPatientLog?.accuracy_meters),
-      locality: (request.patient_locality as string | null | undefined) ?? (patientProfileObj?.locality as string | null | undefined) ?? null,
+      accuracy_meters: null,
+      locality: null,
       updated_at: (request.patient_location_updated_at as string | null | undefined) ?? (latestPatientLog?.captured_at as string | null | undefined) ?? null,
     },
     doctor_live: {
       latitude: dLat,
       longitude: dLng,
-      accuracy_meters: asCoord(request.doctor_live_accuracy_m) ?? asCoord(latestDoctorLog?.accuracy_meters),
+      accuracy_meters: null,
       updated_at: (request.doctor_location_updated_at as string | null | undefined) ?? (latestDoctorLog?.captured_at as string | null | undefined) ?? null,
     },
     doctor_clinic_area: doctorAreas[0] ?? null,
@@ -249,7 +227,7 @@ consultationRoutes.get("/:id", async (c) => {
     ...locationLogs.slice(0, 12).map((loc) => ({
       label: `Live GPS · ${String(loc.participant_role ?? "").toUpperCase()} (${String(loc.event_stage ?? "checkpoint")})`,
       timestamp: loc.captured_at ?? null,
-      detail: `${Number(loc.latitude).toFixed(5)}, ${Number(loc.longitude).toFixed(5)}${loc.accuracy_meters != null ? ` (±${Math.round(Number(loc.accuracy_meters))}m)` : ""}`,
+      detail: "Location checkpoint recorded. Precise coordinates are restricted.",
     })),
     ...callSessions.map((s: Record<string, unknown>) => ({
       label: "Audio Call Session",
@@ -261,20 +239,28 @@ consultationRoutes.get("/:id", async (c) => {
       timestamp: rx.created_at ?? null,
       detail: rx.pdf_storage_path ? "Signed PDF generated" : "Draft Rx",
     })),
-    ...(transcriptSummary
-      ? [{
-          label: "Conversation Transcript Summarized",
-          timestamp: transcriptSummary.updated_at ?? null,
-          detail: `${String(transcriptSummary.segment_count ?? transcriptSegments.length)} utterances saved`,
-        }]
-      : []),
+    // Transcript content and summary remain available only through exact-resource Admin grants.
+
   ];
 
+  const restrictedRequest = {
+    ...request,
+    patient_display_name: "Patient",
+    patient_locality: null,
+    symptoms_summary: request.symptoms_summary ? "[restricted]" : null,
+    patient_live_latitude: null,
+    patient_live_longitude: null,
+    patient_live_accuracy_m: null,
+    doctor_live_latitude: null,
+    doctor_live_longitude: null,
+    doctor_live_accuracy_m: null,
+  };
+
   return c.json({
-    consultation: request,
-    records_locked: !includeClinicalRecords,
+    consultation: restrictedRequest,
+    records_locked: true,
     tabs: {
-      request,
+      request: restrictedRequest,
       patient: patientRows[0] ?? null,
       doctor: doctorRows[0] ?? null,
       matching_offers: offers,

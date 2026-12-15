@@ -4,7 +4,11 @@
 //! a service-role/secret key. The publishable key is public app configuration;
 //! all row access is enforced by database grants and RLS.
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use medlive_crypto::{decrypt_with_data_key, encrypt_with_data_key, resource_aad, EncryptedEnvelope};
 use reqwest::{header, Client, Response, StatusCode};
+use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -12,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 const PROFILE_SELECT: &str =
-    "id,full_name,phone,date_of_birth,locality,preferred_language,created_at";
+    "id,full_name,phone,date_of_birth,locality,preferred_language,profile_encrypted,created_at";
 
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum SupabaseError {
@@ -35,6 +39,7 @@ pub struct SupabaseClient {
     http: Client,
     base_url: String,
     publishable_key: String,
+    key_broker_url: Option<String>,
     refresh_state: Arc<tokio::sync::Mutex<Option<(String, AuthSession)>>>,
 }
 
@@ -123,10 +128,23 @@ pub struct PatientProfile {
     pub locality: Option<String>,
     #[serde(default = "default_patient_language")]
     pub preferred_language: String,
+    #[serde(default)]
+    pub profile_encrypted: bool,
     pub created_at: Option<String>,
 }
 
 fn default_patient_language() -> String { "en".to_string() }
+
+/// Decode the JSON contract stored in consultation_symptoms envelopes.
+fn decode_consultation_symptoms_json(plaintext: &[u8]) -> Result<String, SupabaseError> {
+    let payload: Value = serde_json::from_slice(plaintext)
+        .map_err(|_| SupabaseError::InvalidResponse)?;
+    payload
+        .get("symptoms_summary")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or(SupabaseError::InvalidResponse)
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PatientProfileInput {
@@ -135,16 +153,6 @@ pub struct PatientProfileInput {
     pub date_of_birth: Option<String>,
     pub locality: Option<String>,
     pub preferred_language: String,
-}
-
-#[derive(Serialize)]
-struct ProfileUpsert<'a> {
-    id: &'a str,
-    full_name: &'a str,
-    phone: &'a Option<String>,
-    date_of_birth: &'a Option<String>,
-    locality: &'a Option<String>,
-    preferred_language: &'a str,
 }
 
 #[derive(Serialize)]
@@ -162,7 +170,7 @@ struct DoctorConsentInsert<'a> {
 }
 
 
-const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,signature_storage_path,created_at";
+const DOCTOR_PROFILE_SELECT: &str = "id,full_name,phone,bio,years_experience,registration_number,registration_council,verification_status,is_accepting_requests,max_concurrent_consultations,signature_storage_path,profile_encrypted,signature_encrypted,created_at";
 const DOCTOR_REQUEST_SELECT: &str = "id,patient_id,patient_display_name,specialty,patient_locality,request_type,status,payment_status,offer_attempt_count,offer_expires_at,symptoms_summary,patient_price_paise,doctor_entitlement_paise,platform_fee_paise,created_at,accepted_at,completed_at";
 
 
@@ -176,6 +184,10 @@ pub struct PatientHealthRecord {
     pub mime_type: Option<String>,
     pub recorded_on: Option<String>,
     pub created_at: Option<String>,
+    #[serde(default)]
+    pub metadata_encrypted: bool,
+    #[serde(default)]
+    pub file_encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -199,6 +211,10 @@ pub struct DoctorCredential {
     pub reviewer_note: Option<String>,
     pub submitted_at: Option<String>,
     pub reviewed_at: Option<String>,
+    #[serde(default)]
+    pub metadata_encrypted: bool,
+    #[serde(default)]
+    pub file_encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -231,6 +247,10 @@ pub struct DoctorProfile {
     pub max_concurrent_consultations: i16,
     #[serde(default)]
     pub signature_storage_path: Option<String>,
+    #[serde(default)]
+    pub profile_encrypted: bool,
+    #[serde(default)]
+    pub signature_encrypted: bool,
     pub created_at: Option<String>,
 }
 
@@ -383,6 +403,8 @@ pub struct PatientPrescription {
         deserialize_with = "deserialize_pdf_availability"
     )]
     pub has_pdf: bool,
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -819,6 +841,8 @@ pub struct ConsultationMessage {
     #[serde(default)]
     pub storage_path: Option<String>,
     #[serde(default)]
+    pub attachment_encrypted: bool,
+    #[serde(default)]
     pub attachment_url: Option<String>,
     pub created_at: Option<String>,
 }
@@ -826,6 +850,8 @@ pub struct ConsultationMessage {
 #[derive(Deserialize)]
 struct ConsultationMessagesEnvelope {
     messages: Vec<ConsultationMessage>,
+    #[serde(default)]
+    patient_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -930,6 +956,8 @@ pub struct PatientConsultationDetail {
     #[serde(default)]
     pub clinical_note: Option<PatientClinicalNote>,
     #[serde(default)]
+    pub clinical_note_encrypted: bool,
+    #[serde(default)]
     pub prescriptions: Vec<PatientPrescription>,
     #[serde(default)]
     pub messages: Vec<ConsultationMessage>,
@@ -958,6 +986,10 @@ pub struct PatientVaultRecordForDoctor {
     pub created_at: Option<String>,
     #[serde(default)]
     pub download_url: Option<String>,
+    #[serde(default)]
+    pub metadata_encrypted: bool,
+    #[serde(default)]
+    pub file_encrypted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Default, Deserialize)]
@@ -992,11 +1024,8 @@ struct DoctorSpecialtyInsert<'a> {
 struct DoctorProfileInsert<'a> {
     id: &'a str,
     full_name: &'a str,
-    phone: &'a Option<String>,
     bio: &'a Option<String>,
     years_experience: i16,
-    registration_number: &'a str,
-    registration_council: &'a str,
 }
 
 
@@ -1028,12 +1057,104 @@ struct R2UploadTicket {
     upload_url: String,
     object_key: String,
     content_type: String,
+    #[serde(default)]
+    media_content_type: String,
+    #[serde(default)]
+    encrypted: bool,
+    #[serde(default)]
+    credential_encrypted: bool,
+    #[serde(default)]
+    signature_encrypted: bool,
     max_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct BrokerGeneratedDataKey {
+    plaintext_key_b64: String,
+    wrapped_dek_b64: String,
+    algorithm: String,
+}
+
+#[derive(Deserialize)]
+struct BrokerUnwrappedDataKey {
+    plaintext_key_b64: String,
+    envelope_version: u8,
+    algorithm: String,
+    nonce_b64: String,
+    ciphertext_b64: Option<String>,
+    ciphertext_sha256: Option<String>,
+    content_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BrokerBatchUnwrappedDataKey {
+    resource_type: String,
+    resource_id: String,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    plaintext_key_b64: Option<String>,
+    #[serde(default)]
+    envelope_version: Option<u8>,
+    #[serde(default)]
+    algorithm: Option<String>,
+    #[serde(default)]
+    nonce_b64: Option<String>,
+    #[serde(default)]
+    ciphertext_b64: Option<String>,
+    #[serde(default)]
+    storage_path: Option<String>,
+    #[serde(default)]
+    ciphertext_sha256: Option<String>,
+    #[serde(default)]
+    content_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BrokerBatchUnwrappedDataKeys {
+    #[serde(default)]
+    results: Vec<BrokerBatchUnwrappedDataKey>,
+}
+
+impl Drop for BrokerBatchUnwrappedDataKey {
+    fn drop(&mut self) {
+        if let Some(key) = self.plaintext_key_b64.as_mut() {
+            key.zeroize();
+        }
+    }
 }
 
 #[derive(Deserialize)]
 struct R2UrlEnvelope {
     download_url: String,
+    #[serde(default)]
+    file_encrypted: bool,
+    #[serde(default)]
+    storage_path: Option<String>,
+    #[serde(default)]
+    patient_id: Option<String>,
+    #[serde(default)]
+    consultation_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct R2BatchFileDownload {
+    id: String,
+    kind: String,
+    download_url: String,
+    storage_path: String,
+    #[serde(default)]
+    file_encrypted: bool,
+    #[serde(default)]
+    patient_id: Option<String>,
+    #[serde(default)]
+    consultation_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct R2BatchFileDownloads {
+    #[serde(default)]
+    resources: Vec<R2BatchFileDownload>,
 }
 
 #[derive(Deserialize)]
@@ -1218,8 +1339,31 @@ impl SupabaseClient {
             http,
             base_url: base_url.trim().trim_end_matches('/').to_string(),
             publishable_key: publishable_key.trim().to_string(),
+            key_broker_url: None,
             refresh_state: Arc::new(tokio::sync::Mutex::new(None)),
         })
+    }
+
+    /// Attach the separately hosted medical key broker to this client.
+    /// The broker URL is public endpoint configuration, not a secret.
+    pub fn new_with_key_broker(
+        base_url: &str,
+        publishable_key: &str,
+        key_broker_url: &str,
+    ) -> Result<Self, SupabaseError> {
+        let mut client = Self::new(base_url, publishable_key)?;
+        let broker = key_broker_url.trim();
+        if !broker.is_empty() {
+            let parsed = reqwest::Url::parse(broker)
+                .map_err(|_| SupabaseError::InvalidConfiguration("the medical key broker URL is invalid".into()))?;
+            if parsed.scheme() != "https" || parsed.host_str().is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "the medical key broker must use HTTPS".into(),
+                ));
+            }
+            client.key_broker_url = Some(broker.trim_end_matches('/').to_string());
+        }
+        Ok(client)
     }
 
     fn auth_url(&self, path: &str) -> String {
@@ -1581,7 +1725,61 @@ impl SupabaseClient {
         .map_err(|_| SupabaseError::Network)?;
 
         let profiles: Vec<PatientProfile> = Self::read_json(response).await?;
-        Ok((valid_session, profiles.into_iter().next()))
+        let Some(mut profile) = profiles.into_iter().next() else {
+            return Ok((valid_session, None));
+        };
+
+        // Legacy profiles remain readable during the staged migration. New or
+        // updated profiles carry no clear PII in their Postgres row.
+        if profile.profile_encrypted {
+            if self.key_broker_url.is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Secure Patient profile decryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+                ));
+            }
+            let scope = json!({
+                "project": "patient",
+                "auth_project": "patient",
+                "resource_type": "patient_profile",
+                "resource_id": valid_session.user.id,
+                "patient_id": valid_session.user.id,
+                "consultation_id": null,
+                "purpose": "patient_profile_management",
+            });
+            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                &valid_session,
+                "/v1/data-keys/unwrap",
+                scope,
+            ).await?;
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: ciphertext_b64.to_string(),
+            };
+            let aad = resource_aad("patient", "patient_profile", &valid_session.user.id);
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The Patient profile could not be authenticated or decrypted.".into()))?,
+            );
+            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+            profile.full_name = clear.get("full_name").and_then(Value::as_str)
+                .ok_or(SupabaseError::InvalidResponse)?.to_string();
+            profile.phone = clear.get("phone").and_then(Value::as_str).map(str::to_string);
+            profile.date_of_birth = clear.get("date_of_birth").and_then(Value::as_str).map(str::to_string);
+            profile.locality = clear.get("locality").and_then(Value::as_str).map(str::to_string);
+            return Ok((unwrapped_session, Some(profile)));
+        }
+
+        // Profile reads are intentionally side-effect-free. Legacy unencrypted
+        // profiles are migrated by explicit profile save flows or backfill jobs.
+        Ok((valid_session, Some(profile)))
     }
 
     pub async fn upsert_patient_profile(
@@ -1589,34 +1787,99 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &PatientProfileInput,
     ) -> Result<(AuthSession, PatientProfile), SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Patient profile encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
         let valid_session = self.refresh_if_expiring(session).await?;
-        let response = self.authenticated_headers(
-            self.http.post(self.rest_url("patient_profiles"))
-                .query(&[("on_conflict", "id")])
-                .header(
-                    "Prefer",
-                    "resolution=merge-duplicates,return=representation",
-                ),
+        let profile_id = valid_session.user.id.clone();
+        let scope = json!({
+            "project": "patient",
+            "auth_project": "patient",
+            "resource_type": "patient_profile",
+            "resource_id": profile_id,
+            "patient_id": valid_session.user.id,
+            "consultation_id": null,
+            "purpose": "patient_profile_management",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
             &valid_session,
-        )
-        .json(&ProfileUpsert {
-            id: &valid_session.user.id,
-            full_name: &input.full_name,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+
+        #[derive(Serialize)]
+        struct PatientProfilePayload<'a> {
+            full_name: &'a str,
+            phone: &'a Option<String>,
+            date_of_birth: &'a Option<String>,
+            locality: &'a Option<String>,
+        }
+        let profile_payload = PatientProfilePayload {
+            full_name: input.full_name.trim(),
             phone: &input.phone,
             date_of_birth: &input.date_of_birth,
             locality: &input.locality,
-            preferred_language: &input.preferred_language,
-        })
+        };
+        let plaintext = Zeroizing::new(
+            serde_json::to_vec(&profile_payload).map_err(|_| SupabaseError::InvalidResponse)?,
+        );
+        let aad = resource_aad("patient", "patient_profile", &profile_id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        // The broker inserts the metadata-only profile row and its current
+        // envelope in one transaction, then clears any prior plaintext fields.
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "patient",
+                "auth_project": "patient",
+                "resource_type": "patient_profile",
+                "resource_id": profile_id,
+                "patient_id": valid_session.user.id,
+                "consultation_id": null,
+                "purpose": "patient_profile_management",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+
+        // Language is a non-clinical preference required for UI localisation.
+        let id_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.patch(self.rest_url("patient_profiles"))
+                .query(&[("id", id_filter.as_str())])
+                .header("Prefer", "return=minimal"),
+            &registered_session,
+        )
+        .json(&json!({ "preferred_language": input.preferred_language }))
         .send()
         .await
         .map_err(|_| SupabaseError::Network)?;
+        Self::expect_success(response).await?;
 
-        let mut profiles: Vec<PatientProfile> = Self::read_json(response).await?;
-        let profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
-        Ok((valid_session, profile))
+        let profile = PatientProfile {
+            id: valid_session.user.id.clone(),
+            full_name: input.full_name.trim().to_string(),
+            phone: input.phone.clone(),
+            date_of_birth: input.date_of_birth.clone(),
+            locality: input.locality.clone(),
+            preferred_language: input.preferred_language.clone(),
+            profile_encrypted: true,
+            created_at: None,
+        };
+        Ok((registered_session, profile))
     }
-
-
 
 
     /// Refuses legacy text-only service areas. Nearby matching requires validated coordinates.
@@ -1682,6 +1945,124 @@ impl SupabaseClient {
         Ok((valid_session, parsed))
     }
 
+    async fn call_key_broker<T: DeserializeOwned>(
+        &self,
+        session: &AuthSession,
+        endpoint: &str,
+        payload: Value,
+    ) -> Result<(AuthSession, T), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let base = self.key_broker_url.as_deref().ok_or_else(|| {
+            SupabaseError::InvalidConfiguration(
+                "the independent medical key broker is not configured; set MEDLIVE_KEY_BROKER_URL and rebuild".into(),
+            )
+        })?;
+        let url = format!("{}/{}", base.trim_end_matches('/'), endpoint.trim_start_matches('/'));
+        let response = self.http.post(url)
+            .bearer_auth(&valid_session.access_token)
+            .header(header::ACCEPT, "application/json")
+            .json(&payload)
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let parsed: T = Self::read_json(response).await?;
+        Ok((valid_session, parsed))
+    }
+
+    async fn download_r2_object(&self, download_url: &str, max_bytes: usize) -> Result<Vec<u8>, SupabaseError> {
+        let parsed = reqwest::Url::parse(download_url).map_err(|_| SupabaseError::InvalidResponse)?;
+        let host = parsed.host_str().unwrap_or_default();
+        if parsed.scheme() != "https" || !host.ends_with(".r2.cloudflarestorage.com") {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let response = self.http.get(parsed).send().await.map_err(|_| SupabaseError::Network)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(SupabaseError::Api("The private medical document could not be downloaded.".into()));
+        }
+        if response.content_length().is_some_and(|size| size > max_bytes as u64) {
+            return Err(SupabaseError::Api("The encrypted medical document is larger than expected.".into()));
+        }
+        let bytes = response.bytes().await.map_err(|_| SupabaseError::Network)?;
+        if bytes.is_empty() || bytes.len() > max_bytes {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        Ok(bytes.to_vec())
+    }
+
+    fn decode_data_key(value: &str) -> Result<Zeroizing<Vec<u8>>, SupabaseError> {
+        let key = BASE64.decode(value).map_err(|_| SupabaseError::InvalidResponse)?;
+        if key.len() != 32 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        Ok(Zeroizing::new(key))
+    }
+
+    fn decrypt_batch_resource(
+        project: &str,
+        resource_type: &str,
+        resource_id: &str,
+        envelope: &BrokerBatchUnwrappedDataKey,
+    ) -> Result<Zeroizing<Vec<u8>>, SupabaseError> {
+        if envelope.resource_type != resource_type
+            || envelope.resource_id != resource_id
+            || envelope.error.is_some()
+            || envelope.envelope_version != Some(1)
+            || envelope.algorithm.as_deref() != Some("AES-256-GCM")
+        {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_b64 = envelope.ciphertext_b64.as_deref()
+            .ok_or(SupabaseError::InvalidResponse)?;
+        let mut ciphertext = BASE64.decode(ciphertext_b64)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        let result = Self::decrypt_batch_resource_with_ciphertext(
+            project, resource_type, resource_id, envelope, &ciphertext,
+        );
+        ciphertext.zeroize();
+        result
+    }
+
+    fn decrypt_batch_resource_with_ciphertext(
+        project: &str,
+        resource_type: &str,
+        resource_id: &str,
+        envelope: &BrokerBatchUnwrappedDataKey,
+        ciphertext: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, SupabaseError> {
+        if envelope.resource_type != resource_type
+            || envelope.resource_id != resource_id
+            || envelope.error.is_some()
+            || envelope.envelope_version != Some(1)
+            || envelope.algorithm.as_deref() != Some("AES-256-GCM")
+            || ciphertext.len() < 16
+        {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        if let Some(expected_digest) = envelope.ciphertext_sha256.as_deref()
+            && !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(ciphertext))
+        {
+            return Err(SupabaseError::Api("The encrypted medical resource failed its integrity check.".into()));
+        }
+        let plaintext_key = envelope.plaintext_key_b64.as_deref()
+            .ok_or(SupabaseError::InvalidResponse)?;
+        let data_key = Self::decode_data_key(plaintext_key)?;
+        let nonce = envelope.nonce_b64.as_deref()
+            .ok_or(SupabaseError::InvalidResponse)?;
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version.unwrap_or_default(),
+            algorithm: envelope.algorithm.clone().unwrap_or_default(),
+            nonce: nonce.to_string(),
+            ciphertext: BASE64.encode(ciphertext),
+        };
+        let aad = resource_aad(project, resource_type, resource_id);
+        let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+            .map_err(|_| SupabaseError::Api("The medical resource could not be authenticated or decrypted.".into()))?;
+        Ok(plaintext)
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     async fn upload_r2_object(
         &self,
         upload_url: &str,
@@ -1690,7 +2071,8 @@ impl SupabaseClient {
     ) -> Result<(), SupabaseError> {
         let parsed = reqwest::Url::parse(upload_url)
             .map_err(|_| SupabaseError::InvalidResponse)?;
-        if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        if parsed.scheme() != "https"
+            || !parsed.host_str().unwrap_or_default().ends_with(".r2.cloudflarestorage.com") {
             return Err(SupabaseError::InvalidResponse);
         }
         let response = self.http.put(parsed)
@@ -1710,15 +2092,93 @@ impl SupabaseClient {
         let response = self.authenticated_headers(
             self.http.get(self.rest_url("patient_health_records"))
                 .query(&[
-                    ("select", "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at"),
+                    ("select", "id,patient_id,record_type,title,storage_path,mime_type,recorded_on,created_at,metadata_encrypted,file_encrypted"),
                     ("patient_id", patient_filter.as_str()),
                     ("order", "created_at.desc"),
                     ("limit", "100"),
                 ]),
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
-        let rows: Vec<PatientHealthRecord> = Self::read_json(response).await?;
-        Ok((valid_session, rows))
+        let mut rows: Vec<PatientHealthRecord> = Self::read_json(response).await?;
+        let mut current_session = valid_session;
+        let metadata_resources = rows.iter()
+            .filter(|record| record.metadata_encrypted)
+            .map(|record| json!({
+                "resource_type": "patient_health_vault_metadata",
+                "resource_id": record.id,
+                "patient_id": current_session.user.id,
+            }))
+            .collect::<Vec<_>>();
+        let mut metadata_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in metadata_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "patient",
+                        "auth_project": "patient",
+                        "resources": chunk,
+                        "purpose": "patient_vault_view",
+                    }),
+                ).await?;
+            current_session = next_session;
+            metadata_envelopes.append(&mut batch.results);
+        }
+
+        for record in rows.iter_mut().filter(|row| row.metadata_encrypted) {
+            let fallback_record = |row: &mut PatientHealthRecord| {
+                row.title = "Encrypted Health Record".into();
+                row.record_type = "other".into();
+                row.mime_type = Some("application/octet-stream".into());
+                row.recorded_on = None;
+            };
+            let Some(envelope) = metadata_envelopes.iter()
+                .find(|item| item.resource_type == "patient_health_vault_metadata" && item.resource_id == record.id)
+                .filter(|item| item.error.is_none())
+            else {
+                fallback_record(record);
+                continue;
+            };
+            let Ok(plaintext) = Self::decrypt_batch_resource(
+                "patient",
+                "patient_health_vault_metadata",
+                &record.id,
+                envelope,
+            ) else {
+                fallback_record(record);
+                continue;
+            };
+            let Ok(metadata) = serde_json::from_slice::<Value>(&plaintext) else {
+                fallback_record(record);
+                continue;
+            };
+            let Some(title) = metadata.get("title").and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty() && value.chars().count() <= 160)
+            else {
+                fallback_record(record);
+                continue;
+            };
+            let Some(record_type) = metadata.get("record_type").and_then(Value::as_str)
+                .filter(|value| matches!(*value, "lab_report" | "prescription" | "imaging" | "discharge_summary" | "other"))
+            else {
+                fallback_record(record);
+                continue;
+            };
+            let Some(mime_type) = metadata.get("mime_type").and_then(Value::as_str)
+                .filter(|value| matches!(*value, "application/pdf" | "image/jpeg" | "image/png"))
+            else {
+                fallback_record(record);
+                continue;
+            };
+            record.title = title.to_string();
+            record.record_type = record_type.to_string();
+            record.mime_type = Some(mime_type.to_string());
+            record.recorded_on = metadata.get("recorded_on")
+                .and_then(Value::as_str).map(str::to_string);
+        }
+
+        Ok((current_session, rows))
     }
 
     /// Mirrors a patient's Health Vault record index to Doctor Supabase so a treating physician can view them only during an active call.
@@ -1738,11 +2198,13 @@ impl SupabaseClient {
             .map(|r| {
                 json!({
                     "id": r.id,
-                    "record_type": r.record_type,
-                    "title": r.title,
+                    "record_type": if r.metadata_encrypted { "other" } else { r.record_type.as_str() },
+                    "title": if r.metadata_encrypted { "[encrypted]" } else { r.title.as_str() },
                     "storage_path": r.storage_path,
-                    "mime_type": r.mime_type,
-                    "recorded_on": r.recorded_on,
+                    "mime_type": if r.metadata_encrypted { Some("application/octet-stream") } else { r.mime_type.as_deref() },
+                    "recorded_on": if r.metadata_encrypted { None } else { r.recorded_on.as_deref() },
+                    "metadata_encrypted": r.metadata_encrypted,
+                    "file_encrypted": r.file_encrypted,
                     "created_at": r.created_at,
                 })
             })
@@ -1768,19 +2230,331 @@ impl SupabaseClient {
     ) -> Result<(AuthSession, DoctorPatientContextResponse), SupabaseError> {
         let base = self.base_url.clone();
         let key = self.publishable_key.clone();
-        self.call_r2(
-            session,
-            &base,
-            &key,
-            json!({
-                "action": "doctor-patient-context",
-                "consultation_id": consultation_id.trim(),
-            }),
-        )
-        .await
+        let (mut current_session, mut context): (AuthSession, DoctorPatientContextResponse) =
+            self.call_r2(
+                session,
+                &base,
+                &key,
+                json!({
+                    "action": "doctor-patient-context",
+                    "consultation_id": consultation_id.trim(),
+                }),
+            ).await?;
+
+        let vault_resources = context.health_vault.iter()
+            .filter(|record| record.metadata_encrypted)
+            .map(|record| json!({
+                "resource_type": "patient_health_vault_metadata",
+                "resource_id": record.id,
+                "patient_id": context.patient_id,
+                "consultation_id": context.consultation_id,
+            }))
+            .collect::<Vec<_>>();
+        let mut vault_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in vault_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "patient",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "patient_vault_view",
+                    }),
+                ).await?;
+            current_session = next_session;
+            vault_envelopes.append(&mut batch.results);
+        }
+
+        for record in context.health_vault.iter_mut().filter(|item| item.metadata_encrypted) {
+            let fallback_vault = |row: &mut PatientVaultRecordForDoctor| {
+                row.title = "Encrypted Health Record".into();
+                row.record_type = "other".into();
+                row.mime_type = Some("application/octet-stream".into());
+                row.recorded_on = None;
+            };
+            let Some(envelope) = vault_envelopes.iter()
+                .find(|item| item.resource_type == "patient_health_vault_metadata" && item.resource_id == record.id)
+                .filter(|item| item.error.is_none())
+            else {
+                fallback_vault(record);
+                continue;
+            };
+            let Ok(plaintext) = Self::decrypt_batch_resource(
+                "patient",
+                "patient_health_vault_metadata",
+                &record.id,
+                envelope,
+            ) else {
+                fallback_vault(record);
+                continue;
+            };
+            let Ok(metadata) = serde_json::from_slice::<Value>(&plaintext) else {
+                fallback_vault(record);
+                continue;
+            };
+            let Some(title) = metadata.get("title").and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty() && value.chars().count() <= 160)
+            else {
+                fallback_vault(record);
+                continue;
+            };
+            let Some(record_type) = metadata.get("record_type").and_then(Value::as_str)
+                .filter(|value| matches!(*value, "lab_report" | "prescription" | "imaging" | "discharge_summary" | "other"))
+            else {
+                fallback_vault(record);
+                continue;
+            };
+            let Some(mime_type) = metadata.get("mime_type").and_then(Value::as_str)
+                .filter(|value| matches!(*value, "application/pdf" | "image/jpeg" | "image/png"))
+            else {
+                fallback_vault(record);
+                continue;
+            };
+            record.title = title.to_string();
+            record.record_type = record_type.to_string();
+            record.mime_type = Some(mime_type.to_string());
+            record.recorded_on = metadata.get("recorded_on")
+                .and_then(Value::as_str).map(str::to_string);
+        }
+
+        // Prior consultations are returned as metadata shells by the R2
+        // endpoint. Decrypt each protected resource on this device, scoped to
+        // the original consultation and patient while the current call is active.
+        let clinical_note_needs_unwrap = |prior: &PatientConsultationDetail| -> bool {
+            let Some(note) = prior.clinical_note.as_ref() else {
+                return false;
+            };
+            if prior.clinical_note_encrypted {
+                return true;
+            }
+            let fields = [
+                note.subjective.as_deref(),
+                note.objective.as_deref(),
+                note.assessment.as_deref(),
+                note.plan.as_deref(),
+            ];
+            fields.contains(&Some("[encrypted]"))
+                || fields.iter().all(|v| v.map(str::trim).unwrap_or("").is_empty())
+        };
+        let patient_id = context.patient_id.clone();
+        let mut prior_resources = Vec::<Value>::new();
+        for prior in &context.previous_consultations {
+            let prior_id = prior.consultation.id.clone();
+            if prior.consultation.symptoms_summary.as_deref() == Some("[encrypted]") {
+                prior_resources.push(json!({
+                    "resource_type": "consultation_symptoms",
+                    "resource_id": prior_id,
+                    "patient_id": patient_id,
+                    "consultation_id": prior_id,
+                }));
+            }
+            if clinical_note_needs_unwrap(prior)
+                && let Some(note) = prior.clinical_note.as_ref()
+            {
+                prior_resources.push(json!({
+                    "resource_type": "clinical_note",
+                    "resource_id": note.id,
+                    "patient_id": patient_id,
+                    "consultation_id": prior_id,
+                }));
+            }
+            for prescription in &prior.prescriptions {
+                if prescription.diagnosis.as_deref() == Some("[encrypted]")
+                    || prescription.instructions.as_deref() == Some("[encrypted]")
+                {
+                    prior_resources.push(json!({
+                        "resource_type": "prescription",
+                        "resource_id": prescription.id,
+                        "patient_id": patient_id,
+                        "consultation_id": prior_id,
+                    }));
+                }
+            }
+            for message in &prior.messages {
+                if message.body.as_deref() == Some("[encrypted]") {
+                    prior_resources.push(json!({
+                        "resource_type": "consultation_message",
+                        "resource_id": message.id,
+                        "patient_id": patient_id,
+                        "consultation_id": prior_id,
+                    }));
+                }
+            }
+            for segment in &prior.transcript_segments {
+                if segment.transcript_text == "[encrypted]" {
+                    prior_resources.push(json!({
+                        "resource_type": "transcript_segment",
+                        "resource_id": segment.id,
+                        "patient_id": patient_id,
+                        "consultation_id": prior_id,
+                    }));
+                }
+            }
+            if prior.transcript_summary.as_ref()
+                .is_some_and(|summary| summary.summary_text == "[encrypted]")
+            {
+                prior_resources.push(json!({
+                    "resource_type": "transcript_summary",
+                    "resource_id": prior_id,
+                    "patient_id": patient_id,
+                    "consultation_id": prior_id,
+                }));
+            }
+        }
+
+        let mut prior_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in prior_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            prior_envelopes.append(&mut batch.results);
+        }
+
+        for prior in context.previous_consultations.iter_mut() {
+            let prior_id = prior.consultation.id.clone();
+            let unwrap_note = clinical_note_needs_unwrap(prior);
+
+            if prior.consultation.symptoms_summary.as_deref() == Some("[encrypted]") {
+                let decrypted = prior_envelopes.iter()
+                    .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == prior_id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "consultation_symptoms", &prior_id, envelope).ok())
+                    .and_then(|plaintext| decode_consultation_symptoms_json(plaintext.as_slice()).ok());
+                prior.consultation.symptoms_summary = decrypted;
+            }
+
+            if unwrap_note && let Some(note) = prior.clinical_note.as_mut() {
+                let decrypted_note = prior_envelopes.iter()
+                    .find(|item| item.resource_type == "clinical_note" && item.resource_id == note.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "clinical_note", &note.id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(clear) = decrypted_note {
+                    note.subjective = clear.get("subjective").and_then(Value::as_str).map(str::to_string);
+                    note.objective = clear.get("objective").and_then(Value::as_str).map(str::to_string);
+                    note.assessment = clear.get("assessment").and_then(Value::as_str).map(str::to_string);
+                    note.plan = clear.get("plan").and_then(Value::as_str).map(str::to_string);
+                } else {
+                    note.subjective = None;
+                    note.objective = None;
+                    note.assessment = None;
+                    note.plan = None;
+                }
+                prior.clinical_note_encrypted = false;
+            }
+
+            for prescription in prior.prescriptions.iter_mut() {
+                if !prescription.encrypted
+                    && prescription.diagnosis.as_deref() != Some("[encrypted]")
+                    && prescription.instructions.as_deref() != Some("[encrypted]")
+                {
+                    continue;
+                }
+                let decrypted_rx = prior_envelopes.iter()
+                    .find(|item| item.resource_type == "prescription" && item.resource_id == prescription.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "prescription", &prescription.id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(clear) = decrypted_rx {
+                    prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
+                    prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
+                    prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
+                    prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
+                } else {
+                    prescription.diagnosis = None;
+                    prescription.medicines = json!([]);
+                    prescription.instructions = None;
+                    prescription.follow_up_on = None;
+                }
+                prescription.encrypted = false;
+            }
+
+            for message in prior.messages.iter_mut() {
+                if message.body.as_deref() == Some("[encrypted]") {
+                    let decrypted_body = prior_envelopes.iter()
+                        .find(|item| item.resource_type == "consultation_message" && item.resource_id == message.id)
+                        .filter(|item| item.error.is_none())
+                        .and_then(|envelope| Self::decrypt_batch_resource("doctor", "consultation_message", &message.id, envelope).ok())
+                        .and_then(|plaintext| String::from_utf8(plaintext.to_vec()).ok())
+                        .filter(|text| !text.trim().is_empty());
+                    message.body = Some(decrypted_body.unwrap_or_else(|| "Encrypted message unavailable".into()));
+                }
+
+                // The prior-visit UI opens attachments on demand through the
+                // exact-resource single-file route. Avoid eager 15 MB downloads.
+                if message.attachment_encrypted && message.storage_path.is_some() {
+                    message.attachment_url = None;
+                }
+            }
+
+            for segment in prior.transcript_segments.iter_mut() {
+                if segment.transcript_text != "[encrypted]" {
+                    continue;
+                }
+                let decrypted_seg = prior_envelopes.iter()
+                    .find(|item| item.resource_type == "transcript_segment" && item.resource_id == segment.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "transcript_segment", &segment.id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(clear) = decrypted_seg {
+                    segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
+                        .unwrap_or(&segment.speaker_role).to_string();
+                    segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
+                        .unwrap_or_default().to_string();
+                    segment.english_translation = clear.get("english_translation").and_then(Value::as_str)
+                        .map(str::to_string);
+                    if segment.transcript_text.is_empty() {
+                        segment.transcript_text = "Transcript segment unavailable".into();
+                    }
+                } else {
+                    segment.transcript_text = "Transcript segment unavailable".into();
+                }
+            }
+
+            if let Some(summary) = prior.transcript_summary.as_mut()
+                && summary.summary_text == "[encrypted]"
+            {
+                let decrypted_sum = prior_envelopes.iter()
+                    .find(|item| item.resource_type == "transcript_summary" && item.resource_id == prior_id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "transcript_summary", &prior_id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(clear) = decrypted_sum {
+                    summary.chief_complaint = clear.get("chief_complaint").and_then(Value::as_str).map(str::to_string);
+                    summary.summary_text = clear.get("summary_text").and_then(Value::as_str)
+                        .unwrap_or_default().to_string();
+                    summary.key_points = clear.get("key_points").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    summary.languages_used = clear.get("languages_used").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    if summary.summary_text.is_empty() {
+                        summary.summary_text = "Transcript summary unavailable".into();
+                    }
+                } else {
+                    summary.summary_text = "Transcript summary unavailable".into();
+                }
+            }
+        }
+
+        Ok((current_session, context))
     }
 
-    /// Generates a short-lived signed download URL for an active-call Health Vault file, prior prescription, or attachment.
+    /// Opens an active-call Health Vault document. New encrypted records are
+    /// downloaded as ciphertext and authenticated/decrypted locally on device.
+    /// Legacy files without an envelope remain readable during migration.
     pub async fn get_doctor_context_file_url(
         &self,
         session: &AuthSession,
@@ -1791,7 +2565,7 @@ impl SupabaseClient {
     ) -> Result<(AuthSession, String), SupabaseError> {
         let base = self.base_url.clone();
         let key = self.publishable_key.clone();
-        let (valid_session, env): (AuthSession, R2UrlEnvelope) = self
+        let (valid_session, signed): (AuthSession, R2UrlEnvelope) = self
             .call_r2(
                 session,
                 &base,
@@ -1805,7 +2579,196 @@ impl SupabaseClient {
                 }),
             )
             .await?;
-        Ok((valid_session, env.download_url))
+
+        if kind == "prior_prescription" && signed.file_encrypted {
+            if self.key_broker_url.is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Encrypted prescription PDFs require MEDLIVE_KEY_BROKER_URL.".into(),
+                ));
+            }
+            let patient_id = signed.patient_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let signed_consultation_id = signed.consultation_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let scope = json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "prescription_pdf",
+                "resource_id": id.trim(),
+                "patient_id": patient_id,
+                "consultation_id": signed_consultation_id,
+                "purpose": "consultation",
+            });
+            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                &valid_session,
+                "/v1/data-keys/unwrap",
+                scope,
+            ).await.map_err(|error| match error {
+                SupabaseError::Api(message) if message.contains("Encrypted key envelope was not found") =>
+                    SupabaseError::Api("The prescription is marked encrypted but its key envelope is missing.".into()),
+                other => other,
+            })?;
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1
+                || envelope.content_type.as_deref() != Some("application/pdf") {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let encrypted_bytes = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+                BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
+            } else {
+                self.download_r2_object(&signed.download_url, 20 * 1024 * 1024 + 16).await?
+            };
+            let expected_digest = envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
+                return Err(SupabaseError::Api("The encrypted prescription PDF failed its integrity check.".into()));
+            }
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: BASE64.encode(&encrypted_bytes),
+            };
+            let aad = resource_aad("doctor", "prescription_pdf", id.trim());
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The prior prescription PDF could not be authenticated or decrypted.".into()))?,
+            );
+            if !file_signature_matches("application/pdf", &plaintext[..]) {
+                return Err(SupabaseError::Api("The decrypted prescription file is not a valid PDF.".into()));
+            }
+            let data_url = format!("data:application/pdf;base64,{}", BASE64.encode(&plaintext[..]));
+            return Ok((unwrapped_session, data_url));
+        }
+
+        if kind == "prior_attachment" && signed.file_encrypted {
+            if self.key_broker_url.is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Encrypted consultation attachments require MEDLIVE_KEY_BROKER_URL.".into(),
+                ));
+            }
+            let patient_id = signed.patient_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let signed_consultation_id = signed.consultation_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let scope = json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "consultation_attachment",
+                "resource_id": id.trim(),
+                "patient_id": patient_id,
+                "consultation_id": signed_consultation_id,
+                "purpose": "consultation",
+            });
+            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                &valid_session,
+                "/v1/data-keys/unwrap",
+                scope,
+            ).await.map_err(|error| match error {
+                SupabaseError::Api(message) if message.contains("Encrypted key envelope was not found") =>
+                    SupabaseError::Api("The attachment is marked encrypted but its key envelope is missing.".into()),
+                other => other,
+            })?;
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let content_type = match envelope.content_type.as_deref() {
+                Some("application/pdf") => "application/pdf",
+                Some("image/jpeg") => "image/jpeg",
+                Some("image/png") => "image/png",
+                _ => return Err(SupabaseError::InvalidResponse),
+            };
+            let encrypted_bytes = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+                BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
+            } else {
+                self.download_r2_object(&signed.download_url, 15 * 1024 * 1024 + 16).await?
+            };
+            let expected_digest = envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
+                return Err(SupabaseError::Api("The encrypted consultation attachment failed its integrity check.".into()));
+            }
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: BASE64.encode(&encrypted_bytes),
+            };
+            let aad = resource_aad("doctor", "consultation_attachment", id.trim());
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The consultation attachment could not be authenticated or decrypted.".into()))?,
+            );
+            if !file_signature_matches(content_type, &plaintext[..]) {
+                return Err(SupabaseError::Api("The decrypted consultation attachment has an invalid file signature.".into()));
+            }
+            let data_url = format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..]));
+            return Ok((unwrapped_session, data_url));
+        }
+
+        if kind == "patient_vault" && signed.file_encrypted {
+            if self.key_broker_url.is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Encrypted Patient Health Vault files require MEDLIVE_KEY_BROKER_URL.".into(),
+                ));
+            }
+            let patient_id = signed.patient_id.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let scope = json!({
+                "project": "patient",
+                "auth_project": "doctor",
+                "resource_type": "patient_health_record",
+                "resource_id": id.trim(),
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+                "purpose": "patient_vault_view",
+            });
+            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                &valid_session,
+                "/v1/data-keys/unwrap",
+                scope,
+            ).await.map_err(|error| match error {
+                SupabaseError::Api(message) if message.contains("Encrypted key envelope was not found") =>
+                    SupabaseError::Api("The Health Vault file is marked encrypted but its key envelope is missing.".into()),
+                other => other,
+            })?;
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let content_type = match envelope.content_type.as_deref() {
+                Some("application/pdf") => "application/pdf",
+                Some("image/jpeg") => "image/jpeg",
+                Some("image/png") => "image/png",
+                _ => return Err(SupabaseError::InvalidResponse),
+            };
+            let encrypted_bytes = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+                BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
+            } else {
+                self.download_r2_object(&signed.download_url, 20 * 1024 * 1024 + 16).await?
+            };
+            let expected_digest = envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
+                return Err(SupabaseError::Api("The encrypted medical document failed its integrity check.".into()));
+            }
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: BASE64.encode(&encrypted_bytes),
+            };
+            let aad = resource_aad("patient", "patient_health_record", id.trim());
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The Patient Health Vault file could not be authenticated or decrypted.".into()))?,
+            );
+            if !file_signature_matches(content_type, &plaintext[..]) {
+                return Err(SupabaseError::Api("The decrypted Patient Health Vault file has an invalid signature.".into()));
+            }
+            let data_url = format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..]));
+            return Ok((unwrapped_session, data_url));
+        }
+
+        // Only records explicitly marked as legacy plaintext may return a
+        // signed URL. Encrypted R2 objects have been decrypted above.
+        Ok((valid_session, signed.download_url))
     }
 
     pub async fn upload_patient_health_record(
@@ -1830,39 +2793,204 @@ impl SupabaseClient {
             return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG file smaller than 20 MB.".into()));
         }
 
-        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+        // Allocate a stable resource ID before encryption. The same ID is
+        // authenticated by AES-GCM, recorded in the envelope and inserted into
+        // patient_health_records by the R2 completion endpoint.
+        let record_id = uuid::Uuid::new_v4().to_string();
+        let patient_id = session.user.id.clone();
+        let scope = json!({
+            "project": "patient",
+            "auth_project": "patient",
+            "resource_type": "patient_health_record",
+            "resource_id": record_id,
+            "patient_id": patient_id,
+            "consultation_id": null,
+            "purpose": "patient_vault_upload",
+        });
+        let (valid_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
             session,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let aad = resource_aad("patient", "patient_health_record", &record_id);
+        let encrypted = encrypt_with_data_key(&data_key, &input.bytes, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        let ciphertext_bytes = BASE64.decode(&encrypted.ciphertext)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        if ciphertext_bytes.len() != input.bytes.len() + 16 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_digest = Self::sha256_hex(&ciphertext_bytes);
+
+        let (upload_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            &valid_session,
             doctor_project_url,
             doctor_publishable_key,
             json!({
                 "action": "prepare-upload",
                 "kind": "patient_record",
-                "file_name": safe_storage_filename(&input.file_name),
-                "file_size": input.bytes.len(),
+                "encrypted": true,
+                "resource_id": record_id,
+                "file_name": "encrypted.bin",
+                "file_size": ciphertext_bytes.len(),
                 "mime_type": input.mime_type,
             }),
         ).await?;
-        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
-            return Err(SupabaseError::Api("The storage service rejected this file type or size.".into()));
+        if !ticket.encrypted
+            || ticket.content_type != "application/octet-stream"
+            || ticket.media_content_type != input.mime_type
+            || ciphertext_bytes.len() as u64 > ticket.max_bytes
+        {
+            return Err(SupabaseError::Api("The private storage service rejected this encrypted upload.".into()));
         }
 
-        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
+        self.upload_r2_object(
+            &ticket.upload_url,
+            &ticket.content_type,
+            ciphertext_bytes.clone(),
+        ).await?;
 
-        let (updated_session, result): (AuthSession, R2PatientRecordEnvelope) = self.call_r2(
-            &valid_session,
+        let (completed_session, result): (AuthSession, R2PatientRecordEnvelope) = self.call_r2(
+            &upload_session,
             doctor_project_url,
             doctor_publishable_key,
             json!({
                 "action": "complete-upload",
                 "kind": "patient_record",
-                "object_key": ticket.object_key,
+                "encrypted": true,
+                "resource_id": record_id,
+                "object_key": ticket.object_key.clone(),
                 "mime_type": input.mime_type,
-                "title": title,
-                "record_type": input.record_type,
-                "recorded_on": input.recorded_on,
+                "title": "[encrypted]",
+                "record_type": "other",
+                "recorded_on": null,
             }),
         ).await?;
-        Ok((updated_session, result.record))
+
+        // The wrapped DEK and object pointer are committed only after the
+        // encrypted object and its owner-bound metadata record exist.
+        let register_result: Result<(AuthSession, Value), SupabaseError> = self.call_key_broker(
+            &completed_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "patient",
+                "auth_project": "patient",
+                "resource_type": "patient_health_record",
+                "resource_id": record_id,
+                "patient_id": patient_id,
+                "consultation_id": null,
+                "purpose": "patient_vault_upload",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "storage_path": ticket.object_key,
+                "ciphertext_sha256": ciphertext_digest,
+                "content_type": input.mime_type,
+            }),
+        ).await;
+        let registered_session = match register_result {
+            Ok((registered_session, _)) => registered_session,
+            Err(error) => {
+                // Do not leave a newly uploaded document visible without its
+                // key envelope. The R2 endpoint also removes the object.
+                let _ = self.call_r2::<Value>(
+                    &completed_session,
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    json!({"action": "delete-patient-record", "id": record_id}),
+                ).await;
+                return Err(error);
+            }
+        };
+
+        let metadata_registration: Result<(AuthSession, Value), SupabaseError> = async {
+            let metadata_scope = json!({
+                "project": "patient",
+                "auth_project": "patient",
+                "resource_type": "patient_health_vault_metadata",
+                "resource_id": record_id,
+                "patient_id": patient_id,
+                "consultation_id": null,
+                "purpose": "patient_vault_upload",
+            });
+            let (metadata_session, mut metadata_key): (AuthSession, BrokerGeneratedDataKey) =
+                self.call_key_broker(
+                    &registered_session,
+                    "/v1/data-keys/generate",
+                    metadata_scope.clone(),
+                ).await?;
+            if metadata_key.algorithm != "AES-256-GCM" {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let metadata_data_key = Self::decode_data_key(&metadata_key.plaintext_key_b64)?;
+            metadata_key.plaintext_key_b64.zeroize();
+            let metadata_plaintext = Zeroizing::new(
+                serde_json::to_vec(&json!({
+                    "title": title,
+                    "record_type": input.record_type,
+                    "mime_type": input.mime_type,
+                    "recorded_on": input.recorded_on,
+                })).map_err(|_| SupabaseError::InvalidResponse)?,
+            );
+            let metadata_aad = resource_aad(
+                "patient",
+                "patient_health_vault_metadata",
+                &record_id,
+            );
+            let encrypted_metadata = encrypt_with_data_key(
+                &metadata_data_key,
+                &metadata_plaintext,
+                &metadata_aad,
+            ).map_err(|_| SupabaseError::InvalidResponse)?;
+
+            self.call_key_broker(
+                &metadata_session,
+                "/v1/envelopes/register",
+                json!({
+                    "project": "patient",
+                    "auth_project": "patient",
+                    "resource_type": "patient_health_vault_metadata",
+                    "resource_id": record_id,
+                    "patient_id": patient_id,
+                    "consultation_id": null,
+                    "purpose": "patient_vault_upload",
+                    "wrapped_dek_b64": metadata_key.wrapped_dek_b64,
+                    "nonce_b64": encrypted_metadata.nonce,
+                    "ciphertext_b64": encrypted_metadata.ciphertext,
+                    "content_type": "application/json",
+                }),
+            ).await
+        }.await;
+
+        match metadata_registration {
+            Ok((metadata_session, _)) => {
+                let mut record = result.record;
+                // Return this newly entered metadata only to the local Patient UI.
+                // Both Supabase projects persist marker values, not the metadata.
+                record.metadata_encrypted = true;
+                record.file_encrypted = true;
+                record.title = title.to_string();
+                record.record_type = input.record_type.clone();
+                record.mime_type = Some(input.mime_type.clone());
+                record.recorded_on = input.recorded_on.clone();
+                Ok((metadata_session, record))
+            }
+            Err(error) => {
+                // Remove the object and Patient row if the second envelope fails.
+                // The Patient-side cleanup trigger removes the first envelope too.
+                let _ = self.call_r2::<Value>(
+                    &registered_session,
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    json!({"action": "delete-patient-record", "id": record_id}),
+                ).await;
+                Err(error)
+            }
+        }
     }
 
     pub async fn signed_patient_health_record_url(
@@ -1872,13 +3000,84 @@ impl SupabaseClient {
         doctor_publishable_key: &str,
         record_id: &str,
     ) -> Result<(AuthSession, String), SupabaseError> {
+        let valid_id = record_id.trim();
+        if valid_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
         let (valid_session, result): (AuthSession, R2UrlEnvelope) = self.call_r2(
             session,
             doctor_project_url,
             doctor_publishable_key,
-            json!({"action": "download-url", "kind": "patient_record", "id": record_id}),
+            json!({"action": "download-url", "kind": "patient_record", "id": valid_id}),
         ).await?;
-        Ok((valid_session, result.download_url))
+
+        // Only rows explicitly marked as legacy plaintext may return a signed
+        // object URL. An encrypted row must be decrypted locally or fail closed.
+        if !result.file_encrypted {
+            return Ok((valid_session, result.download_url));
+        }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Encrypted Health Vault files require MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
+
+        let scope = json!({
+            "project": "patient",
+            "auth_project": "patient",
+            "resource_type": "patient_health_record",
+            "resource_id": valid_id,
+            "patient_id": valid_session.user.id,
+            "consultation_id": null,
+            "purpose": "patient_vault_view",
+        });
+        let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+            &valid_session,
+            "/v1/data-keys/unwrap",
+            scope,
+        ).await.map_err(|error| match error {
+            SupabaseError::Api(message) if message.contains("Encrypted key envelope was not found") =>
+                SupabaseError::Api("The Health Vault file is marked encrypted but its key envelope is missing.".into()),
+            other => other,
+        })?;
+
+        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let content_type = match envelope.content_type.as_deref() {
+            Some("application/pdf") => "application/pdf",
+            Some("image/jpeg") => "image/jpeg",
+            Some("image/png") => "image/png",
+            _ => return Err(SupabaseError::InvalidResponse),
+        };
+        let ciphertext = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+            BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
+        } else {
+            self.download_r2_object(&result.download_url, 20 * 1024 * 1024 + 16).await?
+        };
+        let expected_digest = envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext)) {
+            return Err(SupabaseError::Api("The encrypted medical document failed its integrity check.".into()));
+        }
+
+        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        envelope.plaintext_key_b64.zeroize();
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
+            algorithm: envelope.algorithm,
+            nonce: envelope.nonce_b64,
+            ciphertext: BASE64.encode(&ciphertext),
+        };
+        let aad = resource_aad("patient", "patient_health_record", valid_id);
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("The medical document could not be authenticated or decrypted.".into()))?,
+        );
+        if !file_signature_matches(content_type, &plaintext[..]) {
+            return Err(SupabaseError::Api("The decrypted Health Vault file has an invalid file signature.".into()));
+        }
+        let data_url = format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..]));
+        Ok((unwrapped_session, data_url))
     }
 
     pub async fn delete_patient_health_record(
@@ -2285,10 +3484,184 @@ impl SupabaseClient {
         let response = self.http.get(url)
             .header("apikey", doctor_publishable_key.trim())
             .bearer_auth(&valid_session.access_token)
-            .query(&[("consultation_id", consultation_id)])
+            .query(&[("consultation_id", consultation_id.trim())])
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: ConsultationMessagesEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.messages))
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let patient_id = envelope.patient_id.unwrap_or_else(|| {
+            if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
+        });
+        let mut current_session = valid_session;
+        let mut message_resources = Vec::<Value>::new();
+        for message in &envelope.messages {
+            if message.body.as_deref() == Some("[encrypted]") {
+                message_resources.push(json!({
+                    "resource_type": "consultation_message",
+                    "resource_id": message.id,
+                    "patient_id": patient_id,
+                    "consultation_id": consultation_id.trim(),
+                }));
+            }
+        }
+
+        let mut message_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in message_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": auth_project,
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            message_envelopes.append(&mut batch.results);
+        }
+
+        let mut messages = Vec::with_capacity(envelope.messages.len());
+        for mut message in envelope.messages {
+            if message.body.as_deref() == Some("[encrypted]") {
+                let decrypted_body = message_envelopes.iter()
+                    .find(|item| item.resource_type == "consultation_message" && item.resource_id == message.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|key_envelope| {
+                        Self::decrypt_batch_resource(
+                            "doctor",
+                            "consultation_message",
+                            &message.id,
+                            key_envelope,
+                        ).ok()
+                    })
+                    .and_then(|plaintext| String::from_utf8(plaintext.to_vec()).ok())
+                    .filter(|clear| !clear.trim().is_empty());
+                message.body = Some(decrypted_body.unwrap_or_else(|| "Encrypted message unavailable".into()));
+            }
+
+            if message.attachment_encrypted && message.storage_path.is_some() {
+                // The client will decrypt this attachment only after an explicit
+                // Open action. Never download up to 15 MB during message-list refresh.
+                message.attachment_url = Some(format!("medlive-attachment://{}", message.id));
+            }
+
+            messages.push(message);
+        }
+        Ok((current_session, messages))
+    }
+
+    /// Downloads and decrypts one encrypted chat attachment after the user opens it.
+    /// Message-list requests return only a local marker, never large attachment bytes.
+    pub async fn get_consultation_message_attachment_url(
+        &self,
+        session: &AuthSession,
+        doctor_project_url: &str,
+        doctor_publishable_key: &str,
+        consultation_id: &str,
+        message_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let consultation_id = consultation_id.trim();
+        let message_id = message_id.trim();
+        if consultation_id.is_empty() || message_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let (download_session, download): (AuthSession, R2UrlEnvelope) = self.call_r2(
+            session,
+            doctor_project_url,
+            doctor_publishable_key,
+            json!({
+                "action": "download-url",
+                "kind": "consultation_attachment",
+                "id": message_id,
+            }),
+        ).await?;
+        let expected_path = format!(
+            "consultations/{}/attachments/{}/encrypted.bin",
+            consultation_id,
+            message_id,
+        );
+        if !download.file_encrypted
+            || download.download_url.trim().is_empty()
+            || download.consultation_id.as_deref() != Some(consultation_id)
+            || download.storage_path.as_deref() != Some(expected_path.as_str())
+        {
+            return Err(SupabaseError::Api("The attachment is not registered at the expected encrypted path for this consultation.".into()));
+        }
+        let patient_id = download.patient_id.as_deref()
+            .filter(|value| !value.is_empty())
+            .ok_or(SupabaseError::InvalidResponse)?;
+
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let (broker_session, mut envelope): (AuthSession, BrokerUnwrappedDataKey) = self.call_key_broker(
+            &download_session,
+            "/v1/data-keys/unwrap",
+            json!({
+                "project": "doctor",
+                "auth_project": auth_project,
+                "resource_type": "consultation_attachment",
+                "resource_id": message_id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id,
+                "purpose": "consultation",
+            }),
+        ).await?;
+
+        if envelope.envelope_version != 1 || envelope.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        // The exact object path was checked against the R2 record before unwrap.
+        let mut ciphertext = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+            BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
+        } else {
+            self.download_r2_object(&download.download_url, 15 * 1024 * 1024 + 16).await?
+        };
+        let digest = envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        if !digest.eq_ignore_ascii_case(&Self::sha256_hex(&ciphertext)) {
+            ciphertext.zeroize();
+            return Err(SupabaseError::Api("The encrypted consultation attachment failed its integrity check.".into()));
+        }
+
+        let content_type = match envelope.content_type.as_deref() {
+            Some("application/pdf") => "application/pdf",
+            Some("image/jpeg") => "image/jpeg",
+            Some("image/png") => "image/png",
+            _ => {
+                ciphertext.zeroize();
+                return Err(SupabaseError::InvalidResponse);
+            }
+        };
+        let data_key_result = Self::decode_data_key(&envelope.plaintext_key_b64);
+        envelope.plaintext_key_b64.zeroize();
+        let data_key = data_key_result?;
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
+            algorithm: envelope.algorithm.clone(),
+            nonce: envelope.nonce_b64.clone(),
+            ciphertext: BASE64.encode(&ciphertext),
+        };
+        ciphertext.zeroize();
+        let aad = resource_aad("doctor", "consultation_attachment", message_id);
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("The consultation attachment could not be authenticated or decrypted.".into()))?,
+        );
+        if !file_signature_matches(content_type, &plaintext[..]) {
+            return Err(SupabaseError::Api("The decrypted consultation attachment has an invalid file signature.".into()));
+        }
+        Ok((
+            broker_session,
+            format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..])),
+        ))
     }
 
     pub async fn send_consultation_message(
@@ -2303,22 +3676,136 @@ impl SupabaseClient {
         if body.is_empty() || body.chars().count() > 4000 {
             return Err(SupabaseError::Api("Messages must contain 1 to 4,000 characters.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "The independent medical key broker is required for secure consultation messages.".into(),
+            ));
+        }
         let valid_session = self.refresh_if_expiring(session).await?;
         let base = reqwest::Url::parse(doctor_project_url.trim())
             .map_err(|_| SupabaseError::InvalidConfiguration("the doctor project URL is invalid".into()))?;
         if base.scheme() != "https" || base.host_str().is_none() || doctor_publishable_key.trim().is_empty() {
             return Err(SupabaseError::InvalidConfiguration("the doctor project URL or publishable key is invalid".into()));
         }
+
         let url = format!("{}/functions/v1/consultation-chat", doctor_project_url.trim().trim_end_matches('/'));
-        let response = self.http.post(url)
+        // The function returns the server-verified patient owner for this consultation.
+        let context_response = self.http.get(&url)
             .header("apikey", doctor_publishable_key.trim())
             .bearer_auth(&valid_session.access_token)
-            .json(&json!({"consultation_id": consultation_id, "body": body}))
+            .query(&[("consultation_id", consultation_id.trim())])
             .send().await.map_err(|_| SupabaseError::Network)?;
-        let envelope: ConsultationMessageEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.message))
-    }
+        let context: ConsultationMessagesEnvelope = Self::read_json(context_response).await?;
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let patient_id = context.patient_id.unwrap_or_else(|| {
+            if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
+        });
+        if patient_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
 
+        // Create a non-clinical marker row first so the broker can verify that
+        // the sender is a participant and owns this exact message resource.
+        let resource_id = uuid::Uuid::new_v4().to_string();
+        let response = self.http.post(&url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .json(&json!({
+                "consultation_id": consultation_id.trim(),
+                "resource_id": resource_id,
+                "encrypted": true,
+                "body": "[encrypted]",
+            }))
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let created: ConsultationMessageEnvelope = Self::read_json(response).await?;
+        if created.message.id != resource_id {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let mut cleanup_session = valid_session.clone();
+        let send_result: Result<(AuthSession, ConsultationMessage), SupabaseError> = async {
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": auth_project,
+            "resource_type": "consultation_message",
+            "resource_id": resource_id.clone(),
+            "patient_id": patient_id.clone(),
+            "consultation_id": consultation_id.trim(),
+            "purpose": "consultation",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+            &valid_session,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        cleanup_session = generated_session.clone();
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let aad = resource_aad("doctor", "consultation_message", &resource_id);
+        let encrypted = encrypt_with_data_key(&data_key, body.as_bytes(), &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": auth_project,
+                "resource_type": "consultation_message",
+                "resource_id": resource_id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+                "purpose": "consultation",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "text/plain; charset=utf-8",
+            }),
+        ).await?;
+
+        let _ = self.http.post(&url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&registered_session.access_token)
+            .json(&json!({
+                "action": "notify_encrypted_message",
+                "consultation_id": consultation_id.trim(),
+                "message_id": resource_id,
+            }))
+            .send()
+            .await;
+
+        let mut message = created.message;
+        message.body = Some(body.to_string());
+        Ok((registered_session, message))
+        }.await;
+
+        if send_result.is_err() {
+            if let Ok(rollback_url) = Self::doctor_function_url(
+                doctor_project_url,
+                doctor_publishable_key,
+                "consultation-chat",
+            ) {
+                let _ = self.http.post(rollback_url)
+                    .header("apikey", doctor_publishable_key.trim())
+                    .bearer_auth(&cleanup_session.access_token)
+                    .json(&json!({
+                        "action": "rollback_encrypted_message",
+                        "consultation_id": consultation_id.trim(),
+                        "message_id": resource_id,
+                    }))
+                    .send()
+                    .await;
+            }
+        }
+        send_result
+    }
 
     #[allow(clippy::too_many_arguments)]
     pub async fn send_consultation_attachment(
@@ -2338,39 +3825,257 @@ impl SupabaseClient {
         {
             return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG attachment smaller than 15 MB.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "The independent medical key broker is required for secure consultation attachments.".into(),
+            ));
+        }
+
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let chat_url = Self::doctor_function_url(
+            doctor_project_url,
+            doctor_publishable_key,
+            "consultation-chat",
+        )?;
+        let context_response = self.http.get(&chat_url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&valid_session.access_token)
+            .query(&[("consultation_id", consultation_id.trim())])
+            .send().await.map_err(|_| SupabaseError::Network)?;
+        let context: ConsultationMessagesEnvelope = Self::read_json(context_response).await?;
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let patient_id = context.patient_id.unwrap_or_else(|| {
+            if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
+        });
+        if patient_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let resource_id = uuid::Uuid::new_v4().to_string();
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": auth_project,
+            "resource_type": "consultation_attachment",
+            "resource_id": resource_id,
+            "patient_id": patient_id,
+            "consultation_id": consultation_id.trim(),
+            "purpose": "consultation",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+            &valid_session,
+            "/v1/data-keys/generate",
+            scope,
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let aad = resource_aad("doctor", "consultation_attachment", &resource_id);
+        let encrypted = encrypt_with_data_key(&data_key, &bytes, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        let ciphertext_bytes = BASE64.decode(&encrypted.ciphertext)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        if ciphertext_bytes.len() != bytes.len() + 16 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_digest = Self::sha256_hex(&ciphertext_bytes);
 
         let safe_name = safe_storage_filename(file_name);
-        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
-            session,
+        let (upload_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            &generated_session,
             doctor_project_url,
             doctor_publishable_key,
             json!({
                 "action": "prepare-upload",
                 "kind": "consultation_attachment",
-                "consultation_id": consultation_id,
+                "consultation_id": consultation_id.trim(),
+                "resource_id": resource_id,
                 "file_name": safe_name,
-                "file_size": bytes.len(),
+                "file_size": ciphertext_bytes.len(),
                 "mime_type": mime_type,
+                "encrypted": true,
             }),
         ).await?;
-        if ticket.content_type != mime_type || bytes.len() as u64 > ticket.max_bytes {
-            return Err(SupabaseError::Api("The storage service rejected this attachment type or size.".into()));
+        if !ticket.encrypted || ticket.content_type != "application/octet-stream"
+            || ciphertext_bytes.len() as u64 > ticket.max_bytes {
+            return Err(SupabaseError::Api("The storage service rejected this encrypted attachment.".into()));
         }
-        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, bytes.clone()).await?;
 
-        let (updated_session, envelope): (AuthSession, R2MessageEnvelope) = self.call_r2(
-            &valid_session,
+        if let Err(error) = self.upload_r2_object(
+            &ticket.upload_url,
+            &ticket.content_type,
+            ciphertext_bytes.clone(),
+        ).await {
+            let _: Result<(AuthSession, Value), SupabaseError> = self.call_r2(
+                &upload_session,
+                doctor_project_url,
+                doctor_publishable_key,
+                json!({
+                    "action": "rollback-encrypted-attachment",
+                    "consultation_id": consultation_id.trim(),
+                    "resource_id": resource_id,
+                    "object_key": ticket.object_key,
+                }),
+            ).await;
+            return Err(error);
+        }
+
+        let completed: Result<(AuthSession, R2MessageEnvelope), SupabaseError> = self.call_r2(
+            &upload_session,
             doctor_project_url,
             doctor_publishable_key,
             json!({
                 "action": "complete-upload",
                 "kind": "consultation_attachment",
-                "consultation_id": consultation_id,
+                "consultation_id": consultation_id.trim(),
+                "resource_id": resource_id,
                 "object_key": ticket.object_key,
                 "mime_type": mime_type,
+                "encrypted": true,
             }),
-        ).await?;
-        Ok((updated_session, envelope.message))
+        ).await;
+        let (complete_session, created) = match completed {
+            Ok(value) => value,
+            Err(error) => {
+                let _: Result<(AuthSession, Value), SupabaseError> = self.call_r2(
+                    &upload_session,
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    json!({
+                        "action": "rollback-encrypted-attachment",
+                        "consultation_id": consultation_id.trim(),
+                        "resource_id": resource_id,
+                        "object_key": ticket.object_key,
+                    }),
+                ).await;
+                return Err(error);
+            }
+        };
+        if created.message.id != resource_id {
+            let _: Result<(AuthSession, Value), SupabaseError> = self.call_r2(
+                &complete_session,
+                doctor_project_url,
+                doctor_publishable_key,
+                json!({
+                    "action": "rollback-encrypted-attachment",
+                    "consultation_id": consultation_id.trim(),
+                    "resource_id": resource_id,
+                    "object_key": ticket.object_key,
+                }),
+            ).await;
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let registered: Result<(AuthSession, Value), SupabaseError> = self.call_key_broker(
+            &complete_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": auth_project,
+                "resource_type": "consultation_attachment",
+                "resource_id": resource_id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+                "purpose": "consultation",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "storage_path": ticket.object_key,
+                "ciphertext_sha256": ciphertext_digest,
+                "content_type": mime_type,
+            }),
+        ).await;
+        let (registered_session, _) = match registered {
+            Ok(value) => value,
+            Err(error) => {
+                let _: Result<(AuthSession, Value), SupabaseError> = self.call_r2(
+                    &complete_session,
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    json!({
+                        "action": "rollback-encrypted-attachment",
+                        "consultation_id": consultation_id.trim(),
+                        "resource_id": resource_id,
+                        "object_key": ticket.object_key,
+                    }),
+                ).await;
+                return Err(error);
+            }
+        };
+
+        // The Edge Function deliberately returns no R2 URL for encrypted
+        // attachments. Reuse the caller's already-validated plaintext bytes
+        // for the immediate chat row so the sender can open the file locally.
+        // This data URI contains plaintext only and never references ciphertext.
+        let mut message = created.message;
+        if message.attachment_encrypted {
+            message.attachment_url = Some(format!(
+                "data:{mime_type};base64,{}",
+                BASE64.encode(&bytes[..]),
+            ));
+        }
+        Ok((registered_session, message))
+    }
+
+    async fn hydrate_patient_consultation_symptoms(
+        &self,
+        session: &AuthSession,
+        request: &mut PatientConsultation,
+    ) -> Result<AuthSession, SupabaseError> {
+        let is_marker = request.symptoms_summary.as_deref() == Some("[encrypted]");
+        if !is_marker {
+            return Ok(session.clone());
+        }
+        if self.key_broker_url.is_none() {
+            request.symptoms_summary = None;
+            return Ok(session.clone());
+        }
+
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "patient",
+            "resource_type": "consultation_symptoms",
+            "resource_id": request.id,
+            "patient_id": session.user.id,
+            "consultation_id": request.id,
+            "purpose": "consultation",
+        });
+        let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+            session,
+            "/v1/data-keys/unwrap",
+            scope,
+        ).await {
+            Ok(value) => value,
+            Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                request.symptoms_summary = None;
+                return Ok(session.clone());
+            }
+            Err(error) => return Err(error),
+        };
+        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        envelope.plaintext_key_b64.zeroize();
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
+            algorithm: envelope.algorithm,
+            nonce: envelope.nonce_b64,
+            ciphertext: ciphertext_b64.to_string(),
+        };
+        let aad = resource_aad("doctor", "consultation_symptoms", &request.id);
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("Consultation symptoms could not be authenticated or decrypted.".into()))?,
+        );
+        let symptoms = decode_consultation_symptoms_json(plaintext.as_slice())?;
+        request.symptoms_summary = Some(symptoms);
+        Ok(unwrapped_session)
     }
 
     pub async fn list_patient_consultations(
@@ -2391,7 +4096,53 @@ impl SupabaseClient {
             .bearer_auth(&valid_session.access_token)
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: PatientConsultationsEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.consultations))
+        let mut consultations = envelope.consultations;
+        let mut current_session = valid_session;
+        if self.key_broker_url.is_none() {
+            for consultation in consultations.iter_mut() {
+                if consultation.symptoms_summary.as_deref() == Some("[encrypted]") {
+                    consultation.symptoms_summary = None;
+                }
+            }
+            return Ok((current_session, consultations));
+        }
+
+        let symptom_resources = consultations.iter()
+            .filter(|consultation| consultation.symptoms_summary.as_deref() == Some("[encrypted]"))
+            .map(|consultation| json!({
+                "resource_type": "consultation_symptoms",
+                "resource_id": consultation.id,
+                "patient_id": current_session.user.id,
+                "consultation_id": consultation.id,
+            }))
+            .collect::<Vec<_>>();
+        let mut symptom_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in symptom_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "patient",
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            symptom_envelopes.append(&mut batch.results);
+        }
+        for consultation in consultations.iter_mut() {
+            if consultation.symptoms_summary.as_deref() != Some("[encrypted]") {
+                continue;
+            }
+            consultation.symptoms_summary = symptom_envelopes.iter()
+                .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == consultation.id)
+                .filter(|item| item.error.is_none())
+                .and_then(|key_envelope| Self::decrypt_batch_resource("doctor", "consultation_symptoms", &consultation.id, key_envelope).ok())
+                .and_then(|plaintext| decode_consultation_symptoms_json(plaintext.as_slice()).ok());
+        }
+        Ok((current_session, consultations))
     }
 
     pub async fn get_patient_consultation_detail(
@@ -2406,10 +4157,209 @@ impl SupabaseClient {
         let response = self.http.get(url)
             .query(&[("consultation_id", consultation_id.trim())])
             .header("apikey", doctor_publishable_key.trim())
+            .header("x-medlive-local-decryption", "v1")
             .bearer_auth(&valid_session.access_token)
             .send().await.map_err(|_| SupabaseError::Network)?;
-        let detail: PatientConsultationDetail = Self::read_json(response).await?;
-        Ok((valid_session, detail))
+        let mut detail: PatientConsultationDetail = Self::read_json(response).await?;
+        let mut current_session = valid_session;
+        current_session = self.hydrate_patient_consultation_symptoms(
+            &current_session,
+            &mut detail.consultation,
+        ).await?;
+
+        // my-consultations already returns notes, prescriptions, messages and
+        // transcript rows. Decrypt those payloads in-place, in bounded broker
+        // batches, instead of refetching chat and transcript through separate
+        // Edge Function requests.
+        let patient_id = current_session.user.id.clone();
+        let mut clinical_resources = Vec::<Value>::new();
+        if detail.clinical_note_encrypted {
+            let note_id = detail.clinical_note.as_ref()
+                .map(|note| note.id.clone())
+                .ok_or(SupabaseError::InvalidResponse)?;
+            clinical_resources.push(json!({
+                "resource_type": "clinical_note",
+                "resource_id": note_id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            }));
+        }
+        for prescription in detail.prescriptions.iter().filter(|row| row.encrypted) {
+            clinical_resources.push(json!({
+                "resource_type": "prescription",
+                "resource_id": prescription.id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            }));
+        }
+        for message in &detail.messages {
+            if message.body.as_deref() == Some("[encrypted]") {
+                clinical_resources.push(json!({
+                    "resource_type": "consultation_message",
+                    "resource_id": message.id,
+                    "patient_id": patient_id,
+                    "consultation_id": consultation_id.trim(),
+                }));
+            }
+        }
+        for segment in &detail.transcript_segments {
+            if segment.transcript_text == "[encrypted]" {
+                clinical_resources.push(json!({
+                    "resource_type": "transcript_segment",
+                    "resource_id": segment.id,
+                    "patient_id": patient_id,
+                    "consultation_id": consultation_id.trim(),
+                }));
+            }
+        }
+        if detail.transcript_summary.as_ref()
+            .is_some_and(|summary| summary.summary_text == "[encrypted]")
+        {
+            clinical_resources.push(json!({
+                "resource_type": "transcript_summary",
+                "resource_id": consultation_id.trim(),
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            }));
+        }
+
+        let mut clinical_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in clinical_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "patient",
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            clinical_envelopes.append(&mut batch.results);
+        }
+
+        if detail.clinical_note_encrypted {
+            if let Some(note) = detail.clinical_note.as_mut() {
+                let decrypted_note = clinical_envelopes.iter()
+                    .find(|item| item.resource_type == "clinical_note" && item.resource_id == note.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "clinical_note", &note.id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(payload) = decrypted_note {
+                    note.subjective = payload.get("subjective").and_then(Value::as_str).map(str::to_string);
+                    note.objective = payload.get("objective").and_then(Value::as_str).map(str::to_string);
+                    note.assessment = payload.get("assessment").and_then(Value::as_str).map(str::to_string);
+                    note.plan = payload.get("plan").and_then(Value::as_str).map(str::to_string);
+                } else {
+                    note.subjective = None;
+                    note.objective = None;
+                    note.assessment = None;
+                    note.plan = None;
+                }
+            }
+            detail.clinical_note_encrypted = false;
+        }
+
+        for prescription in detail.prescriptions.iter_mut().filter(|row| row.encrypted) {
+            let decrypted_rx = clinical_envelopes.iter()
+                .find(|item| item.resource_type == "prescription" && item.resource_id == prescription.id)
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource("doctor", "prescription", &prescription.id, envelope).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_rx {
+                prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
+                prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
+                prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
+                prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
+            } else {
+                prescription.diagnosis = None;
+                prescription.medicines = json!([]);
+                prescription.instructions = None;
+                prescription.follow_up_on = None;
+            }
+            prescription.encrypted = false;
+        }
+
+        for message in detail.messages.iter_mut() {
+            if message.body.as_deref() == Some("[encrypted]") {
+                let decrypted_body = clinical_envelopes.iter()
+                    .find(|item| item.resource_type == "consultation_message" && item.resource_id == message.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "consultation_message", &message.id, envelope).ok())
+                    .and_then(|plaintext| String::from_utf8(plaintext.to_vec()).ok())
+                    .filter(|clear| !clear.trim().is_empty());
+                message.body = Some(decrypted_body.unwrap_or_else(|| "Encrypted message unavailable".into()));
+            }
+            if message.attachment_encrypted && message.storage_path.is_some() {
+                // Decrypt a large attachment only after the user selects Open.
+                message.attachment_url = Some(format!("medlive-attachment://{}", message.id));
+            }
+        }
+
+        for segment in detail.transcript_segments.iter_mut() {
+            if segment.transcript_text != "[encrypted]" {
+                continue;
+            }
+            let decrypted_seg = clinical_envelopes.iter()
+                .find(|item| item.resource_type == "transcript_segment" && item.resource_id == segment.id)
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource("doctor", "transcript_segment", &segment.id, envelope).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_seg {
+                segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
+                    .unwrap_or(&segment.speaker_role).to_string();
+                segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
+                    .unwrap_or_default().to_string();
+                segment.english_translation = clear.get("english_translation").and_then(Value::as_str)
+                    .map(str::to_string);
+                if segment.transcript_text.is_empty() {
+                    segment.transcript_text = "Transcript segment unavailable".into();
+                }
+            } else {
+                segment.transcript_text = "Transcript segment unavailable".into();
+            }
+        }
+
+        let summary_is_encrypted = detail.transcript_summary.as_ref()
+            .is_some_and(|summary| summary.summary_text == "[encrypted]");
+        if summary_is_encrypted {
+            let decrypted_sum = clinical_envelopes.iter()
+                .find(|item| item.resource_type == "transcript_summary"
+                    && item.resource_id == consultation_id.trim())
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
+                    "doctor",
+                    "transcript_summary",
+                    consultation_id.trim(),
+                    envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_sum {
+                if let Some(summary) = detail.transcript_summary.as_mut() {
+                    summary.chief_complaint = clear.get("chief_complaint")
+                        .and_then(Value::as_str).map(str::to_string);
+                    summary.summary_text = clear.get("summary_text")
+                        .and_then(Value::as_str).unwrap_or_default().to_string();
+                    summary.key_points = clear.get("key_points").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    summary.languages_used = clear.get("languages_used").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    summary.segment_count = clear.get("segment_count").and_then(Value::as_i64)
+                        .unwrap_or(summary.segment_count);
+                    if summary.summary_text.is_empty() {
+                        detail.transcript_summary = None;
+                    }
+                }
+            } else {
+                detail.transcript_summary = None;
+            }
+        }
+
+        Ok((current_session, detail))
     }
 
     pub async fn list_consultation_transcript(
@@ -2422,6 +4372,8 @@ impl SupabaseClient {
     ) -> Result<(AuthSession, Vec<TranscriptSegment>, Option<TranscriptSummary>), SupabaseError> {
         #[derive(Deserialize)]
         struct TranscriptEnvelope {
+            #[serde(default)]
+            patient_id: Option<String>,
             #[serde(default)]
             segments: Vec<TranscriptSegment>,
             #[serde(default)]
@@ -2444,8 +4396,129 @@ impl SupabaseClient {
             .send()
             .await
             .map_err(|_| SupabaseError::Network)?;
-        let env: TranscriptEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, env.segments, env.summary))
+        let mut envelope: TranscriptEnvelope = Self::read_json(response).await?;
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let patient_id = envelope.patient_id.take().unwrap_or_else(|| {
+            if auth_project == "patient" { valid_session.user.id.clone() } else { String::new() }
+        });
+        let mut current_session = valid_session;
+        let mut batch_resources = envelope.segments.iter()
+            .filter(|segment| segment.transcript_text == "[encrypted]")
+            .map(|segment| json!({
+                "resource_type": "transcript_segment",
+                "resource_id": segment.id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            }))
+            .collect::<Vec<_>>();
+        let summary_needs_unwrap = after_seq.is_none() && envelope.summary.as_ref()
+            .is_some_and(|summary| summary.summary_text == "[encrypted]");
+        if summary_needs_unwrap {
+            batch_resources.push(json!({
+                "resource_type": "transcript_summary",
+                "resource_id": consultation_id.trim(),
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            }));
+        }
+
+        let mut batch_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        // Segment keys and the summary key share one bounded broker batch.
+        for chunk in batch_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": auth_project,
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            batch_envelopes.append(&mut batch.results);
+        }
+
+        let mut segments = Vec::with_capacity(envelope.segments.len());
+        for mut segment in envelope.segments {
+            if segment.transcript_text == "[encrypted]" {
+                let Some(key_envelope) = batch_envelopes.iter()
+                    .find(|item| item.resource_type == "transcript_segment" && item.resource_id == segment.id)
+                    .filter(|item| item.error.is_none()) else {
+                    // A single unavailable envelope must not hide every other
+                    // readable transcript segment in this consultation.
+                    continue;
+                };
+                let Ok(plaintext) = Self::decrypt_batch_resource(
+                    "doctor",
+                    "transcript_segment",
+                    &segment.id,
+                    key_envelope,
+                ) else {
+                    continue;
+                };
+                let Ok(clear) = serde_json::from_slice::<Value>(&plaintext) else {
+                    continue;
+                };
+                segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
+                    .unwrap_or(&segment.speaker_role).to_string();
+                segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
+                    .unwrap_or_default().to_string();
+                segment.english_translation = clear.get("english_translation").and_then(Value::as_str)
+                    .map(str::to_string);
+                if segment.transcript_text.is_empty() {
+                    continue;
+                }
+            }
+            segments.push(segment);
+        }
+
+        let mut summary = if after_seq.is_some() { None } else { envelope.summary };
+        let summary_needs_unwrap = summary.as_ref()
+            .is_some_and(|row| row.summary_text == "[encrypted]");
+        if summary_needs_unwrap {
+            let decrypted_sum = batch_envelopes.iter()
+                .find(|item| item.resource_type == "transcript_summary"
+                    && item.resource_id == consultation_id.trim())
+                .filter(|item| item.error.is_none())
+                .and_then(|key_envelope| Self::decrypt_batch_resource(
+                    "doctor",
+                    "transcript_summary",
+                    consultation_id.trim(),
+                    key_envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_sum {
+                if let Some(summary_row) = summary.as_mut() {
+                    summary_row.chief_complaint = clear.get("chief_complaint")
+                        .and_then(Value::as_str).map(str::to_string);
+                    summary_row.summary_text = clear.get("summary_text")
+                        .and_then(Value::as_str).unwrap_or_default().to_string();
+                    summary_row.key_points = clear.get("key_points").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    summary_row.languages_used = clear.get("languages_used").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    summary_row.segment_count = clear.get("segment_count").and_then(Value::as_i64)
+                        .unwrap_or(summary_row.segment_count);
+                    if summary_row.summary_text.is_empty() {
+                        summary = None;
+                    }
+                }
+            } else {
+                // Transcript segments remain useful even when only the summary
+                // envelope is temporarily unavailable or malformed.
+                summary = None;
+            }
+        }
+
+        Ok((current_session, segments, summary))
     }
 
     pub async fn summarize_consultation_transcript(
@@ -2517,13 +4590,20 @@ impl SupabaseClient {
         }
         let valid_session = self.refresh_if_expiring(session).await?;
         let url = Self::doctor_function_url(doctor_project_url, doctor_publishable_key, "request-consultation")?;
+        let symptoms = input.symptoms_summary.as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let symptoms_present = symptoms.is_some();
         let response = self.http.post(url)
             .header("apikey", doctor_publishable_key.trim())
             .bearer_auth(&valid_session.access_token)
             .json(&json!({
                 "request_type": input.request_type,
                 "specialty": input.specialty,
-                "symptoms_summary": input.symptoms_summary,
+                // Never send new-client clinical symptoms in plaintext.
+                "symptoms_present": symptoms_present,
+                "symptoms_summary": null,
                 "patient_latitude": input.patient_latitude,
                 "patient_longitude": input.patient_longitude,
                 "immediate_dispatch": input.immediate_dispatch,
@@ -2531,7 +4611,96 @@ impl SupabaseClient {
             }))
             .send().await.map_err(|_| SupabaseError::Network)?;
         let envelope: ConsultationRequestEnvelope = Self::read_json(response).await?;
-        Ok((valid_session, envelope.request))
+        let created = envelope.request;
+
+        if let Some(symptoms) = symptoms.filter(|_| created.reused_active != Some(true)) {
+            let request_id = created.request_id.clone();
+            let registration = async {
+                let scope = json!({
+                    "project": "doctor",
+                    "auth_project": "patient",
+                    "resource_type": "consultation_symptoms",
+                    "resource_id": request_id,
+                    "patient_id": valid_session.user.id,
+                    "consultation_id": request_id,
+                    "purpose": "consultation",
+                });
+                let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) =
+                    self.call_key_broker(
+                        &valid_session,
+                        "/v1/data-keys/generate",
+                        scope.clone(),
+                    ).await?;
+                if key_material.algorithm != "AES-256-GCM" {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+                key_material.plaintext_key_b64.zeroize();
+                let plaintext = Zeroizing::new(
+                    serde_json::to_vec(&json!({ "symptoms_summary": symptoms }))
+                        .map_err(|_| SupabaseError::InvalidResponse)?,
+                );
+                let aad = resource_aad("doctor", "consultation_symptoms", &request_id);
+                let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+                    &generated_session,
+                    "/v1/envelopes/register",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "patient",
+                        "resource_type": "consultation_symptoms",
+                        "resource_id": request_id,
+                        "patient_id": valid_session.user.id,
+                        "consultation_id": request_id,
+                        "purpose": "consultation",
+                        "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                        "nonce_b64": encrypted.nonce,
+                        "ciphertext_b64": encrypted.ciphertext,
+                        "content_type": "application/json",
+                    }),
+                ).await?;
+                Ok::<AuthSession, SupabaseError>(registered_session)
+            }.await;
+
+            let registered_session = match registration {
+                Ok(session) => session,
+                Err(error) => {
+                    // The request is created without dispatch when symptoms are
+                    // present. A failed envelope registration therefore cancels
+                    // the pending request and lets the server refund as usual.
+                    let _ = self.cancel_consultation_request(
+                        &valid_session,
+                        doctor_project_url,
+                        doctor_publishable_key,
+                        &request_id,
+                    ).await;
+                    return Err(error);
+                }
+            };
+
+            if input.immediate_dispatch {
+                let resume_url = Self::doctor_function_url(
+                    doctor_project_url,
+                    doctor_publishable_key,
+                    "request-consultation",
+                )?;
+                let resume_response = self.http.post(resume_url)
+                    .header("apikey", doctor_publishable_key.trim())
+                    .bearer_auth(&registered_session.access_token)
+                    .json(&json!({
+                        "action": "resume",
+                        "request_id": request_id,
+                    }))
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::Network)?;
+                let _: Value = Self::read_json(resume_response).await?;
+            }
+            return Ok((registered_session, created));
+        }
+
+        Ok((valid_session, created))
     }
 
     pub async fn get_consultation_call_status(
@@ -2548,8 +4717,12 @@ impl SupabaseClient {
             .bearer_auth(&valid_session.access_token)
             .json(&json!({ "action": "call_status", "request_id": consultation_id }))
             .send().await.map_err(|_| SupabaseError::Network)?;
-        let status: ConsultationCallStatus = Self::read_json(response).await?;
-        Ok((valid_session, status))
+        let mut status: ConsultationCallStatus = Self::read_json(response).await?;
+        let updated_session = self.hydrate_patient_consultation_symptoms(
+            &valid_session,
+            &mut status.request,
+        ).await?;
+        Ok((updated_session, status))
     }
 
     pub async fn cancel_consultation_request(
@@ -2949,6 +5122,11 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &DoctorProfileInput,
     ) -> Result<(AuthSession, DoctorProfile), SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor profile encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
         let valid_session = self.refresh_if_expiring(session).await?;
         let id_filter = format!("eq.{}", valid_session.user.id);
         let response = self.authenticated_headers(
@@ -2958,12 +5136,12 @@ impl SupabaseClient {
             &valid_session,
         ).json(&json!({
             "full_name": input.full_name,
-            "phone": input.phone,
             "bio": input.bio,
             "years_experience": input.years_experience,
         })).send().await.map_err(|_| SupabaseError::Network)?;
         Self::expect_success(response).await?;
-        let (session, profile) = self.get_doctor_profile(&valid_session).await?;
+        let private_session = self.upsert_doctor_private_profile(&valid_session, input).await?;
+        let (session, profile) = self.get_doctor_profile(&private_session).await?;
         let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
         Ok((session, profile))
     }
@@ -3097,6 +5275,33 @@ impl SupabaseClient {
         Ok(valid_session)
     }
 
+    async fn doctor_consultation_patient_id(
+        &self,
+        session: &AuthSession,
+        consultation_id: &str,
+    ) -> Result<(AuthSession, String), SupabaseError> {
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let consultation_filter = format!("eq.{}", consultation_id.trim());
+        let doctor_filter = format!("eq.{}", valid_session.user.id);
+        let response = self.authenticated_headers(
+            self.http.get(self.rest_url("consultation_requests"))
+                .query(&[
+                    ("select", "id,patient_id"),
+                    ("id", consultation_filter.as_str()),
+                    ("doctor_id", doctor_filter.as_str()),
+                    ("limit", "1"),
+                ]),
+            &valid_session,
+        ).send().await.map_err(|_| SupabaseError::Network)?;
+        #[derive(Deserialize)]
+        struct ConsultationPatient {
+            patient_id: String,
+        }
+        let mut rows: Vec<ConsultationPatient> = Self::read_json(response).await?;
+        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        Ok((valid_session, row.patient_id))
+    }
+
     pub async fn get_clinical_note(
         &self,
         session: &AuthSession,
@@ -3116,7 +5321,66 @@ impl SupabaseClient {
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
         let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
-        Ok((valid_session, rows.pop()))
+        let Some(mut note) = rows.pop() else {
+            return Ok((valid_session, None));
+        };
+
+        // Existing legacy notes remain readable until their encrypted envelope
+        // is present. Once present, the key broker authorizes this doctor and
+        // the SOAP narrative is decrypted locally on the device.
+        if self.key_broker_url.is_none() {
+            return Ok((valid_session, Some(note)));
+        }
+        let (session_with_patient, patient_id) = self
+            .doctor_consultation_patient_id(&valid_session, consultation_id)
+            .await?;
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "clinical_note",
+            "resource_id": note.id.clone(),
+            "patient_id": patient_id,
+            "consultation_id": consultation_id.trim(),
+            "purpose": "doctor_clinical_document",
+        });
+        let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+            &session_with_patient,
+            "/v1/data-keys/unwrap",
+            scope,
+        ).await {
+            Ok(value) => value,
+            Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                return Ok((session_with_patient, Some(note)));
+            }
+            Err(error) => return Err(error),
+        };
+
+        if envelope.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        let ciphertext = BASE64.decode(ciphertext_b64).map_err(|_| SupabaseError::InvalidResponse)?;
+        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        envelope.plaintext_key_b64.zeroize();
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
+            algorithm: envelope.algorithm,
+            nonce: envelope.nonce_b64,
+            ciphertext: BASE64.encode(ciphertext),
+        };
+        let aad = resource_aad("doctor", "clinical_note", &note.id);
+        let plaintext = decrypt_with_data_key(&data_key, &encrypted, &aad)
+            .map_err(|_| SupabaseError::Api("The clinical note could not be authenticated or decrypted.".into()))?;
+        let payload: Value = serde_json::from_slice(&plaintext)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        note.subjective = payload.get("subjective").and_then(Value::as_str).map(str::to_string);
+        note.objective = payload.get("objective").and_then(Value::as_str).map(str::to_string);
+        note.assessment = payload.get("assessment").and_then(Value::as_str).map(str::to_string);
+        note.plan = payload.get("plan").and_then(Value::as_str).map(str::to_string);
+        note.ai_draft = payload.get("ai_draft").and_then(Value::as_str).map(str::to_string);
+
+        Ok((unwrapped_session, Some(note)))
     }
 
     pub async fn save_clinical_note(
@@ -3124,39 +5388,90 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &ClinicalNoteInput,
     ) -> Result<(AuthSession, ClinicalNote), SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "The independent medical key broker is not configured. Clinical notes are not saved as plaintext.".into(),
+            ));
+        }
+
         let (valid_session, existing) = self.get_clinical_note(session, &input.consultation_id).await?;
-        let note_values = json!({
+        let (session_with_patient, patient_id) = self
+            .doctor_consultation_patient_id(&valid_session, &input.consultation_id)
+            .await?;
+        let doctor_id = session_with_patient.user.id.clone();
+
+        let (resource_id, mut note) = if let Some(existing_note) = existing {
+            (existing_note.id.clone(), existing_note)
+        } else {
+            // Create only a metadata shell. The narrative fields are NULL until
+            // the broker atomically commits the envelope and finalizes the row.
+            let response = self.authenticated_headers(
+                self.http.post(self.rest_url("clinical_notes"))
+                    .header("Prefer", "return=representation"),
+                &session_with_patient,
+            ).json(&json!({
+                "consultation_id": input.consultation_id,
+                "doctor_id": doctor_id,
+            })).send().await.map_err(|_| SupabaseError::Network)?;
+            let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
+            let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+            (row.id.clone(), row)
+        };
+
+        let payload = json!({
             "subjective": input.subjective,
             "objective": input.objective,
             "assessment": input.assessment,
             "plan": input.plan,
+            "ai_draft": note.ai_draft.clone(),
         });
-
-        if let Some(existing_note) = existing {
-            let id_filter = format!("eq.{}", existing_note.id);
-            let doctor_filter = format!("eq.{}", valid_session.user.id);
-            let response = self.authenticated_headers(
-                self.http.patch(self.rest_url("clinical_notes"))
-                    .query(&[("id", id_filter.as_str()), ("doctor_id", doctor_filter.as_str())])
-                    .header("Prefer", "return=minimal"),
-                &valid_session,
-            ).json(&note_values).send().await.map_err(|_| SupabaseError::Network)?;
-            Self::expect_success(response).await?;
-            let (updated_session, updated_note) = self.get_clinical_note(&valid_session, &input.consultation_id).await?;
-            return Ok((updated_session, updated_note.ok_or(SupabaseError::InvalidResponse)?));
+        let plaintext = serde_json::to_vec(&payload).map_err(|_| SupabaseError::InvalidResponse)?;
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "clinical_note",
+            "resource_id": resource_id,
+            "patient_id": patient_id,
+            "consultation_id": input.consultation_id.trim(),
+            "purpose": "doctor_clinical_document",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+            &session_with_patient,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
         }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let aad = resource_aad("doctor", "clinical_note", &resource_id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
 
-        let mut insert_values = note_values;
-        insert_values["consultation_id"] = json!(input.consultation_id);
-        insert_values["doctor_id"] = json!(valid_session.user.id);
-        let response = self.authenticated_headers(
-            self.http.post(self.rest_url("clinical_notes"))
-                .header("Prefer", "return=representation"),
-            &valid_session,
-        ).json(&insert_values).send().await.map_err(|_| SupabaseError::Network)?;
-        let mut rows: Vec<ClinicalNote> = Self::read_json(response).await?;
-        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
-        Ok((valid_session, row))
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "clinical_note",
+                "resource_id": resource_id,
+                "patient_id": patient_id,
+                "consultation_id": input.consultation_id,
+                "purpose": "doctor_clinical_document",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+
+        note.subjective = input.subjective.clone();
+        note.objective = input.objective.clone();
+        note.assessment = input.assessment.clone();
+        note.plan = input.plan.clone();
+        Ok((registered_session, note))
     }
 
     pub async fn create_prescription_draft(
@@ -3167,23 +5482,83 @@ impl SupabaseClient {
         if !input.medicines.is_array() || input.medicines.as_array().is_some_and(Vec::is_empty) {
             return Err(SupabaseError::Api("Add at least one medicine before saving the prescription.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "The independent medical key broker is required for secure prescriptions.".into(),
+            ));
+        }
+
         let valid_session = self.refresh_if_expiring(session).await?;
+        let resource_id = uuid::Uuid::new_v4().to_string();
         let response = self.authenticated_headers(
             self.http.post(self.rest_url("prescriptions"))
                 .header("Prefer", "return=representation"),
             &valid_session,
         ).json(&json!({
+            "id": resource_id,
             "consultation_id": input.consultation_id,
             "doctor_id": valid_session.user.id,
             "patient_id": input.patient_id,
+        })).send().await.map_err(|_| SupabaseError::Network)?;
+        let mut rows: Vec<Prescription> = Self::read_json(response).await?;
+        let mut row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+        if row.id != resource_id {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "prescription",
+            "resource_id": resource_id,
+            "patient_id": input.patient_id,
+            "consultation_id": input.consultation_id,
+            "purpose": "consultation",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) = self.call_key_broker(
+            &valid_session,
+            "/v1/data-keys/generate",
+            scope.clone(),
+        ).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+        let payload = json!({
             "diagnosis": input.diagnosis,
             "medicines": input.medicines,
             "instructions": input.instructions,
             "follow_up_on": input.follow_up_on,
-        })).send().await.map_err(|_| SupabaseError::Network)?;
-        let mut rows: Vec<Prescription> = Self::read_json(response).await?;
-        let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
-        Ok((valid_session, row))
+        });
+        let plaintext = serde_json::to_vec(&payload).map_err(|_| SupabaseError::InvalidResponse)?;
+        let aad = resource_aad("doctor", "prescription", &resource_id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "prescription",
+                "resource_id": resource_id,
+                "patient_id": input.patient_id,
+                "consultation_id": input.consultation_id,
+                "purpose": "consultation",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+
+        row.diagnosis = input.diagnosis.clone();
+        row.medicines = input.medicines.clone();
+        row.instructions = input.instructions.clone();
+        row.follow_up_on = input.follow_up_on.clone();
+        Ok((registered_session, row))
     }
 
     pub async fn list_consultation_prescriptions(
@@ -3205,7 +5580,66 @@ impl SupabaseClient {
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
         let rows: Vec<Prescription> = Self::read_json(response).await?;
-        Ok((valid_session, rows))
+        let (mut current_session, patient_id) = self.doctor_consultation_patient_id(&valid_session, consultation_id).await?;
+        let resources = rows.iter()
+            .filter(|row| row.diagnosis.as_deref() == Some("[encrypted]"))
+            .map(|row| json!({
+                "resource_type": "prescription",
+                "resource_id": row.id,
+                "patient_id": patient_id,
+                "consultation_id": consultation_id.trim(),
+            }))
+            .collect::<Vec<_>>();
+        let mut key_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            key_envelopes.append(&mut batch.results);
+        }
+
+        let mut clear_rows = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            if row.diagnosis.as_deref() == Some("[encrypted]") {
+                let envelope = key_envelopes.iter()
+                    .find(|item| item.resource_type == "prescription" && item.resource_id == row.id);
+                let Some(envelope) = envelope else {
+                    return Err(SupabaseError::InvalidResponse);
+                };
+                if envelope.error.is_some() {
+                    // Do not fail the whole history page for a marker-only row
+                    // left behind when envelope registration did not complete.
+                    continue;
+                }
+                let plaintext = Self::decrypt_batch_resource(
+                    "doctor",
+                    "prescription",
+                    &row.id,
+                    envelope,
+                )?;
+                let clear: Value = serde_json::from_slice(&plaintext)
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                row.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
+                row.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
+                row.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
+                row.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
+            } else if row.diagnosis.is_none() && row.medicines.as_array().is_some_and(Vec::is_empty) &&
+                row.instructions.is_none() && row.follow_up_on.is_none() && row.status == "draft" {
+                // A metadata-only shell with no envelope is an interrupted save.
+                continue;
+            }
+            clear_rows.push(row);
+        }
+        Ok((current_session, clear_rows))
     }
 
     pub async fn acknowledge_prescription(
@@ -3235,7 +5669,88 @@ impl SupabaseClient {
             doctor_publishable_key,
             json!({"action": "download-url", "kind": "prescription", "id": prescription_id}),
         ).await?;
-        Ok((valid_session, result.download_url))
+
+        // Only unencrypted legacy PDFs may use the raw signed URL. An encrypted
+        // object is ciphertext and must never be returned as if it were a PDF.
+        if !result.file_encrypted {
+            return Ok((valid_session, result.download_url));
+        }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure prescription storage unavailable: MEDLIVE_KEY_BROKER_URL is required for encrypted prescription PDFs.".into(),
+            ));
+        }
+        let patient_id = result.patient_id.unwrap_or_else(|| {
+            if self.base_url.trim_end_matches('/') != doctor_project_url.trim().trim_end_matches('/') {
+                valid_session.user.id.clone()
+            } else {
+                String::new()
+            }
+        });
+        let consultation_id = result.consultation_id.unwrap_or_default();
+        if patient_id.is_empty() || consultation_id.is_empty() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let auth_project = if self.base_url.trim_end_matches('/') == doctor_project_url.trim().trim_end_matches('/') {
+            "doctor"
+        } else {
+            "patient"
+        };
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": auth_project,
+            "resource_type": "prescription_pdf",
+            "resource_id": prescription_id.trim(),
+            "patient_id": patient_id,
+            "consultation_id": consultation_id,
+            "purpose": "consultation",
+        });
+        let (unwrapped_session, mut envelope) = match self.call_key_broker::<BrokerUnwrappedDataKey>(
+            &valid_session,
+            "/v1/data-keys/unwrap",
+            scope,
+        ).await {
+            Ok(value) => value,
+            Err(SupabaseError::Api(message)) if message.contains("Encrypted key envelope was not found") => {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Secure prescription storage unavailable: the encrypted prescription key envelope is missing.".into(),
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let encrypted_bytes = if let Some(inline) = envelope.ciphertext_b64.as_deref() {
+            BASE64.decode(inline).map_err(|_| SupabaseError::InvalidResponse)?
+        } else {
+            self.download_r2_object(&result.download_url, 20 * 1024 * 1024 + 16).await?
+        };
+        let expected_digest = envelope.ciphertext_sha256.as_deref()
+            .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .ok_or(SupabaseError::InvalidResponse)?;
+        if !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes)) {
+            return Err(SupabaseError::Api("The encrypted prescription PDF failed its SHA-256 integrity check.".into()));
+        }
+        let mut encoded_data_key = envelope.plaintext_key_b64;
+        let data_key = Self::decode_data_key(&encoded_data_key)?;
+        encoded_data_key.zeroize();
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
+            algorithm: envelope.algorithm,
+            nonce: envelope.nonce_b64,
+            ciphertext: BASE64.encode(&encrypted_bytes),
+        };
+        let aad = resource_aad("doctor", "prescription_pdf", prescription_id.trim());
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("The prescription PDF could not be authenticated or decrypted.".into()))?,
+        );
+        if !file_signature_matches("application/pdf", &plaintext[..]) {
+            return Err(SupabaseError::Api("The decrypted prescription does not contain a valid PDF file signature.".into()));
+        }
+        let data_url = format!("data:application/pdf;base64,{}", BASE64.encode(&plaintext[..]));
+        Ok((unwrapped_session, data_url))
     }
 
     pub async fn list_patient_prescriptions(
@@ -3250,8 +5765,153 @@ impl SupabaseClient {
             doctor_publishable_key,
             json!({"action": "list-patient-prescriptions"}),
         ).await?;
-        Ok((valid_session, envelope.prescriptions))
+        let mut current_session = valid_session;
+        let mut prescriptions = envelope.prescriptions;
+        let resources = prescriptions.iter()
+            .filter(|row| row.encrypted)
+            .map(|prescription| json!({
+                "resource_type": "prescription",
+                "resource_id": prescription.id,
+                "patient_id": current_session.user.id,
+                "consultation_id": prescription.consultation_id,
+            }))
+            .collect::<Vec<_>>();
+        let mut key_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "patient",
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            key_envelopes.append(&mut batch.results);
+        }
+
+        for prescription in prescriptions.iter_mut().filter(|row| row.encrypted) {
+            let decrypted_rx = key_envelopes.iter()
+                .find(|item| item.resource_type == "prescription" && item.resource_id == prescription.id)
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
+                    "doctor",
+                    "prescription",
+                    &prescription.id,
+                    envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_rx {
+                prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
+                prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
+                prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
+                prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
+            } else {
+                prescription.diagnosis = None;
+                prescription.medicines = json!([]);
+                prescription.instructions = None;
+                prescription.follow_up_on = None;
+            }
+            prescription.encrypted = false;
+        }
+        Ok((current_session, prescriptions))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn store_doctor_credential_file_envelope(
+        &self,
+        session: &AuthSession,
+        credential_id: &str,
+        wrapped_dek_b64: &str,
+        nonce_b64: &str,
+        storage_path: &str,
+        ciphertext_sha256: &str,
+        content_type: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        let payload = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_credential_file",
+            "resource_id": credential_id,
+            "patient_id": session.user.id,
+            "consultation_id": null,
+            "purpose": "doctor_credential_management",
+            "wrapped_dek_b64": wrapped_dek_b64,
+            "nonce_b64": nonce_b64,
+            "storage_path": storage_path,
+            "ciphertext_sha256": ciphertext_sha256,
+            "content_type": content_type,
+        });
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            session,
+            "/v1/envelopes/register",
+            payload,
+        ).await?;
+        Ok(registered_session)
+    }
+
+    async fn store_doctor_credential_metadata(
+        &self,
+        session: &AuthSession,
+        credential_id: &str,
+        credential_type: &str,
+        title: &str,
+    ) -> Result<AuthSession, SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor credential metadata requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_id = valid_session.user.id.clone();
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_credential_metadata",
+            "resource_id": credential_id,
+            "patient_id": doctor_id,
+            "consultation_id": null,
+            "purpose": "doctor_credential_management",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) =
+            self.call_key_broker(&valid_session, "/v1/data-keys/generate", scope.clone()).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+
+        let plaintext = Zeroizing::new(serde_json::to_vec(&json!({
+            "credential_type": credential_type,
+            "title": title,
+        })).map_err(|_| SupabaseError::InvalidResponse)?);
+        let aad = resource_aad("doctor", "doctor_credential_metadata", credential_id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "doctor_credential_metadata",
+                "resource_id": credential_id,
+                "patient_id": valid_session.user.id,
+                "consultation_id": null,
+                "purpose": "doctor_credential_management",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+        Ok(registered_session)
+    }
+
 
     pub async fn list_doctor_credentials(
         &self,
@@ -3262,15 +5922,73 @@ impl SupabaseClient {
         let response = self.authenticated_headers(
             self.http.get(self.rest_url("doctor_credentials"))
                 .query(&[
-                    ("select", "id,doctor_id,credential_type,title,storage_path,review_status,reviewer_note,submitted_at,reviewed_at"),
+                    ("select", "id,doctor_id,credential_type,title,storage_path,review_status,reviewer_note,submitted_at,reviewed_at,metadata_encrypted,file_encrypted"),
                     ("doctor_id", doctor_filter.as_str()),
                     ("order", "submitted_at.desc"),
                     ("limit", "50"),
                 ]),
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
-        let rows: Vec<DoctorCredential> = Self::read_json(response).await?;
-        Ok((valid_session, rows))
+        let mut rows: Vec<DoctorCredential> = Self::read_json(response).await?;
+        // Hide incomplete upload placeholders if an app process was terminated
+        // before its encrypted object and both envelopes were committed.
+        rows.retain(|credential| !(credential.title == "[pending]" && !credential.file_encrypted));
+        let mut current_session = valid_session;
+        let metadata_resources = rows.iter()
+            .filter(|credential| credential.metadata_encrypted)
+            .map(|credential| json!({
+                "resource_type": "doctor_credential_metadata",
+                "resource_id": credential.id,
+                "patient_id": current_session.user.id,
+            }))
+            .collect::<Vec<_>>();
+        if !metadata_resources.is_empty() && self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Encrypted Doctor credential metadata requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
+        let mut metadata_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in metadata_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "doctor_credential_management",
+                    }),
+                ).await?;
+            current_session = next_session;
+            metadata_envelopes.append(&mut batch.results);
+        }
+
+        for credential in rows.iter_mut().filter(|item| item.metadata_encrypted) {
+            let decrypted_cred = metadata_envelopes.iter()
+                .find(|item| item.resource_type == "doctor_credential_metadata" && item.resource_id == credential.id)
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
+                    "doctor",
+                    "doctor_credential_metadata",
+                    &credential.id,
+                    envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_cred
+                && let (Some(title), Some(cred_type)) = (
+                    clear.get("title").and_then(Value::as_str),
+                    clear.get("credential_type").and_then(Value::as_str),
+                )
+            {
+                credential.title = title.to_string();
+                credential.credential_type = cred_type.to_string();
+            } else {
+                credential.title = "Encrypted credential metadata unavailable".into();
+            }
+        }
+
+        Ok((current_session, rows))
     }
 
     pub async fn upload_doctor_credential(
@@ -3292,38 +6010,139 @@ impl SupabaseClient {
         {
             return Err(SupabaseError::Api("Choose a valid PDF, JPEG or PNG file smaller than 20 MB.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor credential encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
 
-        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+        let credential_id = uuid::Uuid::new_v4().to_string();
+
+        // Create the owner-scoped marker row first. The broker authoriser requires
+        // an existing Doctor-owned credential before it issues a file DEK.
+        let (pending_session, _): (AuthSession, Value) = self.call_r2(
             session,
             &self.base_url,
             &self.publishable_key,
             json!({
-                "action": "prepare-upload",
-                "kind": "doctor_credential",
-                "file_name": safe_storage_filename(&input.file_name),
-                "file_size": input.bytes.len(),
-                "mime_type": input.mime_type,
+                "action": "create-doctor-credential",
+                "id": credential_id.clone(),
             }),
         ).await?;
-        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
-            return Err(SupabaseError::Api("The storage service rejected this credential type or size.".into()));
-        }
-        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
 
-        let (updated_session, envelope): (AuthSession, R2CredentialEnvelope) = self.call_r2(
-            &valid_session,
-            &self.base_url,
-            &self.publishable_key,
-            json!({
-                "action": "complete-upload",
-                "kind": "doctor_credential",
-                "object_key": ticket.object_key,
-                "mime_type": input.mime_type,
-                "title": title,
-                "credential_type": input.credential_type,
-            }),
-        ).await?;
-        Ok((updated_session, envelope.credential))
+        let result: Result<(AuthSession, DoctorCredential), SupabaseError> = async {
+            let file_scope = json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "doctor_credential_file",
+                "resource_id": credential_id.clone(),
+                "patient_id": session.user.id,
+                "consultation_id": null,
+                "purpose": "doctor_credential_management",
+            });
+            let (generated_session, mut file_key): (AuthSession, BrokerGeneratedDataKey) =
+                self.call_key_broker(&pending_session, "/v1/data-keys/generate", file_scope).await?;
+            if file_key.algorithm != "AES-256-GCM" {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let data_key = Self::decode_data_key(&file_key.plaintext_key_b64)?;
+            file_key.plaintext_key_b64.zeroize();
+            let file_aad = resource_aad("doctor", "doctor_credential_file", &credential_id);
+            let encrypted_file = encrypt_with_data_key(&data_key, &input.bytes, &file_aad)
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let ciphertext_bytes = BASE64.decode(&encrypted_file.ciphertext)
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            if ciphertext_bytes.len() != input.bytes.len() + 16 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let ciphertext_digest = Self::sha256_hex(&ciphertext_bytes);
+
+            let (upload_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+                &generated_session,
+                &self.base_url,
+                &self.publishable_key,
+                json!({
+                    "action": "prepare-upload",
+                    "kind": "doctor_credential",
+                    "credential_encrypted": true,
+                    "metadata_encrypted": true,
+                    "resource_id": credential_id.clone(),
+                    "file_name": "encrypted.bin",
+                    "file_size": ciphertext_bytes.len(),
+                    "mime_type": input.mime_type,
+                }),
+            ).await?;
+            if !ticket.credential_encrypted
+                || ticket.content_type != "application/octet-stream"
+                || ticket.media_content_type != input.mime_type
+                || ciphertext_bytes.len() as u64 > ticket.max_bytes
+            {
+                return Err(SupabaseError::Api("The private credential storage service rejected this encrypted upload.".into()));
+            }
+
+            self.upload_r2_object(
+                &ticket.upload_url,
+                &ticket.content_type,
+                ciphertext_bytes.clone(),
+            ).await?;
+
+            let (completed_session, envelope): (AuthSession, R2CredentialEnvelope) = self.call_r2(
+                &upload_session,
+                &self.base_url,
+                &self.publishable_key,
+                json!({
+                    "action": "complete-upload",
+                    "kind": "doctor_credential",
+                    "credential_encrypted": true,
+                    "metadata_encrypted": true,
+                    "resource_id": credential_id.clone(),
+                    "object_key": ticket.object_key.clone(),
+                    "mime_type": input.mime_type,
+                    "title": "[encrypted]",
+                    "credential_type": "other",
+                }),
+            ).await?;
+
+            let file_registered_session = self.store_doctor_credential_file_envelope(
+                &completed_session,
+                &credential_id,
+                &file_key.wrapped_dek_b64,
+                &encrypted_file.nonce,
+                &ticket.object_key,
+                &ciphertext_digest,
+                &input.mime_type,
+            ).await?;
+
+            let updated_session = self.store_doctor_credential_metadata(
+                &file_registered_session,
+                &credential_id,
+                &input.credential_type,
+                title,
+            ).await?;
+
+            let mut credential = envelope.credential;
+            credential.title = title.to_string();
+            credential.credential_type = input.credential_type.clone();
+            credential.metadata_encrypted = true;
+            credential.file_encrypted = true;
+            Ok((updated_session, credential))
+        }.await;
+
+        if result.is_err() {
+            // Idempotent rollback removes a partially uploaded object and the
+            // pending marker row. SQL cascades clean any envelope already stored.
+            let _ = self.call_r2::<Value>(
+                &pending_session,
+                &self.base_url,
+                &self.publishable_key,
+                json!({
+                    "action": "delete-doctor-credential",
+                    "id": credential_id,
+                }),
+            ).await;
+        }
+
+        result
     }
 
     pub async fn upload_doctor_signature(
@@ -3338,43 +6157,148 @@ impl SupabaseClient {
         {
             return Err(SupabaseError::Api("Choose a valid PNG or JPG signature image smaller than 2 MB.".into()));
         }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor signature encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
 
-        let (valid_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
-            session,
+        let (profile_session, previous_profile) = self.get_doctor_profile(session).await?;
+        let previous_profile = previous_profile.ok_or(SupabaseError::InvalidResponse)?;
+        let previous_path = previous_profile.signature_storage_path.clone();
+        let doctor_id = profile_session.user.id.clone();
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_signature",
+            "resource_id": doctor_id.clone(),
+            "patient_id": profile_session.user.id,
+            "consultation_id": null,
+            "purpose": "doctor_profile_management",
+        });
+
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) =
+            self.call_key_broker(&profile_session, "/v1/data-keys/generate", scope).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+
+        let aad = resource_aad("doctor", "doctor_signature", &doctor_id);
+        let encrypted_file = encrypt_with_data_key(&data_key, &input.bytes, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        let ciphertext_bytes = BASE64.decode(&encrypted_file.ciphertext)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+        if ciphertext_bytes.len() != input.bytes.len() + 16 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let ciphertext_digest = Self::sha256_hex(&ciphertext_bytes);
+
+        let (upload_session, ticket): (AuthSession, R2UploadTicket) = self.call_r2(
+            &generated_session,
             &self.base_url,
             &self.publishable_key,
             json!({
                 "action": "prepare-upload",
                 "kind": "doctor_signature",
-                "file_name": safe_storage_filename(&input.file_name),
-                "file_size": input.bytes.len(),
-                "mime_type": input.mime_type,
+                "signature_encrypted": true,
+                "resource_id": doctor_id.clone(),
+                "file_name": "encrypted.bin",
+                "file_size": ciphertext_bytes.len(),
+                "mime_type": input.mime_type.clone(),
             }),
         ).await?;
-
-        if ticket.content_type != input.mime_type || input.bytes.len() as u64 > ticket.max_bytes {
-            return Err(SupabaseError::Api("The signature storage service rejected this image type or size.".into()));
+        if !ticket.signature_encrypted
+            || ticket.content_type != "application/octet-stream"
+            || ticket.media_content_type != input.mime_type
+            || ciphertext_bytes.len() as u64 > ticket.max_bytes
+        {
+            return Err(SupabaseError::Api("The private signature storage service rejected this encrypted upload.".into()));
         }
-        self.upload_r2_object(&ticket.upload_url, &ticket.content_type, input.bytes.clone()).await?;
 
-        let (completed_session, _): (AuthSession, Value) = self.call_r2(
-            &valid_session,
-            &self.base_url,
-            &self.publishable_key,
-            json!({
-                "action": "complete-upload",
-                "kind": "doctor_signature",
-                "object_key": ticket.object_key,
-                "mime_type": input.mime_type,
-            }),
-        ).await?;
+        let object_key = ticket.object_key.clone();
+        let upload_result: Result<(AuthSession, DoctorProfile), SupabaseError> = async {
+            self.upload_r2_object(
+                &ticket.upload_url,
+                &ticket.content_type,
+                ciphertext_bytes.clone(),
+            ).await?;
 
-        let (updated_session, profile) = self.get_doctor_profile(&completed_session).await?;
-        let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
-        if profile.signature_storage_path.is_none() {
-            return Err(SupabaseError::InvalidResponse);
+            let (completed_session, _): (AuthSession, Value) = self.call_r2(
+                &upload_session,
+                &self.base_url,
+                &self.publishable_key,
+                json!({
+                    "action": "complete-upload",
+                    "kind": "doctor_signature",
+                    "signature_encrypted": true,
+                    "resource_id": doctor_id.clone(),
+                    "object_key": object_key.clone(),
+                    "mime_type": input.mime_type.clone(),
+                }),
+            ).await?;
+
+            let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+                &completed_session,
+                "/v1/envelopes/register",
+                json!({
+                    "project": "doctor",
+                    "auth_project": "doctor",
+                    "resource_type": "doctor_signature",
+                    "resource_id": doctor_id.clone(),
+                    "patient_id": completed_session.user.id,
+                    "consultation_id": null,
+                    "purpose": "doctor_profile_management",
+                    "wrapped_dek_b64": key_material.wrapped_dek_b64.clone(),
+                    "nonce_b64": encrypted_file.nonce.clone(),
+                    "storage_path": object_key.clone(),
+                    "ciphertext_sha256": ciphertext_digest.clone(),
+                    "content_type": input.mime_type.clone(),
+                }),
+            ).await?;
+
+            if let Some(old_key) = previous_path.as_deref()
+                && old_key != object_key
+            {
+                    // The new envelope and profile pointer are already committed.
+                    // Failure to remove an orphaned previous object must not turn
+                    // a successful signature replacement into a client-visible failure.
+                    let _ = self.call_r2::<Value>(
+                        &registered_session,
+                        &self.base_url,
+                        &self.publishable_key,
+                        json!({
+                            "action": "delete-doctor-signature-object",
+                            "object_key": old_key,
+                        }),
+                    ).await;
+            }
+
+            let (updated_session, profile) = self.get_doctor_profile(&registered_session).await?;
+            let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
+            if profile.signature_storage_path.as_deref() != Some(object_key.as_str())
+                || !profile.signature_encrypted
+            {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            Ok((updated_session, profile))
+        }.await;
+
+        if upload_result.is_err() {
+            // This endpoint refuses to delete the object if the broker already
+            // committed it as the active Doctor profile signature.
+            let _ = self.call_r2::<Value>(
+                &upload_session,
+                &self.base_url,
+                &self.publishable_key,
+                json!({
+                    "action": "delete-doctor-signature-object",
+                    "object_key": object_key,
+                }),
+            ).await;
         }
-        Ok((updated_session, profile))
+        upload_result
     }
 
     pub async fn signed_doctor_credential_url(
@@ -3388,7 +6312,121 @@ impl SupabaseClient {
             &self.publishable_key,
             json!({"action": "download-url", "kind": "doctor_credential", "id": credential_id}),
         ).await?;
-        Ok((valid_session, result.download_url))
+        if !result.file_encrypted {
+            return Ok((valid_session, result.download_url));
+        }
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure credential download requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
+
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_credential_file",
+            "resource_id": credential_id,
+            "patient_id": valid_session.user.id,
+            "consultation_id": null,
+            "purpose": "doctor_credential_management",
+        });
+        let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+            &valid_session,
+            "/v1/data-keys/unwrap",
+            scope,
+        ).await?;
+        if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+
+        let ciphertext = self.download_r2_object(&result.download_url, 20 * 1024 * 1024 + 16).await?;
+        let expected_digest = envelope.ciphertext_sha256.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+        if Self::sha256_hex(&ciphertext) != expected_digest {
+            return Err(SupabaseError::Api("The encrypted Doctor credential failed its SHA-256 integrity check.".into()));
+        }
+        let content_type = match envelope.content_type.as_deref() {
+            Some("application/pdf") => "application/pdf",
+            Some("image/jpeg") => "image/jpeg",
+            Some("image/png") => "image/png",
+            _ => return Err(SupabaseError::InvalidResponse),
+        };
+
+        let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+        envelope.plaintext_key_b64.zeroize();
+        let encrypted = EncryptedEnvelope {
+            version: envelope.envelope_version,
+            algorithm: envelope.algorithm,
+            nonce: envelope.nonce_b64,
+            ciphertext: BASE64.encode(&ciphertext),
+        };
+        let aad = resource_aad("doctor", "doctor_credential_file", credential_id);
+        let plaintext = Zeroizing::new(
+            decrypt_with_data_key(&data_key, &encrypted, &aad)
+                .map_err(|_| SupabaseError::Api("The encrypted Doctor credential failed authentication or decryption.".into()))?,
+        );
+        if !file_signature_matches(content_type, &plaintext) {
+            return Err(SupabaseError::Api("The decrypted Doctor credential does not match its recorded file type.".into()));
+        }
+        let data_url = format!("data:{content_type};base64,{}", BASE64.encode(&plaintext[..]));
+        Ok((unwrapped_session, data_url))
+    }
+
+    async fn upsert_doctor_private_profile(
+        &self,
+        session: &AuthSession,
+        input: &DoctorProfileInput,
+    ) -> Result<AuthSession, SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor profile encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
+        let valid_session = self.refresh_if_expiring(session).await?;
+        let doctor_id = valid_session.user.id.clone();
+        let scope = json!({
+            "project": "doctor",
+            "auth_project": "doctor",
+            "resource_type": "doctor_profile",
+            "resource_id": doctor_id.clone(),
+            "patient_id": valid_session.user.id,
+            "consultation_id": null,
+            "purpose": "doctor_profile_management",
+        });
+        let (generated_session, mut key_material): (AuthSession, BrokerGeneratedDataKey) =
+            self.call_key_broker(&valid_session, "/v1/data-keys/generate", scope.clone()).await?;
+        if key_material.algorithm != "AES-256-GCM" {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let data_key = Self::decode_data_key(&key_material.plaintext_key_b64)?;
+        key_material.plaintext_key_b64.zeroize();
+
+        let plaintext = Zeroizing::new(serde_json::to_vec(&json!({
+            "phone": input.phone,
+            "registration_number": input.registration_number.trim(),
+            "registration_council": input.registration_council.trim(),
+        })).map_err(|_| SupabaseError::InvalidResponse)?);
+        let aad = resource_aad("doctor", "doctor_profile", &doctor_id);
+        let encrypted = encrypt_with_data_key(&data_key, &plaintext, &aad)
+            .map_err(|_| SupabaseError::InvalidResponse)?;
+
+        let (registered_session, _): (AuthSession, Value) = self.call_key_broker(
+            &generated_session,
+            "/v1/envelopes/register",
+            json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "doctor_profile",
+                "resource_id": doctor_id.clone(),
+                "patient_id": valid_session.user.id,
+                "consultation_id": null,
+                "purpose": "doctor_profile_management",
+                "wrapped_dek_b64": key_material.wrapped_dek_b64,
+                "nonce_b64": encrypted.nonce,
+                "ciphertext_b64": encrypted.ciphertext,
+                "content_type": "application/json",
+            }),
+        ).await?;
+        Ok(registered_session)
     }
 
     pub async fn get_doctor_profile(
@@ -3403,7 +6441,59 @@ impl SupabaseClient {
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
         let profiles: Vec<DoctorProfile> = Self::read_json(response).await?;
-        Ok((valid_session, profiles.into_iter().next()))
+        let Some(mut profile) = profiles.into_iter().next() else {
+            return Ok((valid_session, None));
+        };
+
+        if profile.profile_encrypted {
+            if self.key_broker_url.is_none() {
+                return Err(SupabaseError::InvalidConfiguration(
+                    "Secure Doctor profile decryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+                ));
+            }
+            let scope = json!({
+                "project": "doctor",
+                "auth_project": "doctor",
+                "resource_type": "doctor_profile",
+                "resource_id": valid_session.user.id,
+                "patient_id": valid_session.user.id,
+                "consultation_id": null,
+                "purpose": "doctor_profile_management",
+            });
+            let (unwrapped_session, mut envelope) = self.call_key_broker::<BrokerUnwrappedDataKey>(
+                &valid_session,
+                "/v1/data-keys/unwrap",
+                scope,
+            ).await?;
+            if envelope.algorithm != "AES-256-GCM" || envelope.envelope_version != 1 {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let ciphertext_b64 = envelope.ciphertext_b64.as_deref().ok_or(SupabaseError::InvalidResponse)?;
+            let data_key = Self::decode_data_key(&envelope.plaintext_key_b64)?;
+            envelope.plaintext_key_b64.zeroize();
+            let encrypted = EncryptedEnvelope {
+                version: envelope.envelope_version,
+                algorithm: envelope.algorithm,
+                nonce: envelope.nonce_b64,
+                ciphertext: ciphertext_b64.to_string(),
+            };
+            let aad = resource_aad("doctor", "doctor_profile", &valid_session.user.id);
+            let plaintext = Zeroizing::new(
+                decrypt_with_data_key(&data_key, &encrypted, &aad)
+                    .map_err(|_| SupabaseError::Api("The Doctor profile could not be authenticated or decrypted.".into()))?,
+            );
+            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+            profile.phone = clear.get("phone").and_then(Value::as_str).map(str::to_string);
+            profile.registration_number = clear.get("registration_number").and_then(Value::as_str)
+                .filter(|value| !value.is_empty()).map(str::to_string);
+            profile.registration_council = clear.get("registration_council").and_then(Value::as_str)
+                .filter(|value| !value.is_empty()).map(str::to_string);
+            return Ok((unwrapped_session, Some(profile)));
+        }
+
+        // Profile reads are intentionally side-effect-free. Legacy values are
+        // migrated only by explicit profile mutation flows.
+        Ok((valid_session, Some(profile)))
     }
 
     pub async fn create_doctor_profile(
@@ -3411,6 +6501,11 @@ impl SupabaseClient {
         session: &AuthSession,
         input: &DoctorProfileInput,
     ) -> Result<(AuthSession, DoctorProfile), SupabaseError> {
+        if self.key_broker_url.is_none() {
+            return Err(SupabaseError::InvalidConfiguration(
+                "Secure Doctor profile encryption requires MEDLIVE_KEY_BROKER_URL.".into(),
+            ));
+        }
         let valid_session = self.refresh_if_expiring(session).await?;
         let response = self.authenticated_headers(
             self.http.post(self.rest_url("doctor_profiles"))
@@ -3419,15 +6514,14 @@ impl SupabaseClient {
         ).json(&DoctorProfileInsert {
             id: &valid_session.user.id,
             full_name: &input.full_name,
-            phone: &input.phone,
             bio: &input.bio,
             years_experience: input.years_experience,
-            registration_number: &input.registration_number,
-            registration_council: &input.registration_council,
         }).send().await.map_err(|_| SupabaseError::Network)?;
-        let mut profiles: Vec<DoctorProfile> = Self::read_json(response).await?;
-        let profile = profiles.pop().ok_or(SupabaseError::InvalidResponse)?;
-        Ok((valid_session, profile))
+        let _: Vec<DoctorProfile> = Self::read_json(response).await?;
+        let registered_session = self.upsert_doctor_private_profile(&valid_session, input).await?;
+        let (final_session, profile) = self.get_doctor_profile(&registered_session).await?;
+        let profile = profile.ok_or(SupabaseError::InvalidResponse)?;
+        Ok((final_session, profile))
     }
 
     pub async fn set_doctor_online(
@@ -3452,6 +6546,123 @@ impl SupabaseClient {
         Ok(valid_session)
     }
 
+    async fn hydrate_doctor_patient_names(
+        &self,
+        session: &AuthSession,
+        requests: &mut [DoctorRequest],
+    ) -> Result<AuthSession, SupabaseError> {
+        if self.key_broker_url.is_none() {
+            for request in requests.iter_mut() {
+                if request.symptoms_summary.as_deref() == Some("[encrypted]") {
+                    request.symptoms_summary = None;
+                }
+            }
+            return Ok(session.clone());
+        }
+
+        let mut current_session = session.clone();
+        let patient_id_for = |request: &DoctorRequest| request.patient_id.trim().to_string();
+        let symptom_resources = requests.iter()
+            .filter(|request| request.symptoms_summary.as_deref() == Some("[encrypted]"))
+            .map(|request| json!({
+                "resource_type": "consultation_symptoms",
+                "resource_id": request.id,
+                "patient_id": patient_id_for(request),
+                "consultation_id": request.id,
+            }))
+            .collect::<Vec<_>>();
+        let mut symptom_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in symptom_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            symptom_envelopes.append(&mut batch.results);
+        }
+
+        let mut seen_patient_ids = std::collections::HashSet::<String>::new();
+        let mut profile_resources = Vec::<Value>::new();
+        for request in requests.iter() {
+            if !matches!(request.status.as_str(), "accepted" | "in_progress" | "completed")
+                || request.patient_id.trim().is_empty()
+            {
+                continue;
+            }
+            if seen_patient_ids.insert(request.patient_id.clone()) {
+                profile_resources.push(json!({
+                    "resource_type": "patient_profile",
+                    "resource_id": request.patient_id,
+                    "patient_id": request.patient_id,
+                    "consultation_id": request.id,
+                }));
+            }
+        }
+        let mut profile_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in profile_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "patient",
+                        "auth_project": "doctor",
+                        "resources": chunk,
+                        "purpose": "patient_profile_management",
+                    }),
+                ).await?;
+            current_session = next_session;
+            profile_envelopes.append(&mut batch.results);
+        }
+
+        for request in requests.iter_mut() {
+            if request.symptoms_summary.as_deref() == Some("[encrypted]") {
+                request.symptoms_summary = symptom_envelopes.iter()
+                    .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == request.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource(
+                        "doctor",
+                        "consultation_symptoms",
+                        &request.id,
+                        envelope,
+                    ).ok())
+                    .and_then(|plaintext| decode_consultation_symptoms_json(plaintext.as_slice()).ok());
+            }
+
+            if !matches!(request.status.as_str(), "accepted" | "in_progress" | "completed")
+                || request.patient_id.trim().is_empty()
+            {
+                continue;
+            }
+            let decrypted_profile = profile_envelopes.iter()
+                .find(|item| item.resource_type == "patient_profile"
+                    && item.resource_id == request.patient_id)
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
+                    "patient",
+                    "patient_profile",
+                    &request.patient_id,
+                    envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(profile) = decrypted_profile
+                && let Some(name) = profile.get("full_name").and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty() && name.chars().count() <= 120)
+            {
+                request.patient_display_name = Some(name.to_string());
+            }
+        }
+        Ok(current_session)
+    }
+
     pub async fn list_doctor_requests(
         &self,
         session: &AuthSession,
@@ -3468,8 +6679,9 @@ impl SupabaseClient {
                 ]),
             &valid_session,
         ).send().await.map_err(|_| SupabaseError::Network)?;
-        let requests: Vec<DoctorRequest> = Self::read_json(response).await?;
-        Ok((valid_session, requests))
+        let mut requests: Vec<DoctorRequest> = Self::read_json(response).await?;
+        let updated_session = self.hydrate_doctor_patient_names(&valid_session, &mut requests).await?;
+        Ok((updated_session, requests))
     }
 
     pub async fn accept_and_start_doctor_request(
@@ -3804,8 +7016,9 @@ impl SupabaseClient {
             .map_err(|_| SupabaseError::Network)?;
 
         if rpc_res.status().is_success() {
-            let rows: Vec<DoctorRequest> = Self::read_json(rpc_res).await?;
-            return Ok((valid_session, rows));
+            let mut rows: Vec<DoctorRequest> = Self::read_json(rpc_res).await?;
+            let updated_session = self.hydrate_doctor_patient_names(&valid_session, &mut rows).await?;
+            return Ok((updated_session, rows));
         }
         self.list_doctor_requests(&valid_session).await
     }
@@ -3833,8 +7046,59 @@ impl SupabaseClient {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok((valid_session, Vec::new()));
         }
-        let rows: Vec<CareCoreAiLog> = Self::read_json(response).await?;
-        Ok((valid_session, rows))
+        let mut rows: Vec<CareCoreAiLog> = Self::read_json(response).await?;
+        let mut current_session = valid_session;
+        let resources = rows.iter()
+            .filter(|row| row.user_prompt == "[encrypted]" && row.ai_response == "[encrypted]")
+            .map(|row| json!({
+                "resource_type": "carecore_ai_log",
+                "resource_id": row.id,
+                "patient_id": current_session.user.id,
+            }))
+            .collect::<Vec<_>>();
+        let mut key_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "patient",
+                        "auth_project": "patient",
+                        "resources": chunk,
+                        "purpose": "ai_clinical_processing",
+                    }),
+                ).await?;
+            current_session = next_session;
+            key_envelopes.append(&mut batch.results);
+        }
+
+        for row in rows.iter_mut() {
+            if row.user_prompt != "[encrypted]" || row.ai_response != "[encrypted]" {
+                continue;
+            }
+            let decrypted_ai = key_envelopes.iter()
+                .find(|item| item.resource_type == "carecore_ai_log" && item.resource_id == row.id)
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
+                    "patient",
+                    "carecore_ai_log",
+                    &row.id,
+                    envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_ai {
+                row.user_prompt = clear.get("user_prompt").and_then(Value::as_str)
+                    .unwrap_or_default().to_string();
+                row.ai_response = clear.get("ai_response").and_then(Value::as_str)
+                    .unwrap_or_default().to_string();
+            } else {
+                row.user_prompt = "Encrypted interaction unavailable".into();
+                row.ai_response = "Encrypted interaction unavailable".into();
+            }
+        }
+        rows.retain(|row| !row.user_prompt.is_empty() && !row.ai_response.is_empty());
+        Ok((current_session, rows))
     }
 
     /// Evaluates prompt via Doctor Supabase `carecore-ai` Gemini endpoint (using GEMINI_API_KEY)
@@ -4485,5 +7749,49 @@ mod patient_wallet_fee_fallback_tests {
     fn configured_fee_is_preserved() {
         let configured: PatientWalletSummary = serde_json::from_str(r#"{"balance_paise": 25000, "consultation_fee_paise": 15000}"#).unwrap();
         assert_eq!(configured.effective_consultation_fee_paise(), 15_000);
+    }
+}
+
+#[cfg(test)]
+mod consultation_symptoms_json_tests {
+    use super::{decode_consultation_symptoms_json, SupabaseError};
+
+    #[test]
+    fn decodes_the_json_symptoms_summary_contract() {
+        let plaintext = serde_json::to_vec(&serde_json::json!({
+            "symptoms_summary": "Fever for two days"
+        }))
+        .unwrap();
+
+        assert_eq!(
+            decode_consultation_symptoms_json(&plaintext).unwrap(),
+            "Fever for two days"
+        );
+    }
+
+    #[test]
+    fn rejects_raw_text_and_invalid_json_payloads() {
+        assert_eq!(
+            decode_consultation_symptoms_json(b"Fever for two days"),
+            Err(SupabaseError::InvalidResponse)
+        );
+        assert_eq!(
+            decode_consultation_symptoms_json(b"{"),
+            Err(SupabaseError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_non_string_symptoms_summary() {
+        for plaintext in [
+            br#"{}"#.as_slice(),
+            br#"{"symptoms_summary": null}"#.as_slice(),
+            br#"{"symptoms_summary": 42}"#.as_slice(),
+        ] {
+            assert_eq!(
+                decode_consultation_symptoms_json(plaintext),
+                Err(SupabaseError::InvalidResponse)
+            );
+        }
     }
 }
