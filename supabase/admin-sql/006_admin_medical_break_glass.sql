@@ -229,7 +229,7 @@ begin
 end;
 $$;
 
-revoke all on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid) from public, anon, authenticated;
+revoke all on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid) from public, anon, authenticated cascade;
 grant execute on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid) to medlive_key_broker;
 
 -- Return a grant only when the matching approval is executed, both admins are
@@ -287,7 +287,7 @@ as $$
   limit 1;
 $$;
 
-revoke all on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) from public, anon, authenticated;
+revoke all on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) from public, anon, authenticated cascade;
 grant execute on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) to medlive_key_broker, service_role;
 
 -- Retain decrypt challenge rows briefly for operational investigation, then purge

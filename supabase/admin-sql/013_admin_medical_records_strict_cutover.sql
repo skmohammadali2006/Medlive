@@ -10,8 +10,8 @@ set requires_two_person_approval = true,
 where permission_key = 'records.view_restricted';
 
 create or replace function public.medlive_admin_consume_medical_decrypt_challenge(
-  p_challenge_id uuid,
   p_admin_user_id uuid,
+  p_challenge_id uuid,
   p_patient_id uuid,
   p_resource_type text,
   p_resource_id uuid,
@@ -82,7 +82,7 @@ end;
 $$;
 
 revoke all on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid)
-  from public, anon, authenticated;
+  from public, anon, authenticated, service_role cascade;
 grant execute on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid)
   to medlive_key_broker;
 
@@ -139,7 +139,7 @@ as $$
   limit 1;
 $$;
 
-revoke all on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) from public, anon, authenticated;
+revoke all on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) from public, anon, authenticated cascade;
 grant execute on function public.medlive_admin_has_medical_grant(uuid,uuid,text,uuid,uuid) to medlive_key_broker, service_role;
 
 notify pgrst, 'reload schema';

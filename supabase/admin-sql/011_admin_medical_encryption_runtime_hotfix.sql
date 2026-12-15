@@ -69,7 +69,7 @@ end;
 $$;
 
 revoke all on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid)
-  from public, anon, authenticated;
+  from public, anon, authenticated, service_role cascade;
 grant execute on function public.medlive_admin_consume_medical_decrypt_challenge(uuid,uuid,uuid,text,uuid,uuid)
   to medlive_key_broker;
 
