@@ -59,7 +59,7 @@ begin
       or exists (
         select 1 from public.admin_role_permissions rp
         where rp.role_key = approver.role_key
-          and rp.permission_key = 'records.view_restricted'
+          and rp.permission_key in ('records.decrypt_approved', 'records.view_restricted')
       )
     )
   returning c.grant_id into v_grant_id;

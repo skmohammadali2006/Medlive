@@ -628,11 +628,21 @@ async function unwrapDataKey(
   return encoded;
 }
 
+export function auditActionForFailure(
+  path: string,
+  denied: boolean,
+): "access_denied" | "data_key_generate" | "envelope_register" | "data_key_unwrap" {
+  if (denied) return "access_denied";
+  if (path.endsWith("/v1/data-keys/generate")) return "data_key_generate";
+  if (path.endsWith("/v1/envelopes/register")) return "envelope_register";
+  return "data_key_unwrap";
+}
+
 async function verifyWrappedDataKey(
   wrapped: Buffer,
   input: ReturnType<typeof validateRequest>,
-): Promise<void> {
-  let verified = false;
+): Promise<string> {
+  let verifiedKeyArn: string | null = null;
   for (const keyArn of kmsKeyArns(input.project)) {
     let plaintext: Uint8Array | undefined;
     try {
@@ -643,7 +653,7 @@ async function verifyWrappedDataKey(
       }));
       plaintext = result.Plaintext;
       if (plaintext && plaintext.length === 32) {
-        verified = true;
+        verifiedKeyArn = keyArn;
         break;
       }
     } catch {
@@ -652,9 +662,10 @@ async function verifyWrappedDataKey(
       plaintext?.fill(0);
     }
   }
-  if (!verified) {
+  if (!verifiedKeyArn) {
     throw new HttpError(400, "The wrapped data key is invalid for this resource.");
   }
+  return verifiedKeyArn;
 }
 
 interface EnvelopeRow {
@@ -702,6 +713,7 @@ async function registerEnvelope(
   actor: Actor,
   body: RequestBody,
   wrappedKey: Buffer,
+  verifiedKeyArn: string,
 ): Promise<string> {
   const nonce = base64(body.nonce_b64, "nonce_b64", 12, 12);
   const ciphertextB64 = (body.ciphertext_b64 || "").trim() || null;
@@ -794,7 +806,7 @@ async function registerEnvelope(
     }
   }
 
-  const keyId = kmsKeyArn(input.project);
+  const keyId = verifiedKeyArn;
   const poolClient = await (await pool(input.project)).connect();
   try {
     await poolClient.query("begin");
@@ -938,11 +950,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   if (event.requestContext.http.method !== "POST") return json(405, { error: "Method not allowed." }, origin);
 
   const requestId = event.requestContext.requestId || randomUUID();
+  const path = event.rawPath.replace(/\/+$/, "");
   let actor: Actor | null = null;
   let input: ReturnType<typeof validateRequest> | null = null;
   try {
     const body = parseBody(event);
-    const path = event.rawPath.replace(/\/+$/, "");
 
     if (path.endsWith("/v1/data-keys/unwrap-batch")) {
       if (body.project !== "patient" && body.project !== "doctor") {
@@ -1089,8 +1101,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     if (path.endsWith("/v1/envelopes/register")) {
       const wrapped = base64(body.wrapped_dek_b64, "wrapped_dek_b64", 32, 8192);
-      await verifyWrappedDataKey(wrapped, input);
-      const envelopeId = await registerEnvelope(input, actor, body, wrapped);
+      const verifiedKeyArn = await verifyWrappedDataKey(wrapped, input);
+      const envelopeId = await registerEnvelope(input, actor, body, wrapped, verifiedKeyArn);
       await writeAudit(input, actor, "envelope_register", requestId, "success", grantId);
       return json(201, { envelope_id: envelopeId, registered: true, request_id: requestId }, origin);
     }
@@ -1121,7 +1133,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       await writeAudit(
         input,
         actor,
-        denied ? "access_denied" : "data_key_unwrap",
+        auditActionForFailure(path, denied),
         requestId,
         denied ? "denied" : "failed",
         null,

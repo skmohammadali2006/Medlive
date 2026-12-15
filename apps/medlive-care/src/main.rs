@@ -1134,6 +1134,7 @@ fn App() -> Element {
                             if !has_cached_profile || is_doctor_auth_invalid(&err) {
                                 profile.set(None);
                                 session.set(None);
+                                let _ = medlive_location::clear_document_cache();
                                 let _ = SecureSessionStore::clear_async().await;
                             }
                         }

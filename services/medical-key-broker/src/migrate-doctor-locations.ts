@@ -484,6 +484,9 @@ async function main(): Promise<void> {
     throw new Error("--limit must be between 1 and 1000.");
   }
   if (afterId && !UUID.test(afterId)) throw new Error("--after must be a resource UUID.");
+  if (afterId && !only) {
+    throw new Error("--after requires --only so a single UUID cursor is not reused across multiple tables.");
+  }
   if (only && !RESOURCE_TYPES.includes(only)) throw new Error("--only must be one of the supported location resource types.");
 
   let region = "";

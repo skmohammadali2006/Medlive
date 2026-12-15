@@ -54,6 +54,10 @@ jobs:
         working-directory: services/medical-key-broker
         run: npm run typecheck
 
+      - name: Run broker unit tests
+        working-directory: services/medical-key-broker
+        run: npm test
+
       - name: Build Lambda bundle
         working-directory: services/medical-key-broker
         run: npm run build

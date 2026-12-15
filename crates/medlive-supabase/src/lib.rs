@@ -1777,25 +1777,8 @@ impl SupabaseClient {
             return Ok((unwrapped_session, Some(profile)));
         }
 
-        // Migrate a legacy plaintext profile on the authenticated device as
-        // soon as the KMS broker is configured. No service-role export or
-        // server-side plaintext migration is used.
-        if !profile.profile_encrypted
-            && self.key_broker_url.is_some()
-            && !profile.full_name.trim().is_empty()
-        {
-            let migration_input = PatientProfileInput {
-                full_name: profile.full_name.clone(),
-                phone: profile.phone.clone(),
-                date_of_birth: profile.date_of_birth.clone(),
-                locality: profile.locality.clone(),
-                preferred_language: profile.preferred_language.clone(),
-            };
-            let (migrated_session, encrypted_profile) =
-                self.upsert_patient_profile(&valid_session, &migration_input).await?;
-            return Ok((migrated_session, Some(encrypted_profile)));
-        }
-
+        // Profile reads are intentionally side-effect-free. Legacy unencrypted
+        // profiles are migrated by explicit profile save flows or backfill jobs.
         Ok((valid_session, Some(profile)))
     }
 
@@ -2144,35 +2127,50 @@ impl SupabaseClient {
         }
 
         for record in rows.iter_mut().filter(|row| row.metadata_encrypted) {
+            let fallback_record = |row: &mut PatientHealthRecord| {
+                row.title = "Encrypted Health Record".into();
+                row.record_type = "other".into();
+                row.mime_type = Some("application/octet-stream".into());
+                row.recorded_on = None;
+            };
             let Some(envelope) = metadata_envelopes.iter()
                 .find(|item| item.resource_type == "patient_health_vault_metadata" && item.resource_id == record.id)
+                .filter(|item| item.error.is_none())
             else {
-                return Err(SupabaseError::InvalidResponse);
-            };
-            if envelope.error.is_some() {
-                record.title = "Encrypted Health Record".into();
-                record.record_type = "other".into();
-                record.mime_type = Some("application/octet-stream".into());
-                record.recorded_on = None;
+                fallback_record(record);
                 continue;
-            }
-            let plaintext = Self::decrypt_batch_resource(
+            };
+            let Ok(plaintext) = Self::decrypt_batch_resource(
                 "patient",
                 "patient_health_vault_metadata",
                 &record.id,
                 envelope,
-            )?;
-            let metadata: Value = serde_json::from_slice(&plaintext)
-                .map_err(|_| SupabaseError::InvalidResponse)?;
-            let title = metadata.get("title").and_then(Value::as_str)
+            ) else {
+                fallback_record(record);
+                continue;
+            };
+            let Ok(metadata) = serde_json::from_slice::<Value>(&plaintext) else {
+                fallback_record(record);
+                continue;
+            };
+            let Some(title) = metadata.get("title").and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty() && value.chars().count() <= 160)
-                .ok_or(SupabaseError::InvalidResponse)?;
-            let record_type = metadata.get("record_type").and_then(Value::as_str)
+            else {
+                fallback_record(record);
+                continue;
+            };
+            let Some(record_type) = metadata.get("record_type").and_then(Value::as_str)
                 .filter(|value| matches!(*value, "lab_report" | "prescription" | "imaging" | "discharge_summary" | "other"))
-                .ok_or(SupabaseError::InvalidResponse)?;
-            let mime_type = metadata.get("mime_type").and_then(Value::as_str)
+            else {
+                fallback_record(record);
+                continue;
+            };
+            let Some(mime_type) = metadata.get("mime_type").and_then(Value::as_str)
                 .filter(|value| matches!(*value, "application/pdf" | "image/jpeg" | "image/png"))
-                .ok_or(SupabaseError::InvalidResponse)?;
+            else {
+                fallback_record(record);
+                continue;
+            };
             record.title = title.to_string();
             record.record_type = record_type.to_string();
             record.mime_type = Some(mime_type.to_string());
@@ -2270,35 +2268,50 @@ impl SupabaseClient {
         }
 
         for record in context.health_vault.iter_mut().filter(|item| item.metadata_encrypted) {
+            let fallback_vault = |row: &mut PatientVaultRecordForDoctor| {
+                row.title = "Encrypted Health Record".into();
+                row.record_type = "other".into();
+                row.mime_type = Some("application/octet-stream".into());
+                row.recorded_on = None;
+            };
             let Some(envelope) = vault_envelopes.iter()
                 .find(|item| item.resource_type == "patient_health_vault_metadata" && item.resource_id == record.id)
+                .filter(|item| item.error.is_none())
             else {
-                return Err(SupabaseError::InvalidResponse);
-            };
-            if envelope.error.is_some() {
-                record.title = "Encrypted Health Record".into();
-                record.record_type = "other".into();
-                record.mime_type = Some("application/octet-stream".into());
-                record.recorded_on = None;
+                fallback_vault(record);
                 continue;
-            }
-            let plaintext = Self::decrypt_batch_resource(
+            };
+            let Ok(plaintext) = Self::decrypt_batch_resource(
                 "patient",
                 "patient_health_vault_metadata",
                 &record.id,
                 envelope,
-            )?;
-            let metadata: Value = serde_json::from_slice(&plaintext)
-                .map_err(|_| SupabaseError::InvalidResponse)?;
-            let title = metadata.get("title").and_then(Value::as_str)
+            ) else {
+                fallback_vault(record);
+                continue;
+            };
+            let Ok(metadata) = serde_json::from_slice::<Value>(&plaintext) else {
+                fallback_vault(record);
+                continue;
+            };
+            let Some(title) = metadata.get("title").and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty() && value.chars().count() <= 160)
-                .ok_or(SupabaseError::InvalidResponse)?;
-            let record_type = metadata.get("record_type").and_then(Value::as_str)
+            else {
+                fallback_vault(record);
+                continue;
+            };
+            let Some(record_type) = metadata.get("record_type").and_then(Value::as_str)
                 .filter(|value| matches!(*value, "lab_report" | "prescription" | "imaging" | "discharge_summary" | "other"))
-                .ok_or(SupabaseError::InvalidResponse)?;
-            let mime_type = metadata.get("mime_type").and_then(Value::as_str)
+            else {
+                fallback_vault(record);
+                continue;
+            };
+            let Some(mime_type) = metadata.get("mime_type").and_then(Value::as_str)
                 .filter(|value| matches!(*value, "application/pdf" | "image/jpeg" | "image/png"))
-                .ok_or(SupabaseError::InvalidResponse)?;
+            else {
+                fallback_vault(record);
+                continue;
+            };
             record.title = title.to_string();
             record.record_type = record_type.to_string();
             record.mime_type = Some(mime_type.to_string());
@@ -2309,6 +2322,22 @@ impl SupabaseClient {
         // Prior consultations are returned as metadata shells by the R2
         // endpoint. Decrypt each protected resource on this device, scoped to
         // the original consultation and patient while the current call is active.
+        let clinical_note_needs_unwrap = |prior: &PatientConsultationDetail| -> bool {
+            let Some(note) = prior.clinical_note.as_ref() else {
+                return false;
+            };
+            if prior.clinical_note_encrypted {
+                return true;
+            }
+            let fields = [
+                note.subjective.as_deref(),
+                note.objective.as_deref(),
+                note.assessment.as_deref(),
+                note.plan.as_deref(),
+            ];
+            fields.contains(&Some("[encrypted]"))
+                || fields.iter().all(|v| v.map(str::trim).unwrap_or("").is_empty())
+        };
         let patient_id = context.patient_id.clone();
         let mut prior_resources = Vec::<Value>::new();
         for prior in &context.previous_consultations {
@@ -2321,13 +2350,8 @@ impl SupabaseClient {
                     "consultation_id": prior_id,
                 }));
             }
-            if let Some(note) = prior.clinical_note.as_ref()
-                && [
-                    note.subjective.as_deref(),
-                    note.objective.as_deref(),
-                    note.assessment.as_deref(),
-                    note.plan.as_deref(),
-                ].contains(&Some("[encrypted]"))
+            if clinical_note_needs_unwrap(prior)
+                && let Some(note) = prior.clinical_note.as_ref()
             {
                 prior_resources.push(json!({
                     "resource_type": "clinical_note",
@@ -2399,83 +2423,72 @@ impl SupabaseClient {
 
         for prior in context.previous_consultations.iter_mut() {
             let prior_id = prior.consultation.id.clone();
+            let unwrap_note = clinical_note_needs_unwrap(prior);
 
             if prior.consultation.symptoms_summary.as_deref() == Some("[encrypted]") {
-                let envelope = prior_envelopes.iter()
+                let decrypted = prior_envelopes.iter()
                     .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == prior_id)
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                if envelope.error.is_some() {
-                    prior.consultation.symptoms_summary = None;
-                } else {
-                    let plaintext = Self::decrypt_batch_resource("doctor", "consultation_symptoms", &prior_id, envelope)?;
-                    prior.consultation.symptoms_summary = Some(decode_consultation_symptoms_json(plaintext.as_slice())?);
-                }
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "consultation_symptoms", &prior_id, envelope).ok())
+                    .and_then(|plaintext| decode_consultation_symptoms_json(plaintext.as_slice()).ok());
+                prior.consultation.symptoms_summary = decrypted;
             }
 
-            if let Some(note) = prior.clinical_note.as_mut() {
-                let note_encrypted = [
-                    note.subjective.as_deref(),
-                    note.objective.as_deref(),
-                    note.assessment.as_deref(),
-                    note.plan.as_deref(),
-                ].contains(&Some("[encrypted]"));
-                if note_encrypted {
-                    let envelope = prior_envelopes.iter()
-                        .find(|item| item.resource_type == "clinical_note" && item.resource_id == note.id)
-                        .ok_or(SupabaseError::InvalidResponse)?;
-                    if envelope.error.is_some() {
-                        note.subjective = None;
-                        note.objective = None;
-                        note.assessment = None;
-                        note.plan = None;
-                    } else {
-                        let plaintext = Self::decrypt_batch_resource("doctor", "clinical_note", &note.id, envelope)?;
-                        let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-                        note.subjective = clear.get("subjective").and_then(Value::as_str).map(str::to_string);
-                        note.objective = clear.get("objective").and_then(Value::as_str).map(str::to_string);
-                        note.assessment = clear.get("assessment").and_then(Value::as_str).map(str::to_string);
-                        note.plan = clear.get("plan").and_then(Value::as_str).map(str::to_string);
-                    }
+            if unwrap_note && let Some(note) = prior.clinical_note.as_mut() {
+                let decrypted_note = prior_envelopes.iter()
+                    .find(|item| item.resource_type == "clinical_note" && item.resource_id == note.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "clinical_note", &note.id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(clear) = decrypted_note {
+                    note.subjective = clear.get("subjective").and_then(Value::as_str).map(str::to_string);
+                    note.objective = clear.get("objective").and_then(Value::as_str).map(str::to_string);
+                    note.assessment = clear.get("assessment").and_then(Value::as_str).map(str::to_string);
+                    note.plan = clear.get("plan").and_then(Value::as_str).map(str::to_string);
+                } else {
+                    note.subjective = None;
+                    note.objective = None;
+                    note.assessment = None;
+                    note.plan = None;
                 }
+                prior.clinical_note_encrypted = false;
             }
 
             for prescription in prior.prescriptions.iter_mut() {
-                if prescription.diagnosis.as_deref() != Some("[encrypted]")
+                if !prescription.encrypted
+                    && prescription.diagnosis.as_deref() != Some("[encrypted]")
                     && prescription.instructions.as_deref() != Some("[encrypted]")
                 {
                     continue;
                 }
-                let envelope = prior_envelopes.iter()
+                let decrypted_rx = prior_envelopes.iter()
                     .find(|item| item.resource_type == "prescription" && item.resource_id == prescription.id)
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                if envelope.error.is_some() {
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "prescription", &prescription.id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(clear) = decrypted_rx {
+                    prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
+                    prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
+                    prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
+                    prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
+                } else {
                     prescription.diagnosis = None;
                     prescription.medicines = json!([]);
                     prescription.instructions = None;
                     prescription.follow_up_on = None;
-                    prescription.encrypted = false;
-                    continue;
                 }
-                let plaintext = Self::decrypt_batch_resource("doctor", "prescription", &prescription.id, envelope)?;
-                let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-                prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
-                prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
-                prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
-                prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
                 prescription.encrypted = false;
             }
 
             for message in prior.messages.iter_mut() {
                 if message.body.as_deref() == Some("[encrypted]") {
-                    let envelope = prior_envelopes.iter()
+                    let decrypted_body = prior_envelopes.iter()
                         .find(|item| item.resource_type == "consultation_message" && item.resource_id == message.id)
-                        .ok_or(SupabaseError::InvalidResponse)?;
-                    if envelope.error.is_some() {
-                        message.body = Some("Encrypted message unavailable".into());
-                    } else {
-                        let plaintext = Self::decrypt_batch_resource("doctor", "consultation_message", &message.id, envelope)?;
-                        message.body = String::from_utf8(plaintext.to_vec()).ok();
-                    }
+                        .filter(|item| item.error.is_none())
+                        .and_then(|envelope| Self::decrypt_batch_resource("doctor", "consultation_message", &message.id, envelope).ok())
+                        .and_then(|plaintext| String::from_utf8(plaintext.to_vec()).ok())
+                        .filter(|text| !text.trim().is_empty());
+                    message.body = Some(decrypted_body.unwrap_or_else(|| "Encrypted message unavailable".into()));
                 }
 
                 // The prior-visit UI opens attachments on demand through the
@@ -2489,34 +2502,35 @@ impl SupabaseClient {
                 if segment.transcript_text != "[encrypted]" {
                     continue;
                 }
-                let envelope = prior_envelopes.iter()
+                let decrypted_seg = prior_envelopes.iter()
                     .find(|item| item.resource_type == "transcript_segment" && item.resource_id == segment.id)
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                if envelope.error.is_some() {
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "transcript_segment", &segment.id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(clear) = decrypted_seg {
+                    segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
+                        .unwrap_or(&segment.speaker_role).to_string();
+                    segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
+                        .unwrap_or_default().to_string();
+                    segment.english_translation = clear.get("english_translation").and_then(Value::as_str)
+                        .map(str::to_string);
+                    if segment.transcript_text.is_empty() {
+                        segment.transcript_text = "Transcript segment unavailable".into();
+                    }
+                } else {
                     segment.transcript_text = "Transcript segment unavailable".into();
-                    continue;
                 }
-                let plaintext = Self::decrypt_batch_resource("doctor", "transcript_segment", &segment.id, envelope)?;
-                let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-                segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
-                    .unwrap_or(&segment.speaker_role).to_string();
-                segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
-                    .unwrap_or_default().to_string();
-                segment.english_translation = clear.get("english_translation").and_then(Value::as_str)
-                    .map(str::to_string);
             }
 
             if let Some(summary) = prior.transcript_summary.as_mut()
                 && summary.summary_text == "[encrypted]"
             {
-                let envelope = prior_envelopes.iter()
+                let decrypted_sum = prior_envelopes.iter()
                     .find(|item| item.resource_type == "transcript_summary" && item.resource_id == prior_id)
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                if envelope.error.is_some() {
-                    summary.summary_text = "Transcript summary unavailable".into();
-                } else {
-                    let plaintext = Self::decrypt_batch_resource("doctor", "transcript_summary", &prior_id, envelope)?;
-                    let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "transcript_summary", &prior_id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(clear) = decrypted_sum {
                     summary.chief_complaint = clear.get("chief_complaint").and_then(Value::as_str).map(str::to_string);
                     summary.summary_text = clear.get("summary_text").and_then(Value::as_str)
                         .unwrap_or_default().to_string();
@@ -2526,6 +2540,11 @@ impl SupabaseClient {
                     summary.languages_used = clear.get("languages_used").and_then(Value::as_array)
                         .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
                         .unwrap_or_default();
+                    if summary.summary_text.is_empty() {
+                        summary.summary_text = "Transcript summary unavailable".into();
+                    }
+                } else {
+                    summary.summary_text = "Transcript summary unavailable".into();
                 }
             }
         }
@@ -3509,24 +3528,20 @@ impl SupabaseClient {
         let mut messages = Vec::with_capacity(envelope.messages.len());
         for mut message in envelope.messages {
             if message.body.as_deref() == Some("[encrypted]") {
-                let key_envelope = message_envelopes.iter()
+                let decrypted_body = message_envelopes.iter()
                     .find(|item| item.resource_type == "consultation_message" && item.resource_id == message.id)
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                if key_envelope.error.is_some() {
-                    message.body = Some("Encrypted message unavailable".into());
-                } else {
-                    let plaintext = Self::decrypt_batch_resource(
-                        "doctor",
-                        "consultation_message",
-                        &message.id,
-                        key_envelope,
-                    )?;
-                    let clear = String::from_utf8(plaintext.to_vec()).map_err(|_| SupabaseError::InvalidResponse)?;
-                    if clear.trim().is_empty() {
-                        return Err(SupabaseError::InvalidResponse);
-                    }
-                    message.body = Some(clear);
-                }
+                    .filter(|item| item.error.is_none())
+                    .and_then(|key_envelope| {
+                        Self::decrypt_batch_resource(
+                            "doctor",
+                            "consultation_message",
+                            &message.id,
+                            key_envelope,
+                        ).ok()
+                    })
+                    .and_then(|plaintext| String::from_utf8(plaintext.to_vec()).ok())
+                    .filter(|clear| !clear.trim().is_empty());
+                message.body = Some(decrypted_body.unwrap_or_else(|| "Encrypted message unavailable".into()));
             }
 
             if message.attachment_encrypted && message.storage_path.is_some() {
@@ -3754,6 +3769,17 @@ impl SupabaseClient {
                 "content_type": "text/plain; charset=utf-8",
             }),
         ).await?;
+
+        let _ = self.http.post(&url)
+            .header("apikey", doctor_publishable_key.trim())
+            .bearer_auth(&registered_session.access_token)
+            .json(&json!({
+                "action": "notify_encrypted_message",
+                "consultation_id": consultation_id.trim(),
+                "message_id": resource_id,
+            }))
+            .send()
+            .await;
 
         let mut message = created.message;
         message.body = Some(body.to_string());
@@ -4072,11 +4098,49 @@ impl SupabaseClient {
         let envelope: PatientConsultationsEnvelope = Self::read_json(response).await?;
         let mut consultations = envelope.consultations;
         let mut current_session = valid_session;
+        if self.key_broker_url.is_none() {
+            for consultation in consultations.iter_mut() {
+                if consultation.symptoms_summary.as_deref() == Some("[encrypted]") {
+                    consultation.symptoms_summary = None;
+                }
+            }
+            return Ok((current_session, consultations));
+        }
+
+        let symptom_resources = consultations.iter()
+            .filter(|consultation| consultation.symptoms_summary.as_deref() == Some("[encrypted]"))
+            .map(|consultation| json!({
+                "resource_type": "consultation_symptoms",
+                "resource_id": consultation.id,
+                "patient_id": current_session.user.id,
+                "consultation_id": consultation.id,
+            }))
+            .collect::<Vec<_>>();
+        let mut symptom_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
+        for chunk in symptom_resources.chunks(20) {
+            let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
+                self.call_key_broker(
+                    &current_session,
+                    "/v1/data-keys/unwrap-batch",
+                    json!({
+                        "project": "doctor",
+                        "auth_project": "patient",
+                        "resources": chunk,
+                        "purpose": "consultation",
+                    }),
+                ).await?;
+            current_session = next_session;
+            symptom_envelopes.append(&mut batch.results);
+        }
         for consultation in consultations.iter_mut() {
-            current_session = self.hydrate_patient_consultation_symptoms(
-                &current_session,
-                consultation,
-            ).await?;
+            if consultation.symptoms_summary.as_deref() != Some("[encrypted]") {
+                continue;
+            }
+            consultation.symptoms_summary = symptom_envelopes.iter()
+                .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == consultation.id)
+                .filter(|item| item.error.is_none())
+                .and_then(|key_envelope| Self::decrypt_batch_resource("doctor", "consultation_symptoms", &consultation.id, key_envelope).ok())
+                .and_then(|plaintext| decode_consultation_symptoms_json(plaintext.as_slice()).ok());
         }
         Ok((current_session, consultations))
     }
@@ -4177,69 +4241,56 @@ impl SupabaseClient {
         }
 
         if detail.clinical_note_encrypted {
-            let note_id = detail.clinical_note.as_ref()
-                .map(|note| note.id.clone())
-                .ok_or(SupabaseError::InvalidResponse)?;
-            let envelope = clinical_envelopes.iter()
-                .find(|item| item.resource_type == "clinical_note" && item.resource_id == note_id)
-                .ok_or(SupabaseError::InvalidResponse)?;
-            if envelope.error.is_some() {
-                if let Some(note) = detail.clinical_note.as_mut() {
-                    note.subjective = None;
-                    note.objective = None;
-                    note.assessment = None;
-                    note.plan = None;
-                }
-            } else {
-                let plaintext = Self::decrypt_batch_resource("doctor", "clinical_note", &note_id, envelope)?;
-                let payload: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-                if let Some(note) = detail.clinical_note.as_mut() {
+            if let Some(note) = detail.clinical_note.as_mut() {
+                let decrypted_note = clinical_envelopes.iter()
+                    .find(|item| item.resource_type == "clinical_note" && item.resource_id == note.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "clinical_note", &note.id, envelope).ok())
+                    .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+                if let Some(payload) = decrypted_note {
                     note.subjective = payload.get("subjective").and_then(Value::as_str).map(str::to_string);
                     note.objective = payload.get("objective").and_then(Value::as_str).map(str::to_string);
                     note.assessment = payload.get("assessment").and_then(Value::as_str).map(str::to_string);
                     note.plan = payload.get("plan").and_then(Value::as_str).map(str::to_string);
+                } else {
+                    note.subjective = None;
+                    note.objective = None;
+                    note.assessment = None;
+                    note.plan = None;
                 }
             }
             detail.clinical_note_encrypted = false;
         }
 
         for prescription in detail.prescriptions.iter_mut().filter(|row| row.encrypted) {
-            let envelope = clinical_envelopes.iter()
+            let decrypted_rx = clinical_envelopes.iter()
                 .find(|item| item.resource_type == "prescription" && item.resource_id == prescription.id)
-                .ok_or(SupabaseError::InvalidResponse)?;
-            if envelope.error.is_some() {
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource("doctor", "prescription", &prescription.id, envelope).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_rx {
+                prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
+                prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
+                prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
+                prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
+            } else {
                 prescription.diagnosis = None;
                 prescription.medicines = json!([]);
                 prescription.instructions = None;
                 prescription.follow_up_on = None;
-                prescription.encrypted = false;
-                continue;
             }
-            let plaintext = Self::decrypt_batch_resource("doctor", "prescription", &prescription.id, envelope)?;
-            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-            prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
-            prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
-            prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
-            prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
             prescription.encrypted = false;
         }
 
         for message in detail.messages.iter_mut() {
             if message.body.as_deref() == Some("[encrypted]") {
-                let envelope = clinical_envelopes.iter()
+                let decrypted_body = clinical_envelopes.iter()
                     .find(|item| item.resource_type == "consultation_message" && item.resource_id == message.id)
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                if envelope.error.is_some() {
-                    message.body = Some("Encrypted message unavailable".into());
-                } else {
-                    let plaintext = Self::decrypt_batch_resource("doctor", "consultation_message", &message.id, envelope)?;
-                    let clear = String::from_utf8(plaintext.to_vec()).map_err(|_| SupabaseError::InvalidResponse)?;
-                    if clear.trim().is_empty() {
-                        message.body = Some("Encrypted message unavailable".into());
-                    } else {
-                        message.body = Some(clear);
-                    }
-                }
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource("doctor", "consultation_message", &message.id, envelope).ok())
+                    .and_then(|plaintext| String::from_utf8(plaintext.to_vec()).ok())
+                    .filter(|clear| !clear.trim().is_empty());
+                message.body = Some(decrypted_body.unwrap_or_else(|| "Encrypted message unavailable".into()));
             }
             if message.attachment_encrypted && message.storage_path.is_some() {
                 // Decrypt a large attachment only after the user selects Open.
@@ -4251,22 +4302,22 @@ impl SupabaseClient {
             if segment.transcript_text != "[encrypted]" {
                 continue;
             }
-            let envelope = clinical_envelopes.iter()
+            let decrypted_seg = clinical_envelopes.iter()
                 .find(|item| item.resource_type == "transcript_segment" && item.resource_id == segment.id)
-                .ok_or(SupabaseError::InvalidResponse)?;
-            if envelope.error.is_some() {
-                segment.transcript_text = "Transcript segment unavailable".into();
-                continue;
-            }
-            let plaintext = Self::decrypt_batch_resource("doctor", "transcript_segment", &segment.id, envelope)?;
-            let clear: Value = serde_json::from_slice(&plaintext).map_err(|_| SupabaseError::InvalidResponse)?;
-            segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
-                .unwrap_or(&segment.speaker_role).to_string();
-            segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
-                .unwrap_or_default().to_string();
-            segment.english_translation = clear.get("english_translation").and_then(Value::as_str)
-                .map(str::to_string);
-            if segment.transcript_text.is_empty() {
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource("doctor", "transcript_segment", &segment.id, envelope).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_seg {
+                segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
+                    .unwrap_or(&segment.speaker_role).to_string();
+                segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
+                    .unwrap_or_default().to_string();
+                segment.english_translation = clear.get("english_translation").and_then(Value::as_str)
+                    .map(str::to_string);
+                if segment.transcript_text.is_empty() {
+                    segment.transcript_text = "Transcript segment unavailable".into();
+                }
+            } else {
                 segment.transcript_text = "Transcript segment unavailable".into();
             }
         }
@@ -4274,39 +4325,37 @@ impl SupabaseClient {
         let summary_is_encrypted = detail.transcript_summary.as_ref()
             .is_some_and(|summary| summary.summary_text == "[encrypted]");
         if summary_is_encrypted {
-            let envelope = clinical_envelopes.iter()
+            let decrypted_sum = clinical_envelopes.iter()
                 .find(|item| item.resource_type == "transcript_summary"
                     && item.resource_id == consultation_id.trim())
-                .ok_or(SupabaseError::InvalidResponse)?;
-            if envelope.error.is_some() {
-                detail.transcript_summary = None;
-            } else {
-                let plaintext = Self::decrypt_batch_resource(
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
                     "doctor",
                     "transcript_summary",
                     consultation_id.trim(),
                     envelope,
-                )?;
-                let clear: Value = serde_json::from_slice(&plaintext)
-                    .map_err(|_| SupabaseError::InvalidResponse)?;
-                let Some(summary) = detail.transcript_summary.as_mut() else {
-                    return Err(SupabaseError::InvalidResponse);
-                };
-                summary.chief_complaint = clear.get("chief_complaint")
-                    .and_then(Value::as_str).map(str::to_string);
-                summary.summary_text = clear.get("summary_text")
-                    .and_then(Value::as_str).unwrap_or_default().to_string();
-                summary.key_points = clear.get("key_points").and_then(Value::as_array)
-                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                summary.languages_used = clear.get("languages_used").and_then(Value::as_array)
-                    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
-                summary.segment_count = clear.get("segment_count").and_then(Value::as_i64)
-                    .unwrap_or(summary.segment_count);
-                if summary.summary_text.is_empty() {
-                    detail.transcript_summary = None;
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_sum {
+                if let Some(summary) = detail.transcript_summary.as_mut() {
+                    summary.chief_complaint = clear.get("chief_complaint")
+                        .and_then(Value::as_str).map(str::to_string);
+                    summary.summary_text = clear.get("summary_text")
+                        .and_then(Value::as_str).unwrap_or_default().to_string();
+                    summary.key_points = clear.get("key_points").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    summary.languages_used = clear.get("languages_used").and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    summary.segment_count = clear.get("segment_count").and_then(Value::as_i64)
+                        .unwrap_or(summary.segment_count);
+                    if summary.summary_text.is_empty() {
+                        detail.transcript_summary = None;
+                    }
                 }
+            } else {
+                detail.transcript_summary = None;
             }
         }
 
@@ -4405,44 +4454,17 @@ impl SupabaseClient {
                     // readable transcript segment in this consultation.
                     continue;
                 };
-                if key_envelope.envelope_version != Some(1)
-                    || key_envelope.algorithm.as_deref() != Some("AES-256-GCM")
-                {
-                    return Err(SupabaseError::InvalidResponse);
-                }
-                let ciphertext_b64 = key_envelope.ciphertext_b64.as_deref()
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                let mut encrypted_bytes = BASE64.decode(ciphertext_b64)
-                    .map_err(|_| SupabaseError::InvalidResponse)?;
-                if let Some(expected_digest) = key_envelope.ciphertext_sha256.as_deref()
-                    && !expected_digest.eq_ignore_ascii_case(&Self::sha256_hex(&encrypted_bytes))
-                {
-                    encrypted_bytes.zeroize();
-                    return Err(SupabaseError::Api(
-                        "The encrypted transcript segment failed its integrity check.".into(),
-                    ));
-                }
-                let plaintext_key = key_envelope.plaintext_key_b64.as_deref()
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                let data_key = Self::decode_data_key(plaintext_key)?;
-                let nonce = key_envelope.nonce_b64.as_deref()
-                    .ok_or(SupabaseError::InvalidResponse)?;
-                let encrypted = EncryptedEnvelope {
-                    version: key_envelope.envelope_version.unwrap_or_default(),
-                    algorithm: key_envelope.algorithm.clone().unwrap_or_default(),
-                    nonce: nonce.to_string(),
-                    ciphertext: BASE64.encode(&encrypted_bytes),
+                let Ok(plaintext) = Self::decrypt_batch_resource(
+                    "doctor",
+                    "transcript_segment",
+                    &segment.id,
+                    key_envelope,
+                ) else {
+                    continue;
                 };
-                encrypted_bytes.zeroize();
-                let aad = resource_aad("doctor", "transcript_segment", &segment.id);
-                let plaintext = Zeroizing::new(
-                    decrypt_with_data_key(&data_key, &encrypted, &aad)
-                        .map_err(|_| SupabaseError::Api(
-                            "The transcript segment could not be authenticated or decrypted.".into(),
-                        ))?,
-                );
-                let clear: Value = serde_json::from_slice(&plaintext)
-                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                let Ok(clear) = serde_json::from_slice::<Value>(&plaintext) else {
+                    continue;
+                };
                 segment.speaker_name = clear.get("speaker_name").and_then(Value::as_str)
                     .unwrap_or(&segment.speaker_role).to_string();
                 segment.transcript_text = clear.get("transcript_text").and_then(Value::as_str)
@@ -4450,7 +4472,7 @@ impl SupabaseClient {
                 segment.english_translation = clear.get("english_translation").and_then(Value::as_str)
                     .map(str::to_string);
                 if segment.transcript_text.is_empty() {
-                    return Err(SupabaseError::InvalidResponse);
+                    continue;
                 }
             }
             segments.push(segment);
@@ -4460,20 +4482,19 @@ impl SupabaseClient {
         let summary_needs_unwrap = summary.as_ref()
             .is_some_and(|row| row.summary_text == "[encrypted]");
         if summary_needs_unwrap {
-            let key_envelope = batch_envelopes.iter()
+            let decrypted_sum = batch_envelopes.iter()
                 .find(|item| item.resource_type == "transcript_summary"
-                    && item.resource_id == consultation_id.trim()
-                    && item.error.is_none());
-            if let Some(key_envelope) = key_envelope {
+                    && item.resource_id == consultation_id.trim())
+                .filter(|item| item.error.is_none())
+                .and_then(|key_envelope| Self::decrypt_batch_resource(
+                    "doctor",
+                    "transcript_summary",
+                    consultation_id.trim(),
+                    key_envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_sum {
                 if let Some(summary_row) = summary.as_mut() {
-                    let plaintext = Self::decrypt_batch_resource(
-                        "doctor",
-                        "transcript_summary",
-                        consultation_id.trim(),
-                        key_envelope,
-                    )?;
-                    let clear: Value = serde_json::from_slice(&plaintext)
-                        .map_err(|_| SupabaseError::InvalidResponse)?;
                     summary_row.chief_complaint = clear.get("chief_complaint")
                         .and_then(Value::as_str).map(str::to_string);
                     summary_row.summary_text = clear.get("summary_text")
@@ -4486,10 +4507,13 @@ impl SupabaseClient {
                         .unwrap_or_default();
                     summary_row.segment_count = clear.get("segment_count").and_then(Value::as_i64)
                         .unwrap_or(summary_row.segment_count);
+                    if summary_row.summary_text.is_empty() {
+                        summary = None;
+                    }
                 }
             } else {
                 // Transcript segments remain useful even when only the summary
-                // envelope is temporarily unavailable.
+                // envelope is temporarily unavailable or malformed.
                 summary = None;
             }
         }
@@ -5770,29 +5794,27 @@ impl SupabaseClient {
         }
 
         for prescription in prescriptions.iter_mut().filter(|row| row.encrypted) {
-            let envelope = key_envelopes.iter()
+            let decrypted_rx = key_envelopes.iter()
                 .find(|item| item.resource_type == "prescription" && item.resource_id == prescription.id)
-                .ok_or(SupabaseError::InvalidResponse)?;
-            if envelope.error.is_some() {
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
+                    "doctor",
+                    "prescription",
+                    &prescription.id,
+                    envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_rx {
+                prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
+                prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
+                prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
+                prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
+            } else {
                 prescription.diagnosis = None;
                 prescription.medicines = json!([]);
                 prescription.instructions = None;
                 prescription.follow_up_on = None;
-                prescription.encrypted = false;
-                continue;
             }
-            let plaintext = Self::decrypt_batch_resource(
-                "doctor",
-                "prescription",
-                &prescription.id,
-                envelope,
-            )?;
-            let clear: Value = serde_json::from_slice(&plaintext)
-                .map_err(|_| SupabaseError::InvalidResponse)?;
-            prescription.diagnosis = clear.get("diagnosis").and_then(Value::as_str).map(str::to_string);
-            prescription.medicines = clear.get("medicines").cloned().unwrap_or_else(|| json!([]));
-            prescription.instructions = clear.get("instructions").and_then(Value::as_str).map(str::to_string);
-            prescription.follow_up_on = clear.get("follow_up_on").and_then(Value::as_str).map(str::to_string);
             prescription.encrypted = false;
         }
         Ok((current_session, prescriptions))
@@ -5943,25 +5965,27 @@ impl SupabaseClient {
         }
 
         for credential in rows.iter_mut().filter(|item| item.metadata_encrypted) {
-            let envelope = metadata_envelopes.iter()
+            let decrypted_cred = metadata_envelopes.iter()
                 .find(|item| item.resource_type == "doctor_credential_metadata" && item.resource_id == credential.id)
-                .ok_or(SupabaseError::InvalidResponse)?;
-            if envelope.error.is_some() {
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
+                    "doctor",
+                    "doctor_credential_metadata",
+                    &credential.id,
+                    envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_cred
+                && let (Some(title), Some(cred_type)) = (
+                    clear.get("title").and_then(Value::as_str),
+                    clear.get("credential_type").and_then(Value::as_str),
+                )
+            {
+                credential.title = title.to_string();
+                credential.credential_type = cred_type.to_string();
+            } else {
                 credential.title = "Encrypted credential metadata unavailable".into();
-                continue;
             }
-            let plaintext = Self::decrypt_batch_resource(
-                "doctor",
-                "doctor_credential_metadata",
-                &credential.id,
-                envelope,
-            )?;
-            let clear: Value = serde_json::from_slice(&plaintext)
-                .map_err(|_| SupabaseError::InvalidResponse)?;
-            credential.title = clear.get("title").and_then(Value::as_str)
-                .ok_or(SupabaseError::InvalidResponse)?.to_string();
-            credential.credential_type = clear.get("credential_type").and_then(Value::as_str)
-                .ok_or(SupabaseError::InvalidResponse)?.to_string();
         }
 
         Ok((current_session, rows))
@@ -6528,6 +6552,11 @@ impl SupabaseClient {
         requests: &mut [DoctorRequest],
     ) -> Result<AuthSession, SupabaseError> {
         if self.key_broker_url.is_none() {
+            for request in requests.iter_mut() {
+                if request.symptoms_summary.as_deref() == Some("[encrypted]") {
+                    request.symptoms_summary = None;
+                }
+            }
             return Ok(session.clone());
         }
 
@@ -6559,18 +6588,23 @@ impl SupabaseClient {
             symptom_envelopes.append(&mut batch.results);
         }
 
-        let profile_resources = requests.iter()
-            .filter(|request| {
-                matches!(request.status.as_str(), "accepted" | "in_progress" | "completed")
-                    && !request.patient_id.trim().is_empty()
-            })
-            .map(|request| json!({
-                "resource_type": "patient_profile",
-                "resource_id": request.patient_id,
-                "patient_id": request.patient_id,
-                "consultation_id": request.id,
-            }))
-            .collect::<Vec<_>>();
+        let mut seen_patient_ids = std::collections::HashSet::<String>::new();
+        let mut profile_resources = Vec::<Value>::new();
+        for request in requests.iter() {
+            if !matches!(request.status.as_str(), "accepted" | "in_progress" | "completed")
+                || request.patient_id.trim().is_empty()
+            {
+                continue;
+            }
+            if seen_patient_ids.insert(request.patient_id.clone()) {
+                profile_resources.push(json!({
+                    "resource_type": "patient_profile",
+                    "resource_id": request.patient_id,
+                    "patient_id": request.patient_id,
+                    "consultation_id": request.id,
+                }));
+            }
+        }
         let mut profile_envelopes = Vec::<BrokerBatchUnwrappedDataKey>::new();
         for chunk in profile_resources.chunks(20) {
             let (next_session, mut batch): (AuthSession, BrokerBatchUnwrappedDataKeys) =
@@ -6590,21 +6624,16 @@ impl SupabaseClient {
 
         for request in requests.iter_mut() {
             if request.symptoms_summary.as_deref() == Some("[encrypted]") {
-                let envelope = symptom_envelopes.iter()
-                    .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == request.id);
-                if let Some(envelope) = envelope.filter(|item| item.error.is_none()) {
-                    let plaintext = Self::decrypt_batch_resource(
+                request.symptoms_summary = symptom_envelopes.iter()
+                    .find(|item| item.resource_type == "consultation_symptoms" && item.resource_id == request.id)
+                    .filter(|item| item.error.is_none())
+                    .and_then(|envelope| Self::decrypt_batch_resource(
                         "doctor",
                         "consultation_symptoms",
                         &request.id,
                         envelope,
-                    )?;
-                    request.symptoms_summary = Some(
-                        decode_consultation_symptoms_json(plaintext.as_slice())?
-                    );
-                } else {
-                    request.symptoms_summary = None;
-                }
+                    ).ok())
+                    .and_then(|plaintext| decode_consultation_symptoms_json(plaintext.as_slice()).ok());
             }
 
             if !matches!(request.status.as_str(), "accepted" | "in_progress" | "completed")
@@ -6612,25 +6641,21 @@ impl SupabaseClient {
             {
                 continue;
             }
-            let envelope = profile_envelopes.iter()
+            let decrypted_profile = profile_envelopes.iter()
                 .find(|item| item.resource_type == "patient_profile"
-                    && item.resource_id == request.patient_id);
-            let Some(envelope) = envelope.filter(|item| item.error.is_none()) else {
-                // Keep the request list visible when one Patient profile cannot
-                // be unwrapped. Other requests continue to hydrate normally.
-                continue;
-            };
-            let plaintext = Self::decrypt_batch_resource(
-                "patient",
-                "patient_profile",
-                &request.patient_id,
-                envelope,
-            )?;
-            let profile: Value = serde_json::from_slice(&plaintext)
-                .map_err(|_| SupabaseError::InvalidResponse)?;
-            if let Some(name) = profile.get("full_name").and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|name| !name.is_empty() && name.chars().count() <= 120)
+                    && item.resource_id == request.patient_id)
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
+                    "patient",
+                    "patient_profile",
+                    &request.patient_id,
+                    envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(profile) = decrypted_profile
+                && let Some(name) = profile.get("full_name").and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty() && name.chars().count() <= 120)
             {
                 request.patient_display_name = Some(name.to_string());
             }
@@ -7052,26 +7077,25 @@ impl SupabaseClient {
             if row.user_prompt != "[encrypted]" || row.ai_response != "[encrypted]" {
                 continue;
             }
-            let envelope = key_envelopes.iter()
+            let decrypted_ai = key_envelopes.iter()
                 .find(|item| item.resource_type == "carecore_ai_log" && item.resource_id == row.id)
-                .ok_or(SupabaseError::InvalidResponse)?;
-            if envelope.error.is_some() {
+                .filter(|item| item.error.is_none())
+                .and_then(|envelope| Self::decrypt_batch_resource(
+                    "patient",
+                    "carecore_ai_log",
+                    &row.id,
+                    envelope,
+                ).ok())
+                .and_then(|plaintext| serde_json::from_slice::<Value>(&plaintext).ok());
+            if let Some(clear) = decrypted_ai {
+                row.user_prompt = clear.get("user_prompt").and_then(Value::as_str)
+                    .unwrap_or_default().to_string();
+                row.ai_response = clear.get("ai_response").and_then(Value::as_str)
+                    .unwrap_or_default().to_string();
+            } else {
                 row.user_prompt = "Encrypted interaction unavailable".into();
                 row.ai_response = "Encrypted interaction unavailable".into();
-                continue;
             }
-            let plaintext = Self::decrypt_batch_resource(
-                "patient",
-                "carecore_ai_log",
-                &row.id,
-                envelope,
-            )?;
-            let clear: Value = serde_json::from_slice(&plaintext)
-                .map_err(|_| SupabaseError::InvalidResponse)?;
-            row.user_prompt = clear.get("user_prompt").and_then(Value::as_str)
-                .unwrap_or_default().to_string();
-            row.ai_response = clear.get("ai_response").and_then(Value::as_str)
-                .unwrap_or_default().to_string();
         }
         rows.retain(|row| !row.user_prompt.is_empty() && !row.ai_response.is_empty());
         Ok((current_session, rows))

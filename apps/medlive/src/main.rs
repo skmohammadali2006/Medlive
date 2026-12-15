@@ -847,6 +847,7 @@ fn App() -> Element {
                                 profile.set(None);
                                 session.set(None);
                                 screen.set(Screen::SignIn);
+                                let _ = medlive_location::clear_document_cache();
                                 let _ = SecureSessionStore::clear_async().await;
                             } else {
                                 // Network, DNS, and transient server failures are not

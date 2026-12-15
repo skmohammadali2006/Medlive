@@ -621,8 +621,11 @@ class GeolocationPlugin(private val activity: Activity) {
           latch.countDown()
         }
       }
-      if (latch.await(5L, TimeUnit.SECONDS) && launched.get()) 1 else 0
+      val completed = latch.await(5L, TimeUnit.SECONDS) && launched.get()
+      if (!completed) cachedDocumentFile?.delete()
+      if (completed) 1 else 0
     } catch (_: InterruptedException) {
+      cachedDocumentFile?.delete()
       Thread.currentThread().interrupt()
       0
     } catch (_: Exception) {

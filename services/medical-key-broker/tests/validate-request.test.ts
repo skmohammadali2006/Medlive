@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 process.env.AWS_REGION ??= "ap-southeast-2";
-const { validateRequest } = await import("../src/index.ts");
+const { validateRequest, auditActionForFailure } = await import("../src/index.ts");
 
 const doctorId = "11111111-1111-4111-8111-111111111111";
 const otherDoctorId = "22222222-2222-4222-8222-222222222222";
@@ -52,4 +52,11 @@ test("Patient authentication cannot use the Admin signature review scope", () =>
     resource_id: doctorId,
     patient_id: doctorId,
   }), /Doctor-owned resources require a self-owned or separately approved Admin request/);
+});
+
+test("auditActionForFailure preserves endpoint-specific action on 5xx errors", () => {
+  assert.equal(auditActionForFailure("/v1/data-keys/generate", false), "data_key_generate");
+  assert.equal(auditActionForFailure("/v1/envelopes/register", false), "envelope_register");
+  assert.equal(auditActionForFailure("/v1/data-keys/unwrap", false), "data_key_unwrap");
+  assert.equal(auditActionForFailure("/v1/envelopes/register", true), "access_denied");
 });

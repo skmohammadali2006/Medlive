@@ -51,7 +51,7 @@ export const ADMIN_NAV_ITEMS: NavItemDef[] = [
   { key: "consultations", label: "Consultations & Calls", group: "Operations", requiredPermission: "consultations.view", icon: PhoneCall },
   { key: "finance", label: "Finance & Wallets", group: "Operations", requiredPermission: "finance.view", icon: Wallet },
   { key: "walk_earn", label: "Walk & Earn", group: "Operations", requiredPermission: "walk.view", icon: Footprints },
-  { key: "medical_records", label: "Medical Records & Rx", group: "Clinical & AI", requiredPermission: "records.view_restricted", icon: FileHeart },
+  { key: "medical_records", label: "Medical Records & Rx", group: "Clinical & AI", requiredPermission: "records.access_request", icon: FileHeart },
   { key: "carecore_ai", label: "CareCore AI", group: "Clinical & AI", requiredPermission: "ai.view", icon: Bot },
   { key: "communication", label: "Communication & Moderation", group: "Clinical & AI", requiredPermission: "comms.view", icon: Megaphone },
   { key: "support", label: "Support Centre", group: "Clinical & AI", requiredPermission: "support.view", icon: HeadphonesIcon },

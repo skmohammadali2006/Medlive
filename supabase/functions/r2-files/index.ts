@@ -1445,13 +1445,6 @@ Deno.serve(async (req: Request) => {
       ) {
         return response(426, { error: "This Medlive version requires encrypted medical uploads. Update the app." });
       }
-      if (
-        Deno.env.get("MEDLIVE_REQUIRE_MEDICAL_ENCRYPTION") === "true" &&
-        kind === "doctor_credential" &&
-        (!credentialEncrypted || !metadataEncrypted)
-      ) {
-        return response(426, { error: "This Medlive version requires encrypted Doctor credentials. Update the app." });
-      }
       if (isDoctorSignature && (participant.role !== "doctor" || !["image/jpeg", "image/png"].includes(mime))) {
         return response(403, { error: "Only doctors can upload a PNG or JPG prescription signature." });
       }
@@ -2248,6 +2241,7 @@ Deno.serve(async (req: Request) => {
         }
       }
 
+      let encryptedNoteIds = new Set<string>();
       let notesByCid = new Map<string, Record<string, unknown>>();
       let rxByCid = new Map<string, Array<Record<string, unknown>>>();
       let msgsByCid = new Map<string, Array<Record<string, unknown>>>();
@@ -2256,7 +2250,7 @@ Deno.serve(async (req: Request) => {
 
       if (priorIds.length > 0) {
         const inFilter = `in.(${priorIds.join(",")})`;
-        const [notes, rxRows, msgRows, sumRows, segRows] = await Promise.all([
+        const [notes, rxRows, msgRows, sumRows, segRows, noteEnvelopeRows] = await Promise.all([
           doctorRows("clinical_notes", {
             consultation_id: inFilter,
             approved_at: "not.is.null",
@@ -2289,8 +2283,26 @@ Deno.serve(async (req: Request) => {
             order: "started_at_ms.asc,seq.asc",
             limit: "800",
           }).catch(() => []),
+          doctorRows("medical_encryption_envelopes", {
+            resource_type: "eq.clinical_note",
+            consultation_id: inFilter,
+            is_current: "eq.true",
+            select: "resource_id",
+            limit: "100",
+          }).catch(() => []),
         ]);
+        const encryptedNoteIds = new Set<string>(
+          Array.isArray(noteEnvelopeRows)
+            ? noteEnvelopeRows.map((row: Record<string, unknown>) => String(row.resource_id ?? "")).filter(Boolean)
+            : [],
+        );
 
+        if (Array.isArray(noteEnvelopeRows)) {
+          for (const row of noteEnvelopeRows) {
+            const rid = String(row.resource_id ?? "");
+            if (rid) encryptedNoteIds.add(rid);
+          }
+        }
         if (Array.isArray(notes)) {
           for (const n of notes) {
             const cid = String(n.consultation_id ?? "");
@@ -2335,11 +2347,26 @@ Deno.serve(async (req: Request) => {
       const previousConsultations = prevList.map((c: Record<string, unknown>) => {
         const cid = String(c.id ?? "");
         const docId = String(c.doctor_id ?? "");
+        const note = notesByCid.get(cid) ?? null;
+        const noteHasPlaintext = Boolean(note && [
+          "subjective", "objective", "assessment", "plan",
+        ].some((field) => {
+          const val = (note as Record<string, unknown>)[field];
+          return typeof val === "string" && val.trim().length > 0 && val.trim() !== "[encrypted]";
+        }));
+        const clinicalNoteEncrypted = Boolean(
+          note && (encryptedNoteIds.has(String((note as Record<string, unknown>).id ?? "")) || !noteHasPlaintext),
+        );
+        const rxList = (rxByCid.get(cid) ?? []).map((rx) => ({
+          ...rx,
+          encrypted: rx.diagnosis === "[encrypted]",
+        }));
         return {
           consultation: c,
           doctor: doctorMap.get(docId) ?? null,
-          clinical_note: notesByCid.get(cid) ?? null,
-          prescriptions: rxByCid.get(cid) ?? [],
+          clinical_note: note,
+          clinical_note_encrypted: clinicalNoteEncrypted,
+          prescriptions: rxList,
           messages: msgsByCid.get(cid) ?? [],
           transcript_summary: txSumByCid.get(cid) ?? null,
           transcript_segments: txSegByCid.get(cid) ?? [],
@@ -2568,10 +2595,11 @@ Deno.serve(async (req: Request) => {
         const ownerRows = await doctorRows("consultation_requests", {
           id: `eq.${msg.consultation_id}`,
           patient_id: `eq.${patientId}`,
+          status: "eq.completed",
           select: "id",
           limit: "1",
         });
-        if (!ownerRows?.[0]) return response(403, { error: "Attachment does not belong to this patient." });
+        if (!ownerRows?.[0]) return response(403, { error: "Attachment is not part of a completed consultation for this patient." });
         key = typeof msg.storage_path === "string" ? msg.storage_path : "";
         fileEncrypted = msg.attachment_encrypted === true;
         if (!key) return response(404, { error: "Attachment file reference not found." });
@@ -2583,9 +2611,6 @@ Deno.serve(async (req: Request) => {
         }
         priorPrescriptionPatientId = patientId;
         priorPrescriptionConsultationId = String(msg.consultation_id);
-        if (fileEncrypted && key !== `consultations/${msg.consultation_id}/attachments/${itemId}/encrypted.bin`) {
-          return response(409, { error: "The encrypted attachment path does not match its resource ID." });
-        }
       }
 
       if (!key) return response(404, { error: "File record not found." });

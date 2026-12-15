@@ -436,10 +436,14 @@ async function main(): Promise<void> {
     inventory = inventoryResult.rows;
     legacyRecords = inventory.reduce((sum, row) => sum + BigInt(row.legacy_records), 0n);
 
+    const consultationSelect = project === "doctor"
+      ? "consultation_id::text as consultation_id"
+      : "null::text as consultation_id";
+
     for (;;) {
       const batch: { rows: EnvelopeRow[] } = await pool.query<EnvelopeRow>(
         `select
-           id, resource_type, resource_id, patient_id, consultation_id,
+           id, resource_type, resource_id, patient_id, ${consultationSelect},
            envelope_version, algorithm, kms_key_id, wrapped_dek_b64,
            nonce_b64, ciphertext_b64, storage_path, ciphertext_sha256, content_type
          from public.medical_encryption_envelopes

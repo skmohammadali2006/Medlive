@@ -291,6 +291,9 @@ async function main(): Promise<void> {
   const only = onlyArg ? onlyArg.slice("--only=".length).trim() as MetadataResource : null;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("--limit must be between 1 and 1000.");
   if (afterId && !UUID.test(afterId)) throw new Error("--after must be a resource UUID.");
+  if (afterId && !only) {
+    throw new Error("--after requires --only so a single UUID cursor is not reused across multiple tables.");
+  }
   if (only && !RESOURCE_TYPES.includes(only)) throw new Error("--only must be doctor_profile or doctor_credential_metadata.");
 
   let region = "";

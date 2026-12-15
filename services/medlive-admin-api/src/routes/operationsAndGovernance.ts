@@ -3353,6 +3353,7 @@ async function executeApprovedAction(
         throw new AuthorizationError(403, "The requester is not an active clinical administrator.");
       }
       if (ctx.identity.admin.role_key !== "owner_root" &&
+          !ctx.identity.effectivePermissions.includes("records.decrypt_approved") &&
           !ctx.identity.effectivePermissions.includes("records.view_restricted")) {
         throw new AuthorizationError(403, "The approver must hold clinical-record approval authority.");
       }

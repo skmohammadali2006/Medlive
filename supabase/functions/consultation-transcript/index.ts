@@ -687,10 +687,29 @@ async function generateConversationSummary(
     generated_by: generatedBy,
   };
   await encryptTranscriptPayload(accessToken, scope, clearSummary);
+  const updatedAt = new Date().toISOString();
+  const metaPatchRes = await fetch(
+    `${doctorUrl}/rest/v1/consultation_transcript_summaries?consultation_id=eq.${encodeURIComponent(consultationId)}`,
+    {
+      method: "PATCH",
+      headers: {
+        ...adminHeaders(serviceRoleKey),
+        Prefer: "return=minimal",
+      },
+      body: JSON.stringify({
+        languages_used: languagesUsed,
+        segment_count: segments.length,
+        updated_at: updatedAt,
+      }),
+    },
+  );
+  if (!metaPatchRes.ok) {
+    console.warn("Could not refresh transcript summary metadata counts", metaPatchRes.status);
+  }
   return {
     consultation_id: consultationId,
     ...clearSummary,
-    updated_at: new Date().toISOString(),
+    updated_at: updatedAt,
   };
 }
 
